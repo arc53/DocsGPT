@@ -119,6 +119,13 @@ class TestIdempotencyHelperContract:
         assert scoped_key(None, "agent-1") is None
         assert scoped_key("abc", None) is None
 
+    def test_request_fingerprint_includes_explicit_context(self) -> None:
+        """JSON object order is immaterial, but changing session or conversation is not."""
+        digest = v1_idem.request_fingerprint({"a": 1, "b": False})
+        assert digest == v1_idem.request_fingerprint({"b": False, "a": 1})
+        assert digest != v1_idem.request_fingerprint({"a": 1, "b": False}, session="other")
+        assert digest != v1_idem.request_fingerprint({"a": 1, "b": False}, conversation="other")
+
     def test_first_claim_then_completed_replays_cached(self, pg_engine, monkeypatch):
         # ``claim_or_replay`` builds Flask responses (``jsonify``) for the
         # replay/409 paths, so it runs inside an app context — exactly as it
@@ -128,20 +135,27 @@ class TestIdempotencyHelperContract:
         key = f"agent:{uuid.uuid4().hex}"
 
         with app.app_context():
-            claimed, replay = claim_or_replay(key)
+            claimed, replay = claim_or_replay(key, "digest")
             assert claimed is True
             assert replay is None
 
             # Finalize a 200 with a body, then a retry replays it byte-for-byte
             # without re-claiming.
             body = {"id": "chatcmpl-1", "choices": [{"x": 1}]}
-            finalize(key, _make_response(app, body, 200))
+            finalize(key, _make_response(app, body, 200), "digest")
 
-            claimed2, replay2 = claim_or_replay(key)
+            claimed2, replay2 = claim_or_replay(key, "digest")
             assert claimed2 is False
             assert replay2 is not None
             assert replay2.status_code == 200
             assert replay2.get_json() == body
+
+            # A pre-upgrade row cannot prove a retry has the same body.
+            with pg_engine.begin() as conn:
+                conn.execute(text("UPDATE task_dedup SET result_json = result_json - 'fingerprint' "
+                                  "WHERE idempotency_key = :key"), {"key": key})
+            assert v1_idem.replay_completed(key, "digest").status_code == 409
+            assert claim_or_replay(key, "digest")[1].status_code == 409
 
     def test_fresh_pending_returns_409(self, pg_engine, monkeypatch):
         app = Flask(__name__)
@@ -149,11 +163,11 @@ class TestIdempotencyHelperContract:
         key = f"agent:{uuid.uuid4().hex}"
 
         with app.app_context():
-            claimed, _ = claim_or_replay(key)
+            claimed, _ = claim_or_replay(key, "digest")
             assert claimed is True  # first request in flight, never finalized
 
             # A concurrent same-key request sees a fresh pending row → 409.
-            claimed2, replay2 = claim_or_replay(key)
+            claimed2, replay2 = claim_or_replay(key, "digest")
             assert claimed2 is False
             assert replay2 is not None
             assert replay2.status_code == 409
@@ -165,14 +179,14 @@ class TestIdempotencyHelperContract:
         key = f"agent:{uuid.uuid4().hex}"
 
         with app.app_context():
-            claimed, _ = claim_or_replay(key)
+            claimed, _ = claim_or_replay(key, "digest")
             assert claimed is True
             # The original request "died" before finalize; age the claim past
             # the safety window so a retry may re-claim instead of 409-ing
             # forever.
             _backdate_pending(pg_engine, key, secs_ago=STALE_PENDING_SECONDS + 5)
 
-            claimed2, replay2 = claim_or_replay(key)
+            claimed2, replay2 = claim_or_replay(key, "digest")
             assert claimed2 is True
             assert replay2 is None
 
@@ -182,10 +196,10 @@ class TestIdempotencyHelperContract:
         key = f"agent:{uuid.uuid4().hex}"
 
         with app.app_context():
-            claimed, _ = claim_or_replay(key)
+            claimed, _ = claim_or_replay(key, "digest")
             assert claimed is True
             # A 5xx must release the claim (not cache the error).
-            finalize(key, _make_response(app, {"error": {"message": "boom"}}, 500))
+            finalize(key, _make_response(app, {"error": {"message": "boom"}}, 500), "digest")
 
         with pg_engine.connect() as conn:
             row = conn.execute(
@@ -199,7 +213,7 @@ class TestIdempotencyHelperContract:
         _wire_idem_db(pg_engine, monkeypatch)
         key = f"agent:{uuid.uuid4().hex}"
         with app.app_context():
-            claim_or_replay(key)
+            claim_or_replay(key, "digest")
             release(key)
         with pg_engine.connect() as conn:
             row = conn.execute(
@@ -354,6 +368,37 @@ class TestV1IdempotencyRoute:
                 assert _post_chat(client, self.QUESTION, other, idem_key="retry").status_code == 500
                 build.assert_called_once()
 
+    def test_mismatched_request_never_replays(self, pg_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
+        """Both lookups reject key reuse, including when the first read missed."""
+        user = f"user-{uuid.uuid4().hex}"
+        key = f"key-{uuid.uuid4().hex}"
+        with pg_engine.begin() as conn:
+            _seed_user(conn, user)
+            _seed_agent(conn, user, key)
+
+        app = _build_app()
+        with (
+            _wire_v1_route_db(pg_engine, monkeypatch),
+            app.test_client() as client,
+            patch("docsgpt.api.v1.routes.StreamProcessor.build_agent", return_value=_CountingAnswerAgent()) as build,
+        ):
+            _wire_idem_db(pg_engine, monkeypatch)
+            original = _post_chat(client, self.QUESTION, key, idem_key="retry")
+            assert original.status_code == 200
+            different = {"messages": [{"role": "user", "content": "different"}]}
+            conflict = _post_chat(client, different, key, idem_key="retry")
+            assert conflict.status_code == 409
+            assert conflict.get_json()["error"]["type"] == "idempotency_conflict"
+            build.assert_called_once()
+            with patch.object(v1_idem, "replay_completed", return_value=None):
+                late = _post_chat(client, different, key, idem_key="retry")
+            assert late.status_code == 409
+            assert late.get_json() == conflict.get_json()
+            assert build.call_count == 2
+            assert _post_chat(client, self.QUESTION, key, idem_key="retry").data == original.data
+            with pg_engine.connect() as conn:
+                assert _row_count(conn, user) == 1
+
     def test_completed_retry_still_checks_access(self, pg_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
         """A cache hit cannot bypass conversation ownership or a new usage refusal."""
         user = f"user-{uuid.uuid4().hex}"
@@ -366,8 +411,9 @@ class TestV1IdempotencyRoute:
         with _wire_v1_route_db(pg_engine, monkeypatch), app.test_client() as client:
             _wire_idem_db(pg_engine, monkeypatch)
             scoped = scoped_key("retry", agent_id)
-            assert claim_or_replay(scoped)[0]
-            finalize(scoped, _make_response(app, {"cached": True}, 200))
+            digest = v1_idem.request_fingerprint(self.QUESTION)
+            assert claim_or_replay(scoped, digest)[0]
+            finalize(scoped, _make_response(app, {"cached": True}, 200), digest)
             denied = _make_response(app, {"error": "limit"}, 429)
             with (
                 patch("docsgpt.api.v1.routes._V1AnswerHelper.check_usage", return_value=denied) as check,
@@ -386,6 +432,10 @@ class TestV1IdempotencyRoute:
                 check.assert_not_called()
                 assert _post_chat(client, self.QUESTION, key, idem_key="retry").status_code == 429
                 check.assert_called_once()
+                check.side_effect = RuntimeError("private usage lookup error")
+                failed = _post_chat(client, self.QUESTION, key, idem_key="retry")
+                assert failed.status_code == 500
+                assert failed.get_json() == {"error": {"message": "Internal server error", "type": "server_error"}}
                 build.assert_not_called()
 
     def test_retry_requires_a_successful_access_check(self, pg_engine: Engine, monkeypatch: pytest.MonkeyPatch) -> None:
@@ -400,8 +450,9 @@ class TestV1IdempotencyRoute:
         with _wire_v1_route_db(pg_engine, monkeypatch), app.test_client() as client:
             _wire_idem_db(pg_engine, monkeypatch)
             scoped = scoped_key("retry", agent_id)
-            assert claim_or_replay(scoped)[0]
-            finalize(scoped, _make_response(app, {"cached": True}, 200))
+            digest = v1_idem.request_fingerprint(self.QUESTION)
+            assert claim_or_replay(scoped, digest)[0]
+            finalize(scoped, _make_response(app, {"cached": True}, 200), digest)
             with (
                 patch("docsgpt.api.v1.routes.outside_access_refusal", side_effect=RuntimeError("read failed")),
                 patch("docsgpt.api.v1.routes.StreamProcessor.build_agent") as build,
@@ -437,8 +488,9 @@ class TestV1IdempotencyRoute:
         with _wire_v1_route_db(pg_engine, monkeypatch), app.test_client() as client:
             _wire_idem_db(pg_engine, monkeypatch)
             scoped = scoped_key("file", agent_id)
-            assert claim_or_replay(scoped)[0]
-            finalize(scoped, _make_response(app, {"cached": True}, 200))
+            digest = v1_idem.request_fingerprint(BODY)
+            assert claim_or_replay(scoped, digest)[0]
+            finalize(scoped, _make_response(app, {"cached": True}, 200), digest)
             with patch("docsgpt.api.v1.routes.start_inline_files") as ingest:
                 replay = _post_chat(client, BODY, key, idem_key="file")
             assert replay.status_code == 200

@@ -122,6 +122,11 @@ def _get_model_name(agent: Optional[Dict], api_key: str) -> str:
     return api_key
 
 
+def _internal_server_error() -> Response:
+    """Keep setup failures in the same JSON envelope as generation failures."""
+    return make_response(jsonify({"error": {"message": "Internal server error", "type": "server_error"}}), 500)
+
+
 def _invalid_request(message: str, code: Optional[str] = None) -> Response:
     """Return an OpenAI-shaped invalid-request response."""
     return make_response(
@@ -544,9 +549,13 @@ def chat_completions():
     # A completed retry should not ingest its files or depend on a second
     # agent build. Tool continuations still need the pause-specific checks
     # in _serve. A miss takes the normal atomic claim immediately before use.
+    fingerprint = (
+        v1_idempotency.request_fingerprint(data, explicit_conversation, client_session.key if client_session else None)
+        if idem_key else None
+    )
     replay = None
     if idem_key and not internal_data.get("tool_actions"):
-        replay = v1_idempotency.replay_completed(idem_key)
+        replay = v1_idempotency.replay_completed(idem_key, fingerprint)
         if replay is not None and not access_checked:
             return make_response(
                 jsonify({"error": {"message": "Could not verify agent access. Please retry.", "type": "server_error"}}),
@@ -559,11 +568,15 @@ def chat_completions():
     # outside traffic: a refusal says only that the agent is paused, never
     # the payer's numbers.
     if replay is not None or internal_data.get("inline_files"):
-        usage_error = _V1AnswerHelper().check_usage(
-            {"user_api_key": api_key, "external_api_caller": True},
-            decoded_token,
-            agent_id=agent_id_value or None,
-        )
+        try:
+            usage_error = _V1AnswerHelper().check_usage(
+                {"user_api_key": api_key, "external_api_caller": True},
+                decoded_token,
+                agent_id=agent_id_value or None,
+            )
+        except Exception:
+            logger.exception("Failed to check usage for /v1/chat/completions")
+            return _internal_server_error()
         if usage_error:
             # Nothing is claimed or stored yet: the idempotency claim is taken in ``_serve``.
             return usage_error
@@ -756,7 +769,7 @@ def chat_completions():
         if idem_key:
             claimed = False
             try:
-                claimed, replay = v1_idempotency.claim_or_replay(idem_key)
+                claimed, replay = v1_idempotency.claim_or_replay(idem_key, fingerprint)
             finally:
                 # A replay, a conflict or a failed lookup never starts the turn.
                 if not claimed and claimed_conversation_id:
@@ -788,7 +801,7 @@ def chat_completions():
             )
             # Only successful responses are cached. Finalize releases the key on a non-2xx.
             if idem_key:
-                v1_idempotency.finalize(idem_key, response)
+                v1_idempotency.finalize(idem_key, response, fingerprint)
             return response
         except Exception:
             if idem_key:
@@ -850,10 +863,7 @@ def chat_completions():
                 f"/v1/chat/completions error: {e} - {traceback.format_exc()}",
                 extra={"error": str(e)},
             )
-            return make_response(
-                jsonify({"error": {"message": "Internal server error", "type": "server_error"}}),
-                500,
-            )
+            return _internal_server_error()
 
     try:
         # The token is the owner's, so tell the processor the caller is a key
