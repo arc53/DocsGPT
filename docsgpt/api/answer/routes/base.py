@@ -1498,7 +1498,7 @@ class BaseAnswerResource:
             # Fresh first: cleanup leaves a claim with a live stream alone, so
             # what is written after the check is still this stream's to write.
             self.conversation_service.heartbeat_message(reserved_message_id)
-            if ContinuationService().owns_claim(claim):
+            if ContinuationService().owns_claim(claim, reserved_message_id):
                 _check_writes_against(claim)
                 return True
             if journal_writer is not None:
@@ -2398,8 +2398,9 @@ class BaseAnswerResource:
             # Journal a terminal event so reconnecting clients stop tailing;
             # ``end`` only when the row is ``complete``, else ``error``.
             terminal: Optional[dict] = None
-            # Recovering an accepted decision gave the claim up.
-            still_claimed = {"claim": checked_claim} if checked_claim and recovered is None else {}
+            # Recovering an accepted decision gave the claim up, and a message this stream finished is its own.
+            settled = recovered is not None or finalized_complete
+            still_claimed = {"claim": checked_claim} if checked_claim and not settled else {}
             if reserved_message_id is not None and recovered is not False:
                 try:
                     sequence_no += 1
@@ -2449,6 +2450,8 @@ class BaseAnswerResource:
                                 ),
                                 **still_claimed,
                             )
+                            # The message is over, by this stream's own word.
+                            still_claimed = {}
                         except Exception as fin_err:
                             logger.error(
                                 f"Failed to mark aborted message failed: {fin_err}",

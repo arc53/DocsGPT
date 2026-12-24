@@ -382,7 +382,7 @@ class PendingToolStateRepository:
         )
         return result.rowcount > 0
 
-    def holds_claim(self, state_id: str, resumed_at: str) -> bool:
+    def holds_claim(self, state_id: str, resumed_at: str, message_id: Optional[str] = None) -> bool:
         """Whether the pause is still resumed by the attempt with this claim, its decision accepted or not.
 
         Waits for a cleanup or a release that is taking the row right now.
@@ -390,19 +390,32 @@ class PendingToolStateRepository:
         Args:
             state_id: The claimed row's id.
             resumed_at: The ``resumed_at`` the claim returned.
+            message_id: The message the attempt answers, to ask about that message instead: a conversation
+                has one row, so a later turn's pause can take it while nobody else has the message.
 
         Returns:
             False once the pause was returned, claimed again, or finished without that attempt.
         """
         row = self._conn.execute(
             text("""
-                SELECT 1 FROM pending_tool_state
-                WHERE id = CAST(:id AS uuid) AND resumed_at = CAST(:resumed AS timestamptz) AND status = 'resuming'
-                FOR UPDATE
+                SELECT resumed_at = CAST(:resumed AS timestamptz) AND status = 'resuming' AS held,
+                       agent_config->>'reserved_message_id' AS message_id
+                FROM pending_tool_state WHERE id = CAST(:id AS uuid) FOR UPDATE
             """),
             {"id": state_id, "resumed": resumed_at},
         ).fetchone()
-        return row is not None
+        if row is not None and row.held:
+            return True
+        if not looks_like_uuid(message_id) or (row is not None and row.message_id == message_id):
+            return False
+        # The row is a later turn's, or went with it, or with whoever finished this message.
+        return self._conn.execute(
+            text(
+                "SELECT 1 FROM conversation_messages "
+                "WHERE id = CAST(:id AS uuid) AND status IN ('pending', 'streaming')"
+            ),
+            {"id": message_id},
+        ).fetchone() is not None
 
     def revert_stale_resuming(
         self,

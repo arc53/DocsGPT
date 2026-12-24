@@ -72,13 +72,13 @@ def _is_foreign_key_violation(exc: IntegrityError) -> bool:
     return sqlstate == _FK_VIOLATION_SQLSTATE
 
 
-def _holds(conn: Connection, claim: Optional[tuple[str, str]]) -> bool:
+def _holds(conn: Connection, claim: Optional[tuple[str, str]], message_id: str) -> bool:
     """Whether what this transaction writes is still the claiming attempt's to write (always, without a claim).
 
     The claimed row stays locked until the transaction ends, so nobody can
     take the claim between this answer and the write.
     """
-    return claim is None or PendingToolStateRepository(conn).holds_claim(*claim)
+    return claim is None or PendingToolStateRepository(conn).holds_claim(*claim, message_id)
 
 
 def record_event(
@@ -130,7 +130,7 @@ def record_event(
         # the reconnect endpoint reads the journal from a separate
         # connection and only sees committed rows.
         with db_session() as conn:
-            if not _holds(conn, claim):
+            if not _holds(conn, claim, message_id):
                 return False
             MessageEventsRepository(conn).record(
                 message_id, sequence_no, event_type, materialised_payload
@@ -168,7 +168,7 @@ def record_event(
                     )
                 materialised_seq = (latest if latest is not None else -1) + 1
                 with db_session() as conn:
-                    if not _holds(conn, claim):
+                    if not _holds(conn, claim, message_id):
                         return False
                     MessageEventsRepository(conn).record(
                         message_id,
@@ -462,7 +462,7 @@ class BatchedJournalWriter:
         missing = pending
         try:
             with db_session() as conn:
-                if not _holds(conn, self._claim):
+                if not _holds(conn, self._claim, self._message_id):
                     self._lose()
                     return
                 repository = MessageEventsRepository(conn)
@@ -546,7 +546,7 @@ class BatchedJournalWriter:
             committed_seq: Optional[int] = None
             try:
                 with db_session() as conn:
-                    if not _holds(conn, self._claim):
+                    if not _holds(conn, self._claim, self._message_id):
                         self._lose()
                         return
                     MessageEventsRepository(conn).record(
@@ -562,7 +562,7 @@ class BatchedJournalWriter:
                     retry_seq = (latest if latest is not None else -1) + 1
                     pending[0] = (retry_seq, event_type, payload)
                     with db_session() as conn:
-                        if not _holds(conn, self._claim):
+                        if not _holds(conn, self._claim, self._message_id):
                             self._lose()
                             return
                         MessageEventsRepository(conn).record(

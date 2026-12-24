@@ -562,7 +562,7 @@ class ConversationService:
         # must never overwrite the reconciler's failure with a different one.
         reclaim = status == "complete"
         with db_session() as conn:
-            if claim is not None and not PendingToolStateRepository(conn).holds_claim(*claim):
+            if claim is not None and not PendingToolStateRepository(conn).holds_claim(*claim, message_id):
                 from docsgpt.api.answer.services.continuation_service import (
                     NOT_PENDING_MESSAGE,
                     ContinuationNotPendingError,
