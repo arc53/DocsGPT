@@ -7,6 +7,7 @@ import json
 import math
 import uuid
 from collections.abc import Iterator
+from decimal import Decimal, InvalidOperation
 from typing import Any, Optional
 from urllib.parse import urlparse
 
@@ -850,11 +851,11 @@ def check_api_tool_fixed_values(
         raise AccessDenied(403, _FIXED_VALUES_OWNER_ONLY)
 
 
-def _finite_float(text: str) -> float:
-    """Reject non-finite tokens, including overflows nested inside JSON containers."""
+def _exact_float(text: str) -> float:
+    """Accept a decimal only if serializing the parsed number preserves its value."""
     number = float(text)
-    if not math.isfinite(number):
-        raise ValueError("Expected a finite number")
+    if not math.isfinite(number) or Decimal(text) != Decimal(str(number)):
+        raise ValueError("Number cannot round-trip through JSON")
     return number
 
 
@@ -885,8 +886,8 @@ def _restore_typed_values(config: dict, existing: dict) -> None:
             if before.get("value") == value:
                 continue
             try:
-                parsed = json.loads(value, parse_float=_finite_float, parse_constant=_finite_float)
-            except (ValueError, RecursionError) as exc:
+                parsed = json.loads(value, parse_float=_exact_float, parse_constant=_exact_float)
+            except (ValueError, InvalidOperation, RecursionError) as exc:
                 raise InvalidBodyValue(f"Expected a JSON {kind} for {key}") from exc
             if type(parsed) not in types[kind]:
                 raise InvalidBodyValue(f"Expected a JSON {kind} for {key}")
@@ -974,6 +975,17 @@ def _locked_row(conn: Connection, tool_doc: dict, owner_id: str) -> Optional[dic
     and a diff against that read would leave out (or invent) a change.
     """
     return UserToolsRepository(conn).get(str(tool_doc["id"]), owner_id, for_update=True)
+
+
+def _load_for_edit(conn: Connection, ra: ResourceAccess, data: dict) -> Optional[dict]:
+    """Normalize and authorize API config edits against the row held until the write.
+
+    Avoid locking unrelated tool types during external credential validation.
+    """
+    tool = _load_owned_row(conn, ra)
+    if tool and tool.get("name") == "api_tool" and "config" in data:
+        return _locked_row(conn, tool, ra.owner_id)
+    return tool
 
 
 def _validate_postgres_edit(user: str, data: dict) -> None:
@@ -2033,7 +2045,7 @@ class UpdateTool(Resource):
                     update_data[key] = data[key]
             with db_session() as conn:
                 ra = require(conn, "tool", data["id"], user, "use")
-                tool_doc = _load_owned_row(conn, ra)
+                tool_doc = _load_for_edit(conn, ra, data)
                 if not tool_doc:
                     return make_response(
                         jsonify({"success": False, "message": "Tool not found"}), 404,
@@ -2201,7 +2213,7 @@ class UpdateToolConfig(Resource):
             with db_session() as conn:
                 repo = UserToolsRepository(conn)
                 ra = require(conn, "tool", data["id"], user, "edit_credentials")
-                tool_doc = _load_owned_row(conn, ra)
+                tool_doc = _load_for_edit(conn, ra, data)
                 if not tool_doc:
                     return make_response(jsonify({"success": False}), 404)
                 check_token_tool_untouched(decoded_token, tool_doc, ra.owner_id)

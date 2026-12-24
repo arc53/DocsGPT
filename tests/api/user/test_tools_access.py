@@ -1070,6 +1070,33 @@ class TestUpdateToolFixedValues:
         field.update(type=kind, value="invalid")
         assert _call(app, pg_conn, UpdateTool, "ed", json=body).status_code == 403
 
+    @pytest.mark.parametrize("route", ["UpdateTool", "UpdateToolConfig"])
+    def test_editor_is_checked_against_the_locked_body_value(
+        self, app: Flask, pg_conn: Connection, route: str, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """An owner changed the value between the initial read and the editor's write lock."""
+        from docsgpt.api.user.tools import routes
+
+        config = _api_config(header_value="", query_value="")
+        field = {"type": "object", "value": {"id": 2}, "filled_by_llm": False}
+        config["actions"]["get_users"]["body"]["properties"]["payload"] = field
+        tool = _tool(pg_conn, name="api_tool", config=config)
+        _share(pg_conn, tool["id"], "ed", "editor")
+        load = routes._load_owned_row
+
+        def stale_read(*args: object, **kwargs: object) -> dict:
+            row = load(*args, **kwargs)
+            if not kwargs.get("for_update"):
+                row["config"]["actions"]["get_users"]["body"]["properties"]["payload"]["value"] = {"id": 1}
+            return row
+
+        monkeypatch.setattr(routes, "_load_owned_row", stale_read)
+        field["value"] = '{"id":1}'
+        body = {"id": str(tool["id"]), "config": config}
+        assert _call(app, pg_conn, getattr(routes, route), "ed", json=body).status_code == 403
+        saved = _row(pg_conn, tool["id"])["config"]
+        assert saved["actions"]["get_users"]["body"]["properties"]["payload"]["value"] == {"id": 2}
+
     def test_editor_cannot_change_a_fixed_value_through_update_tool(self, app, pg_conn):
         from docsgpt.api.user.tools.routes import UpdateTool
 

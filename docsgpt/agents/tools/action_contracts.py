@@ -325,9 +325,13 @@ class _Builder:
             for name, sub in islice(properties.items(), MAX_PROPERTIES):
                 if self.budget <= 0:
                     break
+                # Input names are sent on the wire. A truncated name would
+                # advertise a different field and can collide with a sibling.
+                if self.input_schema and (not isinstance(name, str) or len(name) > MAX_SCHEMA_BYTES):
+                    continue
                 found = self.node(sub, depth + 1)
                 if found is not None:
-                    kept[str(name)[:MAX_NAME_CHARS]] = found[0]
+                    kept[name if self.input_schema else str(name)[:MAX_NAME_CHARS]] = found[0]
                     size += found[1]
             out["properties"] = kept
             out.setdefault("type", "object")
@@ -338,7 +342,6 @@ class _Builder:
         extra = schema.get("additionalProperties")
         if self.input_schema and isinstance(extra, bool):
             # A closed partial object would forbid the fields we trimmed.
-            # Check names too: the per-key length limit may have changed one.
             kept = out.get("properties", {})
             # patternProperties is not retained, so matching keys must remain possible.
             complete = not schema.get("patternProperties") and (

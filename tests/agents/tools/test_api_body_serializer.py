@@ -309,6 +309,26 @@ class TestSerializeTextPlain:
 @pytest.mark.unit
 class TestSerializeXml:
 
+    @pytest.mark.parametrize("media", [ContentType.FORM_URLENCODED, ContentType.MULTIPART_FORM_DATA])
+    def test_xml_with_charset_uses_the_xml_encoder(self, media: str) -> None:
+        """Media parameters belong in the part header, not the encoder selection."""
+        xml_type = "application/xml; charset=utf-8"
+        data, _ = RequestBodySerializer.serialize(
+            {"meta": {"enabled": False}}, media, {"meta": {"contentType": xml_type}}
+        )
+        if media == ContentType.MULTIPART_FORM_DATA:
+            assert f"Content-Type: {xml_type}".encode() in data
+            xml = data.decode()
+        else:
+            xml, = parse_qs(data)["meta"]
+        assert "<root><enabled>false</enabled></root>" in xml
+
+    @pytest.mark.parametrize("name", ["bad key", "bad<tag", "start/end", "1invalid"])
+    def test_xml_declines_invalid_nested_names(self, name: str) -> None:
+        """An object key must be a single XML name."""
+        with pytest.raises(ValueError, match="XML"):
+            RequestBodySerializer.serialize({"records": [{name: "data"}]}, ContentType.XML)
+
     def test_basic_xml(self):
         body, headers = RequestBodySerializer.serialize(
             {"name": "Alice"}, ContentType.XML

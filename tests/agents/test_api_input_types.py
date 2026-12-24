@@ -245,3 +245,17 @@ def test_import_preserves_json_form_encoding(media: str) -> None:
         from urllib.parse import parse_qs
 
         assert parse_qs(data) == {"items": ['["one",false]'], "enabled": ["false"]}
+
+
+def test_nested_input_names_are_never_truncated() -> None:
+    """Keep the complete wire names if they fit, and never advertise invented names."""
+    shared = "x" * 100
+    names = [shared + "a", shared + "b"]
+    nested = {"type": "object", "properties": {k: {"type": "string"} for k in names}, "required": names}
+    schema = {"properties": {"meta": nested}}
+    meta = _import(schema)["body"]["properties"]["meta"]
+    assert list(meta["properties"]) == names and meta["required"] == names
+    nested["properties"]["y" * 9000] = {"type": "string"}
+    meta = _import(schema)["body"]["properties"]["meta"]
+    assert "y" * 100 not in meta["properties"]
+    assert list(meta["properties"]) == names
