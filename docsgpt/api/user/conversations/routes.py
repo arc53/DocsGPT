@@ -545,7 +545,7 @@ class SubmitFeedback(Resource):
                 if conv is None or (
                     key_agent
                     and (
-                        conv.get("api_key") != api_key
+                        conv.get("api_key") != key_agent["key"]
                         or not key_may_use_conversation(conn, conv, key_agent["key"], key_agent["id"])
                     )
                 ):
