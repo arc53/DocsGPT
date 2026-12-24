@@ -59,6 +59,8 @@ FILES_LIMIT = 60
 SWEEP_LIMIT = 6
 SWEEP_SKIP_LABELS = frozenset({"blocked", "duplicate", "invalid", "wontfix", "spam"})
 SETTLED_CI = frozenset({"success", "failure"})
+# How long the sweep gives CodeRabbit to start on a new commit before reviewing without it.
+CODERABBIT_START_WAIT = timedelta(hours=1)
 # What a GitHub call raises when it fails; the sweep logs it and moves on to the next PR.
 GITHUB_ERRORS = (urllib.error.URLError, TimeoutError)
 
@@ -1042,12 +1044,29 @@ def review_key(number: int, kind: str, sha: str, ci: str) -> str:
     return f"pr-{number}-{kind}-{sha}-{ci}"
 
 
-def load_sent(path: Optional[str]) -> frozenset[str]:
-    """The keys earlier sweeps sent, one a line; empty before the first sweep."""
+def load_sent(path: Optional[str], mode: str) -> frozenset[str]:
+    """The keys earlier sweeps sent in this mode, one a line; empty before the first sweep.
+
+    A review sent in shadow mode never reached GitHub, so it is still due once the mode is live.
+    """
     if not path or not os.path.exists(path):
         return frozenset()
+    prefix = f"{mode}-"
     with open(path, encoding="utf-8") as handle:
-        return frozenset(line.strip() for line in handle if line.strip())
+        return frozenset(line.strip().removeprefix(prefix) for line in handle if line.startswith(prefix))
+
+
+def coderabbit_may_still_start(status: str, workflow_runs: list[dict]) -> bool:
+    """True when CodeRabbit has no check on a commit pushed too recently to tell whether it will.
+
+    Its check appears seconds to minutes after a push. A review sent before that would miss its
+    findings for good, since the bot reviews a commit once per CI state. A check that was skipped
+    (review paused, no files to review) is an answer, and so is none at all after the wait.
+    """
+    if status != "absent":
+        return False
+    pushed = min((run["created_at"] for run in workflow_runs if run.get("created_at")), default=None)
+    return bool(pushed) and now_utc() - parse_time(pushed) < CODERABBIT_START_WAIT
 
 
 def sweep_check(
@@ -1064,6 +1083,9 @@ def sweep_check(
     ci = ci_state(check_runs, workflow_runs, statuses)
     if review_key(pr["number"], "pr_review", sha, ci["state"]) in sent:
         return f"an earlier sweep sent {sha[:7]} with CI {ci['state']}"
+    coderabbit = coderabbit_status(check_runs, statuses)
+    if coderabbit_may_still_start(coderabbit, workflow_runs):
+        return f"CodeRabbit has not started on {sha[:7]} yet"
     facts = {
         "draft": False,
         "author": {
@@ -1073,7 +1095,7 @@ def sweep_check(
         },
         "head_sha": sha,
         "ci": ci,
-        "coderabbit": {"status": coderabbit_status(check_runs, statuses)},
+        "coderabbit": {"status": coderabbit},
         "last_bot_review": last_bot_review(gh.pages(f"/issues/{pr['number']}/comments", limit=PR_COMMENTS_LIMIT), bot),
     }
     reason = sweep_skip_reason(facts, maintainers, bot)
@@ -1232,11 +1254,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
 
     manual = bool(args.issue or args.pr or event.get("inputs"))
-    jobs = jobs_for(gh, decision, event, bot, maintainers, manual, load_sent(os.environ.get("TRIAGE_SENT_FILE")))
+    sent = load_sent(os.environ.get("TRIAGE_SENT_FILE"), mode)
+    jobs = jobs_for(gh, decision, event, bot, maintainers, manual, sent)
     for index, (kind, facts, key, trigger) in enumerate(jobs):
         if manual:
             trigger = {**trigger, "manual": True}
             key += f"-manual-{now_utc():%Y%m%d%H%M%S}"
+        # The mode is part of the key, or a live run would be answered with the earlier shadow one.
+        key = f"{mode}-{key}"
         payload = build_payload(kind, facts, gh, mode, bot, trigger)
         size = len(json.dumps(payload))
         if args.out:

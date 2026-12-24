@@ -32,8 +32,9 @@ DocsGPT schedule (daily, 07:00 UTC) ──► {"kind": "stale_sweep"} ───�
   resets its stale clock. It sends a review once per commit and CI state,
   keeping the keys it sent in the Actions cache, since a review that ended
   without a comment (`not_a_fit`, or nothing new to say) leaves no marker on
-  the PR. PRs labeled `blocked`, `duplicate`, `invalid`, `wontfix` or `spam`
-  are left alone.
+  the PR. A commit CodeRabbit has not started on waits up to an hour for it.
+  PRs labeled `blocked`, `duplicate`, `invalid`, `wontfix` or `spam` are left
+  alone.
 - **`docsgpt-cli agents trigger`** (pinned in both workflows as `CLI_VERSION`,
   checksum-verified) posts each payload with its `Idempotency-Key`, so a
   redelivered event returns the earlier run instead of running the agent again,
@@ -110,12 +111,21 @@ chat, sends nothing to Telegram, and changes GitHub only when you ask.
    | `TRIAGE_MODE` | variable | `shadow` to start; both workflows stay off while it is unset |
    | `TRIAGE_BOT_LOGIN` | variable | Optional, defaults to `arc53-machine` |
    | `TRIAGE_MAINTAINERS` | variable | Optional, comma-separated logins; defaults to the list in `relay.py` |
-6. **Actions policy.** GitHub blocks `pull_request_target` on public
+6. **Actions policies.** GitHub blocks `pull_request_target` on public
    repositories by default. An admin allows it in Settings → Actions →
-   Policies for `.github/workflows/triage.yml` and `.github/workflows/labeler.yml`.
-   Without it every run of both fails at startup: `pr_opened` never runs and
-   the labeler labels nothing (CodeRabbit's check and the sweep still review
-   every PR).
+   Policies, with one active policy per workflow file that restricts events to:
+
+   | Workflow file | Allowed events |
+   | --- | --- |
+   | `.github/workflows/triage.yml` | `pull_request_target`, `issues`, `issue_comment`, `check_run`, `workflow_run`, `schedule`, `workflow_dispatch` |
+   | `.github/workflows/labeler.yml` | `pull_request_target` |
+
+   Allow every event in the row, not only `pull_request_target`: the policy is
+   an allowlist, so an event it leaves out no longer starts the workflow. Target
+   the two files only, so the default block still covers the other workflows.
+   Without the policies, `pull_request_target` runs fail at startup: `pr_opened`
+   never runs and the labeler labels nothing. The other events still work, so
+   CodeRabbit's check and the sweep still review PRs.
 
 ## Modes
 

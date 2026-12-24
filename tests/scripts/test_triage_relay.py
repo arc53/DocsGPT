@@ -6,8 +6,10 @@ import sys
 from pathlib import Path
 
 import pytest
+import yaml
 
-RELAY_PATH = Path(__file__).resolve().parents[2] / ".github" / "triage" / "relay.py"
+GITHUB_DIR = Path(__file__).resolve().parents[2] / ".github"
+RELAY_PATH = GITHUB_DIR / "triage" / "relay.py"
 _spec = importlib.util.spec_from_file_location("triage_relay", RELAY_PATH)
 relay = importlib.util.module_from_spec(_spec)
 sys.modules[_spec.name] = relay
@@ -1058,6 +1060,27 @@ class TestSweepCandidates:
         sent = frozenset({"pr-1-pr_review-sha1-none"})
         assert relay.sweep_candidates(_SweepGitHub([_open_pr(1), _open_pr(2)], {}), BOT, SKIP, sent) == [2]
 
+    @pytest.mark.parametrize(
+        ("minutes", "check", "expected"),
+        [
+            (5, None, []),  # just pushed: reviewed now, CodeRabbit's findings would come too late to count
+            (90, None, [1]),  # CodeRabbit never came
+            (5, {"status": "completed", "conclusion": "skipped"}, [1]),  # paused, or no files to review
+            (5, {"status": "completed", "conclusion": "success"}, [1]),
+        ],
+    )
+    def test_a_fresh_commit_waits_for_coderabbit_to_start(self, minutes, check, expected):
+        class Pushed(_SweepGitHub):
+            def pages(self, path: str, limit: int = 300, **params) -> list:
+                if path == "/actions/runs":
+                    at = relay.now_utc() - relay.timedelta(minutes=minutes)
+                    return [{"name": "Python linting", "created_at": at.strftime("%Y-%m-%dT%H:%M:%SZ")}]
+                if path.endswith("/check-runs"):
+                    return [{"name": "CodeRabbit", **check}] if check else []
+                return super().pages(path, limit, **params)
+
+        assert relay.sweep_candidates(Pushed([_open_pr(1)], {}), BOT, SKIP) == expected
+
     def test_only_the_base_branch_merged_in_since_the_review(self, monkeypatch):
         calls = []
 
@@ -1083,12 +1106,51 @@ class TestSweepCandidates:
 class TestLoadSent:
     def test_one_key_a_line(self, tmp_path):
         path = tmp_path / "sent.txt"
-        path.write_text("pr-1-pr_review-a-none\n\npr-2-pr_review-b-success\n", encoding="utf-8")
-        assert relay.load_sent(str(path)) == {"pr-1-pr_review-a-none", "pr-2-pr_review-b-success"}
+        path.write_text("live-pr-1-pr_review-a-none\n\nlive-pr-2-pr_review-b-success\n", encoding="utf-8")
+        assert relay.load_sent(str(path), "live") == {"pr-1-pr_review-a-none", "pr-2-pr_review-b-success"}
+
+    def test_what_shadow_mode_sent_is_still_due_in_live_mode(self, tmp_path):
+        path = tmp_path / "sent.txt"
+        path.write_text("shadow-pr-1-pr_review-a-none\nlive-pr-2-pr_review-b-success\n", encoding="utf-8")
+        assert relay.load_sent(str(path), "live") == {"pr-2-pr_review-b-success"}
+        assert relay.load_sent(str(path), "shadow") == {"pr-1-pr_review-a-none"}
 
     def test_nothing_sent_yet(self, tmp_path):
-        assert relay.load_sent(str(tmp_path / "sent.txt")) == frozenset()
-        assert relay.load_sent(None) == frozenset()
+        assert relay.load_sent(str(tmp_path / "sent.txt"), "live") == frozenset()
+        assert relay.load_sent(None, "live") == frozenset()
+
+
+class TestSentKeys:
+    @pytest.mark.parametrize("mode", ["shadow", "live"])
+    def test_a_sweep_skips_what_it_wrote_in_the_same_mode(self, monkeypatch, tmp_path, mode):
+        """The key ``main`` writes for the webhook is the one the next sweep reads back."""
+        sent_file, seen = tmp_path / "sent.txt", []
+
+        def jobs_for(gh, decision, event, bot, maintainers, manual, sent):
+            seen.append(sent)
+            return [("pr_review", {"number": 1}, "pr-1-pr_review-a-none", {})]
+
+        monkeypatch.setattr(relay, "jobs_for", jobs_for)
+        monkeypatch.setattr(relay, "labels_available", lambda gh: [])
+        monkeypatch.setenv("TRIAGE_MODE", mode)
+        monkeypatch.setenv("TRIAGE_SENT_FILE", str(sent_file))
+        assert relay.main(["--sweep", "--out", str(tmp_path / "out")]) == 0
+        key = (tmp_path / "out" / "jobs.tsv").read_text(encoding="utf-8").split("\t")[0]
+        assert key == f"{mode}-pr-1-pr_review-a-none"
+        sent_file.write_text(f"{key}\n", encoding="utf-8")
+        relay.main(["--sweep", "--out", str(tmp_path / "out")])
+        assert seen == [frozenset(), {"pr-1-pr_review-a-none"}]
+
+
+class TestActionsPolicy:
+    @pytest.mark.parametrize("workflow", ["triage.yml", "labeler.yml"])
+    def test_readme_lists_every_event_the_policy_must_allow(self, workflow):
+        """The policy is an allowlist: an event missing from it no longer starts the workflow."""
+        config = yaml.safe_load((GITHUB_DIR / "workflows" / workflow).read_text(encoding="utf-8"))
+        events = set(config[True])  # YAML 1.1 reads the key ``on`` as a boolean
+        readme = (GITHUB_DIR / "triage" / "README.md").read_text(encoding="utf-8")
+        row = next(line for line in readme.splitlines() if line.strip().startswith(f"| `.github/workflows/{workflow}`"))
+        assert set(relay.re.findall(r"`([a-z_]+)`", row.split("|")[2])) == events
 
 
 def _sweep_facts(gh: object, number: int, bot: str) -> dict:

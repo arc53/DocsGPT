@@ -3,6 +3,8 @@
 # see .github/triage/README.md.
 name: Triage
 
+# A new event here also has to be allowed in the repository's Actions policy, or its runs fail
+# at startup (README.md, Setup, step 6).
 on:
   issues:
     types: [opened, reopened]
