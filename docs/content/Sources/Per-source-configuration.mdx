@@ -98,7 +98,7 @@ A source reads scanned pages and images with [OCR](/Sources/ocr) when the deploy
 
 In the UI this is the **Read scanned pages and images** switch, in the source's settings and in **Advanced settings** of the upload and connector forms. Where OCR is billed to your usage the switch says so; where the deployment has OCR off it is not shown. A Website source doesn't show it either: it skips the PDFs and images its pages link to.
 
-- The files left out are not failures. The source shows how many there are, and the API lists them as `ocr_skipped` with the reason `off`.
+- The files left out are not failures. The source shows how many there are, and the API lists them as `ocr_skipped` with the reason `off`. Images in an S3 bucket are listed with its [skipped files](/Sources/Connectors/s3#skipped-files-and-older-copies) instead.
 - Turning it off parses nothing again and keeps the text OCR already extracted.
 - Turning it back to `auto` reads only the files that were left out or read from their text layer alone: on the next sync of a synced source, or on a re-ingest of an uploaded one (the settings dialog offers it, and the API answers `"reingest_for_ocr": true`).
 - A source whose files are all scans has nothing to index while OCR is off; its sync pauses until you turn the switch back on.

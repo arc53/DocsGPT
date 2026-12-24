@@ -153,7 +153,8 @@ and [The Tools page](/Tools/basics#the-tools-page).
   The result is always saved as `node_<node_id>_output` too; set this to
   something meaningful, like `summary` or `translated_text`.
 - **Stream output to user**: shows this node's answer in the chat as it's
-  written, in addition to saving it to the state. On by default.
+  written, in addition to saving it to the state. On by default. Inside a loop it
+  works only when the loop runs [one item at a time](#text-from-inside-a-loop).
 
 **Advanced settings**
 
@@ -596,7 +597,9 @@ inside it connect only to each other.
   expressions read `item.name`. It can't be a reserved name such as `query`,
   `chat_history`, `input_documents` or a template namespace.
 - **Items at once**: how many items run side by side, 4 by default. A higher
-  value is lowered to `WORKFLOW_LOOP_MAX_CONCURRENCY` (4 by default).
+  value is lowered to `WORKFLOW_LOOP_MAX_CONCURRENCY` (4 by default). At 1, the
+  AI Agent nodes inside [write to the chat](#text-from-inside-a-loop) as each item
+  runs.
 - **Most items**: a longer list fails the node before any item runs. The node
   default is 50, and a higher value is lowered to `WORKFLOW_LOOP_MAX_ITEMS`
   (100 by default).
@@ -623,12 +626,10 @@ is the one no other inner node connects to, and there must be exactly one. An
 item ends where its path has no next node, so an If / Else inside a loop doesn't
 need its branches to reach an End node.
 
-Inside a loop, AI Agent nodes don't stream their text to the chat, since items
-run at the same time. Code nodes in a loop take turns on the run's sandbox
-session. Each item gets its own 50 node visits, including repeat visits inside
-the loop. The Loop node itself uses one visit on the outer path each time the
-run reaches it. The number of items and the number running at once have
-separate limits.
+Code nodes in a loop take turns on the run's sandbox session. Each item gets its
+own 50 node visits, including repeat visits inside the loop. The Loop node itself
+uses one visit on the outer path each time the run reaches it. The number of
+items and the number running at once have separate limits.
 
 During a run, the chat and the Preview show how many items have finished. Each
 inner step's `workflow_step` stream event carries `parent_node_id` and
@@ -643,6 +644,31 @@ In the stored graph, a node inside a loop names the loop in its `data` as
 {"id": "each_item", "type": "loop", "data": {"items": "extracted.items", "item_variable": "item", "concurrency": 4, "max_items": 50, "on_item_error": "fail", "output_variable": "results"}}
 {"id": "summarize", "type": "agent", "data": {"parent_id": "each_item", "prompt_template": "Summarize {{ item.name }}", "json_schema": {"type": "object"}}}
 ```
+
+### Text from inside a loop
+
+With **Items at once** set to 1, an AI Agent node inside the loop streams its text
+to the chat when its **Stream output to user** is on, as it does outside a loop.
+The text is saved in the answer in item order, with a paragraph break between
+items. Turn the node's switch off to keep it silent.
+
+With **Items at once** above 1, nothing inside the loop streams, since the text of
+several items would mix. The loop's own setting decides: a list with one item, or
+a `WORKFLOW_LOOP_MAX_CONCURRENCY` of 1, doesn't make such a loop stream.
+
+When an item fails after some of its text reached the chat, that text stays. If
+the loop goes on (**Leave the item out** or **Keep the error in its place**), a
+line such as *Item 2 of 3 failed: The request timed out. Please try again.*
+follows it in the answer. An item that failed before writing anything adds no
+line. With **Stop and fail the loop**, the run's error follows the text instead.
+
+For a node with a JSON schema, the paragraph breaks and this line are plain text
+beside the JSON. An answer with more than one JSON reply, or with this line, is
+sent as text and is not marked as [structured output](/API/agent-api#sse-event-types).
+
+An End node's `output_template` is still added after the streamed text, so a
+template that prints the loop's results shows them twice. Turn off **Stream output
+to user** inside the loop, or leave the template out.
 
 ---
 
@@ -684,9 +710,10 @@ error, an authentication error, a request too long for the model's context
 window, an exhausted usage quota, and a run out of time. A node also fails at
 once when:
 
-- it already streamed text to the chat, which can't be taken back. A node with
-  a JSON schema and **Invalid output** retries holds its reply until it
-  validates, so that it can be retried;
+- it already streamed text to the chat, which can't be taken back. This includes
+  a node in a loop with **Items at once** set to 1. A node with a JSON schema and
+  **Invalid output** retries holds its reply until it validates, so that it can
+  be retried;
 - the pause would end past the run's time limit, since pauses count toward it;
 - the server's `Retry-After` is longer than `WORKFLOW_RETRY_MAX_DELAY_SECONDS`
   (300 by default).

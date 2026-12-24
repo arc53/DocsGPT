@@ -73,6 +73,8 @@ def resume(monkeypatch, pg_conn):
         sp.initial_user_id = (token or {}).get("sub")
         sp.external_caller = external
         sp.conversation_id = CONV_ID
+        # A chat of the key's agent, as its owner reads it.
+        sp._conversation_reads = {"owner": {"agent_id": AGENT_ID, "visibility": "hidden"}}
         sp.agent_config = {}
         sp.reserved_message_id = None
         return sp

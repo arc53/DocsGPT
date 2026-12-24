@@ -201,7 +201,8 @@ class MessageEventsRepository:
     ) -> dict:
         """Rebuild partial response/thought/sources/tool_calls from journal events.
 
-        ``answer``/``thought`` chunks concat in seq order; ``source``
+        ``answer``/``thought`` chunks concat in seq order, and so does a
+        ``structured_answer``, sent whole when it is all the text; ``source``
         carries the full list at emit time (last-wins). ``tool_calls``
         and per-call ``tool_call`` events are merged by ``call_id`` —
         the most recent event for each call wins, and first-seen order
@@ -266,7 +267,7 @@ class MessageEventsRepository:
             if not isinstance(payload, dict):
                 continue
             etype = row.event_type
-            if etype == "answer":
+            if etype in ("answer", "structured_answer"):
                 chunk = payload.get("answer")
                 if isinstance(chunk, str):
                     response_parts.append(chunk)

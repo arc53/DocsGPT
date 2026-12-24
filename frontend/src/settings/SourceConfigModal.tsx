@@ -319,6 +319,7 @@ export default function SourceConfigModal({
           entries: settings.entries,
           skip: settings.skip,
           keep_links: settings.keepLinks,
+          respect_robots: settings.respectRobots,
           ...(website.scheduleChanged && {
             sync_frequency: settings.syncFrequency,
           }),

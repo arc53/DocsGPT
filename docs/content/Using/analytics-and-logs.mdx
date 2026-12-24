@@ -304,10 +304,12 @@ The Logs list shows the newest entries first and loads more as you scroll. Runs 
 
 Each row shows the time, the event type, the action, how long it took and the summary, colored by level. Click a row to expand it. What it holds depends on the type:
 
-- **Chat** shows the agent, the visitor's like or dislike, the [passthrough](/Agents/prompts#3-passthrough---request-parameters) values the request carried (such as `user_id=emp-42`), the answer, the tool calls and the sources used. The sources keep the links recorded with the answer, even if [Link to the original files](/Sources/Per-source-configuration#link-to-the-original-files) changes later. A rated answer also shows a thumb in its row.
+- **Chat** shows the agent, the conversation, the visitor's like or dislike, the [passthrough](/Agents/prompts#3-passthrough---request-parameters) values the request carried (such as `user_id=emp-42`), the answer, the tool calls and the sources used. The sources keep the links recorded with the answer, even if [Link to the original files](/Sources/Per-source-configuration#link-to-the-original-files) changes later. A rated answer also shows a thumb in its row.
 - **Scheduled**: the status, what triggered it, the error type, tokens, duration, the conversation the run wrote to, the instruction and the output.
 - **Workflow**: the workflow, its status, duration, steps and result.
 - **Webhook** and **System**: the endpoint and the error or activity details.
+
+In a chat or scheduled row, select the conversation's ID to see only that conversation's entries.
 
 **Copy** copies the entry as JSON, without its id, action, timestamp and event type.
 
