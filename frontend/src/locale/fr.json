@@ -5947,7 +5947,7 @@
         "settings": {
           "loadError": "Impossible de charger les paramètres du wiki.",
           "outsideEdits": {
-            "description": "Lorsque cette option est désactivée, les personnes qui utilisent un agent via sa clé API ou son widget peuvent lire ce wiki, mais pas le modifier. Les visiteurs d’un lien public ne peuvent modifier que les wikis qu’ils peuvent eux-mêmes modifier, et une confirmation leur est demandée avant chaque modification. Vous et les éditeurs du wiki pouvez toujours le modifier.",
+            "description": "Lorsque cette option est désactivée, les personnes qui utilisent un agent via sa clé API ou son widget peuvent lire ce wiki, mais pas le modifier. Les visiteurs d’un lien public ne peuvent modifier que les wikis qu’ils peuvent eux-mêmes modifier, et une confirmation leur est demandée avant chaque modification. Un workflow ne peut pas la leur demander, c’est donc ce réglage qui s’y applique. Vous et les éditeurs du wiki pouvez toujours le modifier.",
             "label": "Autoriser les utilisateurs de l’API et du widget à modifier ce wiki"
           },
           "saveError": "Impossible d’enregistrer la modification. Veuillez réessayer.",

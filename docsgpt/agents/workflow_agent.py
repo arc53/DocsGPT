@@ -105,6 +105,8 @@ class WorkflowAgent(BaseAgent):
         self._bridge_error: Optional[str] = None
         # Set by the engine when an agent node of a scheduled run reports it cannot do its step.
         self.cannot_complete: Optional[str] = None
+        # Whose rights to a wiki the steps have, set by the headless runner; None: the person chatting's.
+        self.wiki_user_id: Optional[str] = None
         # Why the run ended, kept on its result (``failed_reason``, ``error``): set when its agent moved
         # workspace before an Ask a Person step could ask anyone, as a move ends a waiting run.
         self._ended_reason: Optional[Dict[str, str]] = None

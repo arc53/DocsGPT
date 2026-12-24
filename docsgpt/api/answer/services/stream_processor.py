@@ -634,6 +634,34 @@ def wiki_tool_config(
     return None
 
 
+def unattended_wiki_config(
+    conn: Any,
+    source_ids: List[Any],
+    user_id: Optional[str],
+    *,
+    endpoint: Optional[str],
+    external_caller: bool,
+    public_link_caller: bool,
+) -> Optional[Dict[str, Any]]:
+    """The WikiTool config of a headless run or a workflow's step, which can't stop to ask, or None.
+
+    A webhook's input comes from whoever holds its URL, and a run for an API
+    key, a widget or a public link (a schedule set through one included) is
+    that caller's. Such a run edits only when the wiki's owner allows outside
+    edits. Nobody can approve an edit here, so no action waits for one.
+
+    Args:
+        conn: An open database connection.
+        source_ids: The run's or the step's source ids, in order.
+        user_id: Whose rights to the wiki the run has, and whose its edits are.
+        endpoint: The run's endpoint (``webhook``, ``schedule``, ``stream``...).
+        external_caller: The run is for an API-key or widget caller.
+        public_link_caller: The run is for someone who uses the agent's public link.
+    """
+    outside_caller = bool(external_caller or public_link_caller or endpoint == "webhook")
+    return wiki_tool_config(conn, source_ids, {"sub": user_id}, outside_caller=outside_caller)
+
+
 T = TypeVar("T")
 
 

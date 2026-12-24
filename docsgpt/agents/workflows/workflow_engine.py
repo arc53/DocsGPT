@@ -1476,6 +1476,10 @@ class WorkflowEngine:
             "context_window_limit": getattr(self.agent, "context_window_limit", None),
         }
 
+        wiki_config = self._node_wiki_config(_node_sources())
+        if wiki_config:
+            factory_kwargs["wiki_config"] = wiki_config
+
         # Agentic/research agents need retriever_config for on-demand search
         if node_config.agent_type in (AgentType.AGENTIC, AgentType.RESEARCH):
             factory_kwargs["retriever_config"] = {
@@ -3507,6 +3511,39 @@ class WorkflowEngine:
         except Exception:
             logger.exception("Workflow node source authorization failed; dropping all.")
             return []
+
+    def _node_wiki_config(self, source_ids: list) -> Optional[Dict[str, Any]]:
+        """The Wiki tool's config for a step whose sources hold a wiki its run may use, or None.
+
+        A step can't stop to ask, so its edits follow the rule of a headless
+        run (``unattended_wiki_config``) in a chat too. A failed lookup is
+        logged and leaves the step without the tool.
+
+        Args:
+            source_ids: The step's sources, its knowledge folders' included.
+
+        Returns:
+            The ``wiki_config`` of the step's agent, or None.
+        """
+        if not source_ids:
+            return None
+        from docsgpt.api.answer.services.stream_processor import unattended_wiki_config
+        from docsgpt.storage.db.session import db_readonly
+
+        executor = getattr(self.agent, "tool_executor", None)
+        try:
+            with db_readonly() as conn:
+                return unattended_wiki_config(
+                    conn,
+                    source_ids,
+                    getattr(self.agent, "wiki_user_id", None) or self._resolve_user_id(),
+                    endpoint=self.agent.endpoint,
+                    external_caller=getattr(executor, "external_caller", False),
+                    public_link_caller=getattr(executor, "public_link_caller", False),
+                )
+        except Exception:
+            logger.exception("Failed to resolve the wiki tool config of a workflow step")
+            return None
 
     def _retrieve_node_sources(
         self, node_config: AgentNodeConfig, source_ids: Optional[Callable[[], list]] = None
