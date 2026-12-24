@@ -146,13 +146,10 @@ def replay_completed(key: str, fingerprint: str) -> Optional[Response]:
         A miss cannot grant permission to run, since another request may finish
         while this one is setting up.
     """
-    try:
-        with db_readonly() as conn:
-            existing = IdempotencyRepository(conn).get_task(key)
-    except Exception:
-        # The authoritative claim before generation still handles lookup errors.
-        logger.warning("Failed to check for a completed v1 chat response", exc_info=True)
-        return None
+    # The route must distinguish an unavailable lookup from a confirmed miss
+    # before it can decide whether to upload an inline file.
+    with db_readonly() as conn:
+        existing = IdempotencyRepository(conn).get_task(key)
     if existing and existing["status"] == "completed" and existing["task_name"] == TASK_NAME:
         return _replay_response(existing, fingerprint)
     return None

@@ -254,6 +254,7 @@ class InlineIngest:
 
 def start_inline_files(
     files: List[InlineFile], user: str, agent_id: Optional[str] = None, billing: Optional[Dict[str, Any]] = None,
+    *, require_lookup: bool = False,
 ) -> InlineIngest:
     """Reuse, store and queue a request's inline files, without waiting on a parse.
 
@@ -266,6 +267,8 @@ def start_inline_files(
         billing: The billing the request's stream opens (``payer``, ``kind``,
             ``team_id``): the parse task bills OCR to it, so a file and the
             chat it came with count toward the same budget.
+        require_lookup: When the idempotency read failed, require a successful
+            attachment lookup before storing another copy.
 
     Returns:
         The ingest; ``wait`` it for the parses.
@@ -281,6 +284,11 @@ def start_inline_files(
             row = _find_parsed(user, inline.content_hash, archive=is_attachment_archive(inline.filename))
         except Exception as exc:
             logger.warning("Could not look up an earlier parse of %s: %s", inline.filename, bounded_error_text(exc))
+            if require_lookup:
+                # Neither read could rule out a retry. Keep the original
+                # inline part for setup and let the late claim decide.
+                ingest.skipped[inline.content_hash] = NOT_STORED
+                continue
             row = None
         if row and row.get("id") and can_reuse_ocr(row, attachment_ocr_key(inline.filename)):
             ingest.converted[inline.content_hash] = str(row["id"])

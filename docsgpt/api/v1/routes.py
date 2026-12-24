@@ -192,7 +192,7 @@ def _inline_file_billing(
 
 def _start_inline_files(
     internal_data: Dict[str, Any], user: str, agent_id: Optional[str] = None,
-    billing: Optional[Dict[str, Any]] = None,
+    billing: Optional[Dict[str, Any]] = None, *, require_lookup: bool = False,
 ) -> Optional[InlineIngest]:
     """Reuse, store and queue the request's inline files as ``user``'s attachments.
 
@@ -204,6 +204,7 @@ def _start_inline_files(
         user: The owner of the rows.
         agent_id: The agent the request runs, whose payer any OCR of the files bills.
         billing: The billing the request's stream opens (:func:`_inline_file_billing`).
+        require_lookup: Avoid writing if both replay and attachment reads failed.
 
     Returns:
         The ingest, or None when the request sent no inline files.
@@ -212,7 +213,7 @@ def _start_inline_files(
     if not files:
         return None
     try:
-        return start_inline_files(files, user, agent_id, billing)
+        return start_inline_files(files, user, agent_id, billing, require_lookup=require_lookup)
     except Exception as exc:
         logger.warning("Could not store the request's inline files: %s", bounded_error_text(exc))
         return InlineIngest(files=list(files), skipped={f.content_hash: NOT_STORED for f in files})
@@ -554,8 +555,14 @@ def chat_completions():
         if idem_key else None
     )
     replay = None
+    replay_lookup_failed = False
     if idem_key and not internal_data.get("tool_actions"):
-        replay = v1_idempotency.replay_completed(idem_key, fingerprint)
+        try:
+            replay = v1_idempotency.replay_completed(idem_key, fingerprint)
+        except Exception:
+            # The atomic claim can still return the original response.
+            logger.warning("Failed to check for a completed v1 chat response", exc_info=True)
+            replay_lookup_failed = True
         if replay is not None and not access_checked:
             return make_response(
                 jsonify({"error": {"message": "Could not verify agent access. Please retry.", "type": "server_error"}}),
@@ -597,7 +604,10 @@ def chat_completions():
     if inline_billing is not None:
         inline_request_id = str(uuid.uuid4())
         inline_billing["request_id"] = inline_request_id
-    ingest = _start_inline_files(internal_data, decoded_token["sub"], agent_id_value or None, inline_billing)
+    ingest = _start_inline_files(
+        internal_data, decoded_token["sub"], agent_id_value or None, inline_billing,
+        require_lookup=replay_lookup_failed,
+    )
     parse_in_stream = bool(is_stream and ingest is not None and ingest.pending)
     if not parse_in_stream:
         _finish_inline_files(internal_data, ingest)

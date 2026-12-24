@@ -497,6 +497,39 @@ class TestV1IdempotencyRoute:
             assert replay.get_json() == {"cached": True}
             ingest.assert_not_called()
 
+    def test_failed_replay_and_attachment_lookups_do_not_repeat_ocr(
+        self, pg_engine: Engine, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The late claim can still replay without storing or queueing the same file."""
+        from tests.api.v1.test_v1_file_attachments_route import BODY
+
+        user = f"user-{uuid.uuid4().hex}"
+        key = f"key-{uuid.uuid4().hex}"
+        with pg_engine.begin() as conn:
+            _seed_user(conn, user)
+            agent_id = _seed_agent(conn, user, key)
+
+        app = _build_app()
+        with _wire_v1_route_db(pg_engine, monkeypatch), app.test_client() as client:
+            _wire_idem_db(pg_engine, monkeypatch)
+            scoped = scoped_key("file", agent_id)
+            digest = v1_idem.request_fingerprint(BODY)
+            assert claim_or_replay(scoped, digest)[0]
+            finalize(scoped, _make_response(app, {"cached": True}, 200), digest)
+            with (
+                patch.object(v1_idem, "db_readonly", side_effect=[RuntimeError("read failed"), v1_idem.db_readonly()]),
+                patch("docsgpt.api.v1.attachments._find_parsed", side_effect=RuntimeError("read failed")) as find,
+                patch("docsgpt.api.v1.attachments._store_original", return_value={"attachment_id": "new"}) as store,
+                patch("docsgpt.api.v1.attachments._dispatch_parse") as dispatch,
+                patch("docsgpt.api.v1.routes.StreamProcessor.build_agent", return_value=_CountingAnswerAgent()),
+            ):
+                result = _post_chat(client, BODY, key, idem_key="file")
+            assert result.status_code == 200
+            assert result.get_json() == {"cached": True}
+            find.assert_called_once()
+            store.assert_not_called()
+            dispatch.assert_not_called()
+
     def test_no_key_runs_each_time(self, pg_engine, monkeypatch):
         """Opt-in: without a key, behavior is today's — each POST runs."""
         user_id = f"user-{uuid.uuid4().hex[:8]}"
