@@ -1,3 +1,4 @@
+import base64
 from urllib.parse import urlsplit
 
 from docsgpt.agents.tools.action_contracts import contract, obj, scalar
@@ -20,6 +21,25 @@ def _is_default_server(url: str) -> bool:
         )
     except ValueError:
         return False
+
+
+def _header_text(value: str) -> str:
+    """Encode text for an ntfy header, which can only carry ASCII safely.
+
+    ``http.client`` writes headers as Latin-1, so an emoji raises and an accented
+    letter arrives garbled. ntfy decodes RFC 2047 encoded words
+    (https://docs.ntfy.sh/publish/#message-title).
+
+    Args:
+        value: The header text.
+
+    Returns:
+        ``value`` when it is ASCII, otherwise a single base64 encoded word.
+    """
+    if value.isascii():
+        return value
+    encoded = base64.b64encode(value.encode("utf-8")).decode("ascii")
+    return f"=?UTF-8?B?{encoded}?="
 
 
 class NtfyTool(Tool):
@@ -105,7 +125,7 @@ class NtfyTool(Tool):
         url = f"{server_url.rstrip('/')}/{topic}"
         headers = {}
         if title:
-            headers["X-Title"] = title
+            headers["X-Title"] = _header_text(title)
         if priority:
             try:
                 priority = int(priority)
