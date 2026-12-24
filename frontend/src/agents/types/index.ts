@@ -297,8 +297,8 @@ export type GuardrailCheckInfo = {
   latency_hint_ms: number;
   remote: boolean;
   /**
-   * Scores each retrieved document or attached file on its own, so `block`
-   * at those stages withholds only the flagged item.
+   * Scores each retrieved document on its own, so `block` at `retrieval`
+   * withholds only the flagged one. Every check does so with attached files.
    */
   item_level?: boolean;
   available: boolean;

@@ -57,7 +57,7 @@ class InjectionCheck(GuardrailCheck):
         "content. Catches unobfuscated payloads only — it is not a defence against a "
         "motivated attacker, who can evade it trivially."
     )
-    supported_stages = {Stage.INPUT, Stage.RETRIEVAL, Stage.TOOL_RESULT}
+    supported_stages = {Stage.INPUT, Stage.RETRIEVAL, Stage.TOOL_RESULT, Stage.ATTACHMENT}
     supports_redaction = False
     latency_hint_ms = 3
     max_match_chars = 512

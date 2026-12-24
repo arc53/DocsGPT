@@ -554,6 +554,39 @@ describe('GuardrailsSection', () => {
     expect(q('guardrail-pii-EMAIL')?.dataset.size).toBe('xs');
   });
 
+  it('says block withholds only the file for a pattern check on attached files', async () => {
+    getGuardrailCatalog.mockResolvedValue({
+      json: async () => ({
+        success: true,
+        ...catalog,
+        checks: [
+          {
+            ...catalog.checks[0],
+            stages: ['attachment', 'input', 'retrieval'],
+            item_level: false,
+            available: true,
+          },
+        ],
+        floor: null,
+      }),
+    });
+    const control = (stage: GuardrailStage) => ({
+      ...config.controls[0],
+      stage,
+      action: 'block' as const,
+    });
+    await render({
+      value: {
+        ...config,
+        controls: [control('attachment'), control('retrieval')],
+      },
+    });
+    expect(q('guardrail-item-level-pii-attachment')?.textContent).toBe(
+      'agents.form.guardrails.itemLevelHint',
+    );
+    expect(q('guardrail-item-level-pii-retrieval')).toBeNull();
+  });
+
   it('shows a failed catalog load as a destructive empty state with Retry', async () => {
     getGuardrailCatalog.mockReset();
     getGuardrailCatalog.mockRejectedValueOnce(new Error('network'));

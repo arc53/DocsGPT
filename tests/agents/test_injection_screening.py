@@ -1,7 +1,7 @@
 """Retrieved documents, search-tool hits and chat attachments screened one by one by ``injection_model``.
 
 A ``block`` withholds only the flagged document or file. The decision model is ``FakeDecider``: no model, no
-network; the score cache is empty (see ``tests/conftest.py``).
+network; the score cache is empty (see ``tests/conftest.py``). The pattern checks screen attached files the same way.
 """
 
 from __future__ import annotations
@@ -25,6 +25,7 @@ from docsgpt.decisions.testing import FakeDecider, installed
 from docsgpt.guardrails import injection_scoring as scoring
 from docsgpt.guardrails.config import GuardrailsConfig
 from docsgpt.guardrails.engine import GuardrailEngine
+from docsgpt.storage.db.repositories.attachments import AttachmentsRepository
 
 pytestmark = pytest.mark.unit
 
@@ -756,6 +757,15 @@ class TestAttachments:
         agent._build_messages("system prompt", "q")
         assert agent.attachment_plan.files[0].status is FileStatus.WITHHELD
 
+    def test_a_file_sent_again_is_checked_once(self, fake):
+        file = row("a1", PAYLOAD, injection=scoring.as_metadata(scoring.InjectionScore(0.98, 1, 1)))
+        agent = _agent(rules(stage="attachment"), attachments=[file], earlier_attachments=[{**file, "content": None}],
+                       attachment_planning=True)
+        with record.activate(record.DecisionRecord()) as rec:
+            agent._build_messages("system prompt", "q")
+        assert agent.withheld_attachments == {"a1"}
+        assert [(e["outcome"]["items"], e["outcome"]["withheld"]) for e in rec.snapshot()["entries"]] == [(1, 1)]
+
     def test_withheld_files_are_not_bridged_to_the_sandbox(self, fake, opened):
         """The files after a withheld one keep the numbers the manifest gave them."""
         files = [row("a1", PAYLOAD), row("a2", "Quarterly sales."), row("a3", "Quarterly costs.")]
@@ -785,6 +795,86 @@ class TestAttachments:
         agent._build_messages("system prompt", "q")
         assert agent.withheld_attachments == {"z", "old", "new"}
         assert opened(agent, "F1", "F2", "old", "new") == [None] * 4
+
+
+SSN = "Employee 219-09-9999 starts on Monday."
+
+
+def pattern_rules(action="block", **extra):
+    return {"enabled": True, "mode": "scan_all", **extra,
+            "controls": [{"check": "pii", "stage": "attachment", "action": action}]}
+
+
+class TestPatternChecksOnAttachments:
+    def statuses(self, agent):
+        turn = agent._build_messages("system prompt", "q")[-1]["content"]
+        return [f.status for f in agent.attachment_plan.files], turn
+
+    def test_only_the_file_with_a_match_is_withheld(self):
+        agent = _agent(pattern_rules(), attachments=[row("a1", "Quarterly numbers."), row("a2", SSN)],
+                       attachment_planning=True)
+        statuses, _ = self.statuses(agent)
+        assert statuses == [FileStatus.INLINE, FileStatus.WITHHELD]
+        assert agent.withheld_attachments == {"a2"}
+        assert [r["item_ref"] for r in agent.guardrails.recorder._rows] == ["attachment:a2"]
+
+    @pytest.mark.parametrize("fail_open, status", [(True, FileStatus.INLINE), (False, FileStatus.WITHHELD)])
+    def test_a_photo_without_text_goes_by_the_fail_policy(self, fail_open, status):
+        photo = {**row("a1", ""), "filename": "id.png", "mime_type": "image/png", "path": "/uploads/id.png"}
+        agent = _agent(pattern_rules(fail_open=fail_open), attachments=[photo], attachment_planning=True)
+        agent.llm.get_supported_attachment_types.return_value = ["image/png"]
+        assert self.statuses(agent)[0] == [status]
+
+    def test_a_file_withheld_on_an_earlier_turn_is_withheld_again(self, pg_conn, monkeypatch):
+        """Earlier files are loaded without their text, which the check needs again."""
+        monkeypatch.setattr("docsgpt.agents.base.db_readonly", lambda: nullcontext(pg_conn))
+        monkeypatch.setattr("docsgpt.agents.tools.attachments.db_readonly", lambda: nullcontext(pg_conn))
+        repo = AttachmentsRepository(pg_conn)
+        ids = [str(repo.create("u", name, f"/uploads/{name}", mime_type="text/plain", size=len(text), content=text,
+                               token_count=10, metadata={"extraction": {"status": "ok"}})["id"])
+               for name, text in (("staff.txt", SSN), ("notes.txt", "Quarterly numbers."))]
+        earlier = repo.list_for_planning(ids, "u")
+        assert "content" not in earlier[0]
+        agent = _agent(pattern_rules(), earlier_attachments=earlier, attachment_planning=True)
+        tools = {}
+        agent._add_attachments_tool(tools)
+        agent._prepare_tools(tools)
+        assert self.statuses(agent)[0] == [FileStatus.WITHHELD, FileStatus.EARLIER]
+        read = AttachmentsTool(tools["attachments"]["config"]).execute_action
+        assert "withheld by a content policy" in read("attachments_read", ref="F1")
+        assert "Quarterly numbers." in read("attachments_read", ref="F2")
+
+    @pytest.mark.parametrize("over", [{"action": "flag"}, {"mode": "monitor_only"}])
+    def test_flagging_loads_no_earlier_text(self, monkeypatch, over):
+        """A flag was recorded on the turn the file came with; nothing here can be withheld."""
+        repo = Mock()
+        monkeypatch.setattr("docsgpt.agents.base.AttachmentsRepository", repo)
+        scored = {**row("e1", "", injection={"p": 0.01}), "content": None}
+        agent = _agent(pattern_rules(**over), earlier_attachments=[scored], attachment_planning=True)
+        assert self.statuses(agent)[0] == [FileStatus.EARLIER]
+        assert not repo.called and agent.guardrails.recorder._rows == []
+
+    @pytest.mark.parametrize("mode, other, pii", [
+        ("monitor_only", "injection_model", "block"),
+        ("scan_all", "injection_model", "flag"),
+        ("scan_all", "secrets", "flag"),
+    ])
+    def test_a_flag_is_recorded_only_on_the_turn_the_file_came_with(self, fake, monkeypatch, mode, other, pii):
+        """Beside a check that reads earlier files again, too."""
+        file = row("e1", SSN, injection=scoring.as_metadata(scoring.InjectionScore(0.01, 1, 1)))
+        monkeypatch.setattr("docsgpt.agents.base.db_readonly", nullcontext)
+        monkeypatch.setattr("docsgpt.agents.base.AttachmentsRepository",
+                            lambda conn: Mock(get_any=lambda attachment_id, user: file))
+        guardrails = {"enabled": True, "mode": mode, "controls": [
+            {"check": check, "stage": "attachment", "action": action}
+            for check, action in ((other, "block"), ("pii", pii))
+        ]}
+        journal = []
+        for files in ({"attachments": [file]}, {"earlier_attachments": [{**file, "content": None}]}):
+            agent = _agent(guardrails, attachment_planning=True, **files)
+            assert FileStatus.WITHHELD not in self.statuses(agent)[0]
+            journal.append([(r["check_name"], r["outcome"]) for r in agent.guardrails.recorder._rows])
+        assert journal == [[("pii", "triggered")], []]
 
 
 class TestWithheldPlan:

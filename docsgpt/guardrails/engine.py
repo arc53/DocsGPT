@@ -292,12 +292,14 @@ class GuardrailEngine:
         stage: Stage,
         refs: Sequence[str],
         hints: Optional[List[Dict[str, Any]]] = None,
+        controls=None,
     ) -> List[StageDecision]:
         """Scan each item for ``stage`` with the stage's item-level controls; one decision per item.
 
-        Runs under the same deadline and thread rules as ``evaluate``, and each
-        item is reduced on its own, so a ``blocked`` decision withholds that
-        item only. Every non-clean decision is recorded, with its item's ref.
+        Remote checks share one stage-wide deadline; local ones run inline
+        without it, as in ``evaluate``. Each item is reduced on its own, so a
+        ``blocked`` decision withholds that item only. Every non-clean decision
+        is recorded, with its item's ref.
 
         Args:
             items: The items' texts.
@@ -305,20 +307,26 @@ class GuardrailEngine:
             refs: Per item, the ref its verdicts and journal rows carry.
             hints: Per item, what the caller knows about it (see
                 ``ScanContext.item_hints``).
+            controls: A subset of the stage's item-level controls to run.
 
         Returns:
             One decision per item, in order; all clean when no control applies.
         """
         decisions = [StageDecision(stage=stage, text=text, original_text=text) for text in items]
-        controls = self.config.controls_for(stage, item_level=True)
+        if controls is None:
+            controls = self.config.controls_for(stage, item_level=True)
         if not controls or not decisions:
             return decisions
         context = copy.copy(self.context)
         context.item_hints = list(hints) if hints is not None else None
         stats: Dict[str, int] = {}
         with _start_guardrail_span(stage, controls) as span:
-            per_control = self._concurrently(
-                controls,
+            per_control = [
+                self._run_control_items(control, list(items), list(refs), stage, context, stats)
+                for control in controls if not self._needs_deadline(control)
+            ]
+            per_control += self._concurrently(
+                [control for control in controls if self._needs_deadline(control)],
                 stage,
                 lambda control, publish: self._run_control_items(
                     control, list(items), list(refs), stage, context, stats, publish
@@ -351,8 +359,8 @@ class GuardrailEngine:
         stage: Stage,
         context: ScanContext,
         stats: Dict[str, int],
-        publish: Callable[[List[ControlVerdict]], bool],
-    ) -> None:
+        publish: Optional[Callable[[List[ControlVerdict]], bool]] = None,
+    ) -> List[ControlVerdict]:
         """Scan the items with one control and tell its check the verdicts, as ``_run_control`` does for one text.
 
         A check that reports ``item_stats`` (cache hits, live and deferred
@@ -362,9 +370,11 @@ class GuardrailEngine:
             check = GuardrailCreator.create(control.check, control.settings)
         except Exception as exc:
             logger.warning("Guardrail check %s unavailable: %s", control.check, exc)
-            publish([self._verdict(control, stage, CheckOutcome.not_evaluated(f"unavailable: {exc}"), r)
-                     for r in refs])
-            return
+            verdicts = [self._verdict(control, stage, CheckOutcome.not_evaluated(f"unavailable: {exc}"), r)
+                        for r in refs]
+            if publish is not None:
+                publish(verdicts)
+            return verdicts
         try:
             outcomes = check.scan_items(items, stage, context)
             if len(outcomes) != len(items):
@@ -377,12 +387,13 @@ class GuardrailEngine:
         verdicts = [self._verdict(control, stage, outcome, ref) for outcome, ref in zip(outcomes, refs)]
         for key, value in (getattr(check, "item_stats", None) or {}).items():
             stats[key] = stats.get(key, 0) + value
-        if not publish(verdicts):
-            return
+        if publish is not None and not publish(verdicts):
+            return verdicts
         try:
             check.settled_items(control.action, verdicts, [self._withholds(v) for v in verdicts])
         except Exception:
             logger.exception("Guardrail check %s failed after its item verdicts", control.check)
+        return verdicts
 
     def _withholds(self, verdict: ControlVerdict) -> bool:
         """Whether one verdict blocks its text, by ``_reduce``'s rules."""

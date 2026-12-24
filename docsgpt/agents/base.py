@@ -13,6 +13,7 @@ from docsgpt.agents.attachment_budget import (
     AttachmentPlan,
     FileStatus,
     _attachment_id,
+    _metadata,
     assign_refs,
     compute_attachment_budget,
     plan_attachments,
@@ -53,6 +54,7 @@ from docsgpt.llm.handlers.base import (
 from docsgpt.llm.tool_images import IMAGES_KEY, reads_images, replayed_result, split_content
 from docsgpt.guardrails.config import DEFAULT_BLOCK_MESSAGE as GUARDRAIL_DEFAULT_MESSAGE
 from docsgpt.guardrails.config import (
+    GuardrailControl,
     ToolScriptConfig,
     context_window_limit_of,
     max_search_calls_of,
@@ -74,7 +76,9 @@ from docsgpt.llm.handlers.handler_creator import LLMHandlerCreator
 from docsgpt.llm.llm_creator import LLMCreator
 from docsgpt.retriever.base import SearchOutcome
 from docsgpt.sandbox import sandbox_configured
+from docsgpt.storage.db.repositories.attachments import AttachmentsRepository
 from docsgpt.storage.db.serialization import wire_safe
+from docsgpt.storage.db.session import db_readonly
 from docsgpt.logging import (
     agent_log_context,
     build_stack_data,
@@ -2536,18 +2540,45 @@ class BaseAgent(ABC):
     def _screen_attachments(self) -> None:
         """Withhold, one by one, the attached files an attachment control blocks.
 
-        This turn's files are scored by their stored text; a file from an
-        earlier turn (loaded without its text) only by the score stored with
-        it. A score stored with the file (``metadata.injection``) is used
-        first, then the cache, the model and background scoring, as for
-        retrieved documents. Withheld ids land in ``withheld_attachments``.
+        This turn's files are checked by their stored text, earlier ones as
+        ``_earlier_withheld_ids`` describes. For ``injection_model`` a score
+        stored with the file (``metadata.injection``) is used first, then the
+        cache, the model and background scoring, as for retrieved documents.
+        Withheld ids land in ``withheld_attachments``.
         """
         current = [a for a in (self.attachments or []) if isinstance(a, dict)]
         earlier = [a for a in (getattr(self, "earlier_attachments", None) or []) if isinstance(a, dict)]
-        # This turn's rows first: a file sent again carries its text there.
-        withheld = self._withheld_attachment_ids(current + earlier)
-        if withheld is not None:
-            self.withheld_attachments = self._withheld_family(withheld, current, earlier)
+        withheld = self._withheld_attachment_ids(current)
+        if withheld is None:
+            return
+        # A file sent again was just checked, with its text.
+        sent = {_attachment_id(a) for a in current}
+        withheld |= self._earlier_withheld_ids([a for a in earlier if _attachment_id(a) not in sent])
+        self.withheld_attachments = self._withheld_family(withheld, current, earlier)
+
+    def _earlier_withheld_ids(self, rows: List[Dict]) -> frozenset:
+        """The ids of earlier turns' files an attachment control blocks again.
+
+        A flag was recorded on the turn the file came with, so only the checks
+        that block run again, and ``injection_model``, which goes by the score
+        stored with a file. The rows come without their text; it is loaded when
+        another check needs it.
+
+        Args:
+            rows: Earlier turns' rows.
+
+        Returns:
+            The blocked ids.
+        """
+        controls = [c for c in self.guardrails.config.controls_for(Stage.ATTACHMENT)
+                    if c.action is Action.BLOCK or c.check == "injection_model"]
+        if all(c.check == "injection_model" for c in controls):
+            rows = [r for r in rows if isinstance(_metadata(r).get("injection"), dict)]
+        elif rows:
+            with db_readonly() as conn:
+                repo = AttachmentsRepository(conn)
+                rows = [repo.get_any(_attachment_id(r), r.get("user_id")) or r for r in rows]
+        return self._withheld_attachment_ids(rows, controls) or frozenset()
 
     @staticmethod
     def _withheld_family(blocked: Iterable[str], current: List[Dict], earlier: List[Dict]) -> frozenset:
@@ -2569,17 +2600,19 @@ class BaseAgent(ABC):
             if withheld.intersection(planned.attachment_ids):
                 withheld.update(planned.attachment_ids)
         for row in [*earlier, *current]:
-            parent = (row.get("metadata") or {}).get("parent_attachment_id")
+            parent = _metadata(row).get("parent_attachment_id")
             if parent and _attachment_id(row) in withheld:
                 withheld.add(str(parent))
         return frozenset(withheld)
 
-    def _withheld_attachment_ids(self, rows: List[Dict]) -> Optional[frozenset]:
+    def _withheld_attachment_ids(
+        self, rows: List[Dict], controls: Optional[List[GuardrailControl]] = None
+    ) -> Optional[frozenset]:
         """The ids of ``rows`` an attachment control blocks (see ``_screen_attachments``).
 
         Args:
-            rows: Attachment rows; one with neither text nor a stored score
-                is not scored.
+            rows: Attachment rows, with their text or a stored score.
+            controls: The attachment controls to run; all of them by default.
 
         Returns:
             The blocked ids, or None when no attachment control applies.
@@ -2590,16 +2623,13 @@ class BaseAgent(ABC):
         cache = self._guardrail_cache
         items: Dict[str, tuple] = {}
         for row in rows:
-            metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
             text = row.get("content") if isinstance(row.get("content"), str) else ""
-            if not text.strip() and not isinstance(metadata.get("injection"), dict):
-                continue
-            items.setdefault(_attachment_id(row), (text, {"injection": metadata.get("injection")}))
+            items.setdefault(_attachment_id(row), (text, {"injection": _metadata(row).get("injection")}))
         todo = [i for i in items if (Stage.ATTACHMENT, "item", i, items[i][0]) not in cache]
         if todo:
             decisions = engine.evaluate_items(
                 [items[i][0] for i in todo], Stage.ATTACHMENT, [f"attachment:{i}" for i in todo],
-                [items[i][1] for i in todo],
+                [items[i][1] for i in todo], controls,
             )
             for attachment_id, decision in zip(todo, decisions):
                 cache[(Stage.ATTACHMENT, "item", attachment_id, items[attachment_id][0])] = decision

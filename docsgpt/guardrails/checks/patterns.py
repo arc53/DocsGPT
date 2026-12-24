@@ -14,6 +14,7 @@ _ALL_TEXT_STAGES = {
     Stage.RETRIEVAL,
     Stage.OUTPUT,
     Stage.TOOL_RESULT,
+    Stage.ATTACHMENT,
 }
 
 

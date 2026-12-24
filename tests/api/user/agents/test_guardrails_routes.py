@@ -180,6 +180,14 @@ class TestCatalogRoute:
             assert payload["actions_by_stage"][stage] == ["block", "flag", "redact"]
         assert "tool_call" not in payload["actions_by_stage"]
 
+    def test_pattern_checks_are_offered_on_attached_files_with_flag_and_block(self, app):
+        import json
+
+        payload = json.loads(self._get(app).get_data(as_text=True))
+        offered = {c["name"] for c in payload["checks"] if "attachment" in c["stages"]}
+        assert offered == {"pii", "secrets", "denylist", "url", "injection", "injection_model"}
+        assert payload["actions_by_stage"]["attachment"] == ["block", "flag"]
+
     def test_reports_the_instance_floor(self, app, monkeypatch):
         import json
 
