@@ -183,7 +183,7 @@ class UserCustomModelsRepository:
         return [given for key, given in candidates.items() if key in found]
 
     def usage(self, owner_id: str, model_id: str) -> dict[str, list[dict]]:
-        """The owner's agents and workflows that name a model, so a delete can say what falls back.
+        """The owner's agents and workflows that name a model, for review before deletion.
 
         An agent names it as its default or in its model list; a workflow in an agent node of its current
         graph. Only ``owner_id``'s items count: no one else's item can run on the model.

@@ -76,6 +76,30 @@ class TestExcerptedHits:
 
 
 class TestListDocuments:
+    def test_url_titles_follow_each_sources_own_link_setting(self) -> None:
+        """One page can include enabled, hidden and unavailable source settings."""
+        rows = [
+            CatalogueRow(id="a", source_id="on", title="HTTPS://visible.example.com/report", filename="report.pdf"),
+            CatalogueRow(id="b", source_id="off", title="HTTPS://hidden.example.com/report", path="files/report.pdf"),
+            CatalogueRow(id="c", source_id="off", title="HTTP://hidden.example.com/guide"),
+            CatalogueRow(id="d", source_id="unknown", title="https://unknown.example.com/setup", filename="setup.md"),
+            CatalogueRow(id="e", source_id="off", title="Ordinary title", filename="guide.md"),
+        ]
+        labels = {"on": {"show_links": True}, "off": {"show_links": False}}
+        sources = ["on", "off", "unknown"]
+        tool = _tool(source={"active_docs": sources})
+        by_source = [[row for row in rows if row.source_id == sid] for sid in sources]
+        with patch.object(catalogue, "load_rows", side_effect=[(group, len(group)) for group in by_source]), patch(
+            "docsgpt.connectors.attribution.connector_labels_and_names", return_value=(labels, {}),
+        ) as lookup:
+            result = tool.execute_action("list_documents")
+        assert 'title: "HTTPS://visible.example.com/report"' in result
+        assert "hidden.example.com" not in result and "unknown.example.com" not in result
+        assert '"files/report.pdf"' in result and '"Untitled"' in result and '"setup.md"' in result
+        assert 'title: "Ordinary title"' in result
+        assert all(f"document: {row.id}" in result for row in rows)
+        lookup.assert_called_once_with(sources)
+
     def test_a_page_with_facets_and_ids(self):
         with patch.object(catalogue, "load_rows", return_value=(_rows(), 3)):
             result = _tool().execute_action("list_documents", doc_type="pdf")

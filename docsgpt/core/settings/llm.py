@@ -15,17 +15,26 @@ class LLMSettings(SettingsGroup):
     LLM_PROVIDER: str = Field(
         default="docsgpt",
         description=(
-            "Provider whose first model is the default when LLM_NAME names none: docsgpt, openai, anthropic, "
+            "Default provider when LLM_NAME is unset: docsgpt, openai, anthropic, "
             "google, groq, openrouter, novita or openai_compatible. For your own OpenAI-compatible server use "
             "openai with OPENAI_BASE_URL."
+        ),
+    )
+    ENABLE_HOSTED_DOCSGPT: bool = Field(
+        default=False,
+        description=(
+            "Also offer the hosted DocsGPT model when using another provider or OPENAI_BASE_URL. "
+            "Selecting it sends prompts, chat history and retrieved text to https://oai.arc53.com. "
+            "The stock LLM_PROVIDER=docsgpt setup already uses this service."
         ),
     )
     LLM_NAME: Optional[str] = Field(
         default=None,
         description=(
             "Default model id. For a cloud provider it must be an id from docsgpt/core/models/*.yaml or a "
-            "MODELS_CONFIG_DIR YAML, e.g. gpt-5.5; any other name is ignored with a warning. With "
-            "OPENAI_BASE_URL it is required and names the model(s) the server serves, comma-separated."
+            "MODELS_CONFIG_DIR YAML, e.g. gpt-5.5. An unavailable id leaves the default unset. Required for "
+            "multiple openai_compatible endpoints. With OPENAI_BASE_URL, list the server's model ids, "
+            "comma-separated, default first."
         ),
     )
     LLM_FIRST_TOKEN_TIMEOUT: float = Field(

@@ -60,9 +60,11 @@ from docsgpt.api.v1.translator import (
     translate_response,
     translate_stream_event,
 )
+from docsgpt.storage.db import request_memo
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 from docsgpt.error import CONTEXT_LENGTH_EXCEEDED, bounded_error_text, user_facing_error
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.streaming.sse_keepalive import with_sse_keepalive
 
@@ -723,7 +725,7 @@ def chat_completions():
             # claims a key. This is a known, accepted limitation.
             # The stream writes the trace once it runs, after this returns.
             processor.handoff_trace()
-            frames = _stream_response(
+            frames = request_memo.carry(_stream_response(
                 helper,
                 question,
                 agent,
@@ -737,7 +739,7 @@ def chat_completions():
                 client_session,
                 finalize_stateless_tool_pause,
                 attachment_ids=internal_data.get("attachments") or None,
-            )
+            ))
             return Response(
                 with_sse_keepalive(frames, on_disconnect=client_gone.set) if keepalive else frames,
                 mimetype="text/event-stream",
@@ -828,6 +830,9 @@ def chat_completions():
             # Nothing ran and the pause still waits. Only send the public reason.
             logger.info("/v1/chat/completions tool actions refused: %s", e.message)
             return _invalid_request(e.message, e.code)
+        except ModelNotAvailableError as e:
+            public = user_facing_error(e, surface="v1")
+            return _invalid_request(public.message, public.code)
         except ContextOverflowError as e:
             logger.info(f"/v1/chat/completions request does not fit the model: {e}")
             return _context_length_response(e)
@@ -863,14 +868,14 @@ def chat_completions():
             processor.handoff_trace()
             return Response(
                 with_sse_keepalive(
-                    _stream_after_parsing(
+                    request_memo.carry(_stream_after_parsing(
                         current_app._get_current_object(),
                         ingest,
                         internal_data,
                         processor,
                         _serve,
                         _error_response,
-                    ),
+                    )),
                     on_disconnect=client_gone.set,
                 ),
                 mimetype="text/event-stream",

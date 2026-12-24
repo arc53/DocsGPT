@@ -174,7 +174,6 @@ class ConversationService:
         api_key: Optional[str] = None,
         agent_id: Optional[str] = None,
         is_shared_usage: bool = False,
-        shared_token: Optional[str] = None,
         attachment_ids: Optional[List[str]] = None,
         metadata: Optional[Dict[str, Any]] = None,
         visibility: str = "hidden",
@@ -315,11 +314,6 @@ class ConversationService:
                     agent_id=resolved_agent_id,
                     api_key=resolved_api_key,
                     is_shared_usage=bool(resolved_agent_id and is_shared_usage),
-                    shared_token=(
-                        shared_token
-                        if (resolved_agent_id and is_shared_usage)
-                        else None
-                    ),
                     visibility=visibility,
                     team_id=new_team_id,
                 )
@@ -339,7 +333,6 @@ class ConversationService:
         api_key: Optional[str] = None,
         agent_id: Optional[str] = None,
         is_shared_usage: bool = False,
-        shared_token: Optional[str] = None,
         model_id: Optional[str] = None,
         request_id: Optional[str] = None,
         visibility: str = "hidden",
@@ -406,11 +399,6 @@ class ConversationService:
                     agent_id=resolved_agent_id,
                     api_key=resolved_api_key,
                     is_shared_usage=bool(resolved_agent_id and is_shared_usage),
-                    shared_token=(
-                        shared_token
-                        if (resolved_agent_id and is_shared_usage)
-                        else None
-                    ),
                     visibility=visibility,
                     passthrough=passthrough,
                     team_id=new_team_id,
@@ -425,6 +413,8 @@ class ConversationService:
                 status=status,
                 attachments=attachment_ids,
                 model_id=model_id,
+                # Live from its first moment: the reconciler sweeps rows without a recent heartbeat.
+                heartbeat=True,
             )
             message_id = str(row["id"])
             timestamp = row.get("timestamp")
@@ -445,6 +435,16 @@ class ConversationService:
             return ConversationsRepository(conn).update_message_status(
                 message_id, status,
             )
+
+    def mark_streaming(self, message_id: str) -> bool:
+        """``pending → streaming`` and a fresh heartbeat, in one transaction."""
+        if not message_id:
+            return False
+        with db_session() as conn:
+            repo = ConversationsRepository(conn)
+            changed = repo.update_message_status(message_id, "streaming")
+            repo.heartbeat_message(message_id)
+            return changed
 
     def was_superseded(self, message_id: str) -> bool:
         """True when a retry/edit truncation deleted this message's row.

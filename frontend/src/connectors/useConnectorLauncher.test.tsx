@@ -13,6 +13,7 @@ vi.mock('./ConnectWizard', () => ({
   default: ({
     mode,
     connectionId,
+    mcpTransport,
     purpose,
     owner,
     onSynced,
@@ -20,6 +21,7 @@ vi.mock('./ConnectWizard', () => ({
   }: {
     mode: string;
     connectionId?: string;
+    mcpTransport?: string;
     purpose?: string;
     owner?: string;
     onSynced?: (ids: string[]) => void;
@@ -29,6 +31,7 @@ vi.mock('./ConnectWizard', () => ({
     return (
       <div
         data-testid="wizard"
+        data-transport={mcpTransport}
         data-purpose={purpose ?? ''}
         data-owner={owner ?? ''}
       >
@@ -186,9 +189,18 @@ describe('useConnectorLauncher', () => {
     await act(async () => launchRef!(LINEAR));
     expect(wizard()).toBe('connect:');
     await act(async () =>
-      launchRef!(LINEAR, { mode: 'reconnect', connectionId: 'c1' }),
+      launchRef!(LINEAR, {
+        mode: 'reconnect',
+        connectionId: 'c1',
+        mcpServer: { id: 'tool-1', transport_type: 'http' },
+      }),
     );
     expect(wizard()).toBe('reconnect:c1');
+    expect(
+      document
+        .querySelector('[data-testid="wizard"]')
+        ?.getAttribute('data-transport'),
+    ).toBe('http');
   });
 
   it.each([DRAWIO, EXCALIDRAW])(
@@ -417,6 +429,7 @@ describe('useConnectorLauncher', () => {
       id: 'tool-1',
       displayName: 'Ops MCP',
       server_url: 'https://mcp.example.com/mcp',
+      transport_type: 'sse' as const,
       auth_type: 'oauth',
     };
     await act(async () =>
@@ -432,6 +445,7 @@ describe('useConnectorLauncher', () => {
     expect(mcpForm.server).toEqual({
       displayName: 'Ops MCP',
       server_url: 'https://mcp.example.com/mcp',
+      transport_type: 'sse',
       auth_type: 'oauth',
       owner: 'team',
       connection_id: 'conn-team',

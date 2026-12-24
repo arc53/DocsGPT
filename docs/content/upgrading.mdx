@@ -244,6 +244,59 @@ when they're the only thing the turn needs. Pauses through a personal agent's AP
 keep the 30-minute limit. Workflow steps and unattended runs keep their **Wait up to** settings.
 Unattended runs still default to **Deny the action**.
 
+#### MCP Auto tries Streamable HTTP first
+
+MCP servers set to **Auto** now negotiate the transport when connecting. The server address no longer
+selects SSE. Existing explicit choices stay in effect. If a legacy server stops connecting, open
+**Advanced settings** on its server form, select **SSE (legacy)** under **Transport**, then click
+**Test** and **Save**. See [Choosing a transport](/Tools/mcp-tools#choosing-a-transport).
+
+A tool error such as “session expired” can arrive after a write. DocsGPT now retries only a request
+the server refused before execution. Check the service for the change before repeating an action
+whose outcome is unclear. This change needs no database migration.
+
+#### Review hosted model choices
+
+A stock installation still uses **DocsGPT (hosted)**, model ID `docsgpt-local`. Despite its ID, this model
+sends requests to `https://oai.arc53.com`. If you configured another provider, model or inference server,
+hosted DocsGPT is now off by default. This also applies to previously saved selections and backups.
+
+An older picker could save the first model automatically. That entry looks exactly like a deliberate
+choice. Before enabling hosted DocsGPT again, review where prompts and retrieved text may go.
+
+1. Check `LLM_PROVIDER`, `LLM_NAME`, `OPENAI_BASE_URL` and the keys on the API and every worker.
+   Check `FALLBACK_LLM_NAME` and any task, title, compression, judge and graph extraction overrides.
+   If you copied an older template and then changed providers, remove `LLM_NAME=docsgpt` or replace it
+   with the intended model ID.
+2. Review the model in **New Chat** in each browser and workspace, and **Settings → General → Models**.
+   Ask owners to review their agents' defaults and backups, workflow **AI Agent** steps, scheduled
+   model overrides and **LLM screening** in source settings. Replace stale choices and save the changes.
+   A paused chat keeps its original model. Restore that model to continue it or start a new turn.
+3. To allow hosted requests, set `ENABLE_HOSTED_DOCSGPT=true` explicitly. Otherwise leave it off.
+   Restart the API and workers with the same settings. This routing change needs no database migration.
+4. Run `docsgpt doctor`. If the default is missing, the API and worker still start, and the model list can
+   contain alternatives. Pick an enabled model or [repair the default](/Models/local-inference#default-model-selection).
+   For several compatible endpoints, set `LLM_NAME` to the model at the intended destination.
+
+New [one-time tasks set in a regular chat](/Agents/schedules#schedule-from-a-chat) save the model that
+scheduled them. Older tasks with no saved model still use the instance default. If their chat history
+should go to a different model, cancel them under **Activity → Schedules → Created in chat** and
+schedule them again with the intended model.
+
+#### An `LLM_NAME` outside the model catalog leaves no default
+
+An `LLM_NAME` that isn't in the model catalog no longer falls back to the provider's first model. The
+instance then has no default model: a chat that doesn't name a model fails with `model_unavailable`, and
+so does a scheduled run. Names served by your own `OPENAI_BASE_URL` server are not affected.
+
+The 0.21.0 `setup.sh` wrote three IDs that are no longer in the catalog: `gpt-4o` for OpenAI,
+`gemini-2.0-flash` for Google and `claude-3-5-sonnet-latest` for Anthropic. If your `.env` still has one
+of them, or another ID the catalog doesn't list:
+
+1. Run `docsgpt doctor`. While the default is missing, it lists model IDs you can use.
+2. Set `LLM_NAME` to one of them and restart the API and workers.
+3. Run `docsgpt doctor` again to confirm the default.
+
 #### A search whose query can't be embedded fails
 
 When the query can't be embedded, for example because no worker consumes the `embeddings` queue,
@@ -253,6 +306,68 @@ search over a source with no index yet still returns no results. If searches sta
 start a worker that consumes `embeddings`, or set `EMBEDDINGS_DELEGATE_TO_WORKER=false` or
 `EMBEDDINGS_BASE_URL`; see [Where the model runs](/Models/embeddings#where-the-model-runs).
 
+#### Saved citations keep their original links
+
+With [Link to the original files](/Sources/Per-source-configuration#link-to-the-original-files) off, new
+answers and search results now also hide addresses with uppercase schemes such as `HTTPS://` and use a
+file name or `Untitled` for titles that are web addresses. Upgrading leaves earlier citations intact.
+Review links in existing answers before sharing them publicly.
+
+#### OIDC renewals keep verified access when the provider omits groups
+
+No schema change is required. Upgrade the web app with the API so tabs share renewals
+and users return to the page they opened after signing in again.
+
+With `OIDC_ALLOWED_GROUPS` or `OIDC_ADMIN_GROUPS` set, sessions issued before the upgrade may need a
+fresh sign-in. If a refresh returns no ID token, DocsGPT can renew silently only with a group decision
+verified for that session under the current rules. With neither rule set, renewal stays silent.
+A changed provider subject or DocsGPT user ID requires a fresh sign-in.
+
+Before rollout, check that a manual admin can meet the [sign-in allowlist](/Deploying/OIDC-SSO#restricting-sign-in-by-group).
+Test what your provider sends when someone leaves their last group. An explicit empty list (`[]`)
+removes group-derived admin and, with an allowlist, revokes the user's OIDC sessions across devices.
+Manual grants survive. If the provider omits groups, an allowlisted session can keep renewing for
+`OIDC_GROUPS_REUSE_MAX_AGE_SECONDS` (24 hours by default) after its last explicit list. Then the user
+must sign in again, and is refused if the provider still omits groups. Before rollout, lower the
+setting if a removal must be noticed sooner, or set it to `0` to require an explicit list at every
+renewal. See [When the provider omits groups](/Deploying/OIDC-SSO#when-the-provider-omits-groups).
+To cut off access immediately, deactivate the account through **Admin → Users** or
+[SCIM](/Deploying/OIDC-SSO#scim-user-provisioning).
+
+#### Linear syncs keep the newest items across all selections
+
+On the next sync, a Linear source at its limit may replace older issues or project documents with newer
+ones from another selected team or project. The order of the selections no longer decides which items
+fit. The defaults remain 500 issues and 100 project documents per source, with up to 100 comments per
+issue. No configuration change is required.
+
+If a listing stops before DocsGPT can verify the selection, the sync now fails and leaves the previous
+index in place. Retry or select smaller teams or projects. See [Linear sync limits](/Sources/Connectors/linear#limits).
+A sync now reads the whole list of each team or project, up to 250 pages of 100 items. If one has more than
+25,000 unarchived issues, raise `LINEAR_MAX_PAGES`.
+
+If a selected team or project had indexed items and now lists none, the sync removes them only when the
+connected account can still see that team or project. Otherwise it fails, names it and keeps the index.
+
+#### S3 syncs now enforce the file size and type limits
+
+Review `INGEST_MAX_FILE_BYTES` (50 MiB by default, `0` for unlimited) and `INGEST_EXCLUDE_TYPES` before the
+first S3 sync after upgrading. The worker checks the rules even on existing sources. Changing either setting
+makes the next sync check again, so raising the limit can pick up a file without a change in S3.
+
+That first sync downloads and parses every eligible object in each S3 source again, even if nothing changed in
+the bucket. Files whose text is the same are not embedded again. Plan for the extra S3 traffic and parsing time,
+including OCR.
+
+**Previously indexed copies stay searchable when a replacement is skipped for its size or type.** They may contain outdated text.
+Open the source in **Knowledge** to review [skipped files and older copies](/Sources/Connectors/s3#skipped-files-and-older-copies).
+Use **Remove copy** to remove an older version from DocsGPT while leaving the S3 object intact. Reingesting
+the source keeps the copy. A sync that confirms deletion from S3 removes it. If the worker cannot safely
+preserve the indexed text or fit it within the source's token limit, it stops before replacing the index.
+
+Files with no readable text, and text files that are not valid UTF-8, are now listed as skipped too. As before,
+they keep no indexed copy. Empty files are left out without a warning.
+
 #### Delete all conversations is a `DELETE` and keeps agent chats
 
 `/api/delete_all_conversations` now takes `DELETE`; a `GET` answers `405` and deletes nothing. It also deletes
@@ -261,6 +376,24 @@ key, widget or share link are kept, with their traces and artifacts, in that age
 personal access token client that called it with `GET` must switch to `DELETE`; one that relied on it to clear
 an agent's conversations as well has to delete those one at a time with `POST /api/delete_conversation`.
 
+#### Check Tesseract packs before reprocessing scans
+
+If you use Tesseract, run `docsgpt ocr-check --engine tesseract --file scan.pdf` on the worker
+with a representative scan. Both native OCR and Docling now use only requested languages that
+load. If a pack is missing or damaged, DocsGPT keeps readable text and warns about incomplete
+extraction. Docling no longer switches engines or substitutes English when Tesseract fails.
+An empty `OCR_LANGS` no longer means English: Tesseract then reads nothing, so set `OCR_LANGS=eng`
+or remove the line to use the default.
+For local Docker builds, keep `INSTALL_TESSERACT=true` and set `TESSERACT_LANGS` to the packs
+you request at runtime in `OCR_LANGS`. See [repair steps](/Sources/ocr#missing-or-damaged-language-packs).
+
+Upgrading leaves existing indexes alone. To recover text missed before the upgrade, reprocess the
+affected files. An ordinary reingest or sync can skip unchanged files from an old index. You can
+import the originals into a new source or rebuild the index after a chunking change. The updated
+PDF and image parsers ignore their older cached results. Allow for a fresh OCR charge if you use
+a paid engine. For new incomplete reads, retry after repair with **Reingest**, **Sync now** or
+by attaching the original again in chat.
+
 #### `openai_text-embedding-3-small` is a built-in model
 
 With `EMBEDDINGS_BASE_URL` set, `EMBEDDINGS_NAME=openai_text-embedding-3-small` now takes the vector width, 1536,
@@ -268,6 +401,25 @@ from DocsGPT's model list instead of asking the server. If your server answers a
 `EMBEDDINGS_NAME` to another name the server answers to (its own id for the model, or a new alias you add on the
 server) and run `python -m docsgpt.scripts.reembed`; see
 [Using OpenAI Embeddings](/Models/embeddings#using-openai-embeddings).
+
+#### Changing `VECTOR_STORE` pauses affected sources
+
+Start the upgraded API and workers with the store that holds your existing indexes. DocsGPT records
+that store once and assumes sources without a publication record used it. A switch made before the
+first upgraded boot, or a different database or collection under the same store name, can't be detected.
+Older ingest checkpoints without a destination restart from the first chunk. Finish upgrading the API
+and every worker before confirming a rebuild. Older workers can't process the confirmation.
+
+If a process with the wrong `VECTOR_STORE` started first, older sources show **Sync paused** even after
+you fix the setting. Don't rebuild them. Correct the saved name with
+[`docsgpt vector-store-baseline --set <store>`](/Deploying/Vector-Stores#correct-the-store-docsgpt-saved),
+then restart the API and every worker.
+
+Changing stores later pauses affected syncs. No index moves or rebuilds automatically. Restore the
+old configuration or [rebuild each source from its settings](/Deploying/Vector-Stores#rebuild-a-source-after-changing-stores).
+Change a chunking setting, save and confirm **Reingest**. Ordinary **Reingest** can skip unchanged
+files. Budget for OCR and embedding, and back up manual edits and any S3 content retained only in the
+old index before switching.
 
 #### The API Tool refuses a response over 8 MB and gives a request 90 seconds in all
 
@@ -301,6 +453,22 @@ nothing, and the job's result waits for the user's next message or `check_job`. 
 for a tool approval still carries on once the call is decided: it goes on with the system prompt it started
 with. Fix the prompt: the prompt page shows the syntax faults it can find.
 
+#### Review agent exports and imports
+
+The person exporting now needs **Editor** access or higher on the agent and everything it uses,
+including shared items, folder contents and workflow steps. Check the permissions of any account
+that exports agents for deployment. An inaccessible item stops the entire export,
+and the `403` response names it. Deleted items and an adopted template's own items are left out.
+
+Imports no longer choose the oldest source when names collide. Check `plan.sources` for
+`reason: ambiguous` and [map each source by its plan key](/API/agent-api#the-resolution),
+or by name if it has no key. Unresolved sources stay unattached with a warning.
+
+Update clients that [apply agent YAML](/API/agent-api#review-an-update) to handle `409`. Review
+removals and mismatched agent IDs that resolve by slug before confirming. Choose a replacement
+or explicitly use the run's model for a workflow step whose model is missing. The checks also
+apply to older files and direct API requests. No database migration is needed for these changes.
+
 #### A webhook run that failed inside the agent reports `failed`
 
 A [webhook](/API/webhooks#step-2-poll-for-the-result) run whose model or workflow step reported an error, or that
@@ -317,6 +485,29 @@ without a timeout still gets 60 seconds, but a saved node that asked for more no
 longer and hold a sandbox session for that time. Scheduled and webhook runs are still stopped at their own limits
 (`SCHEDULE_RUN_TIMEOUT`, `WEBHOOK_RUN_TIMEOUT`, 600 seconds by default). To keep the old cap, lower the node's
 timeout or set `SANDBOX_EXEC_MAX_TIMEOUT` (which also limits the tool).
+
+#### Workflow files default to 50 nodes
+
+Import and export now allow **50 nodes per agent file** by default, down from 200.
+The count includes every branch, Note and Loop body. Stored workflows stay in place.
+There is no database migration or change to the YAML format.
+
+To move workflows with **51–200 nodes**, including older exports, set
+`AGENT_IMPORT_MAX_WORKFLOW_NODES=200` on the API instances that export and import
+them and restart those instances. An explicit value you already set stays in effect.
+The builder shows the file limit and current node count in the node palette.
+
+The [execution limit](/Agents/nodes#node-visits-and-file-size) stays at 50 visits per path,
+including Start, End and repeats. Each Loop item has its own count. A large file with
+short branches can still run. You can import a longer path into a new draft with the
+higher file limit, then shorten the path before preview or publication. Updating
+a published or otherwise runnable agent also checks its paths and leaves the current
+graph in place if the update fails.
+
+If a published or otherwise runnable agent already has a longer path, you can still save
+edits that leave the path as it is, and the builder shows a warning. An edit that changes
+the path must bring it within the limit. The agent can't get a new webhook URL, schedule or
+public link until then.
 
 ### Upgrading to 1.3.0
 
@@ -995,7 +1186,7 @@ The default model, the one that answers when a request names none, is now the fi
 - **Only a provider key set**, for example `LLM_PROVIDER=anthropic` with `ANTHROPIC_API_KEY`: chats used to go to the public DocsGPT API. They now go to that provider, billed to your key.
 - **`LLM_PROVIDER=openai` with the key in `API_KEY`**: the key used to register no OpenAI model, so chats silently used the hosted DocsGPT API. They now go to OpenAI.
 
-To keep using the hosted model, set `LLM_NAME=docsgpt-local`. To pick a specific model of your provider, set `LLM_NAME` to its id. The API and the worker log an `ERROR` at startup when `LLM_PROVIDER` names a provider but the default is still the hosted model. See [Default model selection](/Models/local-inference#default-model-selection).
+In 1.0.0, `LLM_NAME=docsgpt-local` selects the hosted model. Set `LLM_NAME` to your provider's model ID to choose a different model. If you're upgrading to 1.4.0 or later, [review the hosted model opt-in](#review-hosted-model-choices) and the current [default selection rules](/Models/local-inference#default-model-selection).
 
 #### API keys stay with their provider
 

@@ -4,6 +4,7 @@ from docsgpt.agents.classic_agent import ClassicAgent
 
 
 @pytest.mark.unit
+@pytest.mark.usefixtures("mock_llm_creator")
 class TestAgentCreator:
 
     def test_create_classic_agent(self, agent_base_params):

@@ -355,8 +355,21 @@
     "deleteFailed": "無法刪除此代理，請再試一次。",
     "description": "探索並創建結合指令、額外知識和任意技能組合的DocsGPT自訂版本",
     "edit": "編輯",
+    "exportAccessRequired": "您需要對代理及其使用的所有項目擁有編輯者或更高權限。請申請缺少的編輯權限，或請具備權限的同事匯出代理。",
     "exportAgent": "匯出為 YAML",
     "exportAgentFailed": "無法匯出代理",
+    "exportBlocked": {
+      "access": "您需要以下項目的編輯者權限：{{items}}。請申請權限，或請具備權限的同事匯出代理。",
+      "named": {
+        "folder": "資料夾「{{name}}」",
+        "model": "模型「{{name}}」",
+        "prompt": "提示詞「{{name}}」",
+        "source": "來源「{{name}}」",
+        "tool": "工具「{{name}}」"
+      },
+      "private": "以下項目只有擁有者可以匯出：{{items}}。它們的存取權限無法分享。請擁有者匯出代理，或先將它們從代理中移除。",
+      "teamLocked": "已鎖定團隊的項目無法匯出：{{items}}。需要該團隊先解除鎖定，或將它們從代理中移除。"
+    },
     "filters": {
       "all": "全部",
       "byMe": "我的",
@@ -617,9 +630,12 @@
         "sources": "知識庫"
       },
       "modelsPopup": {
+        "defaultRequired": "請為此代理選擇預設模型。",
         "noOptionsMessage": "沒有可用的模型",
         "searchPlaceholder": "搜尋模型...",
-        "title": "選擇模型"
+        "title": "選擇模型",
+        "unavailable": "已儲存的模型無法使用。請選擇其他模型或移除無法使用的模型。",
+        "unavailableLabel": "無法使用的模型"
       },
       "placeholders": {
         "agentName": "代理名稱",
@@ -687,9 +703,12 @@
         "removeLabel": "移除 {{name}}",
         "title": "部分工具、來源或提示詞未在執行",
         "unnamed": {
+          "folder": "資料夾 {{id}}",
+          "model": "模型 {{id}}",
           "prompt": "提示詞 {{id}}",
           "source": "來源 {{id}}",
-          "tool": "工具 {{id}}"
+          "tool": "工具 {{id}}",
+          "workflow": "工作流程 {{id}}"
         }
       },
       "sections": {
@@ -1246,6 +1265,7 @@
         "modeSimple": "簡易",
         "modelNoStructuredOutput": "所選模型不支援結構化輸出。",
         "modelPlaceholder": "選擇模型",
+        "modelUnavailable": "已儲存的模型無法使用。請為此步驟選擇其他模型。",
         "newWorkflow": "新增工作流程",
         "nodeActions": "節點操作",
         "nodeId": "節點 ID",
@@ -1317,6 +1337,15 @@
         "native": "原生"
       },
       "fitView": "符合檢視",
+      "limits": {
+        "file": "檔案中所有分支的節點數 · {{nodes}} / {{limit}}",
+        "fileMax": "工作流程檔案中所有分支的節點總數不得超過 {{limit}} 個。",
+        "fileOver": "此工作流程的所有分支共有 {{nodes}} 個節點。代理檔案最多允許 {{limit}} 個節點。請移除部分節點或聯絡管理員提高檔案的節點上限。",
+        "loopOver": "「{{loop}}」中的單一項目可能需要造訪節點 {{visits}} 次。請縮短路徑，讓造訪次數不超過 {{limit}} 次。",
+        "pathOver": "有一條路徑可能需要造訪節點 {{visits}} 次。請縮短路徑，讓造訪次數不超過 {{limit}} 次，包含開始、結束和重複造訪。",
+        "savedOver": "已儲存，但有一條路徑超出造訪次數上限",
+        "visits": "每條路徑和每個迴圈項目最多可造訪節點 {{limit}} 次。開始、結束和重複造訪都會計入次數。"
+      },
       "mobileBlocker": {
         "body": "工作流程建構器需要更寬的螢幕。請使用電腦，或將平板電腦轉為橫向。",
         "title": "請在更大的螢幕上開啟"
@@ -1459,6 +1488,7 @@
         "conditionNeedsElse": "條件「{{name}}」必須有 Else 分支",
         "conditionTwoOutgoing": "條件「{{name}}」必須至少有 2 個傳出連線",
         "conditionUnknownBranch": "條件「{{name}}」有來自未知分支「{{handle}}」的連線",
+        "duplicateIds": "節點 ID 不能重複，連線 ID 也不能重複。",
         "edgeSource": "連線參照了不存在的來源節點",
         "edgeTarget": "連線參照了不存在的目標節點",
         "endIncoming": "結束節點「{{name}}」必須有傳入連線",
@@ -1511,11 +1541,13 @@
   "auth": {
     "account": "帳戶",
     "accountDisabled": "您的帳戶已被停用。請聯絡您的管理員。",
+    "configLoadError": "無法載入登入設定。",
     "notAuthorized": "您的帳戶未獲授權存取此工作區。請改用其他帳戶登入，或聯絡您的管理員。",
     "signInToContinue": "登入以繼續使用 DocsGPT",
     "signInWith": "使用 {{provider}} 登入",
     "signInWithSSO": "使用 SSO 登入",
-    "signOut": "登出"
+    "signOut": "登出",
+    "unavailable": "暫時無法登入。請稍後再試。"
   },
   "backgroundJobs": {
     "card": {
@@ -1750,18 +1782,22 @@
       "update": "更新"
     },
     "errors": {
+      "agentUnavailable": "你無法使用此代理。它的連結可能已被關閉或更換，請向擁有者索取目前的連結。",
       "clientDisconnect": "回覆在產生任何內容之前就中斷了。請重試。",
       "contextLength": "此訊息及其附件太大，超出模型的上下文視窗。請傳送更少或更小的檔案。",
       "contextLengthKnowledge": "此訊息及其附件太大，超出模型的上下文視窗。請傳送更少或更小的檔案，或將它們設為聊天可搜尋的知識來源，而不是整個傳送。",
       "contextLengthSized": "此訊息及其附件大約需要 {{needed, number}} 個 token，超出模型可接受的上限（{{available, number}} 個 token）。請傳送更少或更小的檔案。",
       "contextLengthSizedKnowledge": "此訊息及其附件大約需要 {{needed, number}} 個 token，超出模型可接受的上限（{{available, number}} 個 token）。請傳送更少或更小的檔案，或將它們設為聊天可搜尋的知識來源，而不是整個傳送。",
+      "modelUnavailable": "尚未選擇可用的模型。請選擇可用的模型，或聯絡管理員檢查代理程式和預設模型的設定。",
       "noAnswer": "模型一直在推理卻沒有開始回答，因此已停止。請重試，或選擇其他模型。",
       "requestCheckFailed": "無法檢查此聊天是否在等待某人的回答，因此未做任何變更。請重試。",
       "requestOpen": "此聊天正在等待某人的回答。請求被回答或取消後，才能編輯先前的訊息。",
       "resumeModelUnavailable": "原本的模型無法使用。請稍後再試，或使用其他模型開始新對話。",
       "serverError": "請稍後再試。造成不便，敬請見諒。",
       "stopped": "你在回覆寫出任何內容之前停止了它。請重試以取得回覆。",
-      "timeLimit": "已停止：達到時間限制。目前進度已儲存。"
+      "timeLimit": "已停止：達到時間限制。目前進度已儲存。",
+      "workflowLoopModelUnavailable": "在迴圈「{{loop}}」中處理第 {{item}} 項（共 {{total}} 項）時發生錯誤。步驟「{{step}}」的模型無法使用。請在工作流程編輯器中開啟此步驟，選擇其他模型並儲存工作流程。",
+      "workflowModelUnavailable": "步驟「{{step}}」的模型無法使用。請在工作流程編輯器中開啟此步驟，選擇其他模型並儲存工作流程。"
     },
     "exportMarkdown": "匯出為 Markdown",
     "failedTitle": "無法產生回覆",
@@ -1799,6 +1835,15 @@
         "loading": "正在載入應用程式…",
         "ready": "可互動"
       }
+    },
+    "models": {
+      "choose": "請選擇模型以傳送訊息。",
+      "hostedAlias": "{{name}}（DocsGPT 託管版）",
+      "hostedDocsGPT": "DocsGPT（託管版）",
+      "loadFailed": "無法載入模型。",
+      "loadFailedDefault": "無法載入模型。訊息會傳送給預設模型。",
+      "loadFailedSaved": "無法載入模型。訊息會傳送給 {{model}}。",
+      "none": "沒有可用的模型。請聯絡管理員設定模型。"
     },
     "openFile": "開啟檔案",
     "opensInNewTab": "在新分頁中開啟",
@@ -2102,6 +2147,7 @@
         "missing": {
           "agentType": "代理類型",
           "contextLimit": "有效的上下文上限",
+          "defaultModel": "預設模型",
           "description": "描述",
           "guardrails": "設定好的防護機制檢查",
           "jsonSchema": "有效的JSON回應架構",
@@ -2723,7 +2769,10 @@
     },
     "importAgent": {
       "apiKeyPlaceholder": "API 金鑰（留空則略過此模型）",
+      "approversOmitted": "檔案不包含指定的核准者。要求會傳送給團隊管理員，在個人工作區則會傳送給您。匯入後可以重新指定核准者。",
       "cancel": "取消",
+      "chooseModel": "選擇模型",
+      "confirmChanges": "我確認對「{{name}}」進行這些變更。",
       "continueToAgent": "前往代理",
       "description": "上傳代理 YAML 檔案。來源和工具會與你的帳號比對；缺少的項目可在下一步對應或建立。新代理會以草稿形式匯入；重新匯入則會更新相符的代理，並保留其目前狀態。",
       "dropzoneText": "點擊上傳或拖放 .yaml 檔案",
@@ -2732,32 +2781,57 @@
       "folderMissing": "{{name}}：你沒有同名資料夾",
       "import": "匯入",
       "importError": "匯入失敗",
+      "inheritModel": "使用本次執行的模型",
       "invalidFileType": "僅支援 .yaml 或 .yml 檔案",
       "leaveUnattached": "暫不附加",
+      "liveUpdate": "此代理已發佈，變更會立即生效。",
       "matched": "已符合",
       "missing": "缺少",
       "modelCustom": "{{name}}：自訂模型",
+      "modelKeyAlternative": "也可以在上方輸入 API 金鑰，從檔案新增「{{name}}」。",
       "modelLeftOff": "{{name}}：還不是團隊的模型，將被略過",
+      "modelReviewRequired": "工作流程仍需指定模型。請重新檢查檔案，並選擇替代模型或預設模型。",
       "models": "模型",
       "planWarningsTitle": "匯入前請檢查：",
       "readError": "無法讀取此代理檔案",
+      "removalKinds": {
+        "approver": "指定的核准者",
+        "default_model": "預設模型",
+        "folder": "知識庫資料夾",
+        "model": "模型",
+        "prompt": "提示詞",
+        "source": "來源",
+        "tool": "工具",
+        "workflow": "工作流程"
+      },
+      "removals": "匯入會從代理中移除下列項目。確認前請檢查下方的對應結果。",
+      "resolveModels": "請為每個缺少的模型選擇替代模型或預設模型。",
       "review": "檢閱",
+      "reviewChanged": "目標或預計進行的變更與上次檢查時不同。請在匯入前重新檢查檔案。",
+      "reviewChanges": "檢查對「{{name}}」的變更",
+      "reviewMappings": "匯入前請檢查新的對應結果。",
       "secretPlaceholder": "{{field}}（留空則略過此工具）",
+      "slugCollision": "檔案中的代理 ID 與「{{name}}」的 ID 不同，只有短名稱相同。",
+      "sourceAmbiguous": "有多個同名來源。請選擇要用於「{{name}}」的來源。",
       "sourceFor": "用於 {{name}} 的來源",
       "sourceMatched": "{{name}}：使用你現有的來源",
       "sourceMissing": "{{name}}：找不到",
       "sources": "來源",
+      "stepModel": "「{{name}}」使用的模型",
       "title": "從 YAML 匯入代理",
       "toolBuiltin": "{{type}}：內建",
       "toolCreate": "{{name}}：將會建立",
       "toolReuse": "{{name}}：重複使用你現有的工具",
       "toolUnavailable": "{{type}}：此執行個體無法使用，將略過",
       "tools": "工具",
+      "useFileModel": "使用檔案中的「{{name}}」",
+      "useInstanceDefault": "使用執行個體的預設模型",
       "warningsTitle": "代理已以草稿形式匯入。部分項目需要你注意：",
       "warningsTitlePublished": "你已發佈的代理已更新。部分項目需要你注意：",
       "willCreate": "將建立新代理。",
       "willUpdate": "將更新現有代理（依 {{matchedBy}} 比對）。",
       "workflowCreate": "包含一個有 {{nodes}} 個節點的工作流程，將為你建立。",
+      "workflowDefaultModel": "工作流程執行時的預設模型",
       "workflowDelete": "未包含工作流程：此代理現有的工作流程（{{nodes}} 個節點）及其執行記錄和產出物將被永久刪除。",
       "workflowUpdate": "包含一個有 {{nodes}} 個節點的工作流程，你現有的工作流程將被更新。"
     },
@@ -3105,6 +3179,18 @@
     "waitingMeta": "{{workspace}} · {{source}}",
     "waitingMore_one": "活動中還有 {{formatted}} 則",
     "waitingMore_other": "活動中還有 {{formatted}} 則"
+  },
+  "ocrLanguageWarning": {
+    "failed": "無法從 {{files}} 擷取文字。",
+    "incomplete": "{{files}} 的 OCR 結果不完整。",
+    "label": "OCR 結果不完整",
+    "originalKept": "無法從 {{files}} 擷取文字。原始檔案仍保留在附件中。",
+    "repair": "請聯絡管理員，在工作節點上安裝或修復 Tesseract 和這些語言套件。如果使用 Docker，請設定 INSTALL_TESSERACT=true，在 TESSERACT_LANGS 中指定所需語言，然後重新建置映像檔。",
+    "retryAttachment": "接著重新附加檔案。",
+    "retrySource": "接著重新匯入或同步此資料來源。",
+    "retryUpload": "接著重新上傳。",
+    "unavailable": "Tesseract 無法載入 {{languages}}。",
+    "unverified": "無法驗證 Tesseract 是否支援 {{languages}}。"
   },
   "pageNotFound": {
     "goHome": "返回首頁",
@@ -3924,6 +4010,7 @@
         "noTools": "此連線還沒有工具。",
         "paused": "同步已暫停",
         "refreshFailed": "無法重新整理工具。",
+        "refreshFailedSseHint": "如果這是舊版 SSE 伺服器，請選擇「{{reconnect}}」，並將「{{field}}」設為「{{option}}」。",
         "refreshTools": "重新整理工具",
         "refreshed": "工具已重新整理：新增 {{added}} 個，移除 {{removed}} 個。",
         "remove": "移除",
@@ -3938,6 +4025,8 @@
         "syncRefusedInvalid": "找不到此來源。",
         "syncRefusedNotSyncable": "此來源無法同步。",
         "syncRefusedReconnect": "擁有者需要重新連接此來源的帳戶，才能進行同步。",
+        "syncRefusedVectorStore": "向量儲存區已變更。請開啟來源設定以查看重建說明。",
+        "syncRefusedVectorStoreUnchecked": "無法檢查此來源使用的向量儲存區。請稍後再試。",
         "syncRefusedWiki": "此來源現在是 Wiki：直接在此編輯，不再同步。",
         "syncStarting": "正在開始同步…",
         "toolOff": "關閉",
@@ -4029,13 +4118,18 @@
         "includeCommentsDescription": "將每個議題的留言一併加入。",
         "includeDocuments": "包含專案文件",
         "includeDocumentsDescription": "同步所選專案的 Linear 文件。",
+        "incomplete": "DocsGPT 無法確認應將哪些 Linear 項目加入索引。索引未變更。請重試或選擇規模較小的團隊或專案。",
+        "limited": "Linear 同步已達上限。索引中可能缺少較早的議題或專案文件，以及超出上限的留言。",
         "loadFailed": "無法載入你的 Linear 團隊和專案。",
         "noMatches": "沒有符合搜尋的團隊或專案。",
+        "pageLimit": "Linear 已達頁面上限。請選擇規模較小的團隊或專案，或請管理員調高 LINEAR_MAX_PAGES。",
+        "partial": "無法完整讀取部分 Linear 議題、留言或專案文件。請重新同步以再試一次。",
         "projects": "專案",
         "projectsHint": "同步這些專案的議題。",
         "search": "搜尋團隊和專案",
         "teams": "團隊",
-        "teamsHint": "同步這些團隊的議題。"
+        "teamsHint": "同步這些團隊的議題。",
+        "unconfirmed": "Linear 未傳回 {{picks}} 的任何內容，DocsGPT 也無法確認已連接帳戶的存取權限。索引未變更。請在 Linear 中檢查存取權限，然後重新同步。如果團隊或專案已在 Linear 中刪除，請移除此來源，並在重新新增時不選擇該團隊或專案。"
       },
       "loadFailed": "無法載入連接器。",
       "noMatches": "沒有符合搜尋的連接器。",
@@ -4277,6 +4371,7 @@
         "baseUrlScheme": "Base URL 必須以 http:// 或 https:// 開頭",
         "contextWindowRange": "脈絡視窗須介於 1,000 至 10,000,000 之間",
         "displayNameRequired": "顯示名稱為必填",
+        "hostedDisabled": "DocsGPT 託管版已停用。請選擇其他端點或聯絡管理員。",
         "modelIdRequired": "模型 ID 為必填",
         "saveFailed": "儲存自訂模型失敗",
         "testFailed": "連線測試失敗"
@@ -4331,8 +4426,8 @@
         },
         "delete": {
           "fellBack": "請檢查以下項目的模型：{{names}}",
-          "mayBeUsed": "使用它的團隊代理將改用預設模型，設定為該模型的工作流程步驟會停止，直到有人選擇其他模型。此操作無法復原。",
-          "usedBy": "{{names}} 正在使用。代理將改用預設模型；設定為該模型的工作流程步驟會停止，直到有人選擇其他模型。此操作無法復原。"
+          "mayBeUsed": "將此模型設為預設模型的代理程式和使用此模型的工作流程步驟將停止執行，直到你選擇其他模型。刪除後無法復原。",
+          "usedBy": "{{names}} 正在使用此模型。將此模型設為預設模型的代理程式和使用此模型的工作流程步驟將停止執行，直到你選擇其他模型。刪除後無法復原。"
         },
         "emptyAdmin": "還沒有為團隊新增任何模型。新增一個後，團隊裡的每個人都能使用。",
         "emptyMember": "還沒有為團隊新增任何模型。團隊管理員可以新增一個。",
@@ -4784,6 +4879,7 @@
       "deleteDirectoryConsequence": "其中的所有內容也會一併刪除。此操作無法復原。",
       "deleteFileConsequence": "其區塊也會一併刪除。此操作無法復原。",
       "deleteItemFailed": "無法刪除「{{name}}」。",
+      "deleteLastFiles": "請至少保留一個檔案，以便重建此來源。",
       "deleteSource": "刪除來源",
       "deleteUsedBy_one": "有 {{usage}}正在使用，刪除後它們將失去此來源。其檔案與區塊也會一併刪除。此操作無法復原。",
       "deleteUsedBy_other": "有 {{usage}}正在使用，刪除後它們將失去此來源。其檔案與區塊也會一併刪除。此操作無法復原。",
@@ -5177,7 +5273,7 @@
             "hybrid": "混合"
           },
           "showLinks": "連結到原始檔案",
-          "showLinksHint": "引用和代理會取得每份文件的原始連結：網頁、程式碼存放庫中的檔案、議題，或其同步來源服務中的檔案。開啟連結可能仍需在該處擁有存取權限。",
+          "showLinksHint": "在引用中顯示原始文件的連結，並將連結提供給代理。變更僅適用於新的回答和搜尋。開啟連結可能仍需存取權限。",
           "similarityThreshold": "相似度門檻",
           "similarityThresholdHint": "捨棄檢索器相似度分數低於此值（0–1）的區塊。依檢索器的分數篩選，而非相關度模型。",
           "similarityThresholdMaybeIgnored": "此處僅在分數為餘弦相似度時生效，因此可能沒有作用。清空此欄位即可移除。",
@@ -5188,6 +5284,24 @@
         "title": "進階設定"
       },
       "retryFailedFiles": "立即重試",
+      "s3Skipped": {
+        "changed": "此副本已變更。請關閉此對話方塊並重新檢查檔案。",
+        "confirm": "移除「{{name}}」已建立索引的副本？",
+        "consequence": "這會從 DocsGPT 移除副本。物件會保留在 S3 中，符合大小和類型限制後即可重新建立索引。",
+        "excludedType": "檔案類型已遭排除或不受支援。",
+        "label": "已略過的檔案",
+        "loadFailed": "無法載入已略過的檔案。",
+        "noText": "檔案中沒有可讀取的文字。",
+        "notIndexed": "沒有已建立索引的副本。",
+        "remove": "移除副本",
+        "removeFailed": "無法移除已建立索引的副本。請再試一次。",
+        "removeNamed": "移除「{{name}}」已建立索引的副本",
+        "retained": "仍可搜尋舊副本。",
+        "searchable": "舊副本的內容可能已過時。在移除或取代之前，仍可搜尋這些副本。",
+        "summary_other": "DocsGPT 略過了 {{files}} 個 S3 檔案。",
+        "tooLarge": "超過 {{limit}} 的大小限制。",
+        "undecodable": "檔案不是有效的 UTF-8 文字。"
+      },
       "searchChunks": "搜尋文本塊",
       "searchPlaceholder": "搜尋知識…",
       "sections": {
@@ -5211,6 +5325,16 @@
         "partial": "部分索引：已索引 {{total}} 個檔案中的 {{indexed}} 個，上限 {{limit}} 個令牌。",
         "partialHint": "將資料夾拆分為較小的來源、選擇子資料夾或刪除重複檔案，以索引其餘部分。",
         "partlyIndexed": "部分已索引"
+      },
+      "storeChange": {
+        "confirm": "設定已儲存。要立即在 {{configured}} 中重建整個索引嗎？",
+        "guide": "手動重建說明",
+        "instructions": "在來源設定中變更一項分塊設定，儲存並確認「重新索引」。一般的重新索引可能會略過未變更的檔案。",
+        "omitManual": "我同意在重建索引時不包含手動新增的分塊。",
+        "paused": "同步已暫停。此來源的索引建在 {{indexed}} 中，DocsGPT 現在使用 {{configured}}。",
+        "risks": "OCR 和產生嵌入向量可能會產生費用。請先備份手動編輯的內容和保留的 S3 內容，這些資料可能只存在於 {{indexed}} 中。",
+        "unchecked": "同步已暫停。DocsGPT 無法檢查此來源的索引位於哪個向量儲存區。",
+        "uncheckedHelp": "請稍後重新載入頁面。如果此訊息仍然存在，請管理員檢查資料庫連線。"
       },
       "subtitle": "DocsGPT 可以搜尋和引用的內容：上傳的檔案、網站、Wiki，以及從連線同步的內容。",
       "syncConfirmation": "要同步「{{sourceName}}」嗎？",
@@ -5266,7 +5390,8 @@
         "empty": "此查詢未檢索到任何區塊。",
         "emptyWithThreshold": "沒有區塊的分數達到相似度門檻（{{threshold}}）。調低門檻可查看接近的結果。",
         "errors": {
-          "failed": "檢索測試失敗。請再試一次。"
+          "failed": "檢索測試失敗。請再試一次。",
+          "modelUnavailable": "請為 LLM 篩選選擇可用的模型、關閉篩選，或聯絡管理員設定預設模型。"
         },
         "filter": {
           "afterSearch": "在此向量儲存上，篩選會在搜尋之後執行，因此傳回的區塊可能較少。",
@@ -6157,9 +6282,11 @@
         "password": "密碼",
         "placeholders": {
           "apiKey": "你的 API 金鑰",
+          "apiKeyHeader": "X-API-Key",
           "bearerToken": "你的權杖",
           "oauthScopes": "OAuth 範圍（以逗號分隔）",
           "password": "你的密碼",
+          "savedHeader": "留空以保留已儲存的標頭",
           "username": "你的使用者名稱"
         },
         "reconnectServer": "重新連線伺服器",
@@ -6174,6 +6301,7 @@
         "sharedByEditor": "由 {{owner}} 分享 · 你是編輯者",
         "sharedCredentialsNotice": "已儲存的憑證不會顯示。你輸入的內容將為所有使用此工具的人取代它們。",
         "sharedOAuthOwnerOnly": "只有擁有者可以變更此伺服器的連線或重新連結其登入。你仍然可以重新命名並編輯其動作。",
+        "sseHint": "如果這是舊版 SSE 伺服器，請開啟「{{section}}」，將「{{field}}」設為「{{option}}」，然後再試一次。",
         "team": {
           "eachPerson": "每個人用自己的帳號登入",
           "eachPersonHint": "使用此伺服器的每個人都用自己的帳號登入。你需要先在「個人」中自己登入此伺服器。",
@@ -6186,6 +6314,13 @@
         "test": "測試",
         "testBeforeSave": "儲存前先測試連線。",
         "timeout": "逾時（秒）",
+        "transport": "傳輸方式",
+        "transportHint": "自動模式會先嘗試 Streamable HTTP。如果無法連線至舊版 SSE 伺服器，請選擇 SSE。",
+        "transports": {
+          "auto": "自動",
+          "http": "Streamable HTTP",
+          "sse": "SSE（舊版）"
+        },
         "username": "使用者名稱"
       },
       "method": "方法",

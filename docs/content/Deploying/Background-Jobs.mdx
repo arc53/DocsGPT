@@ -83,7 +83,11 @@ Releases before this one queued every **Daily** source at the same moment, and e
 
 A deploy, reboot or out-of-memory kill can stop an ingest halfway through embedding. The broker usually hands the task to another worker, but not always. When the progress of an ingest has not moved for 30 minutes and nothing holds its task, the `reconciliation` task queues it again on the ingest queue, under its original task id.
 
-The new task reads and chunks the files again. If the chunks and the embeddings model are the same, it continues after the last embedded chunk. Otherwise it starts again from the first chunk. FAISS keeps an unfinished index only in the stopped task's temporary folder, so on FAISS a resumed ingest always starts again.
+The new task reads and chunks the files again. It resumes only when the chunks, embedding model,
+destination and staging index match and the stored chunk count agrees with the checkpoint. An older
+checkpoint without this information starts over. FAISS builds in a temporary folder, so even a retry
+with the same task ID starts from the first chunk. If an existing source belongs to a different store,
+its sync [waits for confirmation](/Deploying/Vector-Stores#rebuild-a-source-after-changing-stores).
 
 An ingest is not queued again, and is marked failed, when:
 

@@ -387,3 +387,14 @@ class TestTextKeptPastTheCut:
         block = render_attachment_block(plan)
         assert "offset=100000" not in block
         assert "only the first 100,000 of ~240,258 tokens are included" in block
+
+
+def test_inline_partial_ocr_tells_the_model_what_text_may_be_missing() -> None:
+    """Inline and /v1 users need the same warning even if the whole result fits."""
+    pdf = att("contract.pdf", 5, mime="application/pdf", content="digital text")
+    pdf["metadata"]["ocr_language_warning"] = {"unavailable": ["chi_sim", "/private/path", "invalid\nvalue"]}
+    plan = plan_attachments([pdf], caps(), budget=50_000)
+    manifest = render_manifest(plan)
+    assert "contract.pdf" in manifest and "incomplete" in manifest and "chi_sim" in manifest
+    assert "private" not in manifest and "invalid" not in manifest
+    assert "digital text" in render_attachment_block(plan)

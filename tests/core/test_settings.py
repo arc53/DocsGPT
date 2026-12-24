@@ -393,7 +393,7 @@ class TestCrossFieldRules:
 @pytest.mark.unit
 class TestLinearSyncCaps:
     def test_linear_sync_caps_keep_their_defaults(self, monkeypatch):
-        caps = {"LINEAR_MAX_ISSUES", "LINEAR_MAX_DOCUMENTS", "LINEAR_MAX_COMMENTS"}
+        caps = {"LINEAR_MAX_ISSUES", "LINEAR_MAX_DOCUMENTS", "LINEAR_MAX_COMMENTS", "LINEAR_MAX_PAGES"}
         # Settings match environment names case-insensitively, so clear every spelling.
         for key in [key for key in os.environ if key.upper() in caps]:
             monkeypatch.delenv(key)
@@ -401,8 +401,11 @@ class TestLinearSyncCaps:
         assert (defaults.LINEAR_MAX_ISSUES, defaults.LINEAR_MAX_DOCUMENTS, defaults.LINEAR_MAX_COMMENTS) == (
             500, 100, 100,
         )
+        assert defaults.LINEAR_MAX_PAGES == 250
 
-    @pytest.mark.parametrize("name", ["LINEAR_MAX_ISSUES", "LINEAR_MAX_DOCUMENTS", "LINEAR_MAX_COMMENTS"])
+    @pytest.mark.parametrize(
+        "name", ["LINEAR_MAX_ISSUES", "LINEAR_MAX_DOCUMENTS", "LINEAR_MAX_COMMENTS", "LINEAR_MAX_PAGES"],
+    )
     def test_linear_sync_caps_stay_bounded(self, name):
         """A sync is a full read, so a Linear cap cannot be switched off with 0."""
         with pytest.raises(ValidationError, match=name):

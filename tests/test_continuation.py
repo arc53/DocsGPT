@@ -1090,7 +1090,10 @@ class TestResumeMarkResuming:
 
         @contextmanager
         def _fake_db_readonly():
-            yield MagicMock()
+            conn = MagicMock()
+            # A personal conversation has no team principal for model lookup.
+            conn.execute.return_value.scalar.return_value = None
+            yield conn
 
         monkeypatch.setattr(sp_mod, "db_readonly", _fake_db_readonly)
         monkeypatch.setattr(sp_mod, "AgentsRepository", lambda conn: fake_repo)
