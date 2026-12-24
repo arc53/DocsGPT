@@ -954,6 +954,27 @@ describe('ConversationBubble', () => {
     const cardButton = (i: number) =>
       cards()[i].querySelector<HTMLButtonElement>(':scope > button')!;
 
+    it('opens saved web and legacy links but never infers a link from a title', async () => {
+      const web = 'HTTPS://example.com/Guide';
+      const legacy = 'https://example.com/Old';
+      await render(
+        <ConversationBubble
+          type="ANSWER"
+          message="See [1], [2] and [3]."
+          sources={[
+            { title: 'Guide', text: 'First', source: web },
+            { title: 'Guide', text: 'Second', link: legacy },
+            { title: web, text: 'Third', source: 'guide.md' },
+          ]}
+        />,
+      );
+      expect(
+        cards().map((card) => card.querySelector('a')?.getAttribute('href')),
+      ).toEqual([web, legacy, undefined]);
+      expect(cards()[2].textContent).toContain(web);
+      expect(cardButton(2).textContent).toBe('Third');
+    });
+
     it("opens that card's source in the sheet when a card is clicked", async () => {
       await render(
         <ConversationBubble type="ANSWER" message="Hi" sources={sources} />,

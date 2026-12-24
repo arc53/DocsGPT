@@ -3,12 +3,16 @@
 from __future__ import annotations
 
 import time
+import uuid
+from contextlib import contextmanager
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
 from sqlalchemy import Engine, text
 
 from docsgpt.background import continuation, live_turn, wake
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+from docsgpt.streaming import message_journal
 
 
 pytestmark = pytest.mark.fresh_db
@@ -147,6 +151,60 @@ class TestLiveContinuation:
         assert continuation.continue_conversation_body(conversation_id, 0)["state"] == "failed"
         assert _row(bg_db, seen["message_id"]) is None
         assert quiet["events"][-1][0] == "message.finished"
+
+    @pytest.mark.parametrize("reserved", [True, False])
+    def test_a_model_that_is_gone_is_said_in_the_chat(self, bg_db, conversation, quiet, monkeypatch, reserved):
+        """The real turn is refused before any model call: no other model answers in its place."""
+        gone = str(uuid.uuid4())
+        opened = []
+        if not reserved:
+            monkeypatch.setattr(
+                live_turn.LiveTurn, "open", classmethod(lambda cls, conv, message_id, **kw: opened.append(message_id))
+            )
+        conversation_id, first_id = conversation
+        with bg_db.begin() as conn:
+            ConversationsRepository(conn).update_message_by_id(first_id, {"model_id": gone})
+        _queue(conversation_id)
+        assert continuation.continue_conversation_body(conversation_id, 0) == {
+            "state": "failed", "message_id": quiet["continued"][0][2], "error": "ModelNotAvailableError",
+        }
+        message_id = quiet["continued"][0][2]
+        assert opened == ([] if reserved else [message_id])
+        row = _row(bg_db, message_id)
+        assert row["status"] == "failed"
+        assert row["message_metadata"]["error_code"] == "model_unavailable"
+        assert row["message_metadata"]["wake"]
+        assert gone not in str(dict(row))
+        if reserved:
+            ((kind, payload),) = _journal(bg_db, message_id)
+            assert (kind, payload["code"]) == ("error", "model_unavailable")
+            assert payload["error"] == row["message_metadata"]["error"]
+        # The result is not lost: the user's next message can still take it.
+        with bg_db.connect() as conn:
+            status = conn.execute(text("SELECT status FROM conversation_wakes WHERE dedupe_key = 'k1'")).scalar()
+            messages = ConversationsRepository(conn).get_messages(conversation_id)
+        assert status == "failed"
+        assert messages[-1]["model_id"] is None
+        assert quiet["notified"] == []
+
+    @pytest.mark.parametrize("saved, state", [("NOT_FOUND", "superseded_by_user"), ("INVALID", "failed")])
+    def test_a_model_refusal_that_cannot_be_saved_leaves_no_row(self, bg_db, conversation, quiet, monkeypatch,
+                                                                saved, state):
+        from docsgpt.llm.llm_creator import ModelNotAvailableError
+
+        def body(message_id, live):
+            raise ModelNotAvailableError("gone")
+
+        monkeypatch.setattr(
+            live_turn.LiveTurn, "finish", lambda self, *a, **kw: live_turn.MessageUpdateOutcome[saved]
+        )
+        discarded = []
+        monkeypatch.setattr(live_turn.LiveTurn, "discard", lambda self: discarded.append(self._close()))
+        _install(monkeypatch, body)
+        _queue(conversation[0])
+        assert continuation.continue_conversation_body(conversation[0], 0)["state"] == state
+        assert len(discarded) == (saved == "INVALID")
+        assert quiet["continued"] == []
 
     def test_the_users_stop_reaches_the_turn(self, bg_db, conversation, quiet, monkeypatch):
         monkeypatch.setattr(live_turn, "STOP_POLL_SECONDS", 0.01)
@@ -394,6 +452,17 @@ class TestBudgetContinuation:
             "error", {"type": "error", "error": "Stopped: time limit.", "code": "time_limit"}
         )
 
+    def test_time_limit_without_a_row_appends_the_failed_answer(self, bg_db, conversation, quiet, monkeypatch):
+        monkeypatch.setattr(live_turn.LiveTurn, "open", classmethod(lambda cls, *a, **kw: None))
+        seen = _install(
+            monkeypatch, lambda mid, live: _outcome("Partial", error_type="TimeLimit", error="Stopped: time limit.")
+        )
+        _queue(conversation[0])
+        assert continuation.continue_conversation_body(conversation[0])["state"] == "failed"
+        row = _row(bg_db, seen["message_id"])
+        assert (row["status"], row["response"]) == ("failed", "Partial")
+        assert row["message_metadata"]["error_code"] == "time_limit"
+
     def test_time_limit_still_schedules_the_remaining_wakes(self, bg_db, conversation, quiet, monkeypatch):
         rest = []
         monkeypatch.setattr(wake, "schedule_pending", rest.append)
@@ -440,3 +509,77 @@ class TestBudgetContinuation:
         assert result["state"] == "failed"
         assert row["status"] == "failed"
         assert row["response"] == "Saved before runner returned"
+
+
+def test_the_whole_turn_is_journaled_before_its_row_is_complete(bg_db, conversation, quiet, monkeypatch):
+    """A client that reconnects on a complete row gets no later events."""
+    conversation_id, _ = conversation
+    message_id = str(uuid.uuid4())
+    turn = live_turn.LiveTurn.open(
+        _conversation_row(bg_db, conversation_id), message_id, prompt="p", metadata={}
+    )
+    monkeypatch.setattr(turn._journal, "_should_flush", lambda: False)
+    turn.event({"answer": "The page changed."})
+    journaled = []
+    real = ConversationsRepository.update_message_by_id
+
+    def update(self, *args, **kwargs):
+        journaled.extend(_journal(bg_db, message_id))
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(ConversationsRepository, "update_message_by_id", update)
+    turn.finish(_outcome("The page changed."), metadata={})
+    assert [payload.get("answer") for _, payload in journaled] == ["The page changed."]
+
+
+@pytest.fixture()
+def interrupted(bg_db, conversation, quiet, monkeypatch):
+    """A turn whose next journal write is cut short by Celery's soft time limit, before or after its commit."""
+    conversation_id, _ = conversation
+    message_id = str(uuid.uuid4())
+    turn = live_turn.LiveTurn.open(_conversation_row(bg_db, conversation_id), message_id, prompt="p", metadata={})
+    real = message_journal.db_session
+
+    def interrupt(when):
+        @contextmanager
+        def session():
+            monkeypatch.setattr(message_journal, "db_session", real)
+            with real() as conn:
+                yield conn
+                if when == "before commit":
+                    raise SoftTimeLimitExceeded()
+            raise SoftTimeLimitExceeded()
+
+        monkeypatch.setattr(message_journal, "db_session", session)
+
+    return turn, message_id, interrupt
+
+
+@pytest.mark.parametrize("when", ["before commit", "after commit"])
+def test_a_time_limit_during_a_write_ends_the_turn_and_keeps_its_events(bg_db, interrupted, monkeypatch, when):
+    turn, message_id, interrupt = interrupted
+    monkeypatch.setattr(turn._journal, "_should_flush", lambda: True)
+    interrupt(when)
+    with pytest.raises(SoftTimeLimitExceeded):
+        turn.event({"answer": "The page changed."})
+
+    turn.finish(_outcome("The page changed.", error_type="TimeLimit"), metadata={})
+
+    assert _row(bg_db, message_id)["status"] == "failed"
+    assert [(kind, payload.get("answer")) for kind, payload in _journal(bg_db, message_id)] == [
+        ("answer", "The page changed."), ("error", None),
+    ]
+
+
+def test_a_time_limit_while_finishing_loses_nothing(bg_db, interrupted, monkeypatch):
+    turn, message_id, interrupt = interrupted
+    monkeypatch.setattr(turn._journal, "_should_flush", lambda: False)
+    turn.event({"answer": "The page changed."})
+    interrupt("before commit")
+
+    turn.finish(_outcome("The page changed."), metadata={})
+
+    assert _row(bg_db, message_id)["status"] == "complete"
+    assert [(kind, payload.get("answer")) for kind, payload in _journal(bg_db, message_id)] == [
+        ("answer", "The page changed."), ("end", None),
+    ]

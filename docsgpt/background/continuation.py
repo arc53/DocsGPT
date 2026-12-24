@@ -42,7 +42,9 @@ from docsgpt.background.context import BackgroundContext, auto_resume_allowed
 from docsgpt.background.events import publish_conversation_continued
 from docsgpt.background.live_turn import LiveTurn, turn_failure
 from docsgpt.core.settings import settings
+from docsgpt.error import user_facing_error
 from docsgpt.guardrails.config import context_window_limit_of
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.quotas.payer import published_access_payer
 from docsgpt.storage.db.base_repository import row_to_dict
 from docsgpt.storage.db.repositories.agents import agent_row_to_dict
@@ -390,13 +392,16 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
 
     The message is written while the turn runs (:class:`LiveTurn`), so the
     chat shows it working and can stop it; a silent or failed turn takes it
-    back out. When the row can't be reserved the message is appended at the end.
+    back out, except one refused for its model, which says so. When the row can't be reserved the message is appended at the end.
     """
     conversation_id = str(conversation["id"])
     user_id = conversation["user_id"]
     live = LiveTurn.open(conversation, message_id, prompt=wake.render_events(wakes), metadata=_wake_metadata(wakes))
     try:
         outcome = _run_turn(conversation, messages, wakes, message_id=message_id, live=live)
+    except ModelNotAvailableError as exc:
+        logger.exception("continuation turn failed in %s", conversation_id)
+        return _say_model_unavailable(conversation, wakes, exc, message_id=message_id, live=live)
     except Exception as exc:
         from docsgpt.core.run_budget import is_budget_exhausted
 
@@ -477,6 +482,50 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
     _notify(conversation, wakes, answer)
     wake.schedule_pending(conversation_id)
     return {"state": "delivered", "message_id": message_id, "events": len(wakes)}
+
+
+def _say_model_unavailable(
+    conversation: Dict[str, Any],
+    wakes: List[Dict[str, Any]],
+    exc: ModelNotAvailableError,
+    *,
+    message_id: str,
+    live: Optional[LiveTurn],
+) -> Dict[str, Any]:
+    """Leave the failed turn in the chat when its model is unavailable, worded as a refused chat turn is.
+
+    No other model answers in its place, and only the user can choose one.
+    The results stay deliverable to their next message.
+
+    Args:
+        conversation: The conversation row.
+        wakes: The claimed wakes.
+        exc: The refusal. Its text can name a custom model, so it never reaches the chat.
+        message_id: The id the turn's message is written under.
+        live: The reserved message, or None to append one.
+
+    Returns:
+        The task result: ``failed``, or ``superseded_by_user`` when the user removed the message meanwhile.
+    """
+    from docsgpt.api.answer.services.conversation_service import TERMINATED_RESPONSE_PLACEHOLDER
+
+    _settle(wakes, "failed", job_state="pending", error=str(exc)[:500])
+    public = user_facing_error(exc)
+    failure = {"error": public.message, "error_code": public.code}
+    outcome = {"answer": TERMINATED_RESPONSE_PLACEHOLDER}
+    if live is None:
+        _append(conversation, wakes, outcome, message_id=message_id, failure=failure)
+    else:
+        saved = live.finish(outcome, metadata={**_wake_metadata(wakes), **failure})
+        if saved is MessageUpdateOutcome.NOT_FOUND:
+            return {"state": "superseded_by_user"}
+        if saved is not MessageUpdateOutcome.UPDATED:
+            live.discard()
+            return {"state": "failed", "error": type(exc).__name__}
+    publish_conversation_continued(
+        conversation["user_id"], str(conversation["id"]), message_id, wakes[0].get("source") or "job"
+    )
+    return {"state": "failed", "message_id": message_id, "error": type(exc).__name__}
 
 
 def defer_round(conversation: Dict[str, Any], message_id: str) -> None:
@@ -708,10 +757,21 @@ def _responses_metadata(outcome: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _append(
-    conversation: Dict[str, Any], wakes: List[Dict[str, Any]], outcome: Dict[str, Any], *,
-    message_id: str, failure: Dict[str, str]
+    conversation: Dict[str, Any], wakes: List[Dict[str, Any]], outcome: Dict[str, Any], *, message_id: str,
+    failure: Dict[str, Any],
 ) -> Dict[str, Any]:
-    """Append the continuation as an assistant turn; its prompt is the event text, marked as not the user's."""
+    """Append the continuation as an assistant turn; its prompt is the event text, marked as not the user's.
+
+    Args:
+        conversation: The conversation row.
+        wakes: The events the turn answers.
+        outcome: What the turn produced.
+        message_id: The id the message is written under.
+        failure: The ``error`` and ``error_code`` of a refused or interrupted turn, or an empty mapping.
+
+    Returns:
+        The message row.
+    """
     with db_session() as conn:
         return ConversationsRepository(conn).append_message(
             str(conversation["id"]),
@@ -727,9 +787,7 @@ def _append(
                 # the wake: without it the user's next turn cannot chain onto
                 # this one and resends the whole history.
                 "status": "failed" if failure else "complete",
-                "metadata": {
-                    **_responses_metadata(outcome), **_wake_metadata(wakes), **failure,
-                },
+                "metadata": {**_responses_metadata(outcome), **_wake_metadata(wakes), **failure},
             },
         )
 

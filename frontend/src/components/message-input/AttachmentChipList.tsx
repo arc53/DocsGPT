@@ -8,6 +8,7 @@ import type { Attachment } from '../../upload/uploadSlice';
 import { IconButton } from '../ui/icon-button';
 import { Tooltip, TooltipContent, TooltipTrigger } from '../ui/tooltip';
 import { cn, focusRing } from '@/lib/utils';
+import { ocrLanguageMessage } from '@/utils/ocrLanguageWarning';
 
 type AttachmentChipListProps = {
   attachments: Attachment[];
@@ -46,7 +47,9 @@ export default function AttachmentChipList({
   // Not a failure either: the file is kept with the text it has, but its
   // scanned pages were not read, and the reason is the user's to act on.
   const ocrSkipped = attachments.filter(
-    (attachment) => attachment.status === 'completed' && attachment.ocrRefused,
+    (attachment) =>
+      attachment.status === 'completed' &&
+      (attachment.ocrRefused || attachment.ocrLanguageWarning),
   );
 
   return (
@@ -220,23 +223,32 @@ export default function AttachmentChipList({
 
       {ocrSkipped.length > 0 && (
         <div
-          className="text-muted-foreground flex flex-col gap-0.5 px-2 pb-1 text-xs sm:px-3"
+          className="text-muted-foreground scrollbar-overlay flex max-h-32 flex-col gap-0.5 overflow-y-auto px-2 pb-1 text-xs wrap-anywhere sm:px-3"
           role="status"
           data-slot="attachment-ocr-skipped"
         >
           {ocrSkipped.map((attachment) => (
             <span key={attachment.id}>
-              {t(
-                attachment.ocrRefused === 'no_payer'
-                  ? 'conversation.attachments.ocrSkippedNoPayer'
-                  : 'conversation.attachments.ocrSkippedBudget',
-                // A file name is shown as it is: React escapes it, and i18next
-                // escaping it too would show "a&amp;b.pdf".
-                {
-                  name: attachment.fileName,
-                  interpolation: { escapeValue: false },
-                },
-              )}
+              {attachment.ocrLanguageWarning
+                ? ocrLanguageMessage(
+                    t,
+                    attachment.ocrLanguageWarning,
+                    attachment.extractionStatus === 'no_text'
+                      ? 'originalKept'
+                      : 'attachment',
+                    attachment.fileName,
+                  )
+                : t(
+                    attachment.ocrRefused === 'no_payer'
+                      ? 'conversation.attachments.ocrSkippedNoPayer'
+                      : 'conversation.attachments.ocrSkippedBudget',
+                    // A file name is shown as it is: React escapes it, and i18next
+                    // escaping it too would show "a&amp;b.pdf".
+                    {
+                      name: attachment.fileName,
+                      interpolation: { escapeValue: false },
+                    },
+                  )}
             </span>
           ))}
         </div>

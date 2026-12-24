@@ -76,12 +76,14 @@ export const ChatCompanionContext = createContext<{
 
 export const useChatCompanion = () => useContext(ChatCompanionContext);
 
-/** The source's web address, when it is one a browser can open. */
+export const isWebAddress = (value: unknown): value is string =>
+  typeof value === 'string' && /^https?:\/\//i.test(value);
+
+/** Only an address saved with the answer can open the original document. */
 export function sourceHref(source: AnswerSource): string | null {
-  const isWeb = (value?: string) => !!value && /^https?:\/\//i.test(value);
-  if (isWeb(source.url)) return source.url!;
-  const value = source.source ?? source.link ?? '';
-  return isWeb(value) ? value : null;
+  if (isWebAddress(source.url)) return source.url;
+  const value = source.source ?? source.link;
+  return isWebAddress(value) ? value : null;
 }
 
 /**

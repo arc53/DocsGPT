@@ -20,8 +20,8 @@ from datetime import datetime
 from enum import Enum
 from typing import Iterable, Optional
 
-from sqlalchemy import Connection, text
-from sqlalchemy.dialects.postgresql import insert as pg_insert
+from sqlalchemy import Connection, cast, func, text
+from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 
 from docsgpt.storage.db.base_repository import like_escape, looks_like_uuid, row_to_dict
 from docsgpt.storage.db.models import conversations_table, conversation_messages_table
@@ -1163,8 +1163,12 @@ class ConversationsRepository:
         attachments: list[str] | None = None,
         model_id: str | None = None,
         metadata: dict | None = None,
+        heartbeat: bool = False,
     ) -> dict:
-        """Pre-persist a placeholder assistant message before the LLM call."""
+        """Pre-persist a placeholder assistant message before the LLM call.
+
+        ``heartbeat`` also stamps ``last_heartbeat_at``, as :meth:`heartbeat_message` would.
+        """
         self._conn.execute(
             text(
                 "SELECT id FROM conversations "
@@ -1191,6 +1195,10 @@ class ConversationsRepository:
             "model_id": model_id,
             "message_metadata": metadata or {},
         }
+        if heartbeat:
+            values["message_metadata"] = cast(metadata or {}, JSONB).op("||")(
+                func.jsonb_build_object("last_heartbeat_at", func.clock_timestamp())
+            )
         if attachments:
             resolved = self._resolve_attachment_refs(
                 [str(a) for a in attachments],

@@ -78,6 +78,24 @@ class TestNormalizeStatus:
 
 
 class TestListing:
+    def test_only_managers_receive_safe_mcp_reconnect_settings(self, pg_conn):
+        from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
+        from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
+
+        connection = ConnectorSessionsRepository(pg_conn).create(
+            "alice", "custom_mcp", connector_key="custom_mcp", auth_kind="none", server_url="https://example.com",
+        )
+        settings = {"server_url": "https://example.com/events", "transport_type": "sse", "auth_type": "none"}
+        UserToolsRepository(pg_conn).create(
+            "alice", "mcp_tool", connection_id=str(connection["id"]),
+            config={**settings, "headers": {"Authorization": "secret"}, "encrypted_credentials": "secret"},
+        )
+        manager = service.connection_detail(pg_conn, connection, viewer="alice")
+        assert manager["tools"][0]["mcp_config"] == settings
+        assert "secret" not in json.dumps(manager)
+        summary = service.connection_detail(pg_conn, connection)
+        assert "mcp_config" not in summary["tools"][0]
+
     def test_lists_finished_connections_with_counts(self, pg_conn):
         drive = _session(pg_conn)
         _session(pg_conn, provider="confluence", status="pending", user_email=None)

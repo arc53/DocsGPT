@@ -21,12 +21,88 @@ pgvector is the reference: when two stores behave differently, pgvector's behavi
 VECTOR_STORE=pgvector
 ```
 
-Changing `VECTOR_STORE` later doesn't move the existing chunks, and a reingest alone won't fill the new store: it re-embeds only the files that changed since the last ingest, so a source whose files haven't changed reports no changes and stays empty on the new store. A sync of a website, GitHub or connector source does the same. To rebuild a source on the new store, do one of these:
+## Rebuild a source after changing stores
 
-- Change one of its [chunking settings](/Sources/Per-source-configuration#chunking-configuration) in the source's **Settings**, save, and accept the reingest the dialog offers. The first reingest after a chunking change rebuilds every file of an uploaded source, and for a website, GitHub or connector source it runs a sync that rebuilds the source in full. Change the setting back afterwards if you like; the next reingest then rebuilds the source once more.
-- Delete the source and add it again. It gets a new ID, so attach it to its agents again.
+Changing `VECTOR_STORE` leaves the old index where it is. DocsGPT shows the old and new stores and
+pauses syncs and index edits for affected sources. Searches on the new store can return nothing until
+you rebuild. If the change was accidental, restore the old settings on the API and all workers and
+restart them. A source that still has its last published index there can sync again.
 
-A wiki isn't reingested: each of its pages is embedded on the new store the next time its text changes; a save that changes nothing doesn't embed it.
+<Callout type="warning">
+Each rebuild can incur OCR and embedding charges. Back up manual edits and chunks added by hand
+before switching. Rebuilding from the originals loses those edits. A version of an S3 object kept
+only in the old index can't be copied from the new store. Restore the object or fix the read error
+before rebuilding. Keep the old store until you've checked the new one.
+</Callout>
+
+To keep a source's ID and its agent attachments, rebuild it from its files or upstream service.
+Ordinary **Reingest** can skip unchanged files. Use the confirmation in **Settings** instead.
+
+1. Open the source's **Settings**. Under [**Chunking**](/Sources/Per-source-configuration#chunking-configuration),
+   change a setting, such as **Duplicate headers across chunks**.
+2. Select **Save**. Check both store names in the dialog. If the source has chunks added by hand,
+   confirm you can leave them out. Choose **Reingest** to rebuild every file. **Later** saves the
+   setting without starting a rebuild. Change a chunking setting again to get a new confirmation.
+3. Check the documents and try a search. Repeat for each affected source. Changing the setting back
+   and confirming another reingest pays the cost of a second rebuild.
+
+An incomplete read can stop the rebuild. Fix missing files, access or limits and try again. If an
+uploaded file can't be read, the error names it. Open the source, delete that file or its folder, then
+change a chunking setting again and confirm **Reingest**. Deleting removes the original file for good,
+so keep a copy if you need it. At least one file has to stay. Until the rebuild you can delete uploaded
+files but not add or replace them. For a website or a connected source, fix the cause at its origin: its
+pages and selection can't be changed until the rebuild. If you go back to the old store instead, choose
+**Reingest** there to drop the deleted files from its index.
+
+A failed attempt keeps the previous store on record. [Basic stores](#capabilities) rebuild in place,
+so a failed write can leave some chunks in the destination. After a successful rebuild, switching back
+pauses the source again.
+
+For an API client, change the source's `chunking` in `PATCH /api/sources/{id}/config`. On a store
+change the response includes `vector_store_mismatch` and a `store_rebuild` value. After confirmation,
+send that value with `source_id` in `POST /api/sources/reingest`. If `has_manual_chunks` is true,
+include `"remove_manual": true` only with permission to omit them. To delete an unreadable upload first,
+call `POST /api/manage_source_files` with the operation `remove` or `remove_directory`. It starts no
+reingest until you confirm the rebuild.
+
+You can also delete and add the source again. It gets a new ID, so attach it to its agents again.
+Wikis work page by page. Each page is embedded in the new store when its text next changes. Saving
+unchanged text does nothing.
+
+DocsGPT records the store's name on first boot after upgrade and assumes older, unmarked sources
+used it. It can't detect a switch made before that boot, or a new host, database, collection or
+directory under the same store name. Check those destinations yourself before resuming syncs.
+
+### Correct the store DocsGPT saved
+
+If the first upgraded API or worker started without the right `VECTOR_STORE`, DocsGPT saved the wrong
+name (`faiss` when the setting was missing). Older sources then show **Sync paused** although their index
+never moved. Fixing the setting alone doesn't resume them. Don't rebuild them. Correct the saved name instead:
+
+1. Set the right `VECTOR_STORE` on the API and every worker.
+2. Run `docsgpt vector-store-baseline` to see the saved name, `VECTOR_STORE` and the number of unmarked
+   sources. `docsgpt doctor` shows both names too, and warns when they pause sources.
+3. Run `docsgpt vector-store-baseline --set <store>` with the store that holds the existing indexes.
+   It says how many unmarked sources are paused now and how many would be after the change, then asks
+   for confirmation. Add `--yes` in a script. A wrong name can pause sources that work today.
+4. Restart the API and every worker. Each keeps the old name until it restarts.
+
+On a Docker install, run the command inside the backend container:
+`docker compose exec backend python -m docsgpt vector-store-baseline`.
+
+The command changes only the saved name. It rewrites no source and moves no index. A source that has
+been indexed since the upgrade has its own store on record and ignores the saved name.
+
+### When the store can't be checked
+
+If the database doesn't answer when a process starts, DocsGPT can't read the saved name. Older sources
+show **Sync paused** with a note that the store couldn't be checked. DocsGPT refuses to rebuild them or
+save a chunking change until it can, because their index may already be in the right place. The API answers
+`409` with the code `vector_store_unchecked`.
+
+DocsGPT tries again every few seconds while those sources are in use, so this clears without a restart
+once the database answers. Reload the page to see the current state. If the note stays, run
+`docsgpt doctor` and check the API and worker logs.
 
 ## Capabilities
 

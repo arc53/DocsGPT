@@ -1,4 +1,3 @@
-import hashlib
 import os
 import logging
 from typing import Any, List, Optional
@@ -142,13 +141,9 @@ def _init_progress_and_resume_index(
 ) -> int:
     """Upsert the progress row and return the next chunk index to embed.
 
-    The repository keeps ``last_index`` for the same work: the same
-    ``attempt_id`` (a Celery autoretry of the task), or — when a
-    ``fingerprint`` is given — the same chunk set left unfinished by an
-    earlier task, such as one a restart killed. Anything else resets the
-    checkpoint so the loop starts from chunk 0; this is what keeps a
-    completed checkpoint from silently no-op'ing the next sync/reingest.
-    See ``IngestChunkProgressRepository.init_progress``.
+    Only a matching destination-bound fingerprint can resume an unfinished
+    embed. A completed embed can be reused only by the same task, and file
+    builds (FAISS) always start over.
 
     Best-effort: a DB outage falls back to ``0`` (fresh run from
     chunk 0). The embed loop's own re-raise still ensures partial
@@ -174,12 +169,14 @@ def _init_progress_and_resume_index(
     return int(last_index) + 1
 
 
-def _record_progress(source_id: str, last_index: int, embedded_chunks: int) -> None:
+def _record_progress(
+    source_id: str, fingerprint: Optional[str], *, last_index: int, embedded_chunks: int,
+) -> None:
     """Best-effort checkpoint after each chunk; logged but never raised."""
     try:
         with db_session() as conn:
             IngestChunkProgressRepository(conn).record_chunk(
-                source_id, last_index=last_index, embedded_chunks=embedded_chunks
+                source_id, last_index=last_index, embedded_chunks=embedded_chunks, fingerprint=fingerprint,
             )
     except Exception as e:
         logging.warning(
@@ -193,6 +190,7 @@ def _embed_batch_individually(
     batch_start: int,
     batch_end: int,
     source_id: str,
+    fingerprint: Optional[str],
 ) -> tuple[Exception | None, int | None]:
     """Re-run one failed batch a chunk at a time, checkpointing as it goes.
 
@@ -206,6 +204,7 @@ def _embed_batch_individually(
         batch_start: Index of the first chunk in the failed batch.
         batch_end: Index one past the last chunk in the failed batch.
         source_id: Unique identifier for the source.
+        fingerprint: The checkpoint this batch belongs to.
 
     Returns:
         ``(None, None)`` when every chunk succeeded on its own, else the
@@ -214,7 +213,8 @@ def _embed_batch_individually(
     for idx in range(batch_start, batch_end):
         try:
             add_text_to_store_with_retry(store, docs[idx], source_id)
-            _record_progress(source_id, last_index=idx, embedded_chunks=idx + 1)
+            if idx + 1 < len(docs):
+                _record_progress(source_id, fingerprint, last_index=idx, embedded_chunks=idx + 1)
         except Exception as e:
             return e, idx
     return None, None
@@ -227,7 +227,7 @@ def assert_index_complete(source_id: str) -> None:
     Defense-in-depth tripwire that workers run after
     ``embed_and_store_documents`` to catch any future swallow path
     that bypasses the function's own re-raise — the chunk-progress
-    row is the authoritative record of how many chunks landed.
+    row is marked complete only after verifying the destination.
     No-op when no row exists (zero-doc validation raised before init,
     or progress repo was unreachable).
     """
@@ -267,13 +267,9 @@ def embed_and_store_documents(
 ) -> int:
     """Embeds documents and stores them in a vector store.
 
-    Resumable from ``last_index + 1`` across Celery autoretries of the
-    same task, and across tasks that bring the same chunk set to an
-    unfinished checkpoint (the reconciler's resume of an ingest a restart
-    killed). Any other run (a fresh sync / reingest, changed content)
-    resets the checkpoint so the index is rebuilt from chunk 0 — this is
-    what keeps a completed checkpoint from poisoning the next sync. A
-    resumable task (see ``ingest_resume.RESUMABLE_INGEST_TASKS``) also
+    Resumable from ``last_index + 1`` only when the checkpoint matches
+    the chunks, model and destination and the store has the expected rows.
+    FAISS builds fresh files on every attempt. A resumable task (see ``ingest_resume.RESUMABLE_INGEST_TASKS``) also
     stores its arguments on the row until the embed finishes.
 
     Args:
@@ -337,80 +333,39 @@ def embed_and_store_documents(
 
     total_docs = len(docs)
     index_id = str(index_id) if index_id else str(source_id)
-    # A store that builds index files (FAISS) keeps a partial index only in
-    # the dead task's temp dir, so a new task can never continue one: it gets
-    # no fingerprint. A staged run's fingerprint is its own, so it never
-    # continues chunks stored in place (which its swap would delete), nor an
-    # in-place run staged ones.
-    builds_index_files = VectorCreator.store_class(settings.VECTOR_STORE).builds_index_files()
-    fingerprint = None
-    if not builds_index_files:
-        fingerprint = chunk_fingerprint(docs)
-        if index_id != str(source_id):
-            fingerprint = hashlib.sha256(f"{index_id}\n{fingerprint}".encode("utf-8")).hexdigest()
-    # Atomic upsert that preserves the checkpoint for the same work (an
-    # autoretry of this task, or a new task over the same chunk set after a
-    # restart killed the last one) and resets it otherwise (fresh sync /
-    # reingest, changed content). Returns the resume index — 0 means "start
-    # fresh".
+    backend = settings.VECTOR_STORE
+    builds_index_files = VectorCreator.store_class(backend).builds_index_files()
+    fingerprint = None if builds_index_files else chunk_fingerprint(docs, index_id=index_id)
     resume_index = _init_progress_and_resume_index(
         source_id, total_docs, attempt_id,
         fingerprint=fingerprint,
         dispatch=dispatch_of(task_status, source_id),
     )
-    is_resume = resume_index > 0
 
-    # Initialize vector store
     if builds_index_files:
-        if is_resume:
-            # Load the existing FAISS index from storage so chunks
-            # already embedded by the prior attempt survive the
-            # save_local rewrite at the end of this run.
-            store = VectorCreator.create_vectorstore(
-                settings.VECTOR_STORE,
-                source_id=source_id,
-                embeddings_key=settings.EMBEDDINGS_KEY,
-            )
-            loop_start = resume_index
-        else:
-            # FAISS requires at least one doc to construct the store;
-            # seed with ``docs[0]`` and let the loop pick up at index 1.
-            store = VectorCreator.create_vectorstore(
-                settings.VECTOR_STORE,
-                docs_init=[docs[0]],
-                source_id=source_id,
-                embeddings_key=settings.EMBEDDINGS_KEY,
-            )
-            # Record the seeded chunk so single-doc ingests don't fail
-            # ``assert_index_complete`` — the loop never runs for
-            # ``total_docs == 1`` and would otherwise leave
-            # ``embedded_chunks`` at 0 / ``last_index`` at -1. The loop
-            # body's per-iteration ``_record_progress`` overshoots
-            # correctly for multi-chunk runs (counts seed + iterations),
-            # so writing this checkpoint up-front is a no-op for those.
-            _record_progress(source_id, last_index=0, embedded_chunks=1)
-            loop_start = 1
+        # A retry has a new temp directory. The published files, if any,
+        # belong to the previous successful build, never to this checkpoint.
+        store = VectorCreator.create_vectorstore(
+            backend, docs_init=[docs[0]], source_id=index_id, embeddings_key=settings.EMBEDDINGS_KEY,
+        )
+        if total_docs > 1:
+            _record_progress(source_id, fingerprint, last_index=0, embedded_chunks=1)
+        loop_start = 1
     else:
         store = VectorCreator.create_vectorstore(
-            settings.VECTOR_STORE,
-            source_id=index_id,
-            embeddings_key=settings.EMBEDDINGS_KEY,
+            backend, source_id=index_id, embeddings_key=settings.EMBEDDINGS_KEY,
         )
-        # Only wipe the index on a fresh run — a resume must keep the
-        # chunks that earlier attempts already embedded. A staged run wipes
-        # only its staging id: what an earlier rebuild left there.
-        if not is_resume:
+        # A kill between a store write and its checkpoint can also leave
+        # *more* rows than expected. Never append to either kind of mismatch.
+        if resume_index and not store.has_expected_rows(
+            [sanitize_content(d.page_content) for d in docs[:resume_index]]
+        ):
+            logging.warning("Restarting ingest of %s: stored rows do not match the checkpoint", index_id)
+            _record_progress(source_id, fingerprint, last_index=-1, embedded_chunks=0)
+            resume_index = 0
+        if not resume_index:
             store.delete_index()
         loop_start = resume_index
-
-    if is_resume and loop_start >= total_docs:
-        # Nothing left to do; the loop runs zero iterations and
-        # downstream finalize logic still executes. This is only
-        # reachable on a same-attempt retry of a task whose previous
-        # attempt finished — typically a Celery acks_late redelivery
-        # after the task already returned. The ``assert_index_complete``
-        # tripwire still validates ``embedded == total`` afterwards.
-        loop_start = total_docs
 
     # Process and embed documents, one batch per embed request. Progress is
     # checkpointed per batch rather than per chunk, so a 3k-chunk ingest
@@ -470,9 +425,9 @@ def embed_and_store_documents(
             add_texts_to_store_with_retry(
                 store, docs[batch_start:batch_end], source_id
             )
-            _record_progress(
-                source_id, last_index=last_idx, embedded_chunks=batch_end
-            )
+            # Do not close the checkpoint until the store itself agrees.
+            if batch_end < total_docs:
+                _record_progress(source_id, fingerprint, last_index=last_idx, embedded_chunks=batch_end)
         except Exception as batch_exc:
             # The batch failed as a unit and wrote nothing (``add_texts``
             # embeds before it inserts and rolls back). Re-run it one chunk
@@ -485,7 +440,7 @@ def embed_and_store_documents(
                 f"({batch_exc}); retrying individually to isolate the failure"
             )
             chunk_error, failed_idx = _embed_batch_individually(
-                store, docs, batch_start, batch_end, source_id
+                store, docs, batch_start, batch_end, source_id, fingerprint
             )
             if chunk_error is None:
                 # Every chunk passed on its own — the batch-level failure was
@@ -495,38 +450,22 @@ def embed_and_store_documents(
                 f"Error embedding document {failed_idx}: {chunk_error}",
                 exc_info=True,
             )
-            logging.info(
-                f"Saving progress at document {failed_idx} out of {total_docs}"
-            )
-            try:
-                store.save_local(folder_name)
-                logging.info("Progress saved successfully")
-            except Exception as save_error:
-                logging.error(f"CRITICAL: Failed to save progress: {save_error}", exc_info=True)
-                # Continue without breaking to attempt final save
             break
 
-    # Save the vector store: a build of index files is written out whole.
-    if builds_index_files:
-        try:
-            store.save_local(folder_name)
-            logging.info("Vector store saved successfully.")
-        except Exception as e:
-            logging.error(f"CRITICAL: Failed to save final vector store: {e}", exc_info=True)
-            raise OSError(f"Unable to save vector store to {folder_name}: {e}") from e
-    else:
-        logging.info("Vector store saved successfully.")
-
-    # Re-raise after the partial save: the chunks that *did* embed are
-    # flushed to disk and recorded in ``ingest_chunk_progress``, so a
-    # Celery autoretry resumes via ``_read_resume_index`` and only
-    # re-runs the failed-and-after chunks. Without the raise, the
-    # task body returns success and ``with_idempotency`` finalises
-    # ``task_dedup`` as ``completed`` for a partial index — poisoning
-    # the cache for 24h.
+    # A partial build must never be published. Server-side rows can be
+    # resumed, while a file build starts again in a new scratch directory.
     if chunk_error is not None:
         raise EmbeddingPipelineError(
             f"embed failure at chunk {failed_idx}/{total_docs} "
             f"for source {source_id}"
         ) from chunk_error
+    if not store.has_expected_rows([sanitize_content(d.page_content) for d in docs]):
+        _record_progress(source_id, fingerprint, last_index=-1, embedded_chunks=0)
+        raise EmbeddingPipelineError(f"partial index for source {source_id}: expected all {total_docs} chunks")
+    if builds_index_files:
+        try:
+            store.save_local(folder_name, publish=False)
+        except Exception as e:
+            raise OSError(f"Unable to save vector store to {folder_name}: {e}") from e
+    _record_progress(source_id, fingerprint, last_index=total_docs - 1, embedded_chunks=total_docs)
     return total_docs

@@ -29,6 +29,7 @@ import {
   handleSubmitToolActions,
 } from './conversationHandlers';
 import { pendingQuestionCall } from './questionCall';
+import { TERMINATED_RESPONSE_PLACEHOLDER } from './conversationModels';
 import type { ToolCallsType } from './types';
 import reducer, {
   addQuery,
@@ -1485,6 +1486,65 @@ describe('stopAnswer', () => {
     await stopping;
     expect(store.getState().conversation.status).toBe('loading');
     handleAbort();
+  });
+});
+
+describe('failed workflow partial answers', () => {
+  const progress = {
+    status: 'failed',
+    workflow_run_id: 'run-1',
+    response: 'First item',
+    segments: [{ kind: 'text', length: 10 }],
+    sources: [{ title: 'Orders' }],
+  };
+  const unavailable = {
+    error: 'Choose another model for Review.',
+    error_code: 'workflow_model_unavailable',
+    error_params: { step: 'Review', loop: 'Orders', item: 2, total: 3 },
+  };
+
+  it.each([
+    unavailable,
+    { error: 'The workflow stopped after 50 node visits.' },
+  ])('keeps earlier steps on reload and polling after $error', (failure) => {
+    const reloaded = mapServerQueryToClient({
+      ...progress,
+      metadata: failure,
+    });
+    const polled = reducer(
+      seedSlice(),
+      applyMessageTail({ index: 0, tail: { ...progress, ...failure } }),
+    ).queries[0];
+
+    for (const turn of [reloaded, polled]) {
+      expect(turn).toMatchObject({
+        workflow_run_id: 'run-1',
+        messageStatus: 'failed',
+        response: 'First item',
+        sources: progress.sources,
+        segments: [{ kind: 'text', text: 'First item' }],
+        error: failure.error,
+      });
+      if ('error_code' in failure) {
+        expect(turn.errorCode).toBe(failure.error_code);
+        expect(turn.errorParams).toEqual(failure.error_params);
+      }
+    }
+  });
+
+  it('never treats the termination placeholder as a saved workflow answer', () => {
+    const stopped = {
+      ...progress,
+      response: TERMINATED_RESPONSE_PLACEHOLDER,
+    };
+    expect(
+      mapServerQueryToClient({ ...stopped, metadata: unavailable }).response,
+    ).toBeUndefined();
+    const polled = reducer(
+      seedSlice(),
+      applyMessageTail({ index: 0, tail: { ...stopped, ...unavailable } }),
+    );
+    expect(polled.queries[0].response).toBeUndefined();
   });
 });
 

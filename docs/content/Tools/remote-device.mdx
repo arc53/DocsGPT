@@ -160,8 +160,12 @@ Open the device from **Settings -> Tools** to:
 
 - See its status (online or offline, with last-seen time), host, OS, and CLI version.
 - Change its name, description, or approval mode.
-- View recent activity (the command audit log).
+- View recent activity in the command audit log.
 - Revoke it.
+
+The device and admin audit feeds report the approval decision and, when available, the start and finish
+times, exit code, output byte counts and any error. New entries leave `stdout_sha256` and `stderr_sha256`
+empty. Both fields remain in the API response for compatibility.
 
 From the CLI:
 

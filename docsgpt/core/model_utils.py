@@ -43,13 +43,11 @@ def resolve_dispatch_provider(
     ``/api/models`` reports ``display_provider`` when a catalog YAML sets one
     (``foundry``, ``azure_foundry``, ``cloudflare``, …), and clients persist
     that label as ``llm_name`` on agents and workflow nodes. Those labels are
-    presentation-only: they are absent from ``PROVIDERS_BY_NAME``, so passing
-    one to ``LLMCreator.create_llm`` raises ``No LLM class found for type
-    <label>``. Normalizing here keeps already-stored records working without a
-    migration.
+    presentation-only. Resolve them before choosing a handler or looking
+    up credentials, including when loading records that predate this check.
 
-    Resolution order: a stored name that is a real dispatch provider wins;
-    otherwise the model registry decides; otherwise ``fallback``.
+    The model's current provider takes precedence over any stale saved
+    provider, including one that still has a plugin of its own.
 
     Args:
         stored_llm_name: Provider string persisted on the record, possibly a
@@ -63,14 +61,12 @@ def resolve_dispatch_provider(
     """
     from docsgpt.llm.providers import PROVIDERS_BY_NAME
 
-    # Return the *canonical* lowercase name, so every later lookup (key,
-    # handler, LLM class) agrees on which provider this is.
-    if stored_llm_name and stored_llm_name.lower() in PROVIDERS_BY_NAME:
-        return stored_llm_name.lower()
     if model_id:
         resolved = get_provider_from_model_id(model_id, user_id=user_id)
         if resolved:
             return resolved
+    if stored_llm_name and stored_llm_name.lower() in PROVIDERS_BY_NAME:
+        return stored_llm_name.lower()
     if fallback and fallback.lower() in PROVIDERS_BY_NAME:
         return fallback.lower()
     return fallback
@@ -121,8 +117,8 @@ def get_model_capabilities(
     return None
 
 
-def get_default_model_id() -> str:
-    """Get the system default model ID"""
+def get_default_model_id() -> Optional[str]:
+    """Return the configured default, or None when a model must be selected explicitly."""
     registry = ModelRegistry.get_instance()
     return registry.default_model_id
 
@@ -230,17 +226,17 @@ def get_task_model_id(user_id: Optional[str]) -> Optional[str]:
 def get_provider_from_model_id(
     model_id: str, user_id: Optional[str] = None
 ) -> Optional[str]:
-    """Get the provider name for a given model_id.
+    """Return the current provider of an enabled registry model in its owner's account.
 
-    ``user_id`` enables resolution of per-user BYOM records (UUIDs).
-    Without it, BYOM model ids return ``None`` and the caller falls
-    back to the deployment default.
+    Args:
+        model_id: The selected registry id.
+        user_id: The owner of a custom model, including a team principal.
+
+    Returns:
+        The dispatch provider, or None for disabled, unknown or out-of-scope models.
     """
-    registry = ModelRegistry.get_instance()
-    model = registry.get_model(model_id, user_id=user_id)
-    if model:
-        return model.provider.value
-    return None
+    model = ModelRegistry.get_instance().get_model(model_id, user_id=user_id)
+    return model.provider.value if model and model.enabled else None
 
 
 def get_token_limit(model_id: str, user_id: Optional[str] = None) -> int:
@@ -253,6 +249,9 @@ def get_token_limit(model_id: str, user_id: Optional[str] = None) -> int:
 
     registry = ModelRegistry.get_instance()
     model = registry.get_model(model_id, user_id=user_id)
+    if model is None and model_id and model_id == settings.FALLBACK_LLM_NAME:
+        # The fallback payload and attachment checks use the backup's canonical id.
+        model = registry.get_global_fallback_model(settings)
     if model:
         return model.capabilities.context_window
     return settings.DEFAULT_LLM_TOKEN_LIMIT

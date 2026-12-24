@@ -23,6 +23,7 @@ from docsgpt.api.user.agents.portability import (
     ExportAgent,
     ImportAgent,
     ImportAgentPlan,
+    ImportRefused,
     ImportWorkspaceMismatch,
     agent_to_yaml,
     apply_import,
@@ -339,7 +340,11 @@ class TestImportRefusals:
         # Even if the model registry would take the id, a team node never keeps a custom model.
         monkeypatch_validate = patch(f"{PORT}.validate_model_id", lambda model_id, user_id=None: True)
         with monkeypatch_validate:
-            result = apply_import(pg_conn, EDITOR, doc, workspace=_team_ws(tid, principal))
+            with pytest.raises(ImportRefused) as refused:
+                apply_import(pg_conn, EDITOR, doc, workspace=_team_ws(tid, principal))
+            assert refused.value.body["error"] == "import_model_resolution_required"
+            choice = {"workflow_models": {"agent-1": {"decision": "inherit"}}}
+            result = apply_import(pg_conn, EDITOR, doc, choice, workspace=_team_ws(tid, principal))
         agent = AgentsRepository(pg_conn).get(result["agent_id"], principal)
         cfg = _node_config(pg_conn, agent["workflow_id"], principal)
         assert cfg["tools"] == [] and cfg["sources"] == [] and cfg["folders"] == []
@@ -351,7 +356,7 @@ class TestImportRefusals:
         # A resolver that let a personal item through is caught before anything is written.
         monkeypatch.setattr(
             f"{PORT}._apply_sources",
-            lambda conn, owner, spec, resolution, warnings: ([str(mine_src["id"])], {"KB": str(mine_src["id"])}),
+            lambda *args, **kwargs: ([str(mine_src["id"])], {"KB": str(mine_src["id"])}),
         )
         doc = _doc(prompt={"name": "House", "content": "Be brief."})
         resp = _post(app, pg_conn, ImportAgent, EDITOR, {"yaml": agent_to_yaml(doc)}, team=tid)
@@ -371,7 +376,7 @@ class TestImportRefusals:
         team_src = SourcesRepository(pg_conn).create("KB", user_id=principal, type="file", created_by=EDITOR)
         monkeypatch.setattr(
             f"{PORT}._apply_sources",
-            lambda conn, owner, spec, resolution, warnings: ([str(team_src["id"])], {"KB": str(team_src["id"])}),
+            lambda *args, **kwargs: ([str(team_src["id"])], {"KB": str(team_src["id"])}),
         )
         with pytest.raises(ImportWorkspaceMismatch):
             apply_import(pg_conn, EDITOR, _doc())
@@ -520,17 +525,18 @@ class TestTeamExport:
         assert _export(app, pg_conn, VIEWER, str(agent["id"])).status_code == 403
         assert _export(app, pg_conn, STRANGER, str(agent["id"])).status_code == 404
 
-    def test_a_members_own_folder_on_a_team_agent_goes_by_name_only(self, app, pg_conn):
+    def test_a_members_private_folder_blocks_another_members_export(self, app, pg_conn):
         _, principal = _team(pg_conn)
         top = _folder(pg_conn, ADMIN, "Private clients")
         theirs = _folder(pg_conn, ADMIN, "EU", parent=top)
         agent = AgentsRepository(pg_conn).create(principal, "Team Bot", "draft", knowledge_folder_ids=[theirs],
                                                  created_by=ADMIN)
         resp = _export(app, pg_conn, EDITOR, str(agent["id"]))
+        assert resp.status_code == 403
         assert "Private clients" not in resp.get_data(as_text=True)
-        assert parse_agent_yaml(resp.get_data(as_text=True))["spec"]["sources"] == [
-            {"name": "EU", "type": "folder", "key": "folder-0"}
-        ]
+        # Its own name is on the agent page already, unlike the folders above it.
+        assert resp.get_json()["items"] == [{"type": "folder", "id": theirs, "name": "EU", "reason": "private"}]
+        assert _export(app, pg_conn, ADMIN, str(agent["id"])).status_code == 200
 
 
 # ---------------------------------------------------------------------------

@@ -81,7 +81,7 @@ export const AgentNode = memo(function AgentNode({
     label?: string;
     config?: {
       agent_type?: string;
-      model_id?: string;
+      model_id?: string | null;
       prompt_id?: string | null;
       system_prompt?: string | null;
       prompt_template?: string;
@@ -96,7 +96,11 @@ export const AgentNode = memo(function AgentNode({
   const { t } = useTranslation();
   const title = data.title || data.label || t('agents.workflow.nodes.agent');
   const config = data.config || {};
-  const modelName = useModelDisplayName(config.model_id);
+  const selectedName = useModelDisplayName(config.model_id ?? undefined);
+  const modelName =
+    config.model_id === null
+      ? t('modals.importAgent.inheritModel')
+      : selectedName;
   const promptNames = useContext(WorkflowPromptNamesContext);
   const deleted = useContext(WorkflowDeletedResourcesContext);
   // What tells two steps apart: the saved prompt's name, or that the step

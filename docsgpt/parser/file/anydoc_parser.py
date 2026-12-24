@@ -508,7 +508,10 @@ class AnydocParser(BaseParser):
             f"falling back to {type(fallback).__name__}"
         )
         result = delegate_parse(fallback, path, errors)
-        if ocr_needed and _result_chars(result) < _MIN_SCAN_FALLBACK_CHARS:
+        self.last_engine = getattr(fallback, "last_engine", None) or type(fallback).__name__
+        self._record_fallback_metadata(path, fallback)
+        partial_ocr = self._last_fallback_metadata and self._last_fallback_metadata[1].get("ocr_language_warning")
+        if ocr_needed and _result_chars(result) < _MIN_SCAN_FALLBACK_CHARS and not partial_ocr:
             self.last_engine = None
             if getattr(fallback, "ocr_enabled", False):
                 hint = " even with OCR enabled."
@@ -523,8 +526,6 @@ class AnydocParser(BaseParser):
                 f"{path.name} appears to be a scanned PDF (no text layer), and "
                 f"{type(fallback).__name__} extracted almost nothing{hint}"
             )
-        self.last_engine = getattr(fallback, "last_engine", None) or type(fallback).__name__
-        self._record_fallback_metadata(path, fallback)
         return result
 
     def _record_fallback_metadata(self, path: Path, fallback: BaseParser) -> None:

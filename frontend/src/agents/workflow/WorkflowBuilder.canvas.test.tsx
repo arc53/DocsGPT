@@ -7,11 +7,13 @@ const mockWorkspace: { role: string | null } = { role: null };
 vi.mock('react-redux', () => ({
   useDispatch: () => vi.fn(),
   useSelector: (selector: { name?: string }) =>
-    selector.name === 'selectToken'
-      ? 'token'
-      : selector.name === 'selectWorkspaceRoleOrNull'
-        ? mockWorkspace.role
-        : [],
+    selector.name === 'selectWorkflowLimits'
+      ? api.limits
+      : selector.name === 'selectToken'
+        ? 'token'
+        : selector.name === 'selectWorkspaceRoleOrNull'
+          ? mockWorkspace.role
+          : [],
 }));
 
 const mockT = (key: string) => key;
@@ -121,8 +123,13 @@ vi.mock('../components/SponsorConfirmModal', () => ({
     ) : null,
 }));
 vi.mock('../../teams/ShareToTeamModal', () => ({ default: () => null }));
-vi.mock('../components/AgentPreviewSheet', () => ({ default: () => null }));
-vi.mock('./WorkflowPreview', () => ({ default: () => null }));
+vi.mock('../components/KnowledgePicker', () => ({ default: () => null }));
+vi.mock('../components/ToolsPicker', () => ({ default: () => null }));
+vi.mock('../components/AgentPreviewSheet', () => ({
+  default: (props: React.PropsWithChildren<{ open: boolean }>) =>
+    props.open ? props.children : null,
+}));
+vi.mock('./WorkflowPreview', () => ({ default: vi.fn(() => null) }));
 // One add button per palette type.
 vi.mock('./NodePalette', () => ({
   default: ({ onAdd }: { onAdd: (type: string) => void }) => (
@@ -239,6 +246,7 @@ const workflowWith = (agentData: Record<string, unknown>) => ({
   ],
 });
 const api = vi.hoisted(() => ({
+  limits: { visits: 50, fileNodes: 50 },
   workflow: null as unknown,
   tools: [] as unknown[],
   agentStatus: undefined as string | undefined,
@@ -261,6 +269,10 @@ vi.mock('../../api/services/userService', () => ({
     getWorkflow: (...a: unknown[]) => api.getWorkflow(...a),
   },
 }));
+const modelList = vi.hoisted(() => ({
+  defaultId: 'm1' as string | null,
+  hidden: [] as unknown[],
+}));
 const MODEL = {
   id: 'm1',
   value: 'm1',
@@ -274,12 +286,18 @@ const MODEL = {
 };
 vi.mock('../../api/services/modelService', () => ({
   default: {
-    getModels: () => ok({ models: [MODEL], default_model_id: 'm1' }),
+    getModels: () =>
+      ok({
+        models: [MODEL],
+        hidden_models: modelList.hidden,
+        default_model_id: modelList.defaultId,
+      }),
     transformModels: (models: unknown[]) => models,
   },
 }));
 
 import WorkflowBuilder from './WorkflowBuilder';
+import WorkflowPreview from './WorkflowPreview';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -288,6 +306,9 @@ describe('WorkflowBuilder canvas', () => {
   let root: Root;
 
   beforeEach(() => {
+    api.limits = { visits: 50, fileNodes: 50 };
+    modelList.defaultId = 'm1';
+    modelList.hidden = [];
     api.workflow = workflowWith({
       model_id: 'm1',
       llm_name: 'openai',
@@ -301,6 +322,7 @@ describe('WorkflowBuilder canvas', () => {
       .mockImplementation(() => ok({ success: true, data: api.workflow }));
     api.createAgent.mockReset();
     api.updateAgent.mockReset().mockImplementation(() => ok({ id: 'a1' }));
+    vi.mocked(WorkflowPreview).mockClear();
     panel.props = null;
     nodePanel.props = null;
     controls.props = null;
@@ -467,9 +489,67 @@ describe('WorkflowBuilder canvas', () => {
     }
   });
 
+  it('tells the step panel about hidden models and never offers one for a run', async () => {
+    modelList.hidden = [{ ...MODEL, id: 'old', value: 'old', hidden: true }];
+    await render();
+    await select('agent');
+    expect(
+      (panel.props!.availableModels as { id: string }[]).map((m) => m.id),
+    ).toEqual(['m1', 'old']);
+    await act(async () =>
+      [...container.querySelectorAll('button')]
+        .find((b) => b.textContent === 'agents.form.sections.preview')!
+        .click(),
+    );
+    expect(
+      vi
+        .mocked(WorkflowPreview)
+        .mock.lastCall?.[0].runModels.map((model) => model.id),
+    ).toEqual(['m1']);
+  });
+
   describe('a node without a model', () => {
     beforeEach(() => {
       api.workflow = workflowWith({ prompt_template: 'Hi' });
+    });
+
+    it.each([null, 'removed', 'docsgpt-local'])(
+      'does not fill an existing or new step from the first option with server default %s',
+      async (defaultId) => {
+        modelList.defaultId = defaultId;
+        await render();
+        await select('agent');
+        const config = () =>
+          (panel.props!.node as { data: { config: Record<string, unknown> } })
+            .data.config;
+        expect(config().model_id).toBeFalsy();
+        expect(config().llm_name).toBeFalsy();
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('[data-add="agent"]')!
+            .click(),
+        );
+        const added = container.querySelector<HTMLButtonElement>(
+          '[data-node^="agent_"]',
+        )!;
+        await act(async () => added.click());
+        expect(config().model_id).toBeFalsy();
+        expect(config().llm_name).toBeFalsy();
+      },
+    );
+
+    it('preserves a saved step model even when the list no longer offers it', async () => {
+      api.workflow = workflowWith({
+        model_id: 'docsgpt-local',
+        llm_name: 'docsgpt',
+        prompt_template: 'Hi',
+      });
+      await render();
+      await select('agent');
+      const node = panel.props!.node as {
+        data: { config: Record<string, unknown> };
+      };
+      expect(node.data.config.model_id).toBe('docsgpt-local');
     });
 
     it('gets the default model on select without marking the workflow changed', async () => {
@@ -494,7 +574,6 @@ describe('WorkflowBuilder canvas', () => {
     // Older nodes carry a provider, or an empty model, before the prompt.
     it.each([
       [{ llm_name: 'openai', prompt_template: 'Hi' }],
-      [{ model_id: null, prompt_template: 'Hi' }],
       [{ model_id: '', llm_name: '', prompt_template: 'Hi' }],
     ])(
       'reads an older node %j as unchanged once selected',
@@ -822,10 +901,15 @@ describe('WorkflowBuilder canvas', () => {
       container.textContent?.includes('agents.workflow.builder.unsavedChanges');
     const graphOf = (form: FormData) =>
       JSON.parse(form.get('workflow_graph') as string) as {
-        nodes: { id: string; type: string }[];
+        nodes: { id: string; type: string; data?: Record<string, unknown> }[];
         edges: unknown[];
         retry_defaults: unknown;
       };
+    const previewAgent = async () => {
+      await act(async () => button('agents.form.sections.preview')!.click());
+      const data = vi.mocked(WorkflowPreview).mock.lastCall?.[0].workflowData;
+      return data?.nodes.find((node) => node.id === 'agent')?.data;
+    };
 
     it('saves a new, unfinished workflow as a draft in one request', async () => {
       const sent: Record<string, unknown>[] = [];
@@ -920,7 +1004,230 @@ describe('WorkflowBuilder canvas', () => {
       expect(api.getWorkflow).toHaveBeenCalledWith('w9', 'token');
     });
 
-    it('publishes a draft without another change, in one request', async () => {
+    it.each([
+      ['flat', 'm1'],
+      ['flat', null],
+      ['nested', 'm1'],
+      ['nested', null],
+    ])(
+      'keeps a %s step on the run model through preview, selection and publication with default %s',
+      async (shape, defaultId) => {
+        modelList.defaultId = defaultId;
+        api.agentStatus = 'draft';
+        const step = { model_id: null, prompt_template: 'Hi' };
+        api.workflow = workflowWith(
+          shape === 'nested' ? { config: step } : step,
+        );
+        api.updateAgent.mockImplementation(async () =>
+          json(200, { success: true, id: 'a1', workflow_id: 'w1', key: 'k' }),
+        );
+        await render();
+        // Preview must work before the user opens the step.
+        expect(await previewAgent()).toEqual(step);
+        await select('agent');
+        const node = panel.props!.node as {
+          data: { config: Record<string, unknown> };
+        };
+        expect(node.data.config.model_id).toBeNull();
+        expect(unsaved()).toBe(false);
+        await act(async () => button('agents.form.buttons.publish')!.click());
+        expect(api.updateAgent).toHaveBeenCalledOnce();
+        const form = api.updateAgent.mock.calls[0][1] as FormData;
+        expect(form.get('status')).toBe('published');
+        expect(graphOf(form).nodes[1].data).toEqual(step);
+      },
+    );
+
+    it('keeps shadowed settings out of the active step when flattening an import', async () => {
+      const step = { model_id: null, prompt_template: 'Hi' };
+      api.workflow = workflowWith({
+        model_id: 'stale',
+        llm_name: 'old',
+        config: {
+          ...step,
+          config: { model_id: 'unused' },
+          parent_id: 'unused',
+        },
+      });
+      await render();
+      expect(await previewAgent()).toEqual(step);
+    });
+
+    const inherit = 'modals.importAgent.inheritModel';
+    const unavailable = 'agents.form.modelsPopup.unavailableLabel';
+    it.each([
+      ['nested', null, 'm1', inherit],
+      ['nested', 'm1', null, MODEL.display_name],
+      ['nested', 'gone', 'm1', unavailable],
+      ['flat', null, 'm1', inherit],
+      ['flat', 'm1', null, MODEL.display_name],
+    ] as const)(
+      'previews and publishes a %s step changed from %s to %s',
+      async (shape, before, after, currentLabel) => {
+        const agentPanel = await import('./panels/AgentPanel');
+        const real = await vi.importActual<typeof agentPanel>(
+          './panels/AgentPanel',
+        );
+        const picker = vi
+          .spyOn(agentPanel, 'default')
+          .mockImplementation(real.default);
+        const settings = {
+          prompt_template: 'Hi',
+          tools: ['t1'],
+          retry: { max_attempts: 2 },
+        };
+        const step = {
+          ...settings,
+          model_id: before,
+          llm_name: before ? 'old' : undefined,
+        };
+        api.agentStatus = 'draft';
+        api.workflow = workflowWith(
+          shape === 'nested' ? { config: step } : step,
+        );
+        try {
+          await render();
+          await select('agent');
+          expect(unsaved()).toBe(false);
+          const trigger = button(currentLabel);
+          expect(trigger).toBeDefined();
+          await act(async () => trigger!.click());
+          const nextLabel = after ? MODEL.display_name : inherit;
+          const option = [
+            ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+          ].find((el) => el.textContent === nextLabel);
+          expect(option).toBeDefined();
+          await act(async () => option!.click());
+          expect(unsaved()).toBe(true);
+          const expected = {
+            ...settings,
+            model_id: after,
+            ...(after && { llm_name: MODEL.provider }),
+          };
+          expect(await previewAgent()).toEqual(expected);
+          await act(async () => button('agents.form.buttons.publish')!.click());
+          const form = api.updateAgent.mock.calls[0][1] as FormData;
+          expect(form.get('status')).toBe('published');
+          const saved = graphOf(form);
+          expect(saved.nodes[1].data).toStrictEqual(expected);
+          expect(unsaved()).toBe(false);
+
+          await act(async () => root.render(null));
+          api.workflow = workflowWith(saved.nodes[1].data!);
+          api.agentStatus = 'published';
+          await render();
+          await select('agent');
+          expect(button(nextLabel)).toBeDefined();
+          expect(unsaved()).toBe(false);
+        } finally {
+          picker.mockRestore();
+        }
+      },
+    );
+
+    it('refuses duplicate connection IDs before Preview or Publish even on a short path', async () => {
+      api.agentStatus = 'draft';
+      const graph = workflowWith({ model_id: 'm1', prompt_template: 'Hi' });
+      graph.edges[1].id = graph.edges[0].id;
+      api.workflow = graph;
+      await render();
+      for (const action of [
+        'agents.form.sections.preview',
+        'agents.form.buttons.publish',
+      ]) {
+        await act(async () => button(action)!.click());
+        expect(container.textContent).toContain(
+          'agents.workflow.validation.duplicateIds',
+        );
+      }
+      expect(api.updateAgent).not.toHaveBeenCalled();
+    });
+
+    it('checks visits before Preview and Publish while allowing a draft save', async () => {
+      api.agentStatus = 'draft';
+      api.limits = { visits: 2, fileNodes: 200 };
+      await render();
+      await act(async () => button('agents.form.sections.preview')!.click());
+      expect(container.textContent).toContain(
+        'agents.workflow.builder.unablePreview',
+      );
+      expect(container.textContent).toContain(
+        'agents.workflow.limits.pathOver',
+      );
+      await act(async () => button('agents.form.buttons.publish')!.click());
+      expect(container.textContent).toContain(
+        'agents.workflow.builder.unablePublish',
+      );
+      expect(container.textContent).toContain(
+        'agents.workflow.limits.pathOver',
+      );
+      expect(api.updateAgent).not.toHaveBeenCalled();
+      await act(async () => button('agents.form.buttons.saveDraft')!.click());
+      expect(api.updateAgent).toHaveBeenCalledTimes(1);
+      expect(api.updateAgent.mock.calls[0][1].get('status')).toBe('draft');
+    });
+
+    describe('a published workflow whose saved path is over the limit', () => {
+      const alert = () => container.querySelector('[role="alert"]');
+      const saveDetails = async (name: string) => {
+        const onSave = sheet.props!.onSave as (values: object) => void;
+        await act(async () =>
+          onSave({
+            name,
+            description: '',
+            allowPromptOverride: false,
+            imageFile: null,
+          }),
+        );
+        await act(async () => undefined);
+      };
+
+      beforeEach(async () => {
+        api.agentStatus = 'published';
+        api.limits = { visits: 2, fileNodes: 200 };
+        api.updateAgent.mockImplementation(async () =>
+          json(200, { success: true, id: 'a1', warnings: ['Shorten it'] }),
+        );
+        await render();
+      });
+
+      it('saves an edit that leaves the path alone, and warns until closed', async () => {
+        await saveDetails('Renamed');
+        expect(api.updateAgent).toHaveBeenCalledTimes(1);
+        expect(alert()!.getAttribute('data-variant')).toBe('warning');
+        expect(alert()!.textContent).toContain(
+          'agents.workflow.limits.savedOver',
+        );
+        expect(alert()!.textContent).toContain(
+          'agents.workflow.limits.pathOver',
+        );
+        await act(async () => alert()!.querySelector('button')!.click());
+        expect(alert()).toBeNull();
+      });
+
+      it('refuses an edit that changes the path and leaves it too long', async () => {
+        await act(async () =>
+          container
+            .querySelector<HTMLButtonElement>('[data-add="state"]')!
+            .click(),
+        );
+        await act(async () => button('agents.form.buttons.save')!.click());
+        expect(api.updateAgent).not.toHaveBeenCalled();
+        expect(alert()!.getAttribute('data-variant')).toBe('destructive');
+        expect(alert()!.textContent).toContain(
+          'agents.workflow.limits.pathOver',
+        );
+      });
+
+      it('shows the server warning when its limit is lower than the one here', async () => {
+        api.limits = { visits: 50, fileNodes: 200 };
+        await saveDetails('Renamed');
+        expect(alert()!.textContent).toContain('Shorten it');
+      });
+    });
+
+    it('publishes a draft at the visit limit even when its file would be too large', async () => {
+      api.limits = { visits: 3, fileNodes: 2 };
       api.agentStatus = 'draft';
       api.updateAgent.mockImplementation(async () =>
         json(200, { success: true, id: 'a1', workflow_id: 'w1', key: 'k' }),
