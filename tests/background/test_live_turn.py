@@ -435,6 +435,22 @@ class TestBudgetContinuation:
             assert terminal == "error" and event["code"] == "stream_error"
             assert event["error"] == row["message_metadata"]["error"]
 
+    def test_time_limit_after_deferral_queues_the_next_round(
+        self, bg_db: Engine, conversation: tuple, quiet: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A late timeout cannot lose the round the agent already asked to defer."""
+        seen = _install(
+            monkeypatch, lambda mid, live: _outcome("Progress", error_type="TimeLimit", budget_deferred=True)
+        )
+        _queue(conversation[0])
+        result = continuation.continue_conversation_body(conversation[0])
+        assert result["state"] == "deferred"
+        assert _row(bg_db, seen["message_id"])["status"] == "failed"
+        assert not quiet["notified"]
+        with bg_db.connect() as conn:
+            pending = conn.scalars(text("SELECT dedupe_key FROM conversation_wakes WHERE status = 'pending'"))
+            assert list(pending) == [f"round:{seen['message_id']}"]
+
     def test_time_limit_saves_failed_partial_answer(self, bg_db, conversation, quiet, monkeypatch):
         def body(message_id, live):
             live.event({"answer": "Saved progress"})

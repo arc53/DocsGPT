@@ -11,8 +11,8 @@ marks it working, a reload resumes it and Stop reaches it, all through the
 paths a chat turn uses.
 
 A silent turn (``NO_REPLY``) must still say nothing. Answer text is held back
-while it could still turn out to be ``NO_REPLY``, and a turn that ends silent
-or fails takes its row back out (:meth:`LiveTurn.discard`).
+while it could still turn out to be ``NO_REPLY``. A silent turn takes its row
+back out (:meth:`LiveTurn.discard`). An interrupted answer stays visible as failed.
 """
 
 from __future__ import annotations

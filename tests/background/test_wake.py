@@ -581,7 +581,39 @@ class TestContinuation:
         assert continuation.continue_conversation_body(conversation_id, 0)["state"] == "failed"
         assert events[1] == []
         assert _job(bg_db, job["id"])["delivery_state"] == "pending"
-        assert _wakes(bg_db, conversation_id)[0]["status"] == "failed"
+        expected = "pending" if error_type == "stream_error" else "failed"
+        assert _wakes(bg_db, conversation_id)[0]["status"] == expected
+
+    @pytest.mark.parametrize("reserve", [True, False])
+    def test_interrupted_batch_survives_worker_exit_after_writing_the_message(
+        self, bg_db: Engine, conversation: tuple, scheduled: list, events: tuple, monkeypatch: pytest.MonkeyPatch,
+        turn: tuple, reserve: bool,
+    ) -> None:
+        """A fresh worker can take both the finished job and the one-off events exactly once."""
+        conversation_id, message_id = conversation
+        job = _finished_job(conversation_id, message_id)
+        wake.on_job_finished(job)
+        _queue(conversation_id, "watch", source="job", ref_id=job["id"])
+        _queue(conversation_id, "round", source="continuation", ref_id=message_id)
+
+        def worker_exit(*args: object) -> None:
+            raise RuntimeError("worker exited")
+
+        with monkeypatch.context() as m:
+            if not reserve:
+                m.setattr(continuation.LiveTurn, "open", lambda *a, **kw: None)
+            m.setattr(continuation, "_run_turn", lambda *a, **kw: {"answer": "Partial", "error_type": "stream_error"})
+            m.setattr(continuation, "_link_turn", worker_exit)
+            with pytest.raises(RuntimeError, match="worker exited"):
+                continuation.continue_conversation_body(conversation_id)
+        assert _messages(bg_db, conversation_id)[-1]["status"] == "failed"
+        assert _job(bg_db, job["id"])["delivery_state"] == "pending"
+        assert [row["status"] for row in _wakes(bg_db, conversation_id)] == ["pending"] * 3
+        assert not events[1]
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "delivered"
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "idle"
+        assert turn[1] == [[f"job:{job['id']}:final", "watch", "round"]]
+        assert len(events[1]) == 1
 
     def test_the_turn_runs_as_the_reserved_message_and_can_hand_off(self, bg_db, conversation, scheduled, events,
                                                                     monkeypatch):

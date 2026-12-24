@@ -186,6 +186,9 @@ through `GET /api/background_jobs?conversation_id=…`, `GET /api/background_job
   conversations show it the same way, without the internal ids.
 - **Live.** The new answer appears in an open conversation without a reload. If the user's own answer is
   streaming at that moment, it appears when that stream ends.
+- **Interrupted answers.** If the model disconnects after sending part of a reply, the chat keeps the partial
+  text and marks the reply as failed. DocsGPT skips the success notification and puts the events back in
+  the queue for a later turn. The usual limit on consecutive automatic turns still applies.
 
 ## Notifications
 

@@ -11,8 +11,10 @@ A failed stream therefore returned normally with an empty answer and
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 
+import httpx2
 import pytest
 
 
@@ -87,6 +89,36 @@ class TestHeadlessRunnerStreamError:
 
         assert outcome["answer"] == "here is half an ans"
         assert outcome["error_type"] == "stream_error"
+
+    def test_continuation_keeps_the_answer_on_a_disconnect(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A transport exception and an error event both report a failed partial turn."""
+        def events() -> Iterator[dict]:
+            yield {"answer": "Partial"}
+            raise httpx2.RemoteProtocolError("private details")
+
+        outcome = _run(events(), monkeypatch, endpoint="continuation")
+        assert outcome["answer"] == "Partial"
+        assert outcome["error_type"] == "stream_error"
+        assert "private details" not in outcome["error"]
+
+    @pytest.mark.parametrize(
+        "endpoint,answer,error",
+        [
+            ("schedule", "Partial", httpx2.RemoteProtocolError),
+            ("continuation", "", httpx2.RemoteProtocolError),
+            ("continuation", "Partial", RuntimeError),
+        ],
+    )
+    def test_other_errors_still_propagate(
+        self, monkeypatch: pytest.MonkeyPatch, endpoint: str, answer: str, error: type[Exception]
+    ) -> None:
+        """Preserve the handlers for setup failures, unexpected errors and other callers."""
+        def events() -> Iterator[dict]:
+            yield {"answer": answer}
+            raise error("failed")
+
+        with pytest.raises(error, match="failed"):
+            _run(events(), monkeypatch, endpoint=endpoint)
 
     def test_clean_run_reports_no_error(self, monkeypatch):
         outcome = _run(

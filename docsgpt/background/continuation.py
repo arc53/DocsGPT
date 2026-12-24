@@ -391,8 +391,8 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
     """Run the turn for the claimed wakes and deliver its answer as ``message_id`` (or stay silent).
 
     The message is written while the turn runs (:class:`LiveTurn`), so the
-    chat shows it working and can stop it; a silent or failed turn takes it
-    back out, except one refused for its model, which says so. When the row can't be reserved the message is appended at the end.
+    chat shows it working and can stop it. A model refusal or interrupted
+    answer stays visible. If reservation fails the message is appended at the end.
     """
     conversation_id = str(conversation["id"])
     user_id = conversation["user_id"]
@@ -441,6 +441,13 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
         return {"state": "suppressed", "events": len(wakes)}
 
     failure = turn_failure(outcome, stopped=stopped)
+    if failure:
+        # A failed message is excluded from replay. Hand back its inputs before
+        # the message can become durable, even if the worker exits just after saving.
+        if outcome["error_type"] == "stream_error":
+            _release(wakes)
+        else:
+            _settle(wakes, "failed", job_state="pending", error=failure["error"])
     if live is None:
         message_id = str(_append(conversation, wakes, outcome, message_id=message_id, failure=failure)["id"])
     else:
@@ -450,14 +457,11 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
             if saved is not MessageUpdateOutcome.NOT_FOUND:
                 # The save failed: take the half-written row out (the reconciler fails it if this can't).
                 live.discard()
-            # The results stay deliverable to the user's next message.
-            _settle(wakes, "failed", job_state="pending", error="the continuation's message could not be saved")
+            if not failure:
+                _settle(wakes, "failed", job_state="pending", error="the continuation's message could not be saved")
             return {"state": "superseded_by_user" if saved is MessageUpdateOutcome.NOT_FOUND else "failed"}
     _link_turn(message_id, outcome)
-    if failure:
-        # A failed message is left out of replay, so the results stay deliverable to the user's next message.
-        _settle(wakes, "failed", job_state="pending", error=failure["error"])
-    else:
+    if not failure:
         _settle(wakes, "delivered", message_id=message_id)
     publish_conversation_continued(user_id, conversation_id, message_id, wakes[0].get("source") or "job")
     if stopped:
@@ -469,16 +473,16 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
         except Exception:
             logger.exception("continuation %s: stopping its background jobs failed", message_id)
         return {"state": "stopped", "message_id": message_id, "events": len(wakes)}
-    if failure:
-        # Wakes that arrived during the run are still owed a turn.
-        wake.schedule_pending(conversation_id)
-        return {"state": "failed", "message_id": message_id, "error": outcome["error_type"]}
     if outcome.get("budget_deferred"):
         try:
             defer_round(conversation, message_id)
         except Exception:
             logger.exception("continuation %s: deferring the next round failed", message_id)
         return {"state": "deferred", "message_id": message_id, "events": len(wakes)}
+    if failure:
+        # Wakes that arrived during the run are still owed a turn.
+        wake.schedule_pending(conversation_id)
+        return {"state": "failed", "message_id": message_id, "error": outcome["error_type"]}
     _notify(conversation, wakes, answer)
     wake.schedule_pending(conversation_id)
     return {"state": "delivered", "message_id": message_id, "events": len(wakes)}

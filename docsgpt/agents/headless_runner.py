@@ -37,7 +37,8 @@ from docsgpt.api.user.resource_access import run_reader
 from docsgpt.connectors.attribution import client_sources
 from docsgpt.core.run_budget import StreamCancelled, is_budget_exhausted
 from docsgpt.decisions import record as decision_record
-from docsgpt.llm.deadlines import interruptible
+from docsgpt.llm.base import STREAM_TRANSPORT_ERRORS
+from docsgpt.llm.deadlines import StreamStalledError, interruptible
 from docsgpt.guardrails.config import AgentConfig, context_window_limit_of
 from docsgpt.quotas.agent_limits import AgentLimitExceededError, agent_limit_exceeded, has_agent_limit
 from docsgpt.quotas.payer import billed_to, current_run_billing, published_access_payer
@@ -779,11 +780,18 @@ def _run_agent_headless(
         limit_stop = exc
         tool_calls = merge_tool_calls(tool_calls, tool_executor.get_truncated_tool_calls())
     except Exception as exc:
-        if not is_budget_exhausted(exc) or endpoint != "continuation":
-            # Scheduled/webhook runs retain their existing outer time-limit handlers.
+        if endpoint != "continuation":
+            # Scheduled/webhook runs retain their existing outer handlers.
             raise
-        budget_error = True
-        stream_error = "Stopped: time limit."
+        if is_budget_exhausted(exc):
+            budget_error = True
+            stream_error = "Stopped: time limit."
+        elif answer_full.strip() and isinstance(exc, STREAM_TRANSPORT_ERRORS + (StreamStalledError,)):
+            # A provider can disconnect by raising instead of yielding an error.
+            # Keep the runner's progress even if the live row could not be opened.
+            stream_error = "The response was interrupted."
+        else:
+            raise
         tool_calls = merge_tool_calls(tool_calls, tool_executor.get_truncated_tool_calls())
     except StreamCancelled:
         stopped = True

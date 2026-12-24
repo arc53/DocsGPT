@@ -44,7 +44,7 @@ class StreamDeadlines(NamedTuple):
 # google-genai and the MCP client run on httpx2, while elevenlabs,
 # qdrant-client and daytona are still on httpx. Naming only one silently stops
 # matching for half the providers — the retry just never fires.
-_STREAM_RETRYABLE_TRANSPORT_ERRORS = RETRYABLE_TRANSPORT_ERRORS + (openai.APIConnectionError,)
+STREAM_TRANSPORT_ERRORS = RETRYABLE_TRANSPORT_ERRORS + (openai.APIConnectionError,)
 
 # Private gen kwarg: the output tokens a caller wants room for, mapped to
 # ``max_tokens`` through the model that answers, the fallback included
@@ -1008,7 +1008,7 @@ class BaseLLM(ABC):
             # scenario. Even a reasoning chunk rules out a same-model retry.
             if (
                 chunks_yielded == 0
-                and isinstance(e, _STREAM_RETRYABLE_TRANSPORT_ERRORS)
+                and isinstance(e, STREAM_TRANSPORT_ERRORS)
             ):
                 logger.warning(
                     f"Primary LLM transport error before any output; "
