@@ -129,8 +129,9 @@ def _wiki_config(
     *,
     outside_caller: bool,
 ) -> Optional[Dict[str, Any]]:
-    """The run's WikiTool config, resolved as for a chat run by the owner.
+    """The run's WikiTool config, resolved as for a chat run by ``decoded_token``'s user.
 
+    That is the agent's owner, or in a continuation the person whose chat it carries on.
     A webhook's input comes from whoever holds its URL, and a schedule set
     through the API or from a public link is that caller's, so those runs are
     ``outside_caller``: they edit only when the wiki's owner allows outside
@@ -235,7 +236,8 @@ def run_agent_headless(
     than the agent's owner (a schedule a user set on a shared agent), so the
     trace is visible wherever that user sees the run; it defaults to the owner.
     The prompt of such a run prints no ``{{ tools... }}`` values: they would be
-    the owner's.
+    the owner's. A continuation edits a wiki as that user, any other run as the
+    owner.
     ``external_caller`` (a schedule set through the API) and
     ``public_link_caller`` (a schedule a public-link user set) mark a run for
     someone who can't approve for the owner: writes on the owner's accounts
@@ -446,10 +448,12 @@ def _run_agent_headless(
         with db_readonly() as conn:
             primary, source_docs = authorized_agent_sources(conn, sources_row)
             if agent_type in WIKI_AGENT_TYPES and source_docs:
+                # A continuation carries on a person's chat, so it edits a wiki only as they may.
+                editor = trace_user_id if endpoint == "continuation" and trace_user_id else owner
                 wiki_config = _wiki_config(
                     conn,
                     source_docs,
-                    decoded_token,
+                    {"sub": editor},
                     outside_caller=external_caller or public_link_caller or endpoint == "webhook",
                 )
     if primary:
