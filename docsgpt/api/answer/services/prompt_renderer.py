@@ -1,4 +1,5 @@
 import logging
+import re
 from typing import Any, Dict, List, Optional, Tuple
 
 from docsgpt.retriever.base import quote_source_name
@@ -11,22 +12,34 @@ from docsgpt.templates.template_engine import TemplateEngine, TemplateRenderErro
 logger = logging.getLogger(__name__)
 
 
-# Legacy prompts that interpolate the retrieved documents into the system
-# prompt themselves. Documents now travel with the user turn, so a prompt
-# using any of these keeps its old behaviour and suppresses the new block
-# rather than receiving the documents twice.
-# ``SourceNamespace.build`` exposes five document-bearing keys; ``documents``
-# is the documented way to write a custom citation loop, so it must be here
-# too. Subscript/alias forms (``source['summaries']``) are not detectable by
-# substring and fall through to the user-turn block — that degrades to sending
-# the documents twice, never to sending them nowhere.
-_DOCUMENT_EMBEDDING_MARKERS = (
-    "source.summaries",
-    "source.content",
-    "source.docs_together",
-    "source.documents",
-    "{summaries}",
-)
+# The two ways a prompt places the retrieved documents itself. Documents
+# travel with the user turn, so a prompt that uses either keeps them where it
+# put them and suppresses that block rather than receiving them twice.
+# ``{summaries}`` is the marker from before templates, with single braces:
+# ``{{summaries}}`` is an unknown variable, which renders empty.
+_SUMMARIES = re.compile(r"(?<!\{)\{summaries\}")
+# The document-bearing keys of ``SourceNamespace.build``. ``documents`` is the
+# documented way to write a custom citation loop, so it must be here too. An
+# alias (``{% set s = source %}``) is not seen: that degrades to sending the
+# documents twice, never to sending them nowhere.
+_DOCUMENT_VARIABLE = re.compile(r"\bsource(?:\.|\[\s*['\"])(?:summaries|content|docs_together|documents)\b")
+
+
+def _is_template(text: str) -> bool:
+    """Whether ``text`` is rendered as a Jinja2 template; anything else only has ``{summaries}`` filled."""
+    return "{{" in text and "}}" in text
+
+
+def fill_legacy_marker(text: str) -> str:
+    """Write ``{summaries}`` in a template as the variable it stands for.
+
+    Args:
+        text: The raw (unrendered) prompt or message.
+
+    Returns:
+        str: The template to render; text without template syntax is unchanged.
+    """
+    return _SUMMARIES.sub("{{ source.summaries }}", text) if _is_template(text) else text
 
 
 def prompt_embeds_documents(prompt_content: Optional[str]) -> bool:
@@ -36,11 +49,15 @@ def prompt_embeds_documents(prompt_content: Optional[str]) -> bool:
         prompt_content: The raw (unrendered) prompt template.
 
     Returns:
-        bool: True if the template references a document-bearing variable.
+        bool: True if the prompt has ``{summaries}``, or is a template that
+        names a document-bearing variable.
     """
     if not prompt_content:
         return False
-    return any(marker in prompt_content for marker in _DOCUMENT_EMBEDDING_MARKERS)
+    return bool(
+        _SUMMARIES.search(prompt_content)
+        or (_is_template(prompt_content) and _DOCUMENT_VARIABLE.search(prompt_content))
+    )
 
 
 # The variable that renders the Citations section. The built-in prompts carry
@@ -209,7 +226,7 @@ def resolve_prompt_skeleton(
 
     if not content or is_composed_preset(prompt_id) or prompt_id == "reduce":
         return content, None
-    if "{{" in content and "}}" in content:
+    if _is_template(content):
         return content, None
     # A legacy prompt whose only marker is ``{summaries}`` still needs the
     # legacy substitution; as a persona value it would ship verbatim.
@@ -277,7 +294,7 @@ class PromptRenderer:
                 **kwargs,
             )
 
-            return self.template_engine.render(prompt_content, context)
+            return self.template_engine.render(fill_legacy_marker(prompt_content), context)
         except TemplateRenderError:
             raise
         except Exception as e:
@@ -287,7 +304,7 @@ class PromptRenderer:
 
     def _uses_template_syntax(self, prompt_content: str) -> bool:
         """Check if prompt uses Jinja2 template syntax"""
-        return "{{" in prompt_content and "}}" in prompt_content
+        return _is_template(prompt_content)
 
     def _apply_legacy_substitutions(
         self, prompt_content: str, docs_together: Optional[str] = None

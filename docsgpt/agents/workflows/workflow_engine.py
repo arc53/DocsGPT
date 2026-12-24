@@ -104,7 +104,7 @@ _RUN_DOCUMENTS = object()
 
 
 def _uses_template_syntax(text: Optional[str]) -> bool:
-    """Whether a step's system prompt is a template, by the rule chat prompts follow (``PromptRenderer``).
+    """Whether a step's system prompt or message is a template, by the rule chat prompts follow (``PromptRenderer``).
 
     Text without ``{{ }}`` is sent as typed.
     """
@@ -1326,6 +1326,7 @@ class WorkflowEngine:
         )
 
         from docsgpt.api.answer.services.prompt_renderer import (
+            fill_legacy_marker,
             prompt_embeds_documents as _prompt_embeds_documents,
             prompt_requests_citations as _prompt_requests_citations,
         )
@@ -1354,7 +1355,7 @@ class WorkflowEngine:
         )
 
         if node_config.prompt_template:
-            formatted_prompt = self._format_template(node_config.prompt_template)
+            formatted_prompt = self._format_template(fill_legacy_marker(node_config.prompt_template))
         else:
             formatted_prompt = self.state.get("query", "")
         node_json_schema = self._normalize_node_json_schema(
@@ -1407,7 +1408,6 @@ class WorkflowEngine:
         # template syntax is sent as typed.
         raw_system_prompt, saved_prompt_id = self._node_system_prompt(node_config)
         renders_system_prompt = _uses_template_syntax(raw_system_prompt)
-        template_embeds_documents = _prompt_embeds_documents(node_config.prompt_template)
         doc_manifest = self._node_document_manifest(node_config)
 
         def _with_notes(prompt: str) -> str:
@@ -1443,11 +1443,13 @@ class WorkflowEngine:
             "agent_id": getattr(self.agent, "agent_id", None),
             "json_schema": node_json_schema,
             "retrieved_docs": node_docs,
-            # A template (the message, or a rendered system prompt) that
-            # interpolates the documents itself already carries them; suppress
-            # the user-turn block so they are not sent twice.
-            "prompt_embeds_documents": template_embeds_documents or (
-                renders_system_prompt and _prompt_embeds_documents(raw_system_prompt)
+            # A template (the message or the system prompt) that interpolates
+            # the documents itself already carries them; suppress the user-turn
+            # block so they are not sent twice. Text without template syntax is
+            # sent as typed, ``{summaries}`` included, so it carries none.
+            "prompt_embeds_documents": any(
+                _uses_template_syntax(text) and _prompt_embeds_documents(text)
+                for text in (node_config.prompt_template, raw_system_prompt)
             ),
             # A system prompt with ``{{ source.citation_rules }}`` asks for
             # ``[n]`` citations itself, as in chat.
@@ -3224,8 +3226,9 @@ class WorkflowEngine:
                 ``TemplateEngine.diagnose``); the render error's own text, which
                 can quote a run value, stays in the server log.
         """
-        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+        from docsgpt.api.answer.services.prompt_renderer import fill_legacy_marker, format_docs_for_prompt
 
+        prompt = fill_legacy_marker(prompt)
         if self._template_engine.references_variable(prompt, DOCUMENTS_STATE_KEY, via={"agent"}):
             self._load_all_documents()
         context = self._build_template_context(
