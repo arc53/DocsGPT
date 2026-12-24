@@ -140,8 +140,9 @@ chat, sends nothing to Telegram, and changes GitHub only when you ask.
   always reports to Telegram.
 - Locally, to see the facts without sending anything:
   `GITHUB_TOKEN=$(gh auth token) python .github/triage/relay.py --pr 2838`.
-  `--sweep` instead of `--pr` lists what the next sweep would review and
-  prints those payloads.
+  `--sweep` instead of `--pr` lists what a sweep would review and prints those
+  payloads. It doesn't know what the scheduled sweeps already sent, so it can
+  include PRs they skip.
 - To send one by hand (`--out` writes `jobs.tsv` and the payload files):
 
   ```bash

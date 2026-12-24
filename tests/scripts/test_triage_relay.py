@@ -1081,6 +1081,13 @@ class TestSweepCandidates:
 
         assert relay.sweep_candidates(Pushed([_open_pr(1)], {}), BOT, SKIP) == expected
 
+    @pytest.mark.parametrize(("minutes", "expected"), [(1, []), (90, [1])])
+    def test_a_commit_without_workflow_runs_waits_from_the_last_update(self, minutes, expected):
+        # Pushed a moment ago, or a PR whose workflows never run, as with a merge conflict.
+        at = relay.now_utc() - relay.timedelta(minutes=minutes)
+        pr = {**_open_pr(1), "updated_at": at.strftime("%Y-%m-%dT%H:%M:%SZ")}
+        assert relay.sweep_candidates(_SweepGitHub([pr], {}), BOT, SKIP) == expected
+
     def test_only_the_base_branch_merged_in_since_the_review(self, monkeypatch):
         calls = []
 
@@ -1185,6 +1192,15 @@ class TestSweepJobs:
         human = _FakeGitHub({"login": "dev", "type": "User"})
         jobs = relay.jobs_for(human, {"kind": "pr_review", "sweep": True}, {}, BOT, SKIP)
         assert [job[1]["number"] for job in jobs] == [1, 3]
+
+    @pytest.mark.parametrize("decision", [{"sweep": True}, {"sha": "sha1", "numbers": [1]}])
+    def test_a_pr_closed_in_the_meantime_is_left_alone(self, monkeypatch, decision):
+        monkeypatch.setattr(relay, "pr_facts", lambda gh, n, bot: {**_sweep_facts(gh, n, bot), "state": "closed"})
+        monkeypatch.setattr(relay, "sweep_candidates", lambda gh, bot, maintainers, sent: [1])
+        human = _FakeGitHub({"login": "dev", "type": "User"})
+        decision = {"kind": "pr_review", **decision}
+        assert relay.jobs_for(human, decision, {}, BOT, SKIP) == []
+        assert len(relay.jobs_for(human, {"kind": "pr_review", "number": 1}, {}, BOT, SKIP, manual=True)) == 1
 
     def test_an_event_review_still_fails_on_a_github_error(self, monkeypatch):
         def facts(gh: object, number: int, bot: str) -> dict:

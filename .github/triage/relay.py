@@ -1011,6 +1011,8 @@ def review_is_due(facts: dict[str, Any], maintainers: Maintainers, bot: str) -> 
         return "authored by a bot"
     if facts["draft"] or maintainers.includes(author["login"], author["association"]):
         return "draft, or authored by a maintainer"
+    if facts.get("state", "open") != "open":
+        return "closed since the event"
     if facts["ci"]["state"] == "pending" or facts["coderabbit"]["status"] == "pending":
         return "checks still running, a later event will review it"
     last = facts["last_bot_review"] or {}
@@ -1056,17 +1058,18 @@ def load_sent(path: Optional[str], mode: str) -> frozenset[str]:
         return frozenset(line.strip().removeprefix(prefix) for line in handle if line.startswith(prefix))
 
 
-def coderabbit_may_still_start(status: str, workflow_runs: list[dict]) -> bool:
+def coderabbit_may_still_start(status: str, workflow_runs: list[dict], updated_at: Optional[str]) -> bool:
     """True when CodeRabbit has no check on a commit pushed too recently to tell whether it will.
 
     Its check appears seconds to minutes after a push. A review sent before that would miss its
     findings for good, since the bot reviews a commit once per CI state. A check that was skipped
-    (review paused, no files to review) is an answer, and so is none at all after the wait.
+    (review paused, no files to review) is an answer, and so is none at all after the wait. The
+    first workflow run dates the push; without one, the PR's last update does.
     """
     if status != "absent":
         return False
-    pushed = min((run["created_at"] for run in workflow_runs if run.get("created_at")), default=None)
-    return bool(pushed) and now_utc() - parse_time(pushed) < CODERABBIT_START_WAIT
+    pushed = parse_time(min((run["created_at"] for run in workflow_runs if run.get("created_at")), default=updated_at))
+    return pushed is not None and now_utc() - pushed < CODERABBIT_START_WAIT
 
 
 def sweep_check(
@@ -1084,7 +1087,7 @@ def sweep_check(
     if review_key(pr["number"], "pr_review", sha, ci["state"]) in sent:
         return f"an earlier sweep sent {sha[:7]} with CI {ci['state']}"
     coderabbit = coderabbit_status(check_runs, statuses)
-    if coderabbit_may_still_start(coderabbit, workflow_runs):
+    if coderabbit_may_still_start(coderabbit, workflow_runs, pr.get("updated_at")):
         return f"CodeRabbit has not started on {sha[:7]} yet"
     facts = {
         "draft": False,
