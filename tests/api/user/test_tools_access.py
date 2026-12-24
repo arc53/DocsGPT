@@ -1045,6 +1045,31 @@ class TestUpdateToolFixedValues:
         field["value"] = replacement
         assert _call(app, pg_conn, UpdateTool, "ed", json=body).status_code == 403
 
+    @pytest.mark.parametrize("kind,original,text", [
+        ("array", [True, 1], "[true, 1]"), ("object", {"id": 1}, '{"id": 1}'), ("boolean", False, "false"),
+    ])
+    def test_editor_may_resend_the_same_typed_body_as_text(
+        self, app: Flask, pg_conn: Connection, kind: str, original: object, text: str
+    ) -> None:
+        """Compare exactly the value that will be saved, without relaxing the owner check."""
+        from docsgpt.api.user.tools.routes import UpdateTool
+        from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
+
+        config = _api_config(header_value="", query_value="")
+        field = {"type": kind, "value": original, "filled_by_llm": False}
+        config["actions"]["get_users"]["body"]["properties"]["payload"] = field
+        tool = _tool(pg_conn, name="api_tool", config=config)
+        _share(pg_conn, tool["id"], "ed", "editor")
+        body = {"id": str(tool["id"]), "config": config}
+        field["value"] = text
+        assert _call(app, pg_conn, UpdateTool, "ed", json=body).status_code == 200
+        saved = UserToolsRepository(pg_conn).get(str(tool["id"]), tool["user_id"])["config"]
+        assert saved["actions"]["get_users"]["body"]["properties"]["payload"]["value"] == original
+        field["type"] = "string"
+        assert _call(app, pg_conn, UpdateTool, "ed", json=body).status_code == 403
+        field.update(type=kind, value="invalid")
+        assert _call(app, pg_conn, UpdateTool, "ed", json=body).status_code == 403
+
     def test_editor_cannot_change_a_fixed_value_through_update_tool(self, app, pg_conn):
         from docsgpt.api.user.tools.routes import UpdateTool
 

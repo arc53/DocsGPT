@@ -109,6 +109,22 @@ class TestSerializeJson:
 
 @pytest.mark.unit
 class TestSerializeFormUrlencoded:
+    @pytest.mark.parametrize("media", ["application/json", "application/json; charset=UTF-8"])
+    def test_json_array_is_a_single_form_field(self, media: str) -> None:
+        """Only ordinary form arrays repeat the key."""
+        body, _ = RequestBodySerializer.serialize(
+            {"items": ["one", False], "tags": ["a", "b"]},
+            ContentType.FORM_URLENCODED,
+            {"items": {"contentType": media}},
+        )
+        assert parse_qs(body) == {"items": ['["one",false]'], "tags": ["a", "b"]}
+
+    def test_nested_form_values_retain_their_json_representation(self) -> None:
+        """Nested containers have no portable explode representation."""
+        data = {"options": {"nested": {"a": False}}, "items": [{"id": 1}]}
+        body, _ = RequestBodySerializer.serialize(data, ContentType.FORM_URLENCODED)
+        assert {k: json.loads(v[0]) for k, v in parse_qs(body).items()} == data
+
     @pytest.mark.parametrize("reverse", [True, False])
     def test_rejects_exploded_keys_that_collide_with_a_sibling(self, reverse: bool) -> None:
         """An object may not supply a second value for a fixed form field."""
@@ -355,6 +371,11 @@ class TestSerializeOctetStream:
 
 @pytest.mark.unit
 class TestSerializeMultipartFormData:
+    def test_default_object_part_is_json(self) -> None:
+        """A saved native object requires a JSON part even without encoding rules."""
+        data, _ = RequestBodySerializer.serialize({"options": {"enabled": False}}, ContentType.MULTIPART_FORM_DATA)
+        assert b'Content-Type: application/json\r\n\r\n{"enabled":false}\r\n' in data
+
     @pytest.mark.parametrize("media_type", ["application/json", "application/json; charset=utf-8"])
     def test_array_is_valid_json_in_a_json_part(self, media_type: str) -> None:
         """Native arrays with strings and booleans require JSON encoding."""

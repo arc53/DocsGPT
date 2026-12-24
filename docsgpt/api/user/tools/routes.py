@@ -4,6 +4,7 @@ import copy
 import hashlib
 import hmac
 import json
+import math
 import uuid
 from collections.abc import Iterator
 from typing import Any, Optional
@@ -307,7 +308,7 @@ _MOVE_THROUGH_MCP_SAVE = (
 
 
 class InvalidBodyValue(ValueError):
-    """A text-only editor submitted an invalid replacement for a structured value."""
+    """A text-only editor submitted an invalid replacement for a typed value."""
 
 
 class CredentialsRequired(Exception):
@@ -837,18 +838,38 @@ def check_api_tool_fixed_values(
         AccessDenied: 403 when someone without owner rights (:func:`holds_owner_rights`) changes a fixed
             value (see :func:`_api_tool_fixed_values_changed`).
     """
-    if not holds_owner_rights(ra) and _api_tool_fixed_values_changed(new_config or {}, existing_config or {}):
+    # Compare the same native values that both update routes will save.
+    owner = holds_owner_rights(ra)
+    try:
+        _restore_typed_values(new_config or {}, existing_config or {})
+    except InvalidBodyValue:
+        if not owner:
+            raise AccessDenied(403, _FIXED_VALUES_OWNER_ONLY) from None
+        raise
+    if not owner and _api_tool_fixed_values_changed(new_config or {}, existing_config or {}):
         raise AccessDenied(403, _FIXED_VALUES_OWNER_ONLY)
 
 
-def _restore_structured_values(config: dict, existing: dict) -> None:
-    """Keep native arrays and objects intact when an older client edits them as text.
+def _finite_float(text: str) -> float:
+    """Reject non-finite tokens, including overflows nested inside JSON containers."""
+    number = float(text)
+    if not math.isfinite(number):
+        raise ValueError("Expected a finite number")
+    return number
+
+
+def _restore_typed_values(config: dict, existing: dict) -> None:
+    """Keep native body values intact when an older client edits them as text.
 
     Decode changed text even after a prior save cleared the value.
     Leave untouched legacy strings, explicit clears and type changes alone.
     """
+    types = {"array": (list,), "object": (dict,), "boolean": (bool,), "number": (int, float), "integer": (int,)}
     old_actions = existing.get("actions") or {}
-    for name, action in (config.get("actions") or {}).items():
+    actions = config.get("actions")
+    if not isinstance(actions, dict):
+        return
+    for name, action in actions.items():
         old = old_actions.get(name) if isinstance(old_actions, dict) else None
         if not isinstance(action, dict) or not isinstance(old, dict):
             continue
@@ -859,16 +880,15 @@ def _restore_structured_values(config: dict, existing: dict) -> None:
                 continue
             before = prior.get(key, {})
             kind = field.get("type")
-            if kind not in ("object", "array") or before.get("type") != kind:
+            if not isinstance(kind, str) or kind not in types or before.get("type") != kind:
                 continue
             if before.get("value") == value:
                 continue
-            expected = dict if kind == "object" else list
             try:
-                parsed = json.loads(value)
-            except ValueError as exc:
+                parsed = json.loads(value, parse_float=_finite_float, parse_constant=_finite_float)
+            except (ValueError, RecursionError) as exc:
                 raise InvalidBodyValue(f"Expected a JSON {kind} for {key}") from exc
-            if not isinstance(parsed, expected):
+            if type(parsed) not in types[kind]:
                 raise InvalidBodyValue(f"Expected a JSON {kind} for {key}")
             field["value"] = parsed
 
@@ -890,9 +910,7 @@ def _prepare_tool_config(tool_doc: dict, new_config: dict, config_requirements: 
     # The note that its connection was removed is the server's to keep.
     new_config = carry_removed_connection(new_config, existing_config)
     if tool_doc.get("name") == "api_tool":
-        config = _seal_api_tool_secrets(new_config, existing_config, owner_id)
-        _restore_structured_values(config, existing_config)
-        return config
+        return _seal_api_tool_secrets(new_config, existing_config, owner_id)
     if tool_doc.get("name") == "mcp_tool":
         new_config = new_config.copy()
         if "transport_type" in existing_config:

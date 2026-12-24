@@ -44,6 +44,27 @@ def llm_fills(details: Mapping) -> bool:
     return bool(details.get("filled_by_llm", True))
 
 
+def iter_model_parameters(action: Mapping) -> Iterable[tuple[str, str, str, dict]]:
+    """Yield section, wire name, model name and schema for each parameter.
+
+    The model has a flat input object. Keep the first occurrence of a name
+    and qualify subsequent model inputs by location. Reserve even optional
+    and fixed names so an alias can never take over another field.
+    """
+    reserved = {name for _, name, _ in iter_parameters(action)}
+    seen: set[str] = set()
+    for section, name, details in iter_parameters(action):
+        model_name = name
+        if llm_fills(details):
+            if name in seen:
+                model_name = f"{section}_{name}"
+                while model_name in reserved:
+                    model_name = f"_{model_name}"
+                reserved.add(model_name)
+            seen.add(name)
+        yield section, name, model_name, details
+
+
 def has_value(details: Mapping) -> bool:
     """Whether a parameter carries a value: anything but a missing, None or empty string."""
     value = details.get("value")
@@ -85,15 +106,15 @@ def resolve_arguments(
     """
     connection_pins = connection_pins or {}
     resolved: dict[str, dict] = {section: {} for section in PARAM_SECTIONS}
-    for section, name, details in iter_parameters(action):
+    for section, name, model_name, details in iter_model_parameters(action):
         target = resolved[section]
         if name in connection_pins:
             target[name] = connection_pins[name]
         elif not llm_fills(details):
             if has_value(details):
                 target[name] = details["value"]
-        elif name in llm_arguments:
-            target[name] = llm_arguments[name]
+        elif model_name in llm_arguments:
+            target[name] = llm_arguments[model_name]
         elif has_value(details):
             target[name] = details["value"]
     return resolved
@@ -128,18 +149,18 @@ def sent_arguments(
     """
     connection_pins = connection_pins or {}
     shown: dict = {}
-    for section, name, details in iter_parameters(action):
+    for section, name, model_name, details in iter_model_parameters(action):
         if section == "headers":
             continue
         if name in connection_pins:
-            shown[name] = connection_pins[name]
+            shown[model_name] = connection_pins[name]
         elif not llm_fills(details):
             if has_value(details):
-                shown[name] = FIXED_MASK
-        elif name in llm_arguments:
-            shown[name] = llm_arguments[name]
+                shown[model_name] = FIXED_MASK
+        elif model_name in llm_arguments:
+            shown[model_name] = llm_arguments[model_name]
         elif has_value(details):
-            shown[name] = FIXED_MASK
+            shown[model_name] = FIXED_MASK
     return shown
 
 

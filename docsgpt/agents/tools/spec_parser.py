@@ -224,7 +224,7 @@ def _build_action(
     headers.update(auth_headers)
     query_params.update({name: entry for name, entry in auth_query.items() if name not in reserved})
 
-    body, body_content_type = _extract_request_body(operation, spec, is_swagger, input_budget)
+    body, body_content_type, encoding = _extract_request_body(operation, spec, is_swagger, input_budget)
 
     description = operation.get("summary", "") or operation.get("description", "")
 
@@ -239,6 +239,8 @@ def _build_action(
         "body_content_type": body_content_type,
         "active": True,
     }
+    if encoding:
+        action["body_encoding_rules"] = encoding
     return action, collision
 
 
@@ -495,8 +497,9 @@ def _extract_request_body(
     spec: Dict[str, Any],
     is_swagger: bool,
     input_budget: List[int],
-) -> Tuple[Dict, str]:
-    """Extract the body parameter group and its content type."""
+) -> Tuple[Dict, str, Dict]:
+    """Extract the body, media type and supported per-field form encodings."""
+    encoding = {}
     empty = {"type": "object", "properties": {}}
     content_types = [
         "application/json",
@@ -511,13 +514,13 @@ def _extract_request_body(
         params = (_resolve_ref(p, spec) for p in operation.get("parameters", []))
         body_param = next((p for p in params if p and p.get("in") == "body"), None)
         if not body_param:
-            return empty, "application/json"
+            return empty, "application/json", {}
         selected_type = consumes[0] if consumes else "application/json"
         schema = body_param.get("schema", {})
     else:
         request_body = operation.get("requestBody", {})
         if not request_body:
-            return empty, "application/json"
+            return empty, "application/json", {}
         request_body = _resolve_ref(request_body, spec) or {}
         content = request_body.get("content", {})
 
@@ -533,7 +536,30 @@ def _extract_request_body(
             first_type = next(iter(content))
             selected_type = first_type
             schema = content[first_type].get("schema", {})
-    return _body_parameters(schema, spec, input_budget), selected_type
+        if selected_type in ("multipart/form-data", "application/x-www-form-urlencoded"):
+            encoding = content[selected_type].get("encoding")
+    body = _body_parameters(schema, spec, input_budget)
+    rules = {}
+    if isinstance(encoding, dict):
+        for name in body["properties"]:
+            rule = encoding.get(name)
+            if not isinstance(rule, dict):
+                continue
+            # Only copy supported tokens. Raw spec values and headers must
+            # never become multipart headers.
+            media = rule.get("contentType")
+            fields = {}
+            if isinstance(media, str) and re.fullmatch(
+                r"(?:application/(?:json|xml|octet-stream)|text/plain)(?:; *charset=utf-8)?", media, re.I | re.ASCII
+            ):
+                fields["contentType"] = media.lower()
+            if rule.get("style") in ("form", "deepObject"):
+                fields["style"] = rule["style"]
+            if isinstance(rule.get("explode"), bool):
+                fields["explode"] = rule["explode"]
+            if fields:
+                rules[name] = fields
+    return body, selected_type, rules
 
 
 def _body_parameters(schema: dict, spec: dict, budget: list[int]) -> dict:

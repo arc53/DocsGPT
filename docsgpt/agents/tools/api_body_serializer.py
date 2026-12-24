@@ -143,10 +143,17 @@ class RequestBodySerializer:
         Returns a raw (unencoded) string, or a list of raw (name, value)
         pairs for exploded dicts/lists; the caller percent-encodes once.
         """
-        if isinstance(value, dict):
-            if content_type == "application/json":
+        if isinstance(value, (dict, list, tuple)):
+            if content_type.split(";", 1)[0].strip().lower() == ContentType.JSON:
                 return json.dumps(value, separators=(",", ":"))
-            elif content_type == "application/xml":
+            # OpenAPI does not define how to explode nested containers. Keep
+            # their original single JSON field instead of sending Python repr.
+            children = value.values() if isinstance(value, dict) else value
+            if content_type != "application/xml" and any(isinstance(v, (dict, list, tuple)) for v in children):
+                return json.dumps(value, separators=(",", ":"))
+
+        if isinstance(value, dict):
+            if content_type == "application/xml":
                 return RequestBodySerializer._dict_to_xml(value)
             else:
                 if style == "deepObject" and explode:
@@ -186,7 +193,10 @@ class RequestBodySerializer:
                 continue
 
             rule = encoding_rules.get(key, {})
-            content_type = rule.get("contentType", "text/plain")
+            # OpenAPI multipart defaults object parts to JSON. Native values
+            # carry their type even for older actions without a field schema.
+            default_type = "application/json" if isinstance(value, dict) else "text/plain"
+            content_type = rule.get("contentType", default_type)
             headers_rule = rule.get("headers", {})
 
             part = RequestBodySerializer._create_multipart_part(
@@ -225,14 +235,11 @@ class RequestBodySerializer:
                 value_encoded = value.decode("utf-8", errors="replace")
             headers.append(f"Content-Type: {content_type}")
             headers.append("Content-Transfer-Encoding: base64")
-        elif isinstance(value, (dict, list)) and content_type.split(";", 1)[0].strip().lower() == ContentType.JSON:
-            value_encoded = json.dumps(value, separators=(",", ":"))
-            headers.append(f"Content-Type: {content_type}")
-        elif isinstance(value, dict):
-            if content_type == "application/xml":
+        elif isinstance(value, (dict, list)):
+            if isinstance(value, dict) and content_type == "application/xml":
                 value_encoded = RequestBodySerializer._dict_to_xml(value)
             else:
-                value_encoded = str(value)
+                value_encoded = json.dumps(value, separators=(",", ":"))
             headers.append(f"Content-Type: {content_type}")
         elif isinstance(value, str) and content_type != "text/plain":
             try:

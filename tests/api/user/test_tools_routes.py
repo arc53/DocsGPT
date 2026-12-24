@@ -1668,6 +1668,14 @@ class TestUpdateToolHappy:
     @pytest.mark.parametrize(
         ("kind", "before", "text", "status", "expected"),
         [
+            ("boolean", True, "false", 200, False),
+            ("boolean", True, "1", 400, True),
+            ("number", 3, "1.25", 200, 1.25),
+            ("number", 3, "true", 400, 3),
+            ("number", 3, "1e400", 400, 3),
+            ("integer", 2, "7", 200, 7),
+            ("integer", 2, "1.5", 400, 2),
+            ("integer", 2, "abc", 400, 2),
             ("array", [1], "[2,3]", 200, [2, 3]),
             ("object", {"id": 1}, '{"id":2}', 200, {"id": 2}),
             ("array", [1], "2,3", 400, [1]),
@@ -1678,7 +1686,7 @@ class TestUpdateToolHappy:
             ("array", "", "not JSON", 400, ""),
         ],
     )
-    def test_structured_body_values_from_text_clients(
+    def test_typed_body_values_from_text_clients(
         self, app: Flask, pg_conn: Connection, kind: str, before: object, text: str, status: int, expected: object
     ) -> None:
         """A text-only editor cannot replace a structured value with an accidental string."""

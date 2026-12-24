@@ -20,8 +20,7 @@ from docsgpt.agents.default_tools import (
 from docsgpt import tracing
 from docsgpt.agents import mcp_apps, unattended_approvals
 from docsgpt.agents.tool_pins import (
-    PARAM_SECTIONS,
-    iter_parameters,
+    iter_model_parameters,
     llm_fills,
     resolve_arguments,
     sent_arguments,
@@ -1652,21 +1651,17 @@ class ToolExecutor:
         settings page only and is left out too.
         """
         params = {"type": "object", "properties": {}, "required": []}
-        listed: set = set()
-        for section in PARAM_SECTIONS:
-            block = action.get(section)
-            if isinstance(block, dict) and isinstance(block.get("required"), list):
-                listed.update(name for name in block["required"] if isinstance(name, str))
-        for _section, k, v in iter_parameters(action):
-            if not llm_fills(v) or (hidden and k in hidden):
+        for section, name, k, v in iter_model_parameters(action):
+            if not llm_fills(v) or (hidden and name in hidden):
                 continue
+            required = action[section].get("required")
             params["properties"][k] = {
                 key: value
                 for key, value in v.items()
                 if key not in ("filled_by_llm", "value", "spec_required")
                 and not (key == "required" and not isinstance(value, list))
             }
-            if (v.get("required") is True or k in listed) and k not in params["required"]:
+            if v.get("required") is True or (isinstance(required, list) and name in required):
                 params["required"].append(k)
         return params
 

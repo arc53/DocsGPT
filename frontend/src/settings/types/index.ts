@@ -341,6 +341,7 @@ export type APIActionType = {
     | 'application/octet-stream';
   body_encoding_rules?: {
     [key: string]: {
+      contentType?: string;
       style?: 'form' | 'spaceDelimited' | 'pipeDelimited' | 'deepObject';
       explode?: boolean;
     };

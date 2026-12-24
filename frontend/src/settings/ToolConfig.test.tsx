@@ -2026,6 +2026,49 @@ describe('ToolConfig', () => {
       });
     });
 
+    it('keeps an untouched legacy default when switching to AI', async () => {
+      const tool = structuredClone(apiTool);
+      tool.config.actions.list.body.properties = {
+        profile: {
+          description: '',
+          type: 'object',
+          value: 'legacy',
+          filled_by_llm: false,
+        },
+      };
+      await renderOpen(tool);
+      const table = Array.from(container.querySelectorAll('table')).at(-1)!;
+      await selectOption(
+        table.querySelectorAll('[role="combobox"]')[1],
+        'settings.connectors.parameters.ai',
+      );
+      updateTool.mockResolvedValue({ ok: true });
+      await act(async () => buttonByText('settings.tools.save')!.click());
+      expect(
+        updateTool.mock.calls[0][0].config.actions.list.body.properties.profile,
+      ).toMatchObject({ filled_by_llm: true, value: 'legacy' });
+    });
+
+    it.each([
+      ['integer', 'abc'],
+      ['integer', '1.5'],
+      ['number', '9007199254740993'],
+      ['object', '{"id":9007199254740993}'],
+      ['array', '[1e400]'],
+    ] as const)('rejects invalid or unsafe %s text %s', async (type, text) => {
+      const tool = structuredClone(apiTool);
+      tool.config.actions.list.body.properties = {
+        data: { description: '', type, value: '', filled_by_llm: false },
+      };
+      await renderOpen(tool);
+      const table = Array.from(container.querySelectorAll('table')).at(-1)!;
+      const input = table.querySelectorAll('input')[1];
+      await act(async () => setValue(input, text));
+      await act(async () => buttonByText('settings.tools.save')!.click());
+      expect(updateTool).not.toHaveBeenCalled();
+      expect(input.getAttribute('aria-invalid')).toBe('true');
+    });
+
     it('lets an owner edit a different field without rewriting legacy body values', async () => {
       const tool = structuredClone(apiTool);
       const field = { description: '', filled_by_llm: false };

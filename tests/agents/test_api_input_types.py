@@ -7,7 +7,7 @@ import pytest
 import requests
 
 from docsgpt.agents.tool_executor import ToolExecutor
-from docsgpt.agents.tool_pins import resolve_arguments
+from docsgpt.agents.tool_pins import resolve_arguments, sent_arguments
 from docsgpt.agents.tools.api_tool import APITool
 from docsgpt.agents.tools.spec_parser import parse_spec
 
@@ -92,6 +92,27 @@ def test_import_to_request(swagger: bool) -> None:
     body = json.loads(send.call_args.kwargs["data"])
     assert body == payload
     assert body["enabled"] is False
+
+
+def test_body_and_path_with_the_same_name_are_independent() -> None:
+    """Keep the HTTP name in each section, even if an alias is also a declared input."""
+    action = _import({
+        "type": "object",
+        "properties": {"live": {"type": "object"}, "body_live": {"type": "string"}},
+        "required": ["live", "body_live"],
+    })
+    model = ToolExecutor()._build_tool_parameters(action)
+    assert model["properties"]["live"]["type"] == "boolean"
+    assert model["properties"]["body_live"]["type"] == "string"
+    alias, = (k for k, v in model["properties"].items() if v["type"] == "object")
+    assert alias in model["required"]
+    args = {"live": False, "body_live": "separate", alias: {"x": 1}}
+    sections = resolve_arguments(action, args)
+    assert sections["query_params"]["live"] is False
+    assert sections["body"] == {"live": {"x": 1}, "body_live": "separate"}
+    assert sent_arguments(action, args) == args
+    action["body"]["properties"]["live"].update(filled_by_llm=False, value={"fixed": True})
+    assert resolve_arguments(action, args)["body"]["live"] == {"fixed": True}
 
 
 def test_recursive_and_unspecified_inputs() -> None:
@@ -193,3 +214,34 @@ def test_dropped_pattern_properties_do_not_close_an_array_item() -> None:
     action = _import({"properties": {"rows": {"type": "array", "items": item}}, "required": ["rows"]})
     model = ToolExecutor()._build_tool_parameters(action)
     assert "additionalProperties" not in model["properties"]["rows"]["items"]
+
+
+@pytest.mark.parametrize("media", ["application/x-www-form-urlencoded", "multipart/form-data"])
+def test_import_preserves_json_form_encoding(media: str) -> None:
+    """Keep supported per-field media types and ignore untrusted multipart headers."""
+    form = {
+        "schema": {"type": "object", "properties": {"items": {"type": "array"}, "meta": {"type": "object"}}},
+        "encoding": {
+            "items": {"contentType": "application/json", "headers": {"X-Test": "ignored"}},
+            "meta": {"contentType": "text/plain\r\nX-Other: invalid"},
+        },
+    }
+    operation = {"requestBody": {"content": {media: form}}, "responses": {}}
+    _, actions = parse_spec(json.dumps({"openapi": "3.0.0", "paths": {"/send": {"post": operation}}}))
+    action = actions[0]
+    assert action["body_encoding_rules"] == {"items": {"contentType": "application/json"}}
+    response = requests.Response()
+    response.status_code, response._content = 200, b"{}"
+    with patch("docsgpt.agents.tools.api_tool.pinned_request", return_value=response) as send:
+        APITool({**action, "url": "https://api.example.org/send", "headers": {}, "query_params": {}}).execute_action(
+            action["name"], items=["one", False], meta={"enabled": False}
+        )
+    data = send.call_args.kwargs["data"]
+    if media == "multipart/form-data":
+        assert data.count(b"Content-Type: application/json") == 2
+        assert b'["one",false]' in data and b'{"enabled":false}' in data
+        assert b"X-Other" not in data
+    else:
+        from urllib.parse import parse_qs
+
+        assert parse_qs(data) == {"items": ['["one",false]'], "enabled": ["false"]}

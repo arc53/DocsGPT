@@ -201,6 +201,33 @@ function valueText(value: Parameter['value']) {
     : String(value ?? '');
 }
 
+// Compare decimal digits and scale without rounding the input through Number.
+// For example, 1.20e1 and 12 are the same value, but 1.0000000000000001 and 1 are not.
+function decimalParts(text: string) {
+  const [mantissa, exponent = '0'] = text.split(/e/i);
+  const [whole, fraction = ''] = mantissa.replace(/^-/, '').split('.');
+  const digits = (whole + fraction).replace(/^0+/, '');
+  if (!digits) return '0';
+  const scale = Number(exponent) - fraction.length + digits.length;
+  return digits.replace(/0+$/, '') + 'e' + scale;
+}
+
+function checkNumber(
+  _key: string,
+  value: unknown,
+  context?: { source?: string },
+) {
+  if (
+    typeof value === 'number' &&
+    (!Number.isFinite(value) ||
+      (Number.isInteger(value) && !Number.isSafeInteger(value)) ||
+      (context?.source &&
+        decimalParts(context.source) !== decimalParts(String(value))))
+  )
+    throw new RangeError('Number cannot round-trip through JSON');
+  return value;
+}
+
 /** Validate the editor text without replacing it while the user types. Empty means unset, including for optional fields. */
 export function bodyValue({
   type,
@@ -209,11 +236,17 @@ export function bodyValue({
   if (
     value == null ||
     value === '' ||
-    !['boolean', 'number', 'array', 'object'].includes(type)
+    !['integer', 'boolean', 'number', 'array', 'object'].includes(type)
   )
     return value ?? '';
   try {
-    const parsed = typeof value === 'string' ? JSON.parse(value) : value;
+    // The reviver also sees every number inside arrays and objects.
+    const parsed = JSON.parse(
+      typeof value === 'string' ? value : JSON.stringify(value),
+      checkNumber,
+    );
+    if (type === 'integer')
+      return Number.isSafeInteger(parsed) ? parsed : undefined;
     if (type === 'array') return Array.isArray(parsed) ? parsed : undefined;
     if (type === 'object')
       return parsed && typeof parsed === 'object' && !Array.isArray(parsed)

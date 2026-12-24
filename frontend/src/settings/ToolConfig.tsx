@@ -214,7 +214,7 @@ export default function ToolConfig({
             tool.id &&
             prior &&
             prior.type === field.type &&
-            prior.filled_by_llm === field.filled_by_llm &&
+            typeof prior.value === 'string' &&
             areObjectsEqual(prior.value, field.value)
           )
             continue;
