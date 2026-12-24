@@ -537,6 +537,7 @@ DENIED: dict[str, tuple[str, ...]] = {
     "/api/download": ("*",),
     "/api/upload_index": ("*",),
     "/api/share": ("*",),
+    "/api/share/<string:identifier>": ("*",),
     "/api/shared_agent": ("*",),
     "/api/shared_conversation/<string:identifier>": ("*",),
     "/api/webhooks/agents/<string:webhook_token>": ("*",),

@@ -365,7 +365,7 @@ class TestGetObjectContent:
         mock_client = MagicMock()
         s3_loader.s3_client = mock_client
 
-        result = s3_loader.get_object_content("test-bucket", "image.png")
+        result = s3_loader.get_object_content("test-bucket", "clip.gif")
 
         assert result is None
         mock_client.get_object.assert_not_called()
@@ -596,8 +596,8 @@ class TestLoadData:
             {
                 "Contents": [
                     {"Key": "readme.txt"},
-                    {"Key": "image.png"},  # Unsupported
-                    {"Key": "photo.jpg"},  # Unsupported
+                    {"Key": "clip.gif"},  # Unsupported
+                    {"Key": "program.wasm"},  # Unsupported
                 ]
             }
         ]
@@ -1037,12 +1037,13 @@ class TestLoadDataFileCap:
         from docsgpt.parser.ingest_limits import IngestTooLarge
 
         monkeypatch.setattr(settings, "INGEST_MAX_FILES", 2)
+        monkeypatch.setattr(settings, "OCR_ENABLED", False)
         mock_client = MagicMock()
         mock_boto3.client.return_value = mock_client
         paginator = MagicMock()
         mock_client.get_paginator.return_value = paginator
         mock_client.get_object.side_effect = lambda **kwargs: {"Body": io.BytesIO(b"content")}
-        # Images are never read, so they don't count.
+        # Images are not read with OCR off, so they don't count.
         paginator.paginate.return_value = [
             {"Contents": [{"Key": "a.md"}, {"Key": "b.txt"}, {"Key": "c.png"}, {"Key": "d.jpg"}]},
         ]

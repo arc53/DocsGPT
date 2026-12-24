@@ -425,6 +425,10 @@ const endpoints = {
     MESSAGE_TAIL: (messageId: string) => `/api/messages/${messageId}/tail`,
     SHARE_CONVERSATION: (isPromptable: boolean) =>
       `/api/share?isPromptable=${isPromptable}`,
+    SHARE_LINKS: (conversationId: string) =>
+      `/api/share?conversation_id=${encodeURIComponent(conversationId)}`,
+    SHARE_LINK: (identifier: string) =>
+      `/api/share/${encodeURIComponent(identifier)}`,
     SHARED_CONVERSATION: (identifier: string) =>
       `/api/shared_conversation/${identifier}`,
     DELETE: (id: string) => `/api/delete_conversation?id=${id}`,

@@ -25,6 +25,7 @@ from docsgpt.storage.db.repositories.conversations import (
     HeartbeatState,
     MessageUpdateOutcome,
 )
+from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.utils import strip_null_bytes
 
@@ -500,6 +501,7 @@ class ConversationService:
         title_inputs: Optional[Dict[str, Any]] = None,
         async_title_generation: bool = False,
         mark_unread_when_away: bool = False,
+        claim: Optional[tuple[str, str]] = None,
     ) -> MessageUpdateOutcome:
         """Commit the response and tool_call confirms in one transaction.
 
@@ -513,6 +515,12 @@ class ConversationService:
         or a dropped connection, which also save as ``complete``), so a listed
         chat is marked unread unless its owner is watching it, as a failure
         is. Only the caller knows how the stream ended.
+
+        ``claim``: the claim on the paused turn this answer resumed. Nothing is
+        saved once another request has it.
+
+        Raises:
+            ContinuationNotPendingError: The claim is gone.
         """
         if not message_id:
             return MessageUpdateOutcome.INVALID
@@ -554,6 +562,13 @@ class ConversationService:
         # must never overwrite the reconciler's failure with a different one.
         reclaim = status == "complete"
         with db_session() as conn:
+            if claim is not None and not PendingToolStateRepository(conn).holds_claim(*claim, message_id):
+                from docsgpt.api.answer.services.continuation_service import (
+                    NOT_PENDING_MESSAGE,
+                    ContinuationNotPendingError,
+                )
+
+                raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
             repo = ConversationsRepository(conn)
             outcome = repo.update_message_by_id(
                 message_id, update_fields,

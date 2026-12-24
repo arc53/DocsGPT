@@ -46,6 +46,8 @@ export default function ActionButtons({
             </IconButton>
             {isShareModalOpen && (
               <ShareConversationModal
+                // The dialog's link and settings are one chat's.
+                key={conversationId}
                 close={() => setShareModalState(false)}
                 conversationId={conversationId}
               />

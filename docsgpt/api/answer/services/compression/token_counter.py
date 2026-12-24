@@ -226,8 +226,8 @@ class TokenCounter:
     ) -> tuple[Optional[Dict[str, Any]], List[Dict[str, Any]]]:
         """The latest usable compression point and the queries the next turn replays after it.
 
-        Without a usable point the point is None and the queries are the raw
-        history.
+        Without a usable point the point is None and the queries are the whole
+        history. Summary rows are left out either way: they are not replayed.
         """
         queries = conversation.get("queries", []) or []
         metadata = conversation.get("compression_metadata") or {}
@@ -237,14 +237,14 @@ class TokenCounter:
             if metadata.get("is_compressed") and points
             else None
         )
-        if latest is None:
-            # Only unusable (empty) points, or none: the raw history is what
-            # the next turn will replay.
-            return None, queries
-        try:
-            last_index = int(latest.get("query_index", -1))
-        except (TypeError, ValueError):
-            last_index = -1
+        # Only unusable (empty) points, or none: the next turn replays the
+        # history from its start.
+        last_index = -1
+        if latest is not None:
+            try:
+                last_index = int(latest.get("query_index", -1))
+            except (TypeError, ValueError):
+                last_index = -1
         recent = [
             q
             for q in queries[last_index + 1 :]

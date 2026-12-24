@@ -520,6 +520,41 @@ def test_an_error_before_any_streamed_text_is_retried(scripted):
     assert [e["answer"] for e in events if "answer" in e] == ["Full answer"]
 
 
+@pytest.mark.parametrize("structured", [False, True])
+@pytest.mark.parametrize("empty", [[""], ["", " \n"], ["", _status_error(503)]])
+def test_an_attempt_that_streamed_no_text_is_retried(scripted, empty, structured):
+    """An event without text shows nothing, so nothing has to be taken back."""
+    marker = {"structured": True} if structured else {}
+    scripted["script"] = [
+        [{"answer": part, **marker} if isinstance(part, str) else part for part in empty],
+        [{"answer": "Full answer", **marker}],
+    ]
+    engine = _engine(_agent_node(stream_to_user=True, retry=RETRY))
+
+    events = _run(engine)
+
+    assert len(scripted["prompts"]) == 2
+    assert [e["answer"] for e in events if "answer" in e] == ["Full answer"]
+    assert not [e for e in events if e.get("type") == "error"]
+
+
+def test_an_empty_event_after_streamed_text_does_not_allow_a_retry(scripted):
+    scripted["script"] = [[{"answer": ""}, {"answer": "Half"}, {"answer": ""}, _status_error(503)]]
+
+    events = _run(_engine(_agent_node(stream_to_user=True, retry=RETRY)))
+
+    assert len(scripted["prompts"]) == 1
+    assert "".join(e["answer"] for e in events if "answer" in e) == "Half"
+
+
+def test_white_space_before_a_streamed_reply_stays_with_its_first_text(scripted):
+    scripted["script"] = [[{"answer": "\n"}, {"answer": "    "}, {"answer": "code"}, {"answer": "\n"}]]
+
+    events = _run(_engine(_agent_node(stream_to_user=True)))
+
+    assert [e["answer"] for e in events if "answer" in e] == ["\n    code", "\n"]
+
+
 def test_an_empty_reply_is_retried_and_the_last_one_is_kept(scripted):
     scripted["script"] = [[{"answer": "  "}], [], [{"answer": ""}]]
     engine = _engine(_agent_node(retry={"max_attempts": 3, "backoff_seconds": [0]}))

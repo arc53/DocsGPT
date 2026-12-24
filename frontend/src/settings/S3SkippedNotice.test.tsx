@@ -95,6 +95,7 @@ describe('skipped S3 files', () => {
   it.each([
     ['no_text', 'noText'],
     ['undecodable', 'undecodable'],
+    ['image_ocr_off', 'imageOcrOff'],
   ])('explains a %s skip without naming a size limit', async (reason, text) => {
     get.mockResolvedValue(
       response({
@@ -105,7 +106,9 @@ describe('skipped S3 files', () => {
       }),
     );
     await render();
-    expect(container.textContent).toContain(`${key}.${text}`);
+    expect(container.textContent).toContain(
+      `blank.py ${key}.${text} ${key}.notIndexed`,
+    );
     expect(container.textContent).not.toContain(key + '.tooLarge');
   });
 

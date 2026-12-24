@@ -1,5 +1,5 @@
 import pytest
-from unittest.mock import patch, MagicMock
+from unittest.mock import ANY, patch, MagicMock
 from urllib.parse import urlparse
 
 from docsgpt.core.url_validation import SSRFError
@@ -103,7 +103,7 @@ class TestWebLoaderLoadData:
             "origin": {"language": "en"},
         }
         mock_fetch.assert_called_once_with(
-            "https://example.com", timeout=30, budget=None
+            "https://example.com", timeout=30, budget=None, check_hop=ANY
         )
 
     @patch("docsgpt.parser.remote.web_loader.validate_url", side_effect=_mock_validate_url)
@@ -133,10 +133,10 @@ class TestWebLoaderLoadData:
 
         assert mock_fetch.call_count == 2
         mock_fetch.assert_any_call(
-            "https://site1.com", timeout=30, budget=None
+            "https://site1.com", timeout=30, budget=None, check_hop=ANY
         )
         mock_fetch.assert_any_call(
-            "https://site2.com", timeout=30, budget=None
+            "https://site2.com", timeout=30, budget=None, check_hop=ANY
         )
 
     @patch("docsgpt.parser.remote.web_loader.validate_url", side_effect=_mock_validate_url)
@@ -150,7 +150,7 @@ class TestWebLoaderLoadData:
 
         assert len(result) == 1
         mock_fetch.assert_called_once_with(
-            "http://example.com", timeout=30, budget=None
+            "http://example.com", timeout=30, budget=None, check_hop=ANY
         )
 
     @patch("docsgpt.parser.remote.web_loader.validate_url", side_effect=_mock_validate_url)
@@ -164,7 +164,7 @@ class TestWebLoaderLoadData:
 
         assert len(result) == 1
         mock_fetch.assert_called_once_with(
-            "https://example.com", timeout=30, budget=None
+            "https://example.com", timeout=30, budget=None, check_hop=ANY
         )
 
     @patch("docsgpt.parser.remote.web_loader.validate_url", side_effect=_mock_validate_url)
@@ -293,7 +293,7 @@ class TestWebLoaderSSRF:
         assert len(result) == 1
         assert result[0].text == "Public page"
         mock_fetch.assert_called_once_with(
-            "https://example.com", timeout=30, budget=None
+            "https://example.com", timeout=30, budget=None, check_hop=ANY
         )
 
 

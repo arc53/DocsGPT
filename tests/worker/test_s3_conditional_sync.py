@@ -322,3 +322,98 @@ def test_the_first_sync_after_the_download_rules_were_added_reads_everything_onc
     bucket.objects["notes.md"] = NOTES + b" More."
     remote_world.sync("s3", S3_DATA)
     assert bucket.reads == ["notes.md"]
+
+
+def _before_images_were_read(world) -> None:
+    """Leave the source as a release that skipped every S3 image by its type stored it."""
+    from docsgpt.storage.db.repositories.sources import SourcesRepository
+    from tests.worker.test_document_tracer import OWNER, SOURCE_ID
+
+    repo = SourcesRepository(world.pg)
+    manifest = repo.get_remote_files(SOURCE_ID)
+    for skip in manifest["skipped"]:
+        assert skip["reason"] == "image_ocr_off"
+        skip["reason"] = "excluded_type"
+    repo.update(SOURCE_ID, OWNER, {"remote_files": manifest})
+
+
+@pytest.fixture
+def image_source(remote_world, bucket, monkeypatch):
+    """A source synced before images were read: its fingerprint names no image rule, its images are skipped by type."""
+    from docsgpt.parser.remote import s3_loader
+
+    monkeypatch.setattr(bulk.SimpleDirectoryReader, "load_data", lambda self: [Document(text="Text of the file.")])
+    monkeypatch.setattr(settings, "OCR_ENABLED", True)
+    bucket.objects.update({PDF_KEY: b"%PDF-1.4 quarterly", "notes.md": NOTES, "a.png": b"one", "b.jpg": b"two"})
+    dumps = s3_loader.json.dumps
+
+    def old_payload(value, **kwargs):
+        if isinstance(value, dict):
+            value = {key: item for key, item in value.items() if key != "images"}
+        return dumps(value, **kwargs)
+
+    with monkeypatch.context() as patch:
+        # Only the loader's own calls: the parse settings stay the ones of a server with OCR on.
+        patch.setattr(s3_loader, "json", SimpleNamespace(
+            dumps=old_payload, loads=s3_loader.json.loads, JSONDecodeError=ValueError,
+        ))
+        patch.setattr(s3_loader, "_reads_images", lambda: False)
+        remote_world.ingest("s3", S3_DATA)
+        _before_images_were_read(remote_world)
+        assert remote_world.sync("s3", S3_DATA)["no_changes"] is True
+    assert _keys(remote_world) == {PDF_KEY, "notes.md"}
+    bucket.reads.clear()
+    remote_world.embedded.clear()
+    return remote_world
+
+
+@pytest.mark.unit
+class TestImages:
+    """Images are read while OCR is on, and a source from before that rule learns it without a change in its bucket."""
+
+    def test_an_existing_source_reads_its_images_once_after_the_upgrade(self, image_source, bucket):
+        result = image_source.sync("s3", S3_DATA)
+
+        assert bucket.reads == ["a.png", "b.jpg"]
+        assert (result["files_added"], result["files_changed"], result["files_removed"]) == (2, 0, 0)
+        assert len(image_source.embedded) == 2
+        assert _keys(image_source) == {PDF_KEY, "notes.md", "a.png", "b.jpg"}
+        bucket.reads.clear()
+        assert image_source.sync("s3", S3_DATA)["no_changes"] is True
+        assert bucket.reads == []
+
+    def test_an_unchanged_second_sync_downloads_no_image_again(self, remote_world, bucket, monkeypatch):
+        monkeypatch.setattr(settings, "OCR_ENABLED", True)
+        monkeypatch.setattr(bulk.SimpleDirectoryReader, "load_data", lambda self: [Document(text="Text of a scan.")])
+        bucket.objects.update({"a.png": b"one", "notes.md": NOTES})
+        remote_world.ingest("s3", S3_DATA)
+        assert sorted(bucket.reads) == ["a.png", "notes.md"]
+        bucket.reads.clear()
+
+        assert remote_world.sync("s3", S3_DATA)["no_changes"] is True
+        assert bucket.reads == []
+        bucket.objects["notes.md"] = NOTES_EDITED
+        remote_world.sync("s3", S3_DATA)
+        assert bucket.reads == ["notes.md"]
+
+    def test_an_existing_source_with_ocr_off_learns_the_new_reason_and_reads_nothing(
+        self, remote_world, bucket, monkeypatch,
+    ):
+        from docsgpt.parser.incremental import stored_skipped_files
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+        from tests.worker.test_document_tracer import OWNER, SOURCE_ID
+
+        monkeypatch.setattr(settings, "OCR_ENABLED", False)
+        bucket.objects.update({"a.png": b"one", "notes.md": NOTES})
+        remote_world.ingest("s3", S3_DATA)
+        _before_images_were_read(remote_world)
+        repo = SourcesRepository(remote_world.pg)
+        manifest = {**repo.get_remote_files(SOURCE_ID), "fingerprint": "of a payload with no image rule"}
+        repo.update(SOURCE_ID, OWNER, {"remote_files": manifest})
+        bucket.reads.clear()
+
+        remote_world.sync("s3", S3_DATA)
+
+        assert bucket.reads == []
+        assert stored_skipped_files(repo.get_remote_files(SOURCE_ID))["a.png"].reason == "image_ocr_off"
+        assert remote_world.sync("s3", S3_DATA)["no_changes"] is True

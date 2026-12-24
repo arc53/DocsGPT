@@ -41,7 +41,7 @@ export function resendPlan(
     };
   }
   return {
-    attachmentIds: (row?.attachments ?? []).map((a) => a.id),
+    attachmentIds: (row?.attachments ?? []).flatMap((a) => a.id ?? []),
     keepIdempotencyKey: isRetry,
     dropRowAttachments: false,
   };

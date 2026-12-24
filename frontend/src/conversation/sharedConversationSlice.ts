@@ -2,7 +2,9 @@ import { envVar } from '@/env';
 import { createSlice } from '@reduxjs/toolkit';
 import type { PayloadAction } from '@reduxjs/toolkit';
 import store from '../store';
+import { ApiError } from '../api/services/apiError';
 import { readChatRequest } from '../personRequests/chatRequest';
+import { isUuid } from '../utils/wireGuards';
 import { hydrateSegments } from './answerSegments';
 import { Query, Status, Answer } from '../conversation/conversationModels';
 import {
@@ -25,6 +27,13 @@ interface SharedConversationsType {
   queries: Query[];
   apiKey?: string;
   identifier: string;
+  /**
+   * The conversation this visit's questions go to, from its first answer. In
+   * memory only: a reload or another tab is another visit.
+   */
+  conversationId: string | null;
+  /** The question being answered; a late event of an older one is dropped. */
+  requestId: string | null;
   status: Status;
   date?: string;
   title?: string;
@@ -33,13 +42,19 @@ interface SharedConversationsType {
 const initialState: SharedConversationsType = {
   queries: [],
   identifier: '',
+  conversationId: null,
+  requestId: null,
   status: 'idle',
 };
 
 export const fetchSharedAnswer = createAsyncThunk<Answer, { question: string }>(
   'shared/fetchAnswer',
-  async ({ question }, { dispatch, getState, signal }) => {
+  async ({ question }, { dispatch, getState, signal, requestId }) => {
     const state = getState() as RootState;
+    // Opening another share leaves this one's answer streaming: what still
+    // arrives must not land in the chat, or the visit, now on screen.
+    const superseded = () =>
+      (getState() as RootState).sharedConversation.requestId !== requestId;
 
     const attachmentIds = selectSendableAttachmentIds(state);
 
@@ -53,15 +68,24 @@ export const fetchSharedAnswer = createAsyncThunk<Answer, { question: string }>(
           question,
           signal,
           state.sharedConversation.apiKey,
-          state.sharedConversation.queries,
+          state.sharedConversation.identifier,
+          state.sharedConversation.conversationId,
           attachmentIds,
           (event) => {
+            if (superseded()) return;
             const data = JSON.parse(event.data);
             // check if the 'end' event has been received
             if (data.type === 'end') {
               // set status to 'idle'
               dispatch(sharedConversationSlice.actions.setStatus('idle'));
-              dispatch(saveToLocalStorage());
+            } else if (data.type === 'id' || data.type === 'message_id') {
+              // `message_id` opens the stream, so a turn that fails or drops
+              // before its `id` still belongs to the visit.
+              dispatch(
+                setConversationId(
+                  data.type === 'id' ? data.id : data.conversation_id,
+                ),
+              );
             } else if (data.type === 'thought') {
               const result = data.thought;
               console.log('thought', result);
@@ -131,9 +155,23 @@ export const fetchSharedAnswer = createAsyncThunk<Answer, { question: string }>(
           question,
           signal,
           state.sharedConversation.apiKey,
+          state.sharedConversation.identifier,
+          state.sharedConversation.conversationId,
           attachmentIds,
-        );
-        if (answer) {
+        ).catch((error: unknown) => {
+          if (!(error instanceof ApiError)) throw error;
+          if (superseded()) return null;
+          dispatch(sharedConversationSlice.actions.setStatus('failed'));
+          dispatch(
+            sharedConversationSlice.actions.raiseError({
+              index: state.sharedConversation.queries.length - 1,
+              ...readStreamError(error.body ?? {}),
+            }),
+          );
+          return null;
+        });
+        if (answer && !superseded()) {
+          dispatch(setConversationId(answer.conversationId));
           // A title is a name, not a path: shown whole (`API / Authentication`).
           const sourcesPrepped = answer.sources;
 
@@ -170,6 +208,10 @@ export const sharedConversationSlice = createSlice({
     setIdentifier(state, action: PayloadAction<string>) {
       state.identifier = action.payload;
     },
+    setConversationId(state, action: PayloadAction<string | null>) {
+      // The server names an answer it could not store "None".
+      if (isUuid(action.payload)) state.conversationId = action.payload;
+    },
     // Opening another share starts empty, not on the last one's chat.
     resetSharedConversation() {
       return initialState;
@@ -184,12 +226,8 @@ export const sharedConversationSlice = createSlice({
       }>,
     ) {
       const { queries, title, identifier, date } = action.payload;
-      const previousQueriesStr = localStorage.getItem(identifier);
-      const localySavedQueries: Query[] = previousQueriesStr
-        ? JSON.parse(previousQueriesStr)
-        : [];
       // A share carries the saved order as lengths; the bubble needs the text.
-      const fetched = queries.map((query) => {
+      state.queries = queries.map((query) => {
         const { person_request: stored, ...rest } = query as Query & {
           person_request?: unknown;
         };
@@ -201,11 +239,18 @@ export const sharedConversationSlice = createSlice({
             query.response,
             query.thought,
           ),
+          // Names to show: nothing of the owner's files goes with a question.
+          ...(query.attachments
+            ? {
+                attachments: query.attachments.map(({ fileName }) => ({
+                  fileName,
+                })),
+              }
+            : {}),
           // Only that the turn waits (or no longer does) for a person.
           ...(personRequest ? { personRequest } : {}),
         };
       });
-      state.queries = [...fetched, ...localySavedQueries];
       state.title = title;
       state.date = date;
       state.identifier = identifier;
@@ -299,28 +344,23 @@ export const sharedConversationSlice = createSlice({
       state.queries[index].response = '';
       state.queries[index].thought = '';
     },
-    saveToLocalStorage(state) {
-      const previousQueriesStr = localStorage.getItem(state.identifier);
-      previousQueriesStr
-        ? localStorage.setItem(
-            state.identifier,
-            JSON.stringify([
-              ...JSON.parse(previousQueriesStr),
-              state.queries[state.queries.length - 1],
-            ]),
-          )
-        : localStorage.setItem(
-            state.identifier,
-            JSON.stringify([state.queries[state.queries.length - 1]]),
-          );
-    },
   },
   extraReducers(builder) {
     builder
-      .addCase(fetchSharedAnswer.pending, (state) => {
+      .addCase(fetchSharedAnswer.pending, (state, action) => {
         state.status = 'loading';
+        state.requestId = action.meta.requestId;
+        // The question asked is the last one. A retry starts its answer over:
+        // an error left on it would hide the new answer.
+        const asked = state.queries.at(-1);
+        if (asked)
+          state.queries[state.queries.length - 1] = {
+            prompt: asked.prompt,
+            attachments: asked.attachments,
+          };
       })
       .addCase(fetchSharedAnswer.rejected, (state, action) => {
+        if (state.requestId !== action.meta.requestId) return;
         if (action.meta.aborted) {
           state.status = 'idle';
           return;
@@ -337,6 +377,7 @@ export const sharedConversationSlice = createSlice({
 export const {
   setStatus,
   setIdentifier,
+  setConversationId,
   resetSharedConversation,
   setFetchedData,
   setClientApiKey,
@@ -346,7 +387,6 @@ export const {
   updateThought,
   updateToolCalls,
   addQuery,
-  saveToLocalStorage,
   updateStreamingSource,
   retractResponse,
 } = sharedConversationSlice.actions;
