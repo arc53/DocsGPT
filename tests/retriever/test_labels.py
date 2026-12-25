@@ -349,6 +349,7 @@ class TestPromptFieldsPath:
 
     @pytest.mark.parametrize("withheld,kept", [
         ((), {"title", "path", "filename", "source"}), (("path",), {"title"}), (("title",), set()),
+        (("location",), {"title"}), (("author",), {"title", "path", "filename", "source"}),
     ])
     def test_a_template_gets_no_other_name_of_a_withheld_file(self, withheld, kept):
         doc = without_withheld_fields(self.doc(prompt_withheld=withheld))

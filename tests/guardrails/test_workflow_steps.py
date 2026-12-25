@@ -379,6 +379,27 @@ class TestTheDocumentsAStepFinds:
         assert TERM not in model.sent[0]
         assert HOURS["text"] in model.sent[0]
 
+    @pytest.mark.parametrize("labels", [
+        pytest.param({"location": f"§ {TERM}", "loc": {"heading_path": [TERM]}}, id="heading"),
+        pytest.param({"url": f"https://x.example/{TERM}", "source": f"https://x.example/{TERM}"}, id="link"),
+        pytest.param({
+            "location": f"{TERM}/hours.md", "loc": {"key": f"{TERM}/hours.md"}, "path": f"{TERM}/hours.md",
+            "source": f"s3://b/{TERM}/hours.md",
+        }, id="s3-key"),
+    ])
+    def test_a_withheld_label_is_printed_under_no_key(self, monkeypatch, model, decoded_token, documents, labels):
+        config = _rules(monkeypatch, "agent", "retrieval")
+        documents[:] = [{**HOURS, **labels}]
+        model.replies = ["fine"]
+        template = "{{ source.content }} {% for doc in source.documents %}{{ doc }}{% endfor %}"
+
+        step = _step("one", sources=["s"], prompt_template=template)
+        events = list(_agent(decoded_token, step, config=config).gen(query="Hi"))
+
+        assert _ended(events, "one")[0]["status"] == "completed"
+        assert TERM not in model.sent[0]
+        assert HOURS["text"] in model.sent[0]
+
     @whose
     @pytest.mark.parametrize("place", PLACES)
     def test_a_document_is_named_by_the_title_the_controls_read(
