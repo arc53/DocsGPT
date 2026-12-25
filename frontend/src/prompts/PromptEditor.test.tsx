@@ -219,6 +219,13 @@ describe('PromptEditor', () => {
               connection_id: 'connection-id',
               actions: [action('read_mail', 'read')],
             },
+            {
+              id: 'mcp-id',
+              name: 'mcp_tool',
+              displayName: 'Older server',
+              status: true,
+              actions: [action('list_items', 'read')],
+            },
           ],
         }),
     });

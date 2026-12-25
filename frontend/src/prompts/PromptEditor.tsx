@@ -312,7 +312,13 @@ const useToolVariables = () => {
           data.tools.forEach((tool: UserToolType) => {
             // What a prompt can run by itself: an active tool without a
             // connected account, and its actions that read and don't ask first.
-            if (tool.actions && tool.status && !tool.connection_id) {
+            // It never runs an MCP server, not even one with no connection.
+            if (
+              tool.actions &&
+              tool.status &&
+              !tool.connection_id &&
+              tool.name !== 'mcp_tool'
+            ) {
               tool.actions.forEach((action: any) => {
                 if (
                   action.active &&
