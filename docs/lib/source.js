@@ -39,6 +39,12 @@ const docs = defineDocs({
         .transform((value) => (value instanceof Date ? value.toISOString().slice(0, 10) : value))
         .pipe(z.string().regex(DATE_RE))
         .optional(),
+      // The www.docsgpt.cloud page on the same feature, as a route from lib/website-pages.json
+      // (components/WebsiteLink.jsx links to it under the page).
+      website: z
+        .string()
+        .regex(/^\/[a-z0-9-]+(\/[a-z0-9-]+)*$/)
+        .optional(),
     }),
     mdxOptions: applyMdxPreset({
       // Curly quotes, dashes and ellipses, as the Nextra site rendered them.

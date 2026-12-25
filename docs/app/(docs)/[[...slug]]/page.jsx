@@ -10,6 +10,7 @@ import { notFound } from 'next/navigation';
 
 import { PageJsonLd } from '../../../components/PageJsonLd';
 import { SiteFooter } from '../../../components/SiteFooter';
+import { WebsiteLink } from '../../../components/WebsiteLink';
 import { getMDXComponents } from '../../../mdx-components';
 import { SITE_URL, lastUpdatedOf, pageMetadata, routeOf, timestampOf } from '../../../page-meta';
 import { source } from '../../../lib/source';
@@ -60,6 +61,7 @@ export default async function Page(props) {
       <DocsBody>
         <MDX components={getMDXComponents({ a: createRelativeLink(source, page) })} />
       </DocsBody>
+      <WebsiteLink route={page.data.website} />
       <div className="flex flex-row flex-wrap items-center justify-between gap-4 empty:hidden">
         <EditLink path={page.path} />
         {timestamp && <PageLastUpdate date={new Date(timestamp)} />}

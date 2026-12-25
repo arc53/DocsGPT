@@ -307,7 +307,7 @@ The settings below control speech-to-text behaviour for both voice input and aud
 | `STT_PROVIDER` | Speech-to-text backend provider, or `none` to switch speech-to-text off. | `openai`, `faster_whisper`, `none` |
 | `OPENAI_STT_MODEL` | OpenAI transcription model used when `STT_PROVIDER=openai`. | `gpt-4o-mini-transcribe` |
 | `STT_LANGUAGE` | Optional language hint passed to the provider. Leave unset for auto-detection when supported. | `en`, `es`, unset |
-| `STT_MAX_FILE_SIZE_MB` | Maximum file size accepted by the synchronous `/api/stt` endpoint. | `50` |
+| `STT_MAX_FILE_SIZE_MB` | Maximum size of one audio file, in MB: voice input (`/api/stt`), audio uploaded as a source and audio attachments. Uploaded files are also held to `UPLOAD_MAX_FILE_BYTES`. | `50` |
 | `STT_ENABLE_TIMESTAMPS` | Include timestamp segments in the normalized transcript response and stored parser metadata. | `true`, `false` |
 | `STT_ENABLE_DIARIZATION` | Reserved provider option for speaker diarization. Some providers may ignore it. | `true`, `false` |
 
@@ -374,7 +374,7 @@ Set `ENCRYPTION_SECRET_KEY` before anyone connects a service, and never just rep
 To change `ENCRYPTION_SECRET_KEY` on an install that already stores credentials (including one that ran on the public default, `default-docsgpt-encryption-key`):
 
 1. Move the current value to `ENCRYPTION_SECRET_KEY_PREVIOUS` and put the new one in `ENCRYPTION_SECRET_KEY`, on the API and the worker.
-2. Restart them, then run `docsgpt connectors reencrypt` with the same settings. It rewrites every connection, every secret saved on a tool (API Tool secrets, MCP credentials kept on the tool) and every custom-model API key with the new key. Connections neither key opens are marked **Reconnect needed**; tool and custom-model secrets neither key opens are left unchanged and counted. Running it again changes nothing. In Docker, run it in the backend container of your Compose file:
+2. Restart them, then run `docsgpt connectors reencrypt` with the same settings. It rewrites every connection, every secret saved on a tool (API Tool secrets, MCP credentials kept on the tool) and every custom-model API key with the new key. Connections neither key opens are marked **Needs reconnecting**; tool and custom-model secrets neither key opens are left unchanged and counted. Running it again changes nothing. In Docker, run it in the backend container of your Compose file:
    - `docsgpt up`: `docker compose -f ~/.docsgpt/server/docker-compose.yaml exec backend python -m docsgpt connectors reencrypt` (or the stack directory you chose)
    - standalone file: `docker compose -f docker-compose-standalone.yaml exec backend python -m docsgpt connectors reencrypt`
    - checkout: `docker compose --env-file .env -f deployment/docker-compose-hub.yaml exec backend python -m docsgpt connectors reencrypt` (or `deployment/docker-compose.yaml`)
@@ -565,7 +565,7 @@ These control how sources are retrieved and whether the advanced RAG features ar
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `PER_SOURCE_RETRIEVAL_ENABLED` | `true` | Master switch for per-source retrieval config. When `false`, all sources fall back to the classic retriever regardless of their stored config. |
+| `PER_SOURCE_RETRIEVAL_ENABLED` | `true` | Master switch for per-source retrieval config. When `false`, all of an answer's sources are searched with one retriever: the one set on the agent's first source, else the agent's own, or the one a request without an agent names (`classic` by default). See [Per-Source Configuration](/Sources/Per-source-configuration#limits). |
 | `GRAPHRAG_ENABLED` | `false` | Enable [GraphRAG](/Sources/GraphRAG). Requires `VECTOR_STORE=pgvector`. |
 | `GRAPHRAG_EXTRACTION_MODEL` | unset | Model used for ingest-time graph extraction when the source sets none. Unset uses the source owner's [task model](/Using/web-app#task-model). |
 | `GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION` | `2000` | Hard cap on chunks extracted per source (cost control). `0` extracts nothing. |
@@ -649,8 +649,10 @@ The realtime notifications channel has its own settings — see [Realtime Events
 
 ## Vector indexes on pgvector
 
-DocsGPT does **not** create a vector index on the `documents` table, and for
-most deployments it should not have one. Exact search is correct and fast well
+By default DocsGPT does **not** create a vector index on the `documents` table,
+and for most deployments it should not have one (for very large sources, see
+[An index per large source on pgvector](/Deploying/Vector-Stores#an-index-per-large-source-on-pgvector),
+turned on with `PGVECTOR_SOURCE_INDEX_MIN_ROWS`). Exact search is correct and fast well
 past the size most corpora reach, and searches are filtered to a single source
 (`WHERE source_id = ...`) — a filter an approximate index applies only *after*
 picking its candidates.
@@ -673,7 +675,10 @@ indexed search returns fewer rows than the source actually holds. You can pin
 probes explicitly with `PGVECTOR_IVFFLAT_PROBES`.
 
 A search narrowed to some documents of a source (such as an agent's search
-after it lists the files) never goes through a vector index. It ranks only
+after it lists the files) never goes through a vector index. The exception is
+a search narrowed by file name, path or date in a source whose document catalog
+doesn't cover every chunk (see [Vector Stores](/Deploying/Vector-Stores#limits)).
+Otherwise it ranks only
 those documents' chunks, exactly, and finds them through the
 `documents_source_doc_key_idx` index, so it reads little more than those
 chunks. On an existing table the first run of the `index-lexical` task, or of

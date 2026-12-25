@@ -2,6 +2,7 @@
 title: Air-Gapped Deployment
 sidebarTitle: 🔒 Air-Gapped Deployment
 description: Run DocsGPT on a network with no internet access.
+website: /deploy/air-gapped
 lastUpdated: 2026-12-08
 ---
 
@@ -19,11 +20,11 @@ With a self-hosted LLM, chat, document ingestion and retrieval work offline. The
 | Version check | `gptcloud.arc53.com`, when the worker starts and every 7 hours; sends the version, a random instance id, the Python version and the platform ([details](/Deploying/Observability)) | `VERSION_CHECK=0` |
 | Text-to-speech (Speak button) | Google (`google_tts`) or ElevenLabs | `TTS_PROVIDER=none` |
 | Speech-to-text (microphone, audio files) | OpenAI (`openai`) | `STT_PROVIDER=none` |
-| `read_webpage` chat tool | Any URL the model chooses | Leave it out of `DEFAULT_CHAT_TOOLS` |
+| `read_webpage` and `monitor` chat tools | Any URL the model chooses | Leave them out of `DEFAULT_CHAT_TOOLS` |
 | Embedding models | Hugging Face, the first time a model is used | Bundled in the Docker image; `docsgpt prefetch-models` for pip |
 | Decision model | Hugging Face, the first time a decision feature is turned on (all ship off) | `docsgpt decisions prefetch` on a connected machine, then copy `DECISION_CACHE_DIR` (in Docker, the `decision_models` volume) or point `DECISION_MODEL_PATH` at the copy; see [offline installs](/Models/decision-model#offline-and-air-gapped-installs) |
 
-Features whose purpose is to fetch outside content cannot work offline: Website, GitHub and Reddit sources, the Google Drive, SharePoint and Confluence connectors, web search and other internet-facing tools, and hosted LLM or embedding providers.
+Features whose purpose is to fetch outside content cannot work offline: GitHub, Reddit and Linear sources, Website sources on public sites, the Google Drive, SharePoint and Confluence connectors, web search and other internet-facing tools, and hosted LLM or embedding providers.
 
 <Callout type="info">
   Keep the default document parser. `DOC_PARSER_ENGINE=anydoc` needs no models, and OCR is off unless you turn it on. Use the default backend image rather than the `-docling` variant, and don't install the `docling` extra.
@@ -125,7 +126,7 @@ HF_HUB_OFFLINE=1
 - `VERSION_CHECK=0` stops the worker's outbound version check.
 - `TTS_PROVIDER=none` hides the Speak button on answers.
 - `STT_PROVIDER=none` hides the microphone button, and audio files fail to ingest with a message naming the setting. If your model server offers an OpenAI-compatible `/v1/audio/transcriptions` endpoint, keep `STT_PROVIDER=openai` instead: speech-to-text uses `OPENAI_BASE_URL` too.
-- `DEFAULT_CHAT_TOOLS` defaults to `memory`, `read_webpage` and `scheduler`; this list drops `read_webpage`.
+- `DEFAULT_CHAT_TOOLS` defaults to `memory`, `read_webpage`, `scheduler` and `monitor`; this list drops the two that fetch web pages. Keep `monitor` if you use it with internal addresses or [trigger links](/Tools/monitors#trigger-links).
 - `HF_HUB_OFFLINE=1` makes the Hugging Face libraries read models from the local cache only. A model that was never fetched fails at once with an error, instead of waiting on a connection that never opens. The libraries read it from the process environment: Docker Compose's `env_file` provides that, and for pip installs export it in the environment that starts `docsgpt api` and `docsgpt worker`.
 
 Leave the document parsing and OCR settings at their defaults.
@@ -219,5 +220,15 @@ On a pip install, run `docsgpt verify-offline` on the air-gapped host. Both chec
 Then use the app: upload a document and ask a question about it. Your firewall or proxy logs should show no connection attempts from DocsGPT to outside hosts. The web UI loads its fonts and scripts from the DocsGPT server only.
 
 <Callout type="info">
-  The [chat widget](/Extensions/chat-widget) loads its font from Google Fonts and, unless you pass `buttonIcon`, its launcher icon from a CDN. Set `apiHost` to your own DocsGPT API; the default is DocsGPT's cloud.
+  The [chat widget](/Extensions/chat-widget) loads its font from a CDN (jsDelivr) once a chat panel opens. Set `apiHost` to your own DocsGPT API; the default is DocsGPT's cloud.
 </Callout>
+
+## Limits
+
+- An air-gapped DocsGPT needs a model server inside the network. The default `LLM_PROVIDER=docsgpt` and every hosted model or embedding provider need the internet.
+- The Docker image bundles only the two default embedding models (granite and mpnet) with their tokenizers. On a pip install, or for another embedding model, run `docsgpt prefetch-models` on a connected machine and copy the models in, or build an image with `EMBEDDINGS_PREFETCH`.
+- The decision model is not in the image: an air-gapped install that turns on a decision feature needs `docsgpt decisions prefetch` on a connected machine and the copy brought in.
+- These features need the internet and don't work air-gapped: the Google Drive, SharePoint and Confluence connectors (they sign in with OAuth), every MCP preset (each is a hosted server), GitHub, Reddit and Linear sources, Website sources on public sites, web search, hosted text-to-speech and speech-to-text, Web Push (it posts to the browsers' push services), and the version check.
+- DocsGPT refuses user-supplied URLs on private addresses (Website sources, S3 endpoints, API, MCP and ntfy tools, `read_webpage`, monitors, custom model base URLs) unless the host or range is listed in `SAFE_URL_ALLOWED_HOSTS`. The name `localhost` and link-local and cloud metadata addresses are refused whatever is listed.
+- DocsGPT doesn't block outbound connections itself: keeping traffic in is the network's job (see [Block outbound traffic in the network](#4-block-outbound-traffic-in-the-network)).
+- `docsgpt verify-offline` checks token counting, each default embedding model's tokenizer and an embedding with each, and docling when it is installed. It doesn't check the model server, the decision model, the database or whether anything else connects out.

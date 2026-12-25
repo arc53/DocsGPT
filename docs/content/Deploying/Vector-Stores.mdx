@@ -2,6 +2,7 @@
 title: Vector Stores
 sidebarTitle: 🧮 Vector Stores
 description: The six vector stores DocsGPT can keep its chunks in, what each one promises (full, standard and basic tiers), and which features need which store.
+website: /product/models
 lastUpdated: 2026-12-08
 ---
 
@@ -120,13 +121,13 @@ once the database answers. Reload the page to see the current state. If the note
 | Find a cited chunk without scanning the source | Opening a citation | ✓ | ✓ (chunks stored before 1.3.0: slower, scans) | ✓ (in memory) | slower: scans | slower: scans | slower: scans |
 | Search only some documents | The search tool's document, name, path and date filters, **Test retrieval** filters, the [automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup), which does not run where this row says slower | ✓ | ✓ | ✓ (exact, in memory) | slower: a wider search, filtered after | slower: a wider search, filtered after | slower: a wider search, filtered after |
 | GraphRAG | [Graph sources](/Sources/GraphRAG) and the graph tool | ✓ | – | – | – | – | – |
-| Operations tooling | The [re-embed script](/Models/embeddings#a-matching-dimension-is-not-a-matching-model), the orphan sweep, the embedding-width check at startup | ✓ | ✓ (the re-embed script keeps the collection's width) | ✓ (re-embed script; each index's width is checked when it opens) | – | – | – |
+| Operations tooling | The [re-embed script](/Models/embeddings#a-matching-dimension-is-not-a-matching-model), the embedding-width check at startup | ✓ | ✓ (the re-embed script keeps the collection's width) | ✓ (re-embed script; each index's width is checked when it opens) | – | – | – |
 
 Rebuilding in place means a sync that rebuilds the whole index clears the source's chunks first, so searches return part of the source until it finishes.
 
 On pgvector the word-rarity index is a table beside the vectors, `documents_lexical`: one row per chunk with the words of its text and its document's names, at most 4,000 distinct words of the first 200,000 characters, written in the same transaction as the chunk and deleted with it. It is created empty at startup, like the vectors table; chunks written before it exist are indexed by the `index-lexical` background task, a few sources every 15 minutes, or by `docsgpt lexical-index`. Measured on a test cluster, writing it adds about 0.13 s per 1,000 chunks to an ingest. Plan for roughly half the size of the chunk text again, plus its GIN index. A failure to write a row never fails the chunk it belongs to: the source counts as not indexed and is searched without the index until the task writes it.
 
-The excerpt windows and `read_document` read a document's chunks through an index on the vectors table, `documents_source_doc_key_idx` (the source and a hash of the document's key). A new install creates it at startup with the empty table. On an existing table a plain build would hold chunk writes until it finished, so the `index-lexical` task, or `docsgpt lexical-index`, builds it with `CREATE INDEX CONCURRENTLY` the first time it runs, and builds it again if a build failed; chunk writes go on during the build. Measured on a test cluster with 280,000 chunks, the build took 4 s and reading four documents of a 103,000-chunk source went from 1.5 s to 10 ms. Until the index exists those reads use the `source_id` index and return the same chunks, more slowly.
+The excerpt windows, `read_document` and a search with a document filter read a document's chunks through an index on the vectors table, `documents_source_doc_key_idx` (the source and a hash of the document's key). A new install creates it at startup with the empty table. On an existing table a plain build would hold chunk writes until it finished, so the `index-lexical` task, or `docsgpt lexical-index`, builds it with `CREATE INDEX CONCURRENTLY` the first time it runs, and builds it again if a build failed; chunk writes go on during the build. Measured on a test cluster with 280,000 chunks, the build took 4 s and reading four documents of a 103,000-chunk source went from 1.5 s to 10 ms. Until the index exists those reads use the `source_id` index and return the same chunks, more slowly.
 
 Without a metadata rewrite, a sync leaves the chunks of a file whose metadata alone changed (a title, a link, a date, a size) as they are, since rewriting them would embed each one again. The source's document list takes the change at once; the chunks, and so search results and citations, take it when the file's text next changes or the source is rebuilt in full (change a chunking setting, as above).
 
@@ -135,6 +136,14 @@ Qdrant needs a Qdrant server 1.12 or later: `docsgpt ingest orphans` and the re-
 On Qdrant, a rebuild embeds beside the live points and then moves them in, so searches read the old chunks until it finishes; for the moment between moving the new points in and deleting the old ones, a search can find both. If deleting the old points keeps failing, the sync fails and both sets stay searchable until the source's next sync, which rebuilds it in full and replaces them. The re-embed script rewrites vectors in place, so it needs a model of the collection's width: for a model of another width, point `QDRANT_COLLECTION_NAME` at a new collection and fill it as for a new store (above). The new collection starts empty like one: a website, GitHub or connector source rebuilds in full on its next sync, since the embedding model changed, but a reingest of an unchanged uploaded source finds nothing to do.
 
 FAISS reports cosine similarity for an index whose vectors are all unit length, which the bundled local models and OpenAI's produce; it records that when the index is saved and checks an index saved before 1.3.0 once when it opens. An index of other vectors reports L2 distance (lower is better) and ignores the threshold.
+
+### An index per large source on pgvector
+
+`PGVECTOR_SOURCE_INDEX_MIN_ROWS` (default `0`, off) sets the number of chunks from which a source gets an HNSW index of its own. The `index-lexical` background task builds them, one per run, the largest source first, and drops one when its source falls below half that number. Three things to know before you turn it on:
+
+- Nothing is built while the table has a vector index over every source (see [Vector indexes on pgvector](/Deploying/DocsGPT-Settings#vector-indexes-on-pgvector)), or while the database's HNSW settings would make such a search return too few chunks or return them out of order. Set `hnsw.iterative_scan = strict_order` on the database, or on pgvector before 0.8 an `hnsw.ef_search` of at least `80`; `docsgpt doctor` warns when the settings don't fit.
+- Each build may use `PGVECTOR_SOURCE_INDEX_BUILD_MEMORY_MB` (default `512`) of the database server's memory.
+- Setting it back to `0` stops new builds but keeps the indexes already built, and searches of those sources stay approximate. Drop them by hand; their names start with `documents_embedding_hnsw_src_`.
 
 ## What the app does with this
 
@@ -145,3 +154,28 @@ The app asks the store what it can do, never its name:
 - `docsgpt doctor` prints the store and its tier, and warns when a setting asks for something the store can't do, such as `GRAPHRAG_ENABLED` on FAISS or Qdrant.
 
 The capability names are `stable_chunk_ids`, `metadata_rewrite`, `staged_rebuild`, `score_threshold`, `keyword_search`, `lexical_index`, `keyed_lookup`, `filtered_search`, `graphrag` and `ops_tooling`, in the order of the rows above after the first. Each store declares them in [`docsgpt/vectorstore/`](https://github.com/arc53/DocsGPT/tree/main/docsgpt/vectorstore).
+
+## Limits
+
+The [Capabilities](#capabilities) table is the full matrix; these are the limits readers ask about most.
+
+- `VECTOR_STORE` unset means FAISS. `docsgpt up` on a new database and the `.env-template` set `pgvector`; an install that ran without `VECTOR_STORE` stays on FAISS.
+- pgvector, Qdrant and FAISS are in the core install and the pre-built images. Milvus, Elasticsearch and MongoDB Atlas are extras (`milvus`, `elasticsearch`, `mongodb`) that the pre-built images leave out; build an image with `EXTRAS` to include one.
+- The MongoDB store needs Atlas `$vectorSearch`; a plain MongoDB server can't be the vector store.
+- Changing `VECTOR_STORE` doesn't move existing chunks: searches on the new store can miss a source, and the source's syncs and index edits pause, until you confirm a rebuild of it or restore the old store. See [Rebuild a source after changing stores](#rebuild-a-source-after-changing-stores).
+- A rebuild after a `VECTOR_STORE` change is all or nothing: a file that can't be read, needs OCR that may not run, or takes the source over its file or token cap stops it. That includes a Google Drive, SharePoint or Confluence source, which a sync over the token cap [indexes in part](/Sources/Connectors#limits).
+- Changing `VECTOR_STORE` doesn't pause a wiki, and a wiki can't be rebuilt as a whole: searches on the new store miss each of its pages until that page's text next changes.
+- DocsGPT detects a vector store change only by the store's name. Pointing the same store at another host, database, collection or directory pauses nothing, and searches there can return nothing until each source is rebuilt.
+- Hybrid (keyword) retrieval works only on pgvector. On Qdrant, FAISS, Milvus, Elasticsearch and MongoDB Atlas the store returns no keyword matches, so the `hybrid` retriever ranks by vectors alone.
+- GraphRAG works only on pgvector with `GRAPHRAG_ENABLED`; not on Qdrant, FAISS, Milvus, Elasticsearch or MongoDB Atlas.
+- The **Similarity threshold** filters on pgvector, Milvus and Qdrant (with `QDRANT_DISTANCE_FUNC=Cosine`, the default), and on FAISS only for an index whose vectors are unit length. On Elasticsearch and MongoDB Atlas a saved threshold is ignored, and saving one returns a warning. The `hybrid` retriever ignores the threshold on every store.
+- The [automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup) runs on pgvector, Qdrant and FAISS; not on Milvus, Elasticsearch or MongoDB Atlas.
+- On Milvus, Elasticsearch and MongoDB Atlas a document filter runs after the search, on a pool five times wider and at most 1,000 chunks; pgvector, Qdrant and FAISS apply it exactly in the search. The exception is a filter by name, path or date on a source whose document catalog doesn't cover every chunk: that one runs after the search on every store.
+- By default DocsGPT creates no vector index on the pgvector table, so a pgvector search ranks its source's chunks exactly. With `PGVECTOR_SOURCE_INDEX_MIN_ROWS` above `0`, each source with at least that many chunks gets an HNSW index of its own, and its vector searches become approximate. See [An index per large source on pgvector](#an-index-per-large-source-on-pgvector).
+- A pgvector search with a document filter never uses a vector index, whether DocsGPT or an operator built it: it ranks only the filtered documents' chunks, exactly. The exception is again a filter by name, path or date on a source whose document catalog doesn't cover every chunk: that search can use the index, and is filtered afterwards.
+- pgvector can't build an HNSW index on vectors wider than 2,000 dimensions, so sources embedded by such a model are always searched without one.
+- A metadata-only change (a title, a link, a date) is written to the chunks without embedding them again on pgvector, Qdrant and FAISS. On Milvus, Elasticsearch and MongoDB Atlas the chunks take it only when they are next embedded.
+- A full rebuild on Milvus, Elasticsearch and MongoDB Atlas clears the source's chunks first, so searches return part of the source until it finishes; pgvector, Qdrant and FAISS build beside the live index and swap.
+- The re-embed script runs on pgvector, Qdrant and FAISS; not on Milvus, Elasticsearch or MongoDB Atlas. See [Embeddings](/Models/embeddings#limits).
+- On pgvector and Qdrant every source shares one vector width, the one of the embedding model.
+- Qdrant needs server 1.12 or later for `docsgpt ingest orphans` and for the re-embed script without `--sources`; an older server stops them with an error.

@@ -2,6 +2,7 @@
 title: Add Knowledge
 sidebarTitle: 📥 Add Knowledge
 description: Add files, web pages, whole websites, GitHub repositories and synced services to DocsGPT Knowledge, keep them up to date, organize them in folders, and use them or whole folders in chats and agents.
+website: /product/knowledge
 lastUpdated: 2026-12-09
 ---
 
@@ -130,9 +131,9 @@ Link addresses inside the page text are dropped by default, because they add tex
 
 ### Keep it up to date
 
-**Keep up to date** sets how often the source is fetched again: **Never**, **Daily**, **Weekly** or **Monthly**. It starts at **Never** for pages and **Weekly** for a whole site. A sync fetches every page again, so the source follows the site as pages are added, changed and removed.
+**Keep up to date** sets how often the source is fetched again: **Never**, **Daily**, **Weekly** or **Monthly**. It starts at **Never** for pages and **Weekly** for a whole site. A sync asks for every page again, so the source follows the site as pages are added, changed and removed.
 
-Pages are fetched from the DocsGPT server, not from your browser. Pages behind a sign-in can't be read, and addresses that resolve to private or internal addresses are refused. An address with a user name and password in it (`https://user:pass@example.com/`) is refused too, and a link like that found on a page is skipped. Addresses are compared after their spelling is normalised: `example.com/~a` and `example.com/%7Ea` are one page, and an international host name such as `bücher.de` is the same host as its `xn--` form. An address longer than 2,048 characters or more than 64 folders deep isn't fetched.
+Pages are fetched from the DocsGPT server, not from your browser. Pages behind a sign-in can't be read, and addresses that resolve to private or internal addresses are refused unless the operator lists the host in `SAFE_URL_ALLOWED_HOSTS` (see [Allowing private hosts](/Deploying/Security#allowing-private-hosts)). An address with a user name and password in it (`https://user:pass@example.com/`) is refused too, and a link like that found on a page is skipped. Addresses are compared after their spelling is normalised: `example.com/~a` and `example.com/%7Ea` are one page, and an international host name such as `bücher.de` is the same host as its `xn--` form. An address longer than 2,048 characters or more than 64 folders deep isn't fetched.
 
 A page that redirects is followed, up to five redirects, and each new address is checked like the first. A page that only sends the browser on with a `<meta http-equiv="refresh">` tag, such as a "Redirecting…" page a site generator leaves behind, counts as a redirect too. The page is kept under the address it lands on, and remembers every address in the source that led to it. In a whole site, a page that redirects outside the site, outside **Stay under** or to a skipped address is left out.
 
@@ -155,14 +156,14 @@ On a [GraphRAG](/Sources/GraphRAG#when-pages-change) source, the knowledge graph
 Through the API, these actions are the `/api/website` routes in the [API reference](/API/reference). `POST /api/website` keeps the stored skipped addresses, link setting and robots.txt setting when `skip`, `keep_links` or `respect_robots` is left out. A refused request carries a `code`, such as `page_limit`, `site_limit`, `skip_limit`, `invalid_address` (an address that isn't a web address, has a user name and password in it, or is more than 64 folders deep), `invalid_config` (a path or skipped address with a control character in it) or `already_listed`, and a chunk change on a busy source answers `409` with `source_busy`. A change that was saved but couldn't be queued answers `500` with `queue_failed`; the next sync applies it.
 
 <Callout type="warning">
-A sync replaces the chunks a website source fetched. On a source that is kept up to date, chunks you edit by hand are replaced at the next sync. Chunks you add by hand stay, also when the page they were added under is refreshed or removed.
+A sync replaces the chunks of the pages that changed. A chunk you edit by hand stays while its page is unchanged, and is replaced when a sync embeds the page again (see [What a sync re-embeds](#what-a-sync-re-embeds)). Chunks you add by hand stay, also when the page they were added under is refreshed or removed.
 </Callout>
 
 Sources added with the earlier **Link**, **Crawler** and sitemap options open and sync as website sources. Their pages show titles and addresses after their next sync. A link is a page, a crawler source is a site, and a sitemap source is a site that includes its subdomains, so a page its sitemap lists on another domain is left out; an address that isn't a sitemap file, such as one without `.xml`, is also kept as a page. The page limit applies to them as to any website source.
 
 ## Add a GitHub repository
 
-Paste the root URL of a public repository, such as `https://github.com/arc53/DocsGPT`. You can also use `owner/repo` or an SSH clone address. DocsGPT reads the whole repository at its default branch and ignores any query string or fragment. If the address includes a path after `owner/repo`, such as a branch, folder, file, wiki page or pull request, DocsGPT shows the root URL to paste instead.
+Paste the root URL of a public repository, such as `https://github.com/arc53/DocsGPT`. You can also use `owner/repo` or an SSH clone address. DocsGPT reads the repository's text and code files at its default branch (see [what it skips](/Sources/Connectors/github#limits)) and ignores any query string or fragment. If the address includes a path after `owner/repo`, such as a branch, folder, file, wiki page or pull request, DocsGPT shows the root URL to paste instead.
 
 An operator can set `GITHUB_ACCESS_TOKEN` to raise GitHub's rate limit for these public reads. That token is never used for private repositories.
 
@@ -234,9 +235,9 @@ After the embedding model changes (`EMBEDDINGS_NAME`), a reingest also re-embeds
 
 A sync of a connector source (Google Drive, SharePoint and OneDrive, Confluence) lists the selection without downloading it and compares each file's version with what the last sync indexed. Only new and edited files are downloaded and embedded; a renamed or moved file, or one whose link changed, keeps its chunks with its new path or link, and a file that left the selection loses them. A file that could not be read is retried on its own by the next syncs; see [Google Drive sync](/Sources/Connectors/google-drive#sync).
 
-An [S3 sync](/Sources/Connectors/s3#skipped-files-and-older-copies) checks the bucket listing and can skip downloads for unchanged objects. If a replacement exceeds the size limit or has an excluded type, the previous version stays searchable through sync and reingest. Open the source in **Knowledge** to see the skipped files and use **Remove copy** to remove an older version from DocsGPT. A confirmed deletion in S3 also removes the indexed copy.
+An [S3 sync](/Sources/Connectors/s3#skipped-files-and-older-copies) checks the bucket listing and skips the download of an object whose ETag and modified time are unchanged. If a replacement exceeds the size limit or has an excluded type, the previous version stays searchable through sync and reingest. Open the source in **Knowledge** to see the skipped files and use **Remove copy** to remove an older version from DocsGPT. A confirmed deletion in S3 also removes the indexed copy.
 
-A sync of a GitHub repository, a crawled site or another remote source embeds only the files whose text changed and deletes the chunks of removed ones. A file whose text is the same but whose title, address or upstream date changed keeps its chunks, and their metadata is rewritten in place: nothing is embedded on pgvector, FAISS and Qdrant, while Milvus, Elasticsearch and MongoDB embed that file again (see [Vector Stores](/Deploying/Vector-Stores#capabilities)). A change to a value that moves on its own, such as a Reddit post's score, changes nothing.
+A sync of a GitHub repository, a website or another remote source embeds only the files whose text changed and deletes the chunks of removed ones. It reads the files again first, except a page added by its address or listed in a sitemap that answers `304 Not Modified` (a crawl fetches every page, since it needs their links). A GitHub repository with no new commit on its default branch is usually not downloaded again; one with new commits is downloaded as one archive, or only its changed files when it has to be read file by file. A file whose text is the same but whose title, address or upstream date changed keeps its chunks, and nothing is embedded. On pgvector, FAISS and Qdrant the chunks' metadata is rewritten in place, unless you changed the text of one of the file's chunks by hand or deleted one: then the file is embedded again, which undoes your change. On Milvus, Elasticsearch and MongoDB the file's record takes the change, and its chunks keep their old metadata until the file's text changes or the source is rebuilt (see [Vector Stores](/Deploying/Vector-Stores#capabilities)). A change to a value that moves on its own, such as a Reddit post's score, changes nothing.
 
 The next sync rebuilds the whole index after a chunking change. A change to retrieval settings applies on the next question and doesn't make a sync rebuild anything.
 
@@ -360,3 +361,52 @@ A folder reads as its owner's filing: the sources its owner filed anywhere in it
 Through the API, an agent's folders are its `folders` field, a list of folder ids, on `POST /api/create_agent` and `PUT /api/update_agent/<agent_id>` (a JSON string in a multipart form). `[]` clears them, and leaving the field out keeps them. Adding a folder that isn't one of your own Knowledge folders answers `403` with `folder_not_accessible`; folders already on the agent stay when someone else saves it. Adding your own folder to someone else's agent answers `409` with `sponsor_confirmation_required` until `confirm_sponsor` lists `"folder:<id>"` (the same for a workflow step, through `PUT /api/workflows/<id>`). Every agent output has `folders`, and `GET /api/get_agent` adds `folder_details`: each folder's `id`, `name`, `source_count` (the sources it gives the agent now), `owner_id` and `owner_name` when it's someone else's you know (their email, else their user id, as for a sponsor), and `stopped` with a `reason` (`sponsor_cannot_edit_agent`, or `deleted` with `name: null`). A workflow's AI agent step takes `folders` in its `config`. For a chat without an agent, send `active_folders`; see [Request parameters](/API/agent-api#request-parameters).
 
 **Attach** in the composer is different. It adds a file to the current conversation only. To reuse a file across chats and agents, add it to Knowledge instead.
+
+## Limits
+
+**Uploads**
+
+- An upload, from the dialog or through the API, takes files up to 100 MB each (`UPLOAD_MAX_FILE_BYTES`), 256 MB per request (`UPLOAD_MAX_REQUEST_BYTES`) and 50 MB per audio file (`STT_MAX_FILE_SIZE_MB`); larger ones are refused. See [Upload files](#upload-files).
+- A zip upload is refused when its archives expand past 250 MB (`UPLOAD_MAX_ARCHIVE_BYTES`), hold more than 10,000 files (`UPLOAD_MAX_ARCHIVE_FILES`), nest more than three levels deep (`UPLOAD_MAX_ARCHIVE_DEPTH`) or expand to more than 1,000 times their compressed size (`UPLOAD_MAX_ARCHIVE_RATIO`).
+- An image uploaded to Knowledge adds no text unless OCR is on (`OCR_ENABLED`, off by default) or `PARSE_IMAGE_REMOTE` sends it to the hosted parser. See [Document Parsing and OCR](/Sources/ocr#limits).
+- A folder upload leaves out hidden files and folders, such as `.git`.
+- Uploaded files are not checked against the sources you already have: uploading the same file again makes a second source.
+- An ingest or sync of a source with more than 10,000 files (`INGEST_MAX_FILES`) or 20 million tokens of chunked text (`INGEST_MAX_TOKENS`) fails. A Google Drive, SharePoint or Confluence source past the token cap keeps the files that fit instead, though not in a [rebuild after a change of vector store](/Deploying/Vector-Stores#rebuild-a-source-after-changing-stores). A new source from one of those three is refused before any download when its files are estimated at more than 1.5 times the token cap (`INGEST_PREFLIGHT_MARGIN`). See [Large sources](/Deploying/Background-Jobs#large-sources).
+
+**Website**
+
+- A Website source holds at most 100 pages (`WEB_MAX_PAGES`) across all its pages and sites, 20 whole sites and 1,000 skipped addresses: a change past any of them is refused, and a sync stops at the page limit. See [Add web pages or a website](#add-web-pages-or-a-website).
+- The Website source fetches pages from the DocsGPT server and doesn't run their JavaScript, so a page that builds its content in the browser is read as the HTML the server sends.
+- The Website source can't read pages behind a sign-in. It refuses addresses with a user name and password in them, and addresses that resolve to private or internal addresses unless the operator lists the host in `SAFE_URL_ALLOWED_HOSTS`.
+- The Website source keeps HTML, plain-text and Markdown pages. It skips PDFs, images and other files that pages link to, and keeps JSON only for a page added by its address.
+- The Website source doesn't fetch an address longer than 2,048 characters or more than 64 folders deep, and it follows at most five redirects per page.
+- The Website source cuts a page larger than `MARKUP_MAX_BYTES` (8 MB) to its first 8 MB.
+- A Website ingest or sync stops starting fetches after 10 seconds per page of `WEB_MAX_PAGES` plus 5 minutes (about 22 minutes at 100 pages). The pages it didn't reach are reported like pages past the limit.
+- The Website source applies a site's `robots.txt` rules only while **Respect robots.txt** is on, and only to whole sites; a page added by its address is always fetched. By default the file is read only to find the sitemap. See [Respect robots.txt](#respect-robotstxt).
+
+**GitHub**
+
+- A GitHub repository added by its URL must be public; a private one goes through the GitHub connector, whose limits are in [GitHub](/Sources/Connectors/github#limits).
+- A GitHub source reads only the text and code files of the repository's default branch. An address with a path after `owner/repo`, such as a branch, folder or file, is refused.
+
+**Syncing**
+
+- **Keep up to date** offers **Never**, **Daily**, **Weekly** and **Monthly**. A source can't sync on its own more often than daily.
+- A scheduled sync of a source that another change is running on is skipped, and the next scheduled sync picks the source up.
+- A source's scheduled sync pauses after 3 failed syncs in a row (`SYNC_PAUSE_AFTER_FAILURES`), or after the first when the next one would fail the same way, such as a source over the file cap. A paused source keeps answering from its last index. See [Connectors](/Sources/Connectors#limits).
+- After a change of vector store, a source other than a wiki can't sync, take new files or have its chunks edited until you confirm a full rebuild or go back to the old store. See [Vector Stores](/Deploying/Vector-Stores#rebuild-a-source-after-changing-stores).
+- On Milvus, Elasticsearch and MongoDB, a change to a synced file's title, address or date alone doesn't reach its chunks until the file's text changes or the source is rebuilt; see [What a sync re-embeds](#what-a-sync-re-embeds).
+- During a full rebuild on MongoDB, Milvus or Elasticsearch, searches return only part of the source; see [Vector Stores](/Deploying/Vector-Stores#limits).
+- Adding a website, GitHub repository, S3 bucket or connected service's selection that is already one of your sources is refused unless the API request sends `allow_duplicate`. See [A source you already have](#a-source-you-already-have).
+- A `sync_manifest` lists at most 10,000 files (`UPLOAD_MAX_ARCHIVE_FILES`), each path is at most 1,024 characters, and each folder or file name in it is at most 200 bytes.
+
+**Chunks and documents**
+
+- Editing a chunk changes only its text and title.
+- A chunk you edit or delete by hand comes back as the file has it when the file is read and embedded again, for example because the file changed or the chunking settings did.
+- The details of a document indexed before DocsGPT kept them (its author, dates and link) are filled in by a background task on pgvector, FAISS and Qdrant. On Milvus, Elasticsearch and MongoDB they fill in only when the file is indexed again.
+
+**Folders**
+
+- Knowledge folders nest at most three levels deep, and a folder name is at most 80 characters.
+- A source sits in at most one of your folders.

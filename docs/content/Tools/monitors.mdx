@@ -263,7 +263,8 @@ when the UI runs elsewhere (the Vite dev server on `http://localhost:5173`, a se
 
 A monitor reports back only by resuming its conversation, so `monitor_create` refuses where that can't happen:
 conversations through the OpenAI-compatible `/v1` API, an agent API key or the widget, a shared agent's public
-link, an agent someone else owns, workflow nodes, and scheduled or continuation runs. The result tells the model
+link, an agent someone else owns that the user can no longer use, a team chat without an agent, workflow
+nodes, and scheduled, webhook or continuation runs. The result tells the model
 why, so it doesn't promise to report back.
 
 ## Managing monitors
@@ -317,10 +318,32 @@ it is `secret_exposed`, never the secret itself.
 Checks are spread out: each next check is jittered and never lands on the hour or half hour. See the
 [Settings Reference](/Deploying/Settings-Reference) for every setting.
 
-### Limits
+## Limits
 
 - A monitor checks one call; it doesn't run a sequence of steps or an agent turn on each check.
-- Sandbox code (`code_executor`) can't be a monitor source.
-- Email delivery and provider push subscriptions (such as Gmail's watch) are not used; a mailbox is watched by
+- A monitor's source is a web page, one tool call, an ingest of a source the user owns or one owned by a team they
+  are in, a webhook link or an approval link. Sandbox code (`code_executor`), the Artifact tool and Read Document
+  can't be a monitor source, and neither can a tool that runs in the client.
+- A remote device command on the device's safety denylist can't be a monitor source, since it can never run
+  unattended.
+- Email delivery and provider push subscriptions (such as Gmail's watch) are not used. A mailbox is watched by
   polling a search with `{{last_checked_date}}`.
+- `monitor_create` works only in conversations it can resume: not through the `/v1` API, an agent API key, the
+  widget or a shared agent's public link, and not in a team chat without an agent, workflow nodes or scheduled,
+  webhook or continuation runs (see [Where it works](#where-it-works)).
+- A user may have 5 active or paused monitors (`MONITOR_MAX_ACTIVE_PER_USER`). Past that, `monitor_create` is
+  refused until one ends or is cancelled.
+- A polled monitor checks at most every 5 minutes (`MONITOR_MIN_INTERVAL_SECONDS`): a shorter interval is raised
+  to it. Without an interval it checks every 15 minutes.
+- A monitor lives 7 days by default and 30 at most (`MONITOR_MAX_TTL_DAYS`): a longer lifetime is lowered to it.
+  A trigger link that also takes GET lives 24 hours by default.
+- A monitor wakes the agent once by default and 20 times at most (`MONITOR_MAX_WAKES`), and an approval monitor
+  wakes it once. A monitor that would wake it more than 5 times in an hour (`MONITOR_MAX_WAKES_PER_HOUR`) is
+  paused.
+- A polled check reads at most 1 MiB of a page and keeps 256 KiB of its text, and the condition judge reads at
+  most 8,000 characters of it. A monitor whose judge uses up `MONITOR_JUDGE_TOKEN_BUDGET` (100,000 tokens) is
+  paused.
+- A trigger link accepts bodies up to 64 KiB (`TRIGGER_MAX_PAYLOAD_BYTES`, else `413`), 30 requests a minute
+  (`TRIGGER_RATE_PER_MINUTE`, else `429`) and 1,000 calls over its lifetime, or 100 for a link that also takes GET
+  (`TRIGGER_GET_MAX_HITS`). The [Settings](#settings) table lists every cap.
 - Without Redis the per-link rate limit is off; `max_hits` and the payload cap still apply.
