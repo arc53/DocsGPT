@@ -46,6 +46,8 @@ class GoogleLLMHandler(LLMHandler):
         if hasattr(response, "candidates"):
             parts = response.candidates[0].content.parts if response.candidates else []
             tool_calls = []
+            content_parts = []
+            reasoning_parts = []
             for idx, part in enumerate(parts):
                 if hasattr(part, "function_call") and part.function_call is not None:
                     has_sig = hasattr(part, "thought_signature") and part.thought_signature is not None
@@ -59,17 +61,18 @@ class GoogleLLMHandler(LLMHandler):
                             thought_signature=thought_sig,
                         )
                     )
+                if hasattr(part, "text") and part.text is not None:
+                    if getattr(part, "thought", False):
+                        reasoning_parts.append(part.text)
+                    else:
+                        content_parts.append(part.text)
 
-            content = " ".join(
-                part.text
-                for part in parts
-                if hasattr(part, "text") and part.text is not None
-            )
             return LLMResponse(
-                content=content,
+                content=" ".join(content_parts),
                 tool_calls=tool_calls,
                 finish_reason="tool_calls" if tool_calls else "stop",
                 raw_response=response,
+                reasoning_content=" ".join(reasoning_parts),
             )
         else:
             # This branch handles individual Part objects from streaming responses
