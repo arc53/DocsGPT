@@ -99,7 +99,10 @@ jobs:
             exit 0
           fi
           gh api "$artifacts/$newest/zip" > "$RUNNER_TEMP/record.zip"
-          unzip -q "$RUNNER_TEMP/record.zip" -d "$(dirname "$TRIAGE_SENT_FILE")"
+          # Moved into place only when whole: the last step uploads whatever is there.
+          unzip -q "$RUNNER_TEMP/record.zip" -d "$RUNNER_TEMP/record"
+          mkdir -p "$(dirname "$TRIAGE_SENT_FILE")"
+          mv "$RUNNER_TEMP/record/sent.txt" "$TRIAGE_SENT_FILE"
           echo "Restored $(wc -l < "$TRIAGE_SENT_FILE") keys"
 
       - name: Collect the facts

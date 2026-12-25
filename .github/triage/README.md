@@ -69,7 +69,7 @@ DocsGPT schedule (daily, 07:00 UTC) ──► {"kind": "stale_sweep"} ───�
 | Issue author replies to `needs-info` | `issue_author_reply` | Removes `needs-info` when answered |
 | PR opened or ready | `pr_opened` | Quick pass: `needs-screenshot`, `heavy-dependency`, competing PRs, spam |
 | CodeRabbit's check passed, CI finished, or the sweep | `pr_review` | Verdict `ready`, `changes_needed`, `not_a_fit` or `spam`; a new review comment when the verdict or the open items change, checked against the last review's text; `waiting-on-author` / `maintainer-review`; Telegram only when a maintainer has to act and the verdict changed. A fork PR whose CI waits for approval is reviewed before CI runs and again once it finishes. Skipped when the only new commits merge the base branch in |
-| PR author comments while it waits on them | `pr_author_reply` | Judges a disputed item or a "done" against the last review; drops `stale`. After a new push it leaves the verdict to the review of that commit |
+| PR author comments while it waits on them | `pr_author_reply` | Judges a disputed item or a "done" against the last review; drops `stale`. While checks run on a new commit it leaves the verdict to the review of that commit |
 | Comment that @-mentions the bot | `issue_mention`, `pr_mention` | Replies on the issue or PR; a maintainer's mention is a request it carries out, like a chat |
 | Daily schedule | `stale_sweep` | `stale` after 14 idle days waiting on the author, closes 30 days later, frees assignments idle for 30 days |
 
