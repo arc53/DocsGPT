@@ -177,7 +177,7 @@ Sign-ins start only from allowed app origins, all taken from configuration: the 
 
 ### Create OAuth credentials
 
-In the [Google Cloud Console](https://console.cloud.google.com/), enable the **Google Drive API**, then create an **OAuth client ID** of type **Web application**. Add the redirect URI from Admin > Connectors under **Authorized redirect URIs**.
+In the [Google Cloud Console](https://console.cloud.google.com/), enable the **Google Drive API** and the **Google Picker API**, then create an **OAuth client ID** of type **Web application**. Add the origin you open DocsGPT from under **Authorized JavaScript origins** (Google's file picker runs on that page) and the redirect URI from Admin > Connectors under **Authorized redirect URIs**.
 
 ### Set the server settings
 
@@ -186,11 +186,11 @@ GOOGLE_CLIENT_ID=your-client-id
 GOOGLE_CLIENT_SECRET=your-client-secret
 ```
 
-To offer Google's own file picker, also build the frontend with `VITE_GOOGLE_CLIENT_ID` (and optionally `VITE_GOOGLE_PICKER_API_KEY`). Without them, members browse files in DocsGPT's picker.
+Members pick files in Google's own file picker, and DocsGPT reads only what they pick. Syncing a whole folder also needs a service account. With `GOOGLE_DRIVE_ACCESS=readonly`, the sign-in reads the whole Drive instead. See [Picked files or the whole Drive](/Sources/Connectors/google-drive#picked-files-or-the-whole-drive).
 
 ### Publish the app
 
-Publish the OAuth consent screen, or make it an **Internal** Workspace app. DocsGPT requests the restricted `drive.readonly` scope, so a published **External** app needs Google's verification before accounts outside your organization can use it freely.
+Publish the OAuth consent screen, or make it an **Internal** Workspace app. The default `drive.file` scope needs no review by Google. With `GOOGLE_DRIVE_ACCESS=readonly`, DocsGPT requests the restricted `drive.readonly` scope, so a published **External** app needs Google's verification before accounts outside your organization can use it freely.
 
 <Callout type="warning">
 Apps left in **Testing** get refresh tokens that expire after seven days, which stops background sync.
@@ -407,16 +407,20 @@ The first three groups hold for every connector. A service with a page of its ow
 - Google Drive, SharePoint, Confluence, Amazon S3 and Reddit only sync: they give agents no tools.
 - A connector source syncs **Never**, **Daily**, **Weekly** or **Monthly** (every 30 days), or when someone chooses **Sync now**; the connect wizard preselects **Weekly**. There is no hourly schedule and no choice of the time of day: each source gets its own fixed slot in the period, so sources are spread over the day or the week.
 - A connector source's scheduled sync pauses after `SYNC_PAUSE_AFTER_FAILURES` (3) failed syncs in a row, and keeps answering from its last index. That pause ends by itself: the source's first scheduled sync after a wait of one day tries again, and if it fails the source pauses for twice as long (2, then 4, then at most 7 days). **Sync now** tries at once.
-- A connector source's scheduled sync pauses at its first failure that would repeat: a selection over `INGEST_MAX_FILES` or `INGEST_MAX_TOKENS`, or one whose files all need OCR that may not run. That pause doesn't end by waiting: the source's next scheduled sync runs once the selection changes, the cap goes up or OCR may run again, and **Sync now** tries at once, pausing again if the sync fails the same way. The source keeps answering from its last index meanwhile.
-- A Google Drive, SharePoint or OneDrive sync leaves out folders inside the selection named in `INGEST_EXCLUDE_DIRS` (such as `node_modules`, `.git`, `dist` and `build`), and a Google Drive, SharePoint, OneDrive or Confluence attachment sync leaves out video, audio, archives, executables and disk images (`INGEST_EXCLUDE_TYPES`) and files over `INGEST_MAX_FILE_BYTES` (50 MiB). What is left out is counted as skipped, never downloaded and never retried, and a connector never unpacks an archive.
+- A connector source's scheduled sync pauses at its first failure that would repeat: a selection over `INGEST_MAX_FILES`; a GitHub, Amazon S3, Linear or Reddit source over `INGEST_MAX_TOKENS`; a Google Drive, SharePoint or Confluence selection refused whole for its size (one indexed in part doesn't pause); or a selection whose files all need OCR that may not run. That pause doesn't end by waiting: the source's next scheduled sync runs once the selection changes, the cap goes up or OCR may run again, and **Sync now** tries at once, pausing again if the sync fails the same way. The source keeps answering from its last index meanwhile.
+- A Google Drive, SharePoint or OneDrive sync leaves out folders inside the selection named in `INGEST_EXCLUDE_DIRS` (such as `node_modules`, `.git`, `dist` and `build`). Other connectors don't use that list.
+- A Google Drive, SharePoint, OneDrive, Confluence (attachments) or Amazon S3 sync leaves out video, audio, archives, executables and disk images (`INGEST_EXCLUDE_TYPES`) and files over `INGEST_MAX_FILE_BYTES` (50 MiB), and reports them as skipped. A connector never unpacks an archive. Reddit and Linear syncs don't use these two settings, and GitHub has rules of its own ([GitHub limits](/Sources/Connectors/github#limits)).
+- A file that a Google Drive, SharePoint, OneDrive or Confluence source already holds leaves its index at the next sync once it is over the size cap or of an excluded type. An Amazon S3 source keeps the older copy instead ([Skipped files and older copies](/Sources/Connectors/s3#skipped-files-and-older-copies)).
 - Native Google Docs, Sheets and Slides and Confluence pages list no download size, so `INGEST_MAX_FILE_BYTES` never skips them.
-- The skip lists and the file size cap above don't apply to GitHub, which has rules of its own ([GitHub limits](/Sources/Connectors/github#limits)), or to Amazon S3 and Linear.
-- A Google Drive, SharePoint or Confluence source that grows past the source token cap keeps the files that fit, read in order. A GitHub, Amazon S3, Linear or Reddit source past it fails whole. A new Google Drive, SharePoint or Confluence selection whose estimated size is over 1.5 times the cap (`INGEST_PREFLIGHT_MARGIN`) is refused before anything is downloaded. The file and token caps themselves are in [Add Knowledge](/Sources/adding-knowledge#limits).
-- A source whose connection is disconnected, or removed with its content kept, keeps its indexed content but stops syncing, and it never syncs with another account (see [Using connectors](#using-connectors)).
+- An image in a Google Drive, SharePoint, OneDrive or Confluence selection adds no text while OCR is off, which is the default, unless `PARSE_IMAGE_REMOTE` is on ([OCR limits](/Sources/ocr#limits)). An Amazon S3 source skips images while OCR is off.
+- A Google Drive, SharePoint or Confluence source past the source token cap is indexed in part: reading stops at the first file that no longer fits, and a file over the whole cap by itself is left out. When the listed sizes say the files won't all fit, the smallest are read first. A GitHub, Amazon S3, Linear or Reddit source past the cap fails whole.
+- An edited file that no longer fits under the token cap of a Google Drive, SharePoint or Confluence source usually keeps its earlier text in the index, so answers can use the older version.
+- A new Google Drive, SharePoint or Confluence selection whose estimated size is over 1.5 times the source token cap (`INGEST_PREFLIGHT_MARGIN`) is refused before anything is downloaded. The file and token caps themselves are in [Add Knowledge](/Sources/adding-knowledge#limits).
+- A source whose connection is disconnected, or removed with its content kept, keeps its indexed content but stops syncing: DocsGPT never switches it to another of your accounts (see [Using connectors](#using-connectors)). Only a team's account can be reconnected with someone else's sign-in, by another Admin (see [In a team workspace](#in-a-team-workspace)).
 
 **Tools**
 
-- Each action of a connection's tool is **Allow**, **Ask first** or **Off**. Reads start on **Allow** and writes on **Ask first** (Alpha Vantage starts all but its 22 core actions **Off**), and an action whose name and hints don't show it only reads counts as a write.
+- Each action of a connection's tool is **Allow**, **Ask first** or **Off**. Reads start on **Allow** and writes on **Ask first** (Alpha Vantage starts all but its 22 core actions **Off**), and an action counts as a write unless its name, its hints or its HTTP method show that it only reads.
 - A member who uses someone else's account through a shared tool is always asked before a write action, whatever the owner chose (see [Sharing a tool with a team](#sharing-a-tool-with-a-team)).
 - An agent called with its API key, from the widget or from its public link takes a write action on its owner's accounts or saved credentials only when the owner allows that action in **Access details**, because nobody can approve there (see [Agents used through an API key](#agents-used-through-an-api-key)).
 - A tool that runs on a team's own account works only for the team's members in the app: an agent that uses it can't get an API key, widget, public link or webhook (see [In a team workspace](#in-a-team-workspace)).
@@ -430,7 +434,7 @@ The first three groups hold for every connector. A service with a page of its ow
 **Reddit**
 
 - A Reddit source indexes each post's own text only: comments are not synced, and link and image posts add little.
-- A Reddit source reads each named subreddit's **new** and **hot** listings, up to **Number of posts** from each (10 when the field is empty). It does not run a Reddit search.
+- A Reddit source reads each named subreddit's **new** and **hot** listings, up to **Number of posts** from each. It does not run a Reddit search.
 
 **PostgreSQL**
 
@@ -440,8 +444,8 @@ The first three groups hold for every connector. A service with a page of its ow
 | --- | --- | --- |
 | `SYNC_PAUSE_AFTER_FAILURES` | `3` | Failed syncs in a row after which a source's scheduled sync pauses. `0` never pauses for failures that might pass. |
 | `SYNC_MAX_PER_TICK` | `20` | Most scheduled syncs one scheduler run (every five minutes) queues; the rest wait for the next run, the longest overdue first. `0` queues every due source. |
-| `INGEST_MAX_FILE_BYTES` | 50 MiB | Largest file a Google Drive, SharePoint or Confluence sync downloads, by its listed size. `0` turns the cap off. |
-| `INGEST_EXCLUDE_TYPES` | Video, audio, archives, executables, disk images | File types those syncs leave out before download. `none` leaves the choice to each connector's own list of readable types. |
+| `INGEST_MAX_FILE_BYTES` | 50 MiB | Largest file a Google Drive, SharePoint, Confluence or Amazon S3 sync reads. `0` turns the cap off. |
+| `INGEST_EXCLUDE_TYPES` | Video, audio, archives, executables, disk images | File types those syncs leave out. `none` leaves the choice to each connector's own list of readable types. |
 | `INGEST_EXCLUDE_DIRS` | `node_modules`, `.git`, `__pycache__`, `.venv`, `venv`, `dist`, `build`, `.next`, `vendor`, `Pods`, `.cache` | Folder names a Google Drive or SharePoint sync never reads inside a selection. A folder picked by itself is always read. `none` reads every folder. |
 | `INGEST_PREFLIGHT_MARGIN` | `1.5` | How far over the token cap a new selection's estimate must be before it is refused unread. |
 | `SAFE_URL_ALLOWED_HOSTS` | Empty | Private hosts that custom MCP servers, the API Tool and S3 endpoints may reach. |

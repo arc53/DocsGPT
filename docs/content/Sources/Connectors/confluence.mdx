@@ -75,6 +75,7 @@ Restart your application, then go to **Settings > Connectors** and pick **Conflu
 - The Confluence connector works with Confluence Cloud only, not Confluence Server or Data Center.
 - A Confluence connection reads one site: the first one Atlassian lists for the signed-in account. Other sites that account can open are not offered.
 - A Confluence source reads pages and the attachments on them, from picked pages or whole spaces. Blog posts, comments, whiteboards and databases are not read.
+- A page picked for a Confluence source doesn't bring the pages under it.
 - A Confluence page is read from its stored body, so content a macro pulls in from elsewhere, such as an included page or a Jira issue list, is not read.
 - A Confluence source reads attachments of these types: PDF, Word, PowerPoint and Excel (current and older formats), plain text, CSV, HTML, Markdown, JSON, EPUB, JPEG and PNG. Other attachments are skipped.
 - A Confluence source keeps no page tree: its pages and attachments sit side by side, and two with the same name each get their ID added to the name.

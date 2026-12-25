@@ -64,6 +64,7 @@ be out of date. Retry the sync, choose smaller teams or projects, or ask an admi
 - A Linear source holds up to 500 issues and 100 project documents, the most recently updated ones; the rest of a larger selection is left out (see [How a sync chooses what to index](#how-a-sync-chooses-what-to-index)).
 - A Linear sync adds up to 100 comments to each issue when **Include comments** is on.
 - A Linear sync reads up to 250 pages of 100 items from each list of issues or project documents. If a list needs more pages, the sync fails and the previous index stays searchable.
+- When a team or project that had indexed items is deleted in Linear, or the connected account loses access to it, the Linear source's sync fails and the previous index stays searchable (see [How a sync chooses what to index](#how-a-sync-chooses-what-to-index)).
 - A Linear sync reads the whole selection again each time, rather than only what changed.
 - Archived Linear issues are not synced.
 - The Linear picker offers up to 250 teams and 250 projects, and leaves archived projects out.

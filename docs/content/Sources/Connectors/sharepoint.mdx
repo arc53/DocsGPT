@@ -74,4 +74,5 @@ Restart your application, then go to **Settings > Connectors** and pick **ShareP
 - **Shared with me** lists up to 500 files and folders that Microsoft Search finds outside the account's own OneDrive; searching narrows the list. The SharePoint picker does not browse sites and document libraries one by one.
 - A SharePoint or OneDrive source reads as the signed-in account, with the delegated permissions `Files.Read` and `Sites.Read.All`, so it syncs only what that account can open. App-only access is not used.
 - A SharePoint or OneDrive source reads these file types: PDF, Word, PowerPoint and Excel (current and older formats), plain text, CSV, HTML, Markdown, reStructuredText, JSON, EPUB, RTF, JPEG and PNG. Other files are skipped.
+- When two files picked one by one for a SharePoint or OneDrive source have the same name, only one of them is indexed. The same goes for files at the same path in two picked folders of the same name.
 - The limits every connector shares, such as sync schedules, skipped folders and the file size cap, are in [Connectors](/Sources/Connectors#limits).

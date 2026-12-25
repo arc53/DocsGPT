@@ -127,7 +127,9 @@ The extraction model is resolved in this order: the source's `graph.extraction_m
 instance's default model unless it is disabled. A source model or `GRAPHRAG_EXTRACTION_MODEL` that is disabled in the
 model registry is skipped. The selected ID must resolve to an enabled model with its own provider and endpoint.
 An unknown extraction ID or a missing task model stops the build. Check the source's model, the owner's task
-model and `GRAPHRAG_EXTRACTION_MODEL` to see which provider receives the text and bills for extraction.
+model and `GRAPHRAG_EXTRACTION_MODEL` to see which provider receives the text and bills for extraction. When a
+call to that model fails, the instance's fallback model (`FALLBACK_LLM_PROVIDER` and `FALLBACK_LLM_NAME`), if
+one is set, receives that chunk instead.
 
 Per-source extraction knobs live under the source config's `graph` object and override the instance defaults:
 
@@ -188,9 +190,11 @@ In the entity panel, a relationship's arrow opens its links to that entity: each
 ## Limits
 
 - GraphRAG runs only with `GRAPHRAG_ENABLED=true` (off by default) and `VECTOR_STORE=pgvector`. On FAISS, Qdrant, Milvus, Elasticsearch and MongoDB, **Enable GraphRAG** is refused with `400`.
-- GraphRAG extracts at most 2,000 chunks per source (`GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION`, or the source's `graph.max_chunks`). Chunks past the cap stay out of the graph, and `GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION=0` extracts nothing.
-- GraphRAG extraction makes about one LLM call per chunk. When no extraction model can run, the build fails rather than use another model; see [Configuration](#configuration).
+- GraphRAG extracts at most 2,000 chunks per source (`GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION`, or the source's `graph.max_chunks`). Chunks past the cap stay out of the graph, and `GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION=0` extracts nothing from a source that sets no `graph.max_chunks`.
+- GraphRAG extraction makes about one LLM call per chunk. When no extraction model can be used, the build fails; see [Configuration](#configuration).
+- With `FALLBACK_LLM_PROVIDER` and `FALLBACK_LLM_NAME` set, a chunk whose extraction call fails is sent to that fallback model, so its text can reach a second provider. A chunk that still fails stays out of the graph.
 - A GraphRAG source with no graph yet, while extraction runs or after it failed, is answered with classic vector retrieval.
+- A workflow's AI Agent step searches a GraphRAG source with classic vector retrieval by default, not with its graph. See [Per-Source Configuration](/Sources/Per-source-configuration#limits).
 - A source runs one graph extraction at a time: page changes and a full build wait for each other and share the chunk cap.
 - A change to `GRAPHRAG_EXTRACTION_MODEL` or to the task model doesn't rebuild existing graphs; **Enable GraphRAG** does.
 - A graph built before DocsGPT kept per-chunk evidence keeps a removed page's text in its descriptions until **Enable GraphRAG** rebuilds it. DocsGPT never rebuilds it on its own.

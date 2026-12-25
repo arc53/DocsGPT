@@ -46,7 +46,7 @@ The **GitHub** tile in **Add knowledge** ingests a public repository from its UR
 ## Limits
 
 - A GitHub source reads repositories on github.com only; GitHub Enterprise Server and other Git hosts are not supported.
-- A GitHub source is one repository, read at its default branch. Another branch, a tag or a single folder can't be picked.
+- A GitHub source is one repository, read at its default branch. Another branch, a tag or a single folder can't be picked, and an address that names one is refused.
 - A GitHub source reads text and code files only, by their extension (Markdown, reStructuredText, source code, configuration, HTML, JSON, CSV and similar). PDFs, Office documents and images in a repository are not read.
 - A GitHub sync skips files over `GITHUB_INGEST_MAX_FILE_BYTES` (1 MiB by default), dependency, build and cache folders (such as `node_modules`, `vendor`, `dist` and `build`), folders whose name starts with a dot other than `.github`, lockfiles, and minified or compiled files.
 - A push to the repository doesn't start a sync: a GitHub source syncs on its schedule or with **Sync now**.

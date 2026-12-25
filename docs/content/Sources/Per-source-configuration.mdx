@@ -22,7 +22,7 @@ You edit this config from a source's **Settings** in the UI (shown below), or th
 />
 
 <Callout type="info">
-Per-source retrieval is enabled by default. Operators can turn it off instance-wide with `PER_SOURCE_RETRIEVAL_ENABLED=false`, in which case all sources fall back to the classic retriever regardless of their stored config. Pre-screening and [relevance](#relevance) then do not run either, and the decision model is never called for retrieval.
+Per-source retrieval is enabled by default. Operators can turn it off instance-wide with `PER_SOURCE_RETRIEVAL_ENABLED=false`, in which case all of an answer's sources are searched with one retriever: the one set on the agent's first source, else the agent's own, or the one a request without an agent names (`classic` by default). Pre-screening and [relevance](#relevance) then do not run either, and the decision model is never called for retrieval.
 </Callout>
 
 ## Two kinds of settings: live vs. bake-time
@@ -418,7 +418,7 @@ The settings you try are used for that test only. Users who can edit the source 
 The test runs the same retrieval pipeline as an answer: the same retriever, `chunks`, `score_threshold`, pre-screening and token budget. It differs in three ways:
 
 - It never rephrases the query, as with the first message of a chat.
-- It applies the source's settings even when `PER_SOURCE_RETRIEVAL_ENABLED=false`, where answers use the classic retriever. `DECISION_RELEVANCE_ENABLED` still applies, but not `DECISION_RELEVANCE_ROLLOUT_PERCENT`: a test has no conversation to put in an arm.
+- It applies the source's settings even when `PER_SOURCE_RETRIEVAL_ENABLED=false`, where answers search every source with one retriever. `DECISION_RELEVANCE_ENABLED` still applies, but not `DECISION_RELEVANCE_ROLLOUT_PERCENT`: a test has no conversation to put in an arm.
 - Pre-screening without its own `model` uses the instance default. If the selected model or required default is unavailable, the test returns `400` with code `model_unavailable` before sending any chunks. Choose an enabled screening model in this workspace or turn screening off. A plain retrieval test needs no default. Settings that differ from the saved ones may use at most 20 pre-screening LLM calls (`candidate_k` / `batch_size`) and at most `DECISION_RELEVANCE_MAX_PASSAGES` (100) chunks scored by the decision model.
 
 While `DECISION_RELEVANCE_ENABLED` is on, **Relevance for this test** in the **Relevance** group under **Advanced settings** (Off, Reorder, Loose, Balanced, Strict) takes the place of the relevance mode and strictness and runs the test again with that setting. Each chunk shows its **relevance**, the summary says whether the model ordered the result, and **Compare with retriever order** lists every candidate in the order the retriever ranked it, with its relevance and what became of it: kept, promoted from past the retriever's own top-k, or dropped.
@@ -516,26 +516,29 @@ Notes:
 
 ## Limits
 
-- With `PER_SOURCE_RETRIEVAL_ENABLED=false`, every source is searched with the one retriever the agent or request names (`classic` by default) whatever its own config, and neither LLM screening nor relevance runs.
+- With `PER_SOURCE_RETRIEVAL_ENABLED=false`, all of an answer's sources are searched with one retriever: the one set on the agent's first source, else the agent's own, or the one a request without an agent names (`classic` by default). The similarity threshold, LLM screening and relevance don't run then.
+- A workflow's AI Agent step doesn't use a source's own retriever, `chunks`, similarity threshold, LLM screening or exposure: it searches with `classic` and 6 chunks by default. Relevance still orders the chunks the step starts with.
 - Chunking settings change only content ingested after the change: a source's existing chunks change when it is re-ingested. `max_tokens` is at most 4,096; a larger value is refused.
 - The `hybrid` retriever's keyword search runs only on pgvector. On FAISS, Qdrant, Milvus, Elasticsearch and MongoDB, `hybrid` ranks like `classic`, with vector search alone, and adds no [excerpt windows](#excerpt-windows). Its [file list](#file-list-for-list-questions) works on every store. See [Vector Stores](/Deploying/Vector-Stores#limits).
 - The **Similarity threshold** (`score_threshold`) applies on pgvector, on Milvus, on Qdrant with its default `Cosine` distance, on a FAISS index of unit-length vectors, and with the `graphrag` retriever. Elasticsearch, MongoDB, other FAISS indexes and the `hybrid` retriever ignore it. See [Vector Stores](/Deploying/Vector-Stores#limits).
-- The automatic name lookup runs on pgvector, Qdrant and FAISS, not on Milvus, Elasticsearch or MongoDB. It also skips a search with a document filter, a source indexed before documents had ids, and a source ranked by the `hybrid` keyword index. See [The automatic name lookup](#the-automatic-name-lookup).
-- The search tool's document filters (`doc_ids`, `name_contains`, `path_prefix`, `date_from`, `date_to`) run inside the search on pgvector, Qdrant and FAISS. On Milvus, Elasticsearch and MongoDB, and on a source indexed before documents had ids, they filter a search five times wider (at most 1,000 hits) afterwards, so fewer chunks may come back. See [Vector Stores](/Deploying/Vector-Stores#limits).
+- The automatic name lookup runs on pgvector, Qdrant and FAISS, not on Milvus, Elasticsearch or MongoDB. It also skips a search with a document filter, a source indexed before documents had ids and, except in the search API, a source ranked by the `hybrid` keyword index or by its knowledge graph. See [The automatic name lookup](#the-automatic-name-lookup).
+- The search tool's document filters (`doc_ids`, `name_contains`, `path_prefix`, `date_from`, `date_to`) run inside the search on pgvector, Qdrant and FAISS. On Milvus, Elasticsearch and MongoDB they filter a search five times wider (at most 1,000 hits) afterwards, so fewer chunks may come back. The same goes on every store for a name, path or date filter on a source indexed before documents had ids. See [Vector Stores](/Deploying/Vector-Stores#limits).
 - `name_contains` takes at most 200 characters and 8 words. A source where more than 200 documents match the name is not searched.
 - The `hybrid` file list answers only list questions asked in English, needs a source with at least 20 documents, and lists at most 120 files within 1,500 tokens.
 - A source's `chunks` (top-k) is 1 to 500, and a value the source sets overrides the one a request sends.
 - A source uses LLM screening or relevance, never both; a config that sets both is refused with `400`.
+- When a source's LLM screening model can't be used, for example because it was disabled or removed, answers skip the screening without a notice and use the unscreened chunks: up to `candidate_k` (40 by default), within the document token budget. **Test retrieval** refuses such a run with `400` and the code `model_unavailable`, so it shows whether the model works. See [Pre-screening](#pre-screening-llm-screening).
+- Turning **Link to the original files** off changes only new answers and searches. Earlier answers keep their links, and a link in a document's text or in the answer itself can still appear. Uploads, S3 buckets and wikis have no such links. See [Link to the original files](#link-to-the-original-files).
 - Relevance runs only while the operator sets `DECISION_RELEVANCE_ENABLED` (off by default). One relevance call scores at most 100 chunks (`DECISION_RELEVANCE_MAX_PASSAGES`), and a call past its deadline (30 seconds on a CPU, `DECISION_RELEVANCE_CPU_TIMEOUT`; 2 on a GPU, `DECISION_RELEVANCE_TIMEOUT`) keeps the retriever's order. See [Relevance](#relevance).
+- **Test retrieval** takes a query of at most 2,000 characters. Settings that differ from the saved ones may use at most 20 LLM screening calls and score at most 100 chunks (`DECISION_RELEVANCE_MAX_PASSAGES`); a test over either is refused.
 - The embeddable widget doesn't show the relevance labels of sources.
-- A source can mark at most 1,000 chunks safe from prompt-injection flags.
 - **Read scanned pages and images** applies to a source's own files. Chat attachments and the `read_document` tool follow the deployment's OCR settings.
 - Saving the [defaults for new sources](#defaults-for-new-sources) never changes an existing source.
 - A source's `kind` (classic, wiki or graphrag) can't be changed through the config `PATCH`; converting to a wiki and enabling GraphRAG have their own endpoints.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
-| `PER_SOURCE_RETRIEVAL_ENABLED` | `true` | `false` searches every source with the agent's or request's retriever (`classic` by default) and turns off LLM screening and relevance. |
+| `PER_SOURCE_RETRIEVAL_ENABLED` | `true` | `false` searches all of an answer's sources with one retriever and turns off their similarity threshold, LLM screening and relevance. |
 | `RETRIEVAL_NAME_LOOKUP_ENABLED` | `true` | `false` turns the automatic name lookup off for the instance. |
 | `DECISION_RELEVANCE_ENABLED` | `false` | Lets sources whose relevance is on use the decision model. |
 | `INTERNAL_SEARCH_TIMEOUT_SECONDS` | `60` | Seconds one search tool call may take before it returns a timeout result. `0` sets no limit. |

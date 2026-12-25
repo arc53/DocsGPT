@@ -39,7 +39,7 @@ A page the agent views, and each page in a directory listing, comes with its tit
 
 Two safety properties matter:
 
-- **Provenance stamps.** Every page records who made its last change and through which channel: `human` (the wiki viewer or the API), `agent` (an agent in DocsGPT), `widget` or `api_key` (an agent used through its website widget or its API key), or `conversion` (a page made by [converting a source](#converting-an-existing-source-into-a-wiki)). An agent's change also names the agent, the conversation and the message, so the viewer reads "Edited by Support Bot (widget)" rather than naming the agent's owner. See [Page history](#page-history).
+- **Provenance stamps.** Every page records who made its last change and through which channel: `human` (the wiki viewer or the API), `agent` (an agent in DocsGPT), `widget` or `api_key` (an agent used through its website widget or its API key; `api_key` also covers webhook runs, schedules set through the API or a public link, and [outside callers of a workflow](#in-a-workflow)), or `conversion` (a page made by [converting a source](#converting-an-existing-source-into-a-wiki)). An agent's change also names the agent, the message and, where the run has one, the conversation (a workflow's step has none), so the viewer reads "Edited by Support Bot (widget)" rather than naming the agent's owner. See [Page history](#page-history).
 - **Optimistic versioning.** Edits carry an expected version; if a page changed underneath, the edit is rejected rather than silently clobbering a concurrent change. String replacements must match exactly and uniquely.
 
 After any edit, the affected page is **re-embedded asynchronously** so the wiki stays searchable and the new content is immediately retrievable. If that task is never sent, is lost, or ends with the page still waiting (its worker died, say), the [reconciler](/Deploying/Background-Jobs#periodic-tasks) sends it again, up to six times if that task never started and five if it did, then marks the page failed. A send the broker refuses is not counted: it is tried again about every 15 minutes until the broker takes it; if the reconciler can't record the refusal either, the send counts and goes again six hours later. A re-embed that fails while indexing marks the page failed at once, and the reconciler leaves it there (the task's own retries may still index it); one that fails while it loads the source leaves the page waiting, and the reconciler sends it again. The reconciler also sends again the removal of a deleted or renamed page's old text from search, within 24 hours of its last send: a removal left longer (while Redis or beat was down, say) stays undone, and the old text stays searchable.
@@ -154,7 +154,7 @@ An AI Agent step of a [workflow](/Agents/nodes#ai-agent-node) gets the Wiki tool
 A step can't stop to ask, so here the switch does cover public links: a visitor's edits don't wait for approval, and don't happen until the owner allows them. When a run waits at an [Ask a Person](/Agents/nodes#ask-a-person-node) step, the steps after the answer keep the rights the run started with. Edits by API, widget, webhook and public-link runs are all recorded as `api_key` in the page history.
 
 <Callout type="warning">
-With authentication off (`AUTH_TYPE=None`, the default), every request, including one from the widget or the API, runs as the same `local` user who owns the agents. The switch then can't tell outside callers from you and has no effect, so turn authentication on if others can reach the widget or the API.
+With authentication off (`AUTH_TYPE=None`, the default), every request, including one from the widget or the API, runs as the same `local` user who owns the agents. The switch then can't tell callers of the widget, `/stream` and `/api/answer` from you and doesn't hold their edits back (it still applies to `/v1` calls and webhook runs), so turn authentication on if others can reach the widget or the API.
 </Callout>
 
 From the API, only a signed-in session can change the setting; a personal access token can read it but not change it:
@@ -166,14 +166,17 @@ PUT /api/sources/<source_id>/wiki/settings   # owner only; body {"allow_outside_
 
 ## Limits
 
-- A wiki page is at most 1 MB (1,000,000 bytes); a larger save is refused.
-- A wiki never syncs: a sync schedule for it is refused, and so are **Sync now** and the sync endpoints.
+- A wiki page is at most 1 MB (1,000,000 bytes); a larger save is refused. When a source is converted to a wiki, a file with more than 900 KB of text is split into several pages.
+- A wiki never syncs: a sync schedule, a sync and a reingest of it are refused.
 - A wiki doesn't take chunks added by hand: `POST /api/add_chunk` answers `409` with code `wiki`. Add the text to a page instead.
 - Each wiki page keeps its last 50 revisions. See [Page history](#page-history).
-- The Wiki tool goes to Classic, Agentic and Research agents. A workflow's AI Agent step doesn't get it, so a workflow can't edit a wiki.
-- An agent used through its API key, the widget or a webhook can read a wiki but not edit it, until the wiki's owner turns on **Let API and widget users edit this wiki**. Team editors can't change that switch, and a personal access token can only read it. See [Edits from the API, widget and public links](#edits-from-the-api-widget-and-public-links).
+- Classic, Agentic and Research agents and a workflow's AI Agent steps get the Wiki tool only when the person they run for can edit the wiki. For anyone else they search the wiki but can't edit it.
+- An agent or a workflow step edits one wiki: the first one in its knowledge that the person it runs for can edit. It can only search the others.
+- An AI Agent step with a JSON schema can search a wiki but not edit it. See [In a workflow](#in-a-workflow).
+- An agent used through its API key, the widget, a webhook, or a schedule set through the API or a public link can read a wiki but not edit it, until the wiki's owner turns on **Let API and widget users edit this wiki**. In a workflow the same goes for a chat opened from the public link. Team editors can't change that switch, and a personal access token can only read it. See [Edits from the API, widget and public links](#edits-from-the-api-widget-and-public-links).
+- In an agent's public-link chat, each wiki edit waits for the visitor's approval, and a Research agent can't edit the wiki at all.
+- With authentication off (`AUTH_TYPE=None`, the default), **Let API and widget users edit this wiki** doesn't stop edits by callers of the widget, `/stream` or `/api/answer`.
 - Converting a source that has files to a wiki makes a copy, and only the source's owner, or for a team's source a team member who can edit it, can make it; a blank source becomes a wiki in place. Conversion is refused with `409` while the source is still ingesting.
-- A converted file with more than 900 KB of text is split into several pages.
 - A wiki copy starts with GraphRAG off and without the original's shares.
 
 ## Related
