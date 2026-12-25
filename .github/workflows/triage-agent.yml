@@ -36,7 +36,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  CLI_VERSION: v1.13.0
+  CLI_VERSION: v1.14.0
 
 jobs:
   deploy:
@@ -48,6 +48,8 @@ jobs:
     env:
       DOCSGPT_URL: https://gptcloud.arc53.com
       DOCSGPT_TOKEN: ${{ secrets.DOCSGPT_TRIAGE_PAT }}
+      # The team that owns the agent and its sources. Empty is the token owner's Personal workspace.
+      DOCSGPT_WORKSPACE: ${{ vars.DOCSGPT_TRIAGE_WORKSPACE }}
       DOCSGPT_NO_UPDATE_CHECK: "1"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -110,3 +112,20 @@ jobs:
         run: |
           echo "::error::A source upload failed or timed out; the agent kept its previous copy."
           exit 1
+
+      # A failed deploy shows nowhere else: the agent keeps answering, on its old rules.
+      - name: Report the failure on Telegram
+        if: failure()
+        env:
+          TELEGRAM_TOKEN: ${{ secrets.TRIAGE_ALERT_TELEGRAM_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TRIAGE_ALERT_TELEGRAM_CHAT_ID }}
+          RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          if [ -z "$TELEGRAM_TOKEN" ] || [ -z "$TELEGRAM_CHAT_ID" ]; then
+            echo "::warning::No Telegram report: TRIAGE_ALERT_TELEGRAM_TOKEN or TRIAGE_ALERT_TELEGRAM_CHAT_ID is not set."
+            exit 0
+          fi
+          curl -fsS --retry 3 --max-time 20 -o /dev/null \
+            "https://api.telegram.org/bot${TELEGRAM_TOKEN}/sendMessage" \
+            --data-urlencode "chat_id=${TELEGRAM_CHAT_ID}" \
+            --data-urlencode "text=The triage agent deploy failed, so the agent may be running on old rules or documents: ${RUN_URL}"

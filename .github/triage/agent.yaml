@@ -433,4 +433,7 @@ spec:
     request_limit: 0
   json_schema: null
   allow_system_prompt_override: false
-  config: {}
+  # Replaces the agent's settings on every deploy: one left out goes back to its default.
+  config:
+    analytics:
+      digest: false # no weekly Insights summary
