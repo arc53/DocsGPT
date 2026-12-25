@@ -494,12 +494,15 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
   const retryTimerRef = useRef<number | undefined>(undefined);
   const pendingFirstPageRefreshRef = useRef(false);
   const stepDebounceTimerRef = useRef<number | undefined>(undefined);
+  const refreshInFlightRef = useRef(false);
+  const stepRefreshQueuedRef = useRef(false);
   const stopRetrying = () => {
     retryChainRef.current += 1;
     window.clearTimeout(retryTimerRef.current);
   };
   useEffect(() => {
     pendingFirstPageRefreshRef.current = false;
+    stepRefreshQueuedRef.current = false;
     return () => {
       stopRetrying();
       window.clearTimeout(stepDebounceTimerRef.current);
@@ -516,10 +519,22 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
     stopRetrying();
     const chain = retryChainRef.current;
     const attempt = async (tries: number) => {
-      if (await refreshRef.current()) return;
-      if (chain !== retryChainRef.current || tries >= EVENT_REFRESH_RETRIES) {
+      refreshInFlightRef.current = true;
+      let ok: boolean;
+      try {
+        ok = await refreshRef.current();
+      } finally {
+        if (chain === retryChainRef.current) {
+          refreshInFlightRef.current = false;
+        }
+      }
+      if (chain !== retryChainRef.current) return;
+      if (stepRefreshQueuedRef.current && ok) {
+        stepRefreshQueuedRef.current = false;
+        startRefreshWithRetry();
         return;
       }
+      if (ok || tries >= EVENT_REFRESH_RETRIES) return;
       retryTimerRef.current = window.setTimeout(
         () => void attempt(tries + 1),
         EVENT_REFRESH_RETRY_MS * 2 ** tries,
@@ -558,6 +573,10 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
     if (stepDebounceTimerRef.current !== undefined) return;
     stepDebounceTimerRef.current = window.setTimeout(() => {
       stepDebounceTimerRef.current = undefined;
+      if (refreshInFlightRef.current) {
+        stepRefreshQueuedRef.current = true;
+        return;
+      }
       startRefreshWithRetry();
     }, WORKFLOW_STEP_DEBOUNCE_MS);
   }, [hasFirstPage, workflowStepRevision, showsActive, startRefreshWithRetry]);

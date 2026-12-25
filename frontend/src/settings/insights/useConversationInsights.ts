@@ -152,7 +152,13 @@ export function useConversationInsights(
           if (!document.hidden && streamHealthyRef.current) {
             backgroundRetryTimer.current = window.setTimeout(() => {
               backgroundRetryTimer.current = undefined;
-              if (mountedRef.current) activeRead.current(true);
+              if (
+                mountedRef.current &&
+                !document.hidden &&
+                streamHealthyRef.current
+              ) {
+                activeRead.current(true);
+              }
             }, INSIGHTS_RETRY_MS);
           }
         });
