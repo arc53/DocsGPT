@@ -11,6 +11,7 @@ from docsgpt.agents.agent_creator import AgentCreator
 from docsgpt.agents import unattended_approvals
 from docsgpt.agents.unattended_approvals import asking_setting
 from docsgpt.agents.cannot_complete import cannot_complete_reason, drop_cannot_complete_marker
+from docsgpt.agents.prompt_tools import prompt_tool_values
 from docsgpt.agents.tool_executor import ToolExecutor
 from docsgpt.api.answer.segments import merge_tool_calls, separated
 from docsgpt.api.answer.services.prompt_renderer import (
@@ -31,7 +32,7 @@ from docsgpt.api.answer.services.stream_processor import (
     per_source_list,
     plan_source_use,
     source_for_docs,
-    wiki_tool_config,
+    unattended_wiki_config,
 )
 from docsgpt.api.user.resource_access import run_reader
 from docsgpt.connectors.attribution import client_sources
@@ -119,29 +120,6 @@ def _workflow_kwargs(agent_config: Dict[str, Any], owner: str) -> Dict[str, Any]
             _resolve_agent_id(agent_config),
         )
     return kwargs
-
-
-def _wiki_config(
-    conn: Any,
-    source_docs: List[Dict[str, Any]],
-    decoded_token: Dict[str, Any],
-    *,
-    outside_caller: bool,
-) -> Optional[Dict[str, Any]]:
-    """The run's WikiTool config, resolved as for a chat run by the owner.
-
-    A webhook's input comes from whoever holds its URL, and a schedule set
-    through the API or from a public link is that caller's, so those runs are
-    ``outside_caller``: they edit only when the wiki's owner allows outside
-    edits. Nobody can approve a headless write, so no action waits for one.
-    """
-    try:
-        return wiki_tool_config(
-            conn, [doc["id"] for doc in source_docs], decoded_token, outside_caller=outside_caller
-        )
-    except Exception:
-        logger.exception("Failed to resolve wiki tool config for a headless run")
-        return None
 
 
 def _scheduled_cannot_complete(
@@ -233,6 +211,9 @@ def run_agent_headless(
     ``trace_user_id`` owns the trace when the run belongs to someone other
     than the agent's owner (a schedule a user set on a shared agent), so the
     trace is visible wherever that user sees the run; it defaults to the owner.
+    The prompt of such a run prints no ``{{ tools... }}`` values: they would be
+    the owner's. A continuation and the rest of a workflow run that waited in a
+    chat edit a wiki as that user, any other run as the owner.
     ``external_caller`` (a schedule set through the API) and
     ``public_link_caller`` (a schedule a public-link user set) mark a run for
     someone who can't approve for the owner: writes on the owner's accounts
@@ -439,16 +420,25 @@ def _run_agent_headless(
     sources_row["source_id"] = agent_config.get("source_id") or agent_config.get("source")
     primary, source_docs = None, []
     wiki_config: Optional[Dict[str, Any]] = None
+    # A continuation and the rest of a workflow run that waited carry on what a person started, so
+    # they edit a wiki only as that person may.
+    carries_on = endpoint in ("continuation", "workflow_resume")
+    wiki_user_id = (trace_user_id if carries_on else None) or owner
     if sources_row["source_id"] or sources_row.get("extra_source_ids") or sources_row.get("knowledge_folder_ids"):
         with db_readonly() as conn:
             primary, source_docs = authorized_agent_sources(conn, sources_row)
             if agent_type in WIKI_AGENT_TYPES and source_docs:
-                wiki_config = _wiki_config(
-                    conn,
-                    source_docs,
-                    decoded_token,
-                    outside_caller=external_caller or public_link_caller or endpoint == "webhook",
-                )
+                try:
+                    wiki_config = unattended_wiki_config(
+                        conn,
+                        [doc["id"] for doc in source_docs],
+                        wiki_user_id,
+                        endpoint=endpoint,
+                        external_caller=external_caller,
+                        public_link_caller=public_link_caller,
+                    )
+                except Exception:
+                    logger.exception("Failed to resolve wiki tool config for a headless run")
     if primary:
         # The retriever the primary's config names (GraphRAG enable writes only that), else the agent's.
         retriever_kind = configured_retriever(primary.get("config")) or retriever_kind
@@ -595,6 +585,10 @@ def _run_agent_headless(
             user_id=owner,
             docs=retrieved_docs or None,
             docs_together=format_docs_for_prompt(retrieved_docs),
+            # The tools act as the owner, whose memory is not printed into a teammate's run.
+            tools_data=(
+                prompt_tool_values(tool_executor, raw_prompt, owner) if trace_user_id in (None, owner) else None
+            ),
             artifact_parent={"conversation_id": conversation_id},
             enabled_tools=tool_executor.get_enabled_tool_names(),
             persona=persona,
@@ -661,8 +655,9 @@ def _run_agent_headless(
         if retriever_config is not None:
             agent_kwargs["retriever_config"] = retriever_config
     agent = AgentCreator.create_agent(agent_type, **agent_kwargs)
-    # A workflow's steps render their prompts in the run's zone too.
+    # A workflow's steps render their prompts in the run's zone too, and use a wiki as the same person.
     agent.local_timezone = local_zone_name(local_timezone)
+    agent.wiki_user_id = wiki_user_id
     if conversation_id:
         agent.conversation_id = str(conversation_id)
     if excluded_failed:
@@ -672,6 +667,7 @@ def _run_agent_headless(
     # Not ``agent.request_id``: that one reaches the token-usage rows.
     if message_id or request_id:
         agent.started_by = str(message_id or request_id)
+    agent.bind_guardrail_message_id(message_id)
 
     answer_full = ""
     thought = ""

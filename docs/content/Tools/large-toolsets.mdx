@@ -144,7 +144,7 @@ A script can call only actions that read and don't need approval:
 - MCP actions the server marks `readOnlyHint` with no `destructiveHint` and no write verb in their name (see [MCP Tools](/Tools/mcp-tools#read-and-write-actions)), and every action of a built-in connector's read-only endpoint, such as GitHub's (a connection made before this release gets that last rule once you refresh it),
 - API tool actions that use `GET`, `HEAD` or `OPTIONS` (see [API Tool](/Tools/api-tool#response-schemas-and-tool-scripts)).
 
-An action set to **Needs approval** is left out, and so are client-side tools, `ask_user`, the remote device, the code executor, the artifact tool, `check_job`, `view_image`, `think`, `monitor_list`, the attachments reader and the meta-tools on this page. Actions held back by tool search can be called from a script by name: the description shows stubs only for the listed ones.
+An action set to **Ask first** is left out, and so are client-side tools, `ask_user`, the remote device, the code executor, the artifact tool, `check_job`, `view_image`, `think`, `report_cannot_complete`, `monitor_list`, the attachments reader and the meta-tools on this page. Actions held back by tool search can be called from a script by name: the description shows stubs only for the listed ones.
 
 Scripts run their calls without a person watching each one, so the read-only rule is what keeps them safe. Each call still goes through the same checks as a direct call. If a call would pause for approval, need a connection, or be refused (an API-key caller can't make changes as the owner, for example), the script gets a `PermissionError` that tells the model to call that tool directly, where the approval card can be shown.
 
@@ -187,7 +187,7 @@ Set these in `.env`. The [Settings Reference](/Deploying/Settings-Reference#agen
 | `TOOL_RESULT_REFS_ENABLED` | `true` | Store results over the cap; `false` cuts them |
 | `TOOL_RESULT_PREVIEW_TOKENS` | `1500` | Length of the preview the model gets with a ref |
 | `TOOL_RESULT_REF_MAX_BYTES` | `8000000` | Largest result stored; also the largest value a script may return |
-| `TOOL_RESULT_REF_RETENTION_DAYS` | `30` | Days a stored result stays readable |
+| `TOOL_RESULT_REF_RETENTION_DAYS` | `30` | Days a stored result is kept before the daily task deletes it |
 | `TOOL_SEARCH_ENABLED` | `true` | Tool search for agents past the threshold |
 | `TOOL_SEARCH_THRESHOLD` | `30` | An agent's own actions before the rest wait for `search_tools` |
 | `TOOL_SCRIPT_ENABLED` | `true` | Offer `run_tool_script` |
@@ -212,3 +212,29 @@ An agent's `config` can turn tool search and tool scripts on or off for that age
 
 - **API.** Send the agent's whole `config` with the keys added to `PUT /api/update_agent/<agent_id>`. The update replaces the stored `config`, so start from the agent's current one (`GET /api/get_agent?id=<agent_id>`). The agent builder keeps keys it doesn't show when it saves.
 - **Export and import.** [Export the agent](/API/agent-api#agent-portability-export--import), add the keys under `spec.config` in the YAML file, and import it back.
+
+## Limits
+
+**Large tool results**
+
+- A tool result in a turn is stored for `query_tool_result` only when it is over `TOOL_RESULT_MAX_TOKENS` (20,000 tokens) and at most `TOOL_RESULT_REF_MAX_BYTES` (8 MB). A larger result, or one from the turn's last tool round, is cut to its start and end instead. A [background job](/Tools/background-jobs)'s result is stored once it is over `AUTO_RESUME_MAX_RESULT_CHARS` (16,000 characters). See [Large tool results](#large-tool-results).
+- `query_tool_result` takes JMESPath expressions over JSON results only; a text result is read by lines and patterns. One page is at most 8,000 tokens, and a query can ask for up to 1,000 items or lines. See [`query_tool_result`](#query_tool_result).
+- A stored tool result can be read only by the user whose turn stored it, in the same conversation or run. A daily task deletes it after `TOOL_RESULT_REF_RETENTION_DAYS` (30 days). See [Where results are stored](#where-results-are-stored).
+
+**Tool search**
+
+- Tool search starts only when an agent's own tool actions in a turn are more than `TOOL_SEARCH_THRESHOLD` (30). DocsGPT's server tools don't count, and a model without tool calling never gets it.
+- Tool search doesn't start when another tool of the turn already has an action named `search_tools`.
+- `search_tools` ranks actions by their words (BM25 over action names, tool names, parameter names and descriptions), in the API process. It uses no embeddings and no model, so a query finds an action only through words, or the starts of words, it shares with the action's name, tool, parameter names or description.
+- `search_tools` returns 5 matches by default and 10 at most. A match scoring under 30% of the best match is left out.
+
+**Tool scripts**
+
+- `run_tool_script` calls only actions that read and don't need approval. See [What a script can call](#what-a-script-can-call).
+- A tool script runs in the Monty sandbox with no file system, network or environment variable access, and it can import only part of the standard library. See [The sandbox](#the-sandbox).
+- A tool script's calls run one at a time, in the order the script makes them, and never as background jobs.
+- A tool script's calls are not shown as separate chat steps or saved with the conversation; only the tool-call journal keeps them. See [In the chat and the journal](#in-the-chat-and-the-journal).
+
+**Per-agent overrides**
+
+- The agent builder has no control for an agent's tool search and tool script settings; they are set through the API or an agent file. See [Per-agent overrides](#per-agent-overrides).

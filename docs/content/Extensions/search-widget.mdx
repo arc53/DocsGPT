@@ -2,6 +2,7 @@
 title: Search Widget
 sidebarTitle: 🔎 Search Widget
 description: Embed the DocsGPT Search Bar Widget in your React or HTML projects to provide AI-powered document search functionality to your users.
+website: /product/integrations
 lastUpdated: 2026-12-11
 ---
 # Search Widget
@@ -53,10 +54,10 @@ Now, you can embed the widget within your React component's JSX:
 To use the DocsGPT Search Bar Widget directly in HTML, include the widget script from a CDN in your HTML file:
 
 ```html title="html"
-<script src="https://unpkg.com/docsgpt@0.13.0/dist/legacy/browser.js"></script>
+<script src="https://unpkg.com/docsgpt@0.15.0/dist/legacy/browser.js"></script>
 ```
 
-The bundle defines `renderSearchBar` (and `renderDocsGPTWidget`) on `window`. `0.13.0` is the current release; check [npm](https://www.npmjs.com/package/docsgpt) for a newer version.
+The bundle defines `renderSearchBar` (and `renderDocsGPTWidget`) on `window`. `0.15.0` is the current release; check [npm](https://www.npmjs.com/package/docsgpt) for a newer version.
 
 ### Usage
 
@@ -71,7 +72,7 @@ Then, in a `<script>` block after the widget script, use the `renderSearchBar` f
 ```html title="html"
 <!DOCTYPE html>
 <div id="search-bar-container"></div>
-<script src="https://unpkg.com/docsgpt@0.13.0/dist/legacy/browser.js"></script>
+<script src="https://unpkg.com/docsgpt@0.15.0/dist/legacy/browser.js"></script>
 <script>
   window.onload = function() {
     renderSearchBar('search-bar-container', {
@@ -137,7 +138,7 @@ Both work the same way inside:
 
 - The first row is **Ask the AI**. Selecting it, or pressing Enter, opens the chat with the query already asked.
 - The arrow keys move between rows, and Enter opens the highlighted one.
-- A result from a web page shows its title and the matching lines, and opens the page in a new tab. So does a result from a file synced from a service such as Google Drive, SharePoint or Confluence, which opens the file there, while its source's **Link to the original files** is on.
+- A result from a web page shows its title and the matching lines, and opens the page in a new tab. So does a result from a file synced from a service such as Google Drive, SharePoint or Confluence, which opens the file there. Both are links only while their source's **Link to the original files** is on.
 - A result from an uploaded file shows the same, but is not a link, because a visitor has no way to open a file from your library.
 
 ---
@@ -146,10 +147,23 @@ Both work the same way inside:
 
 *   **Full Customization:** Every property listed in the table can be customized. Override the defaults to create a Search Bar Widget that perfectly matches your branding and application context.
 *   **API Key Handling:** The search bar needs the API key of a published agent; `/api/search` rejects requests without one. See [Agent API keys](/API/agent-keys). If you leave `apiKey` out, the search bar falls back to a built-in key for a public DocsGPT demo agent: on DocsGPT Cloud it searches that demo agent's knowledge instead of yours, and on a self-hosted instance the key is invalid and searches fail. `apiHost` for DocsGPT Cloud is `https://gptcloud.arc53.com`.
-*   **Guardrails:** The agent's `retrieval` [guardrails](/Agents/guardrails) run on every search, so a passage a control withholds does not show in the results. A `policy` control adds a model call to each search as the user types, counted against the agent's usage limits; once they are used up, searches are refused until they reset.
+*   **Guardrails:** The agent's `retrieval` [guardrails](/Agents/guardrails) run on every search, so a passage a control withholds does not show in the results. A `policy` control adds a model call to each search that finds results, as the user types, counted against the agent's **Token limiting** budget and its payer's allowance, but not against **Request limiting**; a search that finds nothing makes no model call. With such a control, once either is used up, every search is refused until it resets, including one that would find nothing.
 
 ## Explore and Customize Further
 
 The DocsGPT Search Bar Widget is fully open-source, allowing for deep customization and extension beyond the readily available props.
 
 The complete source code for the React-based widget is available in the `extensions/react-widget` directory within the main [DocsGPT GitHub Repository](https://github.com/arc53/DocsGPT). Feel free to explore the code, fork the repository, and tailor the widget to your exact requirements.
+
+## Limits
+
+- The search bar shows at most 5 results for a query, and no prop changes that.
+- The search bar doesn't rank results across an agent's sources: it fills its 5 places source by source, in the order the agent lists them, so with several sources the results can all come from the first two or three.
+- The search bar runs a vector search over each of the agent's sources; on pgvector, Qdrant and FAISS, a query that names a document by a code also searches that document and puts its best passages first (the [automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup)). A source's **Retriever** (**Hybrid** or **GraphRAG**), **Similarity threshold**, **Rephrase query before search** and **Relevance** settings apply to the agent's answers, not to the search bar.
+- The search bar doesn't search the sources on a workflow agent's steps, only sources set on the agent itself, so with a workflow agent's key it normally finds nothing. **Ask the AI** still runs the workflow.
+- A result from an uploaded file is not a link in the search bar, and neither is a web page or synced file while its source's **Link to the original files** is off. See [Modal or dropdown](#modal-or-dropdown).
+- With a `policy` guardrail at `retrieval`, each search bar query that finds results costs a model call, and every query is refused once the agent's token limit or its payer's allowance is used up. Without one, searches count against no limit. See [Notes on Widget Properties](#notes-on-widget-properties).
+- The chat that the search bar's **Ask the AI** opens stores nothing in the visitor's browser: it has no History, and it shows no suggested questions or agent starters.
+- The server keeps the conversations of the search bar's **Ask the AI** chat as it keeps any widget chat: they are not listed in the agent owner's sidebar, but their questions and answers show in the agent's [Logs](/Using/analytics-and-logs) (and its Insights, with conversation analytics on), and DocsGPT sets no time limit on keeping them.
+- The search bar's JavaScript API is `destroy()` only: it has no methods to open the search or ask a question, and `onEvent` hears only the chat it opens.
+- With **Allowed origins** on for the agent, the search bar works only on pages from the listed origins and from the origins the instance trusts for every agent: its own web app and those in `AGENT_TRUSTED_ORIGINS`. See [Restricting which websites can use the key](/API/agent-api#restricting-which-websites-can-use-the-key).

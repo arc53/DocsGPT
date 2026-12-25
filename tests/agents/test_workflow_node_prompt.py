@@ -9,7 +9,6 @@ without ``{{ }}`` is sent as typed, and a render error fails the step.
 
 from __future__ import annotations
 
-from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 import json
@@ -26,6 +25,7 @@ from docsgpt.agents.workflows.schemas import (
     WorkflowNode,
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine, WorkflowPromptError
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 pytestmark = pytest.mark.unit
 
@@ -55,7 +55,7 @@ class _Executor:
         return set(self.names)
 
 
-class _NodeAgent:
+class _NodeAgent(StandInNodeAgent):
     """Stands in for a node agent: keeps what the engine hands it."""
 
     def __init__(self, kwargs: Dict[str, Any], tool_names: Optional[set]):
@@ -73,7 +73,7 @@ class _NodeAgent:
 
 def _engine(monkeypatch, tool_names: Optional[set] = frozenset(), docs: Optional[List[dict]] = None):
     graph = WorkflowGraph(workflow=Workflow(name="Prompt test"), nodes=[], edges=[])
-    agent = SimpleNamespace(
+    agent = StandInRunAgent(
         endpoint="stream", llm_name="openai", model_id="gpt-4o-mini", api_key="k", chat_history=[],
         decoded_token={"sub": "runner"}, user="runner", _resolve_owner_id=lambda: "owner",
         workflow_row={"id": "11111111-1111-1111-1111-111111111111", "user_id": "owner"},

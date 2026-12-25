@@ -46,7 +46,7 @@ ACTIONS_BY_STAGE = {
     Stage.TOOL_RESULT: {Action.FLAG, Action.REDACT, Action.BLOCK},
     Stage.OUTPUT: {Action.FLAG, Action.REDACT, Action.BLOCK},
     # A chat attachment is screened as a whole file: ``block`` withholds that
-    # file, and there is nothing to redact it with.
+    # file, and no part of a file can be masked.
     Stage.ATTACHMENT: {Action.FLAG, Action.BLOCK},
 }
 

@@ -35,6 +35,7 @@ from docsgpt.storage.db.repositories.team_resource_grants import (
 from docsgpt.storage.db.repositories.teams import TeamsRepository
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
 from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 OWNER, EDITOR, VIEWER, OTHER = "sp-owner", "sp-editor", "sp-viewer", "sp-other"
 
@@ -477,7 +478,9 @@ class TestRunTime:
 class TestToolPrefetch:
     """Prompt tool pre-fetch runs the agent's tools, as the agent run resolves them."""
 
-    def _prefetched(self, pg_conn, agent_id, caller, required, **flags):
+    def _prefetched(self, pg_conn, agent_id, caller, *tools, **flags):
+        """The actions run for a prompt naming ``tools``, by tool id."""
+        from docsgpt.agents.tools.tool_manager import tool_class
         from docsgpt.api.answer.services.stream_processor import StreamProcessor
         from docsgpt.core.settings import settings
 
@@ -485,76 +488,82 @@ class TestToolPrefetch:
         processor = StreamProcessor({"agent_id": agent_id}, {"sub": caller})
         processor.agent_id = agent_id
         processor.agent_config = {"user_api_key": agent["key"], **flags}
-        processor._required_tool_actions = required
-        fetched = {}
+        processor._prompt_content = "".join(f"{{{{ tools.{name} }}}}" for name in tools)
+        ran = {}
 
-        def _fake_fetch(tool_doc, required_actions):
-            fetched[str(tool_doc["id"])] = required_actions
-            return {"ok": True}
+        class _Manager:
+            def __init__(self, config):
+                pass
+
+            def load_tool(self, name, config, user_id=None):
+                def _execute(action_name, **_kwargs):
+                    ran.setdefault(config["tool_id"], set()).add(action_name)
+                    return "ok"
+
+                return SimpleNamespace(
+                    get_actions_metadata=tool_class(name)({}).get_actions_metadata, execute_action=_execute
+                )
 
         with _patch_db(pg_conn), patch.object(settings, "ENABLE_TOOL_PREFETCH", True), \
-                patch.object(processor, "_fetch_tool_data", _fake_fetch):
+                patch("docsgpt.agents.prompt_tools.ToolManager", _Manager):
             processor.pre_fetch_tools()
-        return fetched
+        return ran
+
+    def _everyone(self, pg_conn, agent_id, *tools):
+        """What runs for the owner, a teammate, an API-key caller and a public-link visitor."""
+        return [
+            self._prefetched(pg_conn, agent_id, caller, *tools, **flags)
+            for caller, flags in (
+                (OWNER, {}),
+                (VIEWER, {}),
+                (OWNER, {"external_api_caller": True}),
+                (VIEWER, {"public_link_caller": True}),
+            )
+        ]
 
     def _tool(self, pg_conn, user, name, actions, **extra):
         return str(UserToolsRepository(pg_conn).create(user, name, actions=actions, **extra)["id"])
 
     def test_prefetch_runs_the_agents_tools_not_the_callers(self, pg_conn):
         agent_id, _ = _agent(pg_conn)
-        owner_tool = self._tool(pg_conn, OWNER, "read_webpage", [{"name": "fetch", "active": True}])
-        self._tool(pg_conn, VIEWER, "cryptoprice", [{"name": "price", "active": True}])
+        owner_tool = self._tool(pg_conn, OWNER, "read_webpage", [{"name": "read_webpage", "active": True}])
+        self._tool(pg_conn, VIEWER, "cryptoprice", [{"name": "cryptoprice_get", "active": True}])
         AgentsRepository(pg_conn).update_by_id(agent_id, {"tools": [owner_tool]})
-        required = {"read_webpage": {None}, "cryptoprice": {None}}
-        assert self._prefetched(pg_conn, agent_id, OWNER, required) == {owner_tool: {None}}
-        assert list(self._prefetched(pg_conn, agent_id, VIEWER, required)) == [owner_tool]
+        assert self._everyone(pg_conn, agent_id, "read_webpage", "cryptoprice") == [{owner_tool: {"read_webpage"}}] * 4
 
-    def test_someone_elses_tool_prefetches_only_what_runs_unasked(self, pg_conn):
+    def test_ask_first_actions_and_connected_tools_run_for_nobody(self, pg_conn):
         from sqlalchemy import text
 
         agent_id, _ = _agent(pg_conn)
-        api = self._tool(pg_conn, OWNER, "read_webpage", [
-            {"name": "fetch", "active": True},
-            {"name": "post", "active": True, "require_approval": True},
+        brave = self._tool(pg_conn, OWNER, "brave", [
+            {"name": "brave_web_search", "active": True},
+            {"name": "brave_image_search", "active": True, "require_approval": True},
         ])
         connection = str(pg_conn.execute(text(
             "INSERT INTO connector_sessions (user_id, provider, connector_key, auth_kind, status) "
-            "VALUES (:u, 'telegram', 'telegram', 'api_key', 'connected') RETURNING id"
+            "VALUES (:u, 'cryptoprice', 'cryptoprice', 'api_key', 'connected') RETURNING id"
         ), {"u": OWNER}).scalar())
-        connected = self._tool(pg_conn, OWNER, "telegram", [{"name": "telegram_get_updates", "active": True}],
+        connected = self._tool(pg_conn, OWNER, "cryptoprice", [{"name": "cryptoprice_get", "active": True}],
                                connection_id=connection)
-        AgentsRepository(pg_conn).update_by_id(agent_id, {"tools": [api, connected]})
-        required = {"read_webpage": {None}, "telegram": {None}}
+        AgentsRepository(pg_conn).update_by_id(agent_id, {"tools": [brave, connected]})
+        assert self._everyone(pg_conn, agent_id, "brave", "cryptoprice") == [{brave: {"brave_web_search"}}] * 4
 
-        assert self._prefetched(pg_conn, agent_id, OWNER, required) == {api: {None}, connected: {None}}
-        # Nobody is asked during pre-fetch: a teammate gets no approval-gated
-        # action and nothing on the owner's connected account.
-        assert self._prefetched(pg_conn, agent_id, VIEWER, required) == {api: {"fetch"}}
-
-
-    def test_tools_that_decide_approval_live_are_not_prefetched_for_others(self, pg_conn):
+    def test_tools_that_decide_approval_live_are_prefetched_for_nobody(self, pg_conn):
         agent_id, _ = _agent(pg_conn)
         device = self._tool(pg_conn, OWNER, "remote_device", [{"name": "run_command", "active": True}])
-        code = self._tool(pg_conn, OWNER, "code_executor", [{"name": "execute_code", "active": True}])
+        code = self._tool(pg_conn, OWNER, "code_executor", [{"name": "run_code", "active": True}])
         AgentsRepository(pg_conn).update_by_id(agent_id, {"tools": [device, code]})
-        required = {"remote_device": {None}, "code_executor": {None}}
-        assert self._prefetched(pg_conn, agent_id, OWNER, required) == {device: {None}, code: {None}}
-        assert self._prefetched(pg_conn, agent_id, VIEWER, required) == {}
+        assert self._everyone(pg_conn, agent_id, "remote_device", "code_executor") == [{}] * 4
 
-    def test_api_key_callers_prefetch_like_someone_else(self, pg_conn):
-        """A widget or API run carries the owner's id, but the caller is not the owner."""
+    def test_write_actions_run_for_nobody(self, pg_conn):
         agent_id, _ = _agent(pg_conn)
-        key = {"type": "object", "properties": {"X-Key": {"type": "string", "value": "", "has_value": True}}}
-        api = str(UserToolsRepository(pg_conn).create(OWNER, "api_tool", config={"actions": {
-            "status": {"url": "https://x.test/s", "method": "GET", "active": True, "headers": key},
-            "notify": {"url": "https://x.test/n", "method": "POST", "active": True, "headers": key},
-        }})["id"])
-        AgentsRepository(pg_conn).update_by_id(agent_id, {"tools": [api]})
-        required = {"api_tool": {None}}
-        assert self._prefetched(pg_conn, agent_id, OWNER, required) == {api: {None}}
-        # Writes on the owner's credentials never pre-fetch for them.
-        assert self._prefetched(pg_conn, agent_id, OWNER, required, external_api_caller=True) == {api: {"status"}}
-        assert self._prefetched(pg_conn, agent_id, VIEWER, required, public_link_caller=True) == {api: {"status"}}
+        todo = self._tool(pg_conn, OWNER, "todo_list", [
+            {"name": f"todo_{name}", "active": True}
+            for name in ("list", "create", "get", "update", "complete", "delete")
+        ])
+        telegram = self._tool(pg_conn, OWNER, "telegram", [{"name": "telegram_send_message", "active": True}])
+        AgentsRepository(pg_conn).update_by_id(agent_id, {"tools": [todo, telegram]})
+        assert self._everyone(pg_conn, agent_id, "todo_list", "telegram") == [{todo: {"todo_list", "todo_get"}}] * 4
 
 
 # ---------------------------------------------------------------------------
@@ -773,7 +782,7 @@ class TestWorkflows:
         from docsgpt.agents.workflows.schemas import NodeType, Workflow, WorkflowGraph, WorkflowNode
         from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 
-        class _Base:
+        class _Base(StandInNodeAgent):
             # Stands in for BaseAgent: the executor is built for the token's user.
             def __init__(self, decoded_token=None, **_kwargs):
                 sub = (decoded_token or {}).get("sub")
@@ -791,7 +800,7 @@ class TestWorkflows:
 
         monkeypatch.setattr(WorkflowNodeAgentFactory, "create", staticmethod(_create))
         monkeypatch.setattr("docsgpt.core.model_utils.get_api_key_for_provider", lambda _name: None)
-        agent = SimpleNamespace(
+        agent = StandInRunAgent(
             endpoint="stream", llm_name="openai", model_id="gpt-4o-mini", api_key="k", chat_history=[],
             decoded_token={"sub": caller}, user=caller, workflow_owner=OWNER,
             _resolve_owner_id=lambda: OWNER, workflow_row=WorkflowsRepository(pg_conn).get_by_id(wid),

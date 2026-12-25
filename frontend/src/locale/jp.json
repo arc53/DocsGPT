@@ -3505,8 +3505,8 @@
         "other": "この行は DocsGPT がすでに追加しています"
       },
       "templateInvalid": "テンプレートを解析できません",
-      "toolVariables_one": "{{variables}} はメッセージごとに事前にツールを実行します",
-      "toolVariables_other": "{{variables}} はメッセージごとに事前にツールを実行します"
+      "toolVariables_one": "{{variables}} はメッセージごとに事前にツールを実行します（読み取りの操作のみ）",
+      "toolVariables_other": "{{variables}} はメッセージごとに事前にツールを実行します（読み取りの操作のみ）"
     },
     "checksHint": {
       "count_one": "確認事項 {{count}} 件",
@@ -5671,7 +5671,7 @@
         "settings": {
           "loadError": "Wiki設定を読み込めませんでした。",
           "outsideEdits": {
-            "description": "オフの場合、APIキーやウィジェットからエージェントを利用する人はこのWikiを読めますが、変更はできません。公開リンクの訪問者は自分で編集できるWikiだけを編集でき、変更のたびに確認されます。あなたとWikiの編集者はいつでも編集できます。",
+            "description": "オフの場合、APIキーやウィジェットからエージェントを利用する人はこのWikiを読めますが、変更はできません。公開リンクの訪問者は自分で編集できるWikiだけを編集でき、変更のたびに確認されます。ワークフローでは確認できないため、この設定に従います。あなたとWikiの編集者はいつでも編集できます。",
             "label": "APIとウィジェットの利用者にこのWikiの編集を許可"
           },
           "saveError": "変更を保存できませんでした。もう一度お試しください。",

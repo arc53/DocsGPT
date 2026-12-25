@@ -314,14 +314,14 @@ describe('AgentPanel prompt', () => {
     expect(shown.querySelector('input')).toBeNull();
     expect(shown.textContent).not.toContain('modals.prompts.promptName');
     expect(viewText()!.value).toBe('Route it.');
-    // The step's variables, then the prompts' own.
+    // The step's variables, then the prompts' own that a step fills in.
     expect(shown.textContent).toContain(
       'agents.workflow.variables.workflowVariables',
     );
     expect(shown.textContent).toContain(
       'modals.prompts.systemVariablesDropdownLabel',
     );
-    expect(shown.textContent).toContain('modals.prompts.toolVariables');
+    expect(shown.textContent).not.toContain('modals.prompts.toolVariables');
     // The panel's sections step aside for it.
     expect(container.textContent).not.toContain(
       'agents.form.sections.knowledge',

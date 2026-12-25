@@ -30,9 +30,9 @@ DocsGPT schedule (daily, 07:00 UTC) ──► {"kind": "stale_sweep"} ───�
   checks were still running. A commit already reviewed is reviewed again only
   once its CI has finished, so the sweep never comments on an idle PR and
   resets its stale clock. It sends a review once per commit and CI state,
-  keeping the keys it sent in the Actions cache, since a review that ended
-  without a comment (`not_a_fit`, or nothing new to say) leaves no marker on
-  the PR. A review whose agent run failed is tried again by the next sweeps, three
+  keeping the keys it sent in the run's `triage-sweep-sent` artifact, since a
+  review that ended without a comment (`not_a_fit`, or nothing new to say)
+  leaves no marker on the PR. A review whose agent run failed is tried again by the next sweeps, three
   times in all. A commit CodeRabbit has not started on waits up to an hour for it.
   PRs labeled `blocked`, `duplicate`, `invalid`, `wontfix` or `spam` are left
   alone.
@@ -57,7 +57,8 @@ DocsGPT schedule (daily, 07:00 UTC) ──► {"kind": "stale_sweep"} ───�
   manifest syncs gets every file uploaded, though it still re-embeds only the
   changed ones. An
   upload that fails or times out doesn't stop the agent from being applied;
-  the source keeps what it had and the run is marked failed.
+  the source keeps what it had and the run is marked failed. A failed run is
+  reported on Telegram.
 - The **triage manual** is a wiki source on DocsGPT Cloud
   (`docsgpt-triage-manual`): maintainers, label meanings, product scope and
   `/corrections.md`. Edit it in the DocsGPT UI; no deploy needed.
@@ -69,7 +70,7 @@ DocsGPT schedule (daily, 07:00 UTC) ──► {"kind": "stale_sweep"} ───�
 | Issue author replies to `needs-info` | `issue_author_reply` | Removes `needs-info` when answered |
 | PR opened or ready | `pr_opened` | Quick pass: `needs-screenshot`, `heavy-dependency`, competing PRs, spam |
 | CodeRabbit's check passed, CI finished, or the sweep | `pr_review` | Verdict `ready`, `changes_needed`, `not_a_fit` or `spam`; a new review comment when the verdict or the open items change, checked against the last review's text; `waiting-on-author` / `maintainer-review`; Telegram only when a maintainer has to act and the verdict changed. A fork PR whose CI waits for approval is reviewed before CI runs and again once it finishes. Skipped when the only new commits merge the base branch in |
-| PR author comments while it waits on them | `pr_author_reply` | Judges a disputed item or a "done" against the last review; drops `stale` |
+| PR author comments while it waits on them | `pr_author_reply` | Judges a disputed item or a "done" against the last review; drops `stale`. While checks run on a new commit it leaves the verdict to the review of that commit |
 | Comment that @-mentions the bot | `issue_mention`, `pr_mention` | Replies on the issue or PR; a maintainer's mention is a request it carries out, like a chat |
 | Daily schedule | `stale_sweep` | `stale` after 14 idle days waiting on the author, closes 30 days later, frees assignments idle for 30 days |
 
@@ -108,7 +109,9 @@ chat, sends nothing to Telegram, and changes GitHub only when you ask.
    | Name | Kind | Value |
    | --- | --- | --- |
    | `TRIAGE_WEBHOOK_URL` | secret | The agent's webhook URL (agent → More actions → Access Details) |
-   | `DOCSGPT_TRIAGE_PAT` | secret | A DocsGPT personal access token with `agents:read`, `agents:write`, `prompts:read`, `prompts:write`, `sources:read`, `sources:write`, `tools:read`, `models:read` |
+   | `DOCSGPT_TRIAGE_PAT` | secret | A DocsGPT personal access token with `agents:read`, `agents:write`, `prompts:read`, `prompts:write`, `sources:read`, `sources:write`, `tools:read`, `models:read`. Its owner needs the Editor role in the agent's team. Deploys fail once it expires |
+   | `DOCSGPT_TRIAGE_WORKSPACE` | variable | The id of the team that owns the agent and its sources; unset means the token owner's Personal workspace. Update it when the agent moves, or deploys no longer find the agent |
+   | `TRIAGE_ALERT_TELEGRAM_TOKEN`, `TRIAGE_ALERT_TELEGRAM_CHAT_ID` | secrets | Optional: the Telegram bot token and chat id that a failed *Triage agent* run reports to |
    | `TRIAGE_MODE` | variable | `shadow` to start; both workflows stay off while it is unset |
    | `TRIAGE_BOT_LOGIN` | variable | Optional, defaults to `arc53-machine` |
    | `TRIAGE_MAINTAINERS` | variable | Optional, comma-separated logins; defaults to the list in `relay.py` |

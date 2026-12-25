@@ -3667,9 +3667,9 @@
         "other": "DocsGPT ya añade esta línea"
       },
       "templateInvalid": "La plantilla no se puede analizar",
-      "toolVariables_many": "{{variables}} ejecutan sus herramientas antes de cada mensaje",
-      "toolVariables_one": "{{variables}} ejecuta su herramienta antes de cada mensaje",
-      "toolVariables_other": "{{variables}} ejecutan sus herramientas antes de cada mensaje"
+      "toolVariables_many": "{{variables}} ejecutan sus herramientas antes de cada mensaje, solo las acciones de lectura",
+      "toolVariables_one": "{{variables}} ejecuta su herramienta antes de cada mensaje, solo las acciones de lectura",
+      "toolVariables_other": "{{variables}} ejecutan sus herramientas antes de cada mensaje, solo las acciones de lectura"
     },
     "checksHint": {
       "count_many": "{{count}} cosas por revisar",
@@ -5948,7 +5948,7 @@
         "settings": {
           "loadError": "No se pudo cargar la configuración del wiki.",
           "outsideEdits": {
-            "description": "Si está desactivado, quienes usan un agente mediante su clave de API o su widget pueden leer este wiki, pero no cambiarlo. Los visitantes de un enlace público solo pueden editar los wikis que ellos mismos pueden editar, y se les pregunta antes de cada cambio. Tú y los editores del wiki siempre pueden editarlo.",
+            "description": "Si está desactivado, quienes usan un agente mediante su clave de API o su widget pueden leer este wiki, pero no cambiarlo. Los visitantes de un enlace público solo pueden editar los wikis que ellos mismos pueden editar, y se les pregunta antes de cada cambio. Un flujo de trabajo no puede preguntarles, así que ahí decide este ajuste. Tú y los editores del wiki siempre pueden editarlo.",
             "label": "Permitir que los usuarios de la API y del widget editen este wiki"
           },
           "saveError": "No se pudo guardar el cambio. Inténtalo de nuevo.",

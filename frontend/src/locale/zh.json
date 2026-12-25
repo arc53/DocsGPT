@@ -3503,8 +3503,8 @@
         "other": "DocsGPT 已经会添加这一行"
       },
       "templateInvalid": "模板无法解析",
-      "toolVariables_one": "{{variables}} 会在每条消息之前运行它的工具",
-      "toolVariables_other": "{{variables}} 会在每条消息之前运行它们的工具"
+      "toolVariables_one": "{{variables}} 会在每条消息之前运行它的工具（仅限读取操作）",
+      "toolVariables_other": "{{variables}} 会在每条消息之前运行它们的工具（仅限读取操作）"
     },
     "checksHint": {
       "count_one": "{{count}} 处需要检查",
@@ -5667,7 +5667,7 @@
         "settings": {
           "loadError": "无法加载 Wiki 设置。",
           "outsideEdits": {
-            "description": "关闭时，通过智能体的 API 密钥或小组件使用它的人可以阅读此 Wiki，但不能更改。公开链接的访问者只能编辑他们自己有权编辑的 Wiki，并且每次更改前都会被询问。你和此 Wiki 的编辑者始终可以编辑它。",
+            "description": "关闭时，通过智能体的 API 密钥或小组件使用它的人可以阅读此 Wiki，但不能更改。公开链接的访问者只能编辑他们自己有权编辑的 Wiki，并且每次更改前都会被询问。工作流无法询问，因此以此设置为准。你和此 Wiki 的编辑者始终可以编辑它。",
             "label": "允许 API 和小组件用户编辑此 Wiki"
           },
           "saveError": "无法保存更改。请重试。",

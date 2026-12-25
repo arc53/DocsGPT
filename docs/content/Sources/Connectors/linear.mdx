@@ -2,6 +2,7 @@
 title: Linear Connector
 sidebarTitle: 🔗 Linear
 description: Sign in to Linear once to give agents Linear's tools and sync issues and project documents into Knowledge.
+website: /product/connectors
 lastUpdated: 2026-09-30
 ---
 
@@ -15,7 +16,7 @@ Members connect this service from **Settings > Connectors**. See [Connectors](/S
 
 ## Connect
 
-In **Settings > Connectors**, pick **Linear** and sign in with your Linear account. Tokens are renewed automatically. If renewing fails, the connection is marked **Reconnect needed** and its sources pause until you sign in again.
+In **Settings > Connectors**, pick **Linear** and sign in with your Linear account. Tokens are renewed automatically. If renewing fails, the connection is marked **Needs reconnecting** and its sources pause until you sign in again.
 
 ## Sync into Knowledge
 
@@ -53,20 +54,27 @@ deleted in Linear, remove the source and add it again without it.
 A sync reads the whole list of unarchived issues of each team or project, and of project documents when
 you include them, because a later page can hold newer items. It reads up to 250 pages of 100 items per
 list, or 25,000 items. An admin can change this with `LINEAR_MAX_PAGES`. A higher value lets larger
-teams sync, but uses more of Linear's hourly request limit and takes longer. If a list needs more pages,
-the sync fails and keeps the previous index.
+teams sync, but uses more of Linear's hourly request limit and takes longer. If a list needs more pages, or
+a broken cursor interrupts it, the sync fails and keeps the previous index. That index stays searchable but may
+be out of date. Retry the sync, choose smaller teams or projects, or ask an admin to raise
+`LINEAR_MAX_PAGES`. Raising the item limits leaves the page limit unchanged.
 
 ## Limits
 
+- A Linear source holds up to 500 issues and 100 project documents, the most recently updated ones; the rest of a larger selection is left out (see [How a sync chooses what to index](#how-a-sync-chooses-what-to-index)).
+- A Linear sync adds up to 100 comments to each issue when **Include comments** is on.
+- A Linear sync reads up to 250 pages of 100 items from each list of issues or project documents. If a list needs more pages, the sync fails and the previous index stays searchable.
+- When a team or project that had indexed items is deleted in Linear, or the connected account loses access to it, the Linear source's sync fails and the previous index stays searchable (see [How a sync chooses what to index](#how-a-sync-chooses-what-to-index)).
+- A Linear sync reads the whole selection again each time, rather than only what changed.
+- Archived Linear issues are not synced.
+- The Linear picker offers up to 250 teams and 250 projects, and leaves archived projects out.
+- The limits every connector shares, such as sync schedules and tool permissions, are in [Connectors](/Sources/Connectors#limits).
+
 An admin can change these settings. Each must be at least 1.
 
-- **Issues** — up to 500 per source (`LINEAR_MAX_ISSUES`).
-- **Project documents** — up to 100 per source (`LINEAR_MAX_DOCUMENTS`).
-- **Comments** — up to 100 per issue when included (`LINEAR_MAX_COMMENTS`).
-- **Pages per listing** — up to 250 pages of 100 items (`LINEAR_MAX_PAGES`).
-
-DocsGPT checks every page of issues and project documents for each team or project. A later page can
-contain newer items even when the source is already full. If a listing exceeds the page limit or a
-broken cursor interrupts it, the sync fails and the previous index stays searchable. It may be out of
-date. Retry the sync, choose smaller teams or projects, or ask an admin to raise `LINEAR_MAX_PAGES`.
-Raising the item limits leaves the page limit unchanged.
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `LINEAR_MAX_ISSUES` | 500 | Issues per source |
+| `LINEAR_MAX_DOCUMENTS` | 100 | Project documents per source |
+| `LINEAR_MAX_COMMENTS` | 100 | Comments per issue, when included |
+| `LINEAR_MAX_PAGES` | 250 | Pages of 100 items a sync reads from each list |

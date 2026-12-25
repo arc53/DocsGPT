@@ -231,6 +231,9 @@ An older version doesn't know a website source's **Respect robots.txt** setting:
 site disallows, and saving the source's settings there turns the switch off. Turn it on again once you are back
 on 1.4.0.
 
+An older version also skips the guardrails' pattern checks on **Attached files** and runs the other checks. They
+run again once you are back on 1.4.0.
+
 #### Chat approvals and questions wait three days
 
 New tool approvals and clarifying questions in the web app now wait **3 days (72 hours)** instead of
@@ -498,6 +501,100 @@ nothing, and the job's result waits for the user's next message or `check_job`. 
 for a tool approval still carries on once the call is decided: it goes on with the system prompt it started
 with. Fix the prompt: the prompt page shows the syntax faults it can find.
 
+#### Prompts no longer run a tool's write actions
+
+A prompt that prints a tool's result used to run every action its variable covers, including those that write:
+`{{ tools.notes }}` printed the note and deleted it. A prompt now runs an action only when the tool's code marks
+it read-only, it is switched on and it isn't set to ask first. It runs none on a tool with a connected account.
+Everything else renders empty, in the owner's own chats too. See
+[Tool Pre-Fetching](/Agents/prompts#tool-pre-fetching).
+
+This lists the saved prompts to check:
+
+```sql
+SELECT id, user_id, name FROM prompts
+WHERE content LIKE '%{{%' AND content LIKE '%tools%';
+```
+
+- Where a prompt relied on a write, or on a tool with a connected account, take the variable out and let the
+  agent call the tool.
+- For a reading action of your own tool, mark it as
+  [read-only in the code](/Tools/creating-a-tool#describing-results-and-read-only-actions). A name such as
+  `get_report` isn't enough.
+
+#### Scheduled, webhook and follow-up runs print tool values
+
+`{{ tools… }}` variables rendered empty in scheduled and webhook runs, and in the turn that follows a
+[background job](/Tools/background-jobs). They now print there as in a chat. The built-in prompts list the files
+in the agent's memory this way, so these runs use a few more tokens, and a webhook's answer can draw on the
+owner's memory, as an API or widget answer already could. A schedule or a follow-up turn that belongs to someone
+other than the agent's owner still prints none.
+
+`ENABLE_TOOL_PREFETCH=false` turns these values off, but in chats too. To keep them out of one agent, give it a
+saved prompt without the variable.
+
+#### `{summaries}` works beside `{{ }}` variables
+
+A prompt with both the older `{summaries}` marker and a `{{ }}` variable sent the marker as typed and left the
+documents out, so the model answered without them. The marker now prints the documents, in chats, unattended runs
+and a workflow step's system prompt and **Message**. `{{summaries}}`, with double braces, still prints nothing,
+but the documents now come with the question.
+
+If someone added `{{ source.summaries }}` or `{{ source.content }}` beside the marker to get around this, remove
+one of the two, or the documents are sent twice.
+
+In a step's **Message**, `{{ source.content }}` now heads each document with its title instead of its file name.
+Check steps that read the file name from there.
+
+#### A workflow step that a guardrail blocks fails the run
+
+When a blocking rule of the [instance floor](/Agents/guardrails#the-instance-floor) stopped an AI Agent step's
+message or answer, the step ended as completed, empty or cut short, and the run went on. The step now fails with
+the block message and isn't retried, and the run ends there. A webhook run reports `failed`. A scheduled run
+counts as failed, and a recurring schedule pauses itself after `SCHEDULE_AUTOPAUSE_FAILURES` (default 3) of them
+in a row.
+
+If **Admin → Guardrails** has rules that block on **User input** or **Answer**, watch the **Guardrail activity** of
+your workflow agents after the upgrade: what a rule finds in a step's answer is now recorded there. Inside a
+[Loop node](/Agents/nodes#loop-node), set **When an item fails** to leave the item out or keep its error, so the
+rest of the loop goes on.
+
+#### An agent's guardrails apply in its workflow steps
+
+A workflow agent's own guardrails used to read only the message it was sent. They now also check the files
+attached to the run, the documents its steps find and the results of its steps' tools, and the floor's rules for
+attached files apply in workflows too. A workflow whose agent enforces its guardrails can now lose a file, a
+document or a tool result it used to get. The agent's mode applies in its steps as well: when it enforces, the
+floor's rules are enforced there, even with a floor that only monitors.
+
+- To see the effect first, set the workflow agent to **Monitor only**, read its **Guardrail activity** after some
+  real runs, then enforce again. A floor that enforces overrides **Monitor only**.
+- A `policy` rule on **Retrieved sources** costs two model calls for each step that retrieves documents.
+- The agent's own rules on **Answer** still don't run in a workflow. Use the floor for those.
+
+In every agent, a withheld file now also takes the zip it came in and its earlier copies in the conversation with
+it. Research agents, which ignored the rules for attached files, now follow them. See
+[Guardrails in a workflow](/Agents/guardrails#guardrails-in-a-workflow) and
+[Attached files](/Agents/guardrails#attached-files).
+
+#### Workflow steps can edit the wikis in their knowledge
+
+An AI Agent step whose own **Knowledge** holds a wiki could only search it. It now gets the Wiki tool, with no
+setting to turn on, in published workflows too. In a chat it edits with the rights of the person chatting, and a
+schedule set in the app edits as the agent's owner. API, widget, webhook and public-link runs can at most read
+it, unless the wiki's owner allows outside edits. See [In a workflow](/Sources/Wiki-sources#in-a-workflow).
+
+- To keep a step from editing a wiki, take the wiki out of the step's **Knowledge**. The step can't search it then.
+- The tool adds about 830 input tokens to each model call of the step, or about 140 where it only reads.
+- A step with a JSON schema doesn't get the tool. It searches the wiki as before.
+- Each edit by a step takes one of the 50 versions a page keeps. Write to a page after a loop, not inside it.
+
+#### A follow-up turn edits a wiki as the person chatting
+
+The turn that follows a [background job](/Tools/background-jobs) used to edit wikis with the rights of the agent's
+owner, in anyone's chat. It now has the rights of the person chatting. In the chat of someone who can only view
+the wiki, that turn no longer edits it. To allow it, share the wiki with them as an editor.
+
 #### Review agent exports and imports
 
 The person exporting now needs **Editor** access or higher on the agent and everything it uses,
@@ -516,11 +613,12 @@ apply to older files and direct API requests. No database migration is needed fo
 
 #### A webhook run that failed inside the agent reports `failed`
 
-A [webhook](/API/webhooks#step-2-poll-for-the-result) run whose model or workflow step reported an error, or that
-needed a tool the run refused, used to end with `"status": "success"` and an empty or partial answer. Its task
-result now has `"status": "failed"`, with `error_type` and `error`, and keeps what the run produced under
-`result`. The task itself still ends `SUCCESS`. A caller that reads `result.status` sees these runs as failed now;
-one that read only `result.result.answer` gets the same answer as before.
+A [webhook](/API/webhooks#step-2-poll-for-the-result) run in which a workflow step failed, a guardrail blocked the
+run, or a tool was refused and the agent gave no answer, used to end with `"status": "success"` and an empty or
+partial answer. Its task result now has `"status": "failed"`, with `error_type` and `error`, and keeps what the run
+produced under `result`; when a guardrail blocked the run, its `answer` is empty. The task itself still ends
+`SUCCESS`. A caller that reads `result.status` sees these runs as failed now; one that read only
+`result.result.answer` gets the same answer as before.
 
 #### A Code node's Timeout above 60 seconds now takes effect
 
@@ -1078,7 +1176,7 @@ Check saved connections before upgrading, and use **Reconnect** to change one. S
 
 MCP and connector actions take their **Read** or **Write** default from the server's `readOnlyHint` and
 `destructiveHint` when the tool is saved or refreshed. These were ignored before, since the MCP SDK renamed
-the fields. After a refresh, an action the server marks as a write starts as **Needs approval**. See
+the fields. After a refresh, an action the server marks as a write starts as **Ask first**. See
 [Read and write actions](/Tools/mcp-tools#read-and-write-actions).
 
 #### The decision model is arc-decide v0.3

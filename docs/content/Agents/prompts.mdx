@@ -164,11 +164,12 @@ you want run:
 
 ```jinja
 {{ tools.memory.memory_view }}   # Memory tool: listing of the memory root directory
-{{ tools.<tool>.<action> }}      # Result of any other tool action
+{{ tools.<tool>.<action> }}      # Result of another tool action that only reads
 {{ tools.enabled }}              # Names of the tools enabled for this turn
 ```
 
-Only the actions your template names are run; see [Tool Pre-Fetching](#tool-pre-fetching).
+Only the actions your template names are run, and only those that read; see
+[Tool Pre-Fetching](#tool-pre-fetching).
 `tools.enabled` lets you gate a section on a tool being available:
 
 ```jinja
@@ -309,7 +310,9 @@ rules unless it includes `{{ source.citation_rules }}`. See
 ### Legacy `{summaries}` — still supported
 
 `{summaries}` continues to work and is substituted with document content, as
-before. As with a prompt that uses template syntax, nothing else is added.
+before. As with a prompt that uses template syntax, nothing else is added. In a
+prompt that also has `{{ }}` it stands for `{{ source.summaries }}`. Keep the
+single braces: `{{summaries}}` is an unknown variable and renders empty.
 
 ## Where retrieved documents go
 
@@ -324,9 +327,14 @@ token budget means they can be trimmed rather than silently squeezing out the
 question.
 
 **If your prompt interpolates documents itself** — with `{{ source.summaries }}`,
-`{{ source.content }}`, `{{ source.documents }}` or `{summaries}` — DocsGPT
-detects that and does *not* also add them to the user turn, so they are never
-sent twice. Existing prompts keep working unchanged.
+`{{ source.content }}`, `{{ source.docs_together }}`, `{{ source.documents }}`
+or `{summaries}` — DocsGPT detects that and does *not* also add them to the user
+turn, so they are never sent twice. Existing prompts keep working unchanged.
+
+Naming one of these variables anywhere in a template counts, even in an
+`{% if %}`, in a comment, or in a loop that prints only titles: the model then
+gets only what the template prints. In a condition, use `source.count` or
+`source.attached`, which don't count.
 
 If your prompt does not mention documents at all, they still reach the model
 through the user turn. You do not need to add anything to get grounding.
@@ -547,18 +555,33 @@ Before the agent runs, DocsGPT runs the tool actions your template references
 and puts their results in the `tools` namespace. How it decides what to run:
 
 - **Only named actions run.** `{{ tools.memory.memory_view }}` runs the memory
-  tool's `memory_view` action. A bare `{{ tools.<tool> }}` runs every action of
-  that tool.
-- **Default tools run only when named.** Tools every user gets by default, such
-  as memory, are never pre-fetched unless the template references them.
+  tool's `memory_view` action. A bare `{{ tools.<tool> }}`, also in an
+  `{% if %}`, runs every action of that tool that the next rule allows. A tool
+  the template doesn't name never runs, the default tools such as memory
+  included.
+- **Only actions that read, and ask nobody.** An action runs when its code marks
+  it read-only, it is switched on and it isn't set to ask first; anything else
+  renders empty, in your own chats too. So `{{ tools.notes }}` reads the note and
+  can't change or delete it. In a custom tool, the code
+  [has to mark the action](/Tools/creating-a-tool#describing-results-and-read-only-actions);
+  its name isn't enough.
+- **Only tools that need no account.** A tool on a connected account, an API tool
+  and an MCP server never run here, and a tool that keeps a secret, such as an
+  API key, runs without it. Let the agent call these tools itself.
 - **Parameters come from saved values.** Each parameter is filled from the
   value saved on the tool's action, then the tool's configuration, then the
-  parameter's default. `memory_view` with no saved path lists the root
-  directory (`/`). An action that raises is skipped and its variable renders
-  empty; one that returns an error message renders that message.
-- **Someone else's tools stay read-only.** When the tools belong to another
-  user (a shared agent, or an API key or widget caller), only actions that
-  would run without asking anyone are pre-fetched.
+  parameter's default; an empty value is skipped. `memory_view` with no saved
+  path lists the root directory (`/`). An action that raises is skipped and its
+  variable renders empty; one that returns an error message renders that message.
+- **Which runs have values.** Chats, API and widget calls, scheduled and webhook
+  runs, and the turn that follows a [background job](/Tools/background-jobs). A
+  schedule or a follow-up turn runs with the tools of the agent's owner, so when
+  it belongs to someone else (a schedule a teammate set, a follow-up in their
+  chat), the variables render empty rather than show them the owner's memory. On
+  an agent a team owns, that is every member's. They are empty in the steps of a
+  [workflow](/Agents/nodes#the-steps-prompt) too.
+- **Values aren't screened.** `tool_result` [guardrails](/Agents/guardrails) don't
+  read what a prompt prints.
 - **Results are keyed by action name.** There is no `tools.memory.root` or
   `tools.memory.available`; test the action's own result instead:
   `{% if tools.memory.memory_view %}`.
@@ -714,6 +737,8 @@ anyone who can load the page can send any passthrough value.
 ### Problem: Empty Output for Tool Data
 **Solution:** Check that tool pre-fetching is enabled (`ENABLE_TOOL_PREFETCH`), that the tool is enabled for
 the agent, and that you reference an action by its name (`tools.memory.memory_view`, not `tools.memory.root`).
+Then check that a prompt may run the action, and that this kind of run has values; see
+[Tool Pre-Fetching](#tool-pre-fetching).
 An action that raises (for example, because a parameter has no saved value or default) is skipped and renders
 empty; one that returns an error message renders that message.
 
@@ -762,3 +787,21 @@ The new template-based prompt system provides powerful flexibility while maintai
 - ✅ Easy to debug
 
 Start with simple templates and gradually add complexity as needed.
+
+## Limits
+
+- A prompt is rendered as a template only when it contains both `{{` and `}}`. A prompt with only `{% %}` tags is plain text: DocsGPT wraps it and sends the tags as written.
+- A template prompt gets nothing added: no boundaries, no date and no citation rules unless it includes `{{ source.citation_rules }}`. See [Template syntax](#template-syntax--used-exactly-as-written).
+- Chat and agent prompt templates read six namespaces: `system`, `source`, `passthrough`, `tools`, `artifacts` and `attachments` (a workflow's AI Agent step adds the run's state). A name outside them, or a misspelled one such as `{{ company }}`, renders empty instead of failing.
+- `{{ system.date }}`, `{{ system.time }}` and `{{ system.timestamp }}` are always in UTC. `{{ system.local_date }}` and `{{ system.local_time }}` follow the browser's time zone in the web app and the schedule's in a scheduled run; webhook runs, the turn that follows a background job, the chat widget and API calls that name no `timezone` read UTC there too.
+- The `passthrough` namespace keeps strings, numbers, booleans and `null`: a list or an object sent in `passthrough` doesn't reach the prompt. What is stored with the turn is capped too, and a workflow's steps read those capped values: at most 32 keys, and strings cut to 1,000 characters. See [Security Considerations](#security-considerations).
+- `passthrough` values come from a chat, an API call or the widget. In a scheduled run, a webhook run and the turn that follows a background job, `{{ passthrough.* }}` renders empty.
+- The `attachments` namespace gives a file's name (cut to 255 characters), MIME type and size, never its contents.
+- Named artifact references (`{{ artifacts.<name> }}`) exist only in workflow runs, and `artifacts.artifact(id)` finds only artifacts of the current conversation or workflow run.
+- A template that names a document variable such as `{{ source.content }}`, even in an `{% if %}` or a comment, takes over the documents: the model gets only what the template prints of them. See [Where retrieved documents go](#where-retrieved-documents-go).
+- Tool pre-fetching only reads: `{{ tools.<tool>.<action> }}` renders empty for an action that writes, is switched off or is set to ask first, and for every API tool, MCP server and tool on a connected account. See [Tool Pre-Fetching](#tool-pre-fetching).
+- Tool pre-fetching doesn't run in the steps of a workflow, nor in a scheduled run or a background job's follow-up turn that belongs to someone other than the agent's owner (on a team's agent, every such run): `{{ tools.<tool>.<action> }}` renders empty there.
+- `tool_result` [guardrails](/Agents/guardrails) don't check the tool results that a prompt template prints.
+- A `system_prompt_override` sent through the API is used only when the agent allows it, and then as written: it isn't rendered as a template, so its variables stay as text.
+- A prompt template render stops once it writes more than 4,000,000 characters or takes more than 1,000,000 steps, plus 4 characters and a quarter of a step for each character of the documents and other values it was given. A prompt that passes these caps, or fails to render for any other reason, ends a chat turn with an error and fails a scheduled run, a webhook run or a workflow's AI Agent step.
+- A workflow's AI Agent step sends a plain-text prompt as written, without wrapping it. See [The step's prompt](/Agents/nodes#the-steps-prompt).

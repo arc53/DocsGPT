@@ -10,7 +10,6 @@ resolves for ``edit_artifact`` in a later node within the same run.
 from __future__ import annotations
 
 import uuid
-from types import SimpleNamespace
 from typing import Any, Dict, Optional
 from unittest.mock import Mock
 
@@ -25,12 +24,13 @@ from docsgpt.agents.workflows.schemas import (
     WorkflowNode,
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 
 pytestmark = pytest.mark.fresh_db
 
 
-class _StubNodeAgent:
+class _StubNodeAgent(StandInNodeAgent):
     """Node-agent stub carrying a real ToolExecutor and an LLM-free gen()."""
 
     def __init__(self, events: list) -> None:
@@ -44,7 +44,7 @@ class _StubNodeAgent:
 def _create_engine(workflow_run_id: Optional[str] = None) -> WorkflowEngine:
     """Build an engine bound to a bare agent stub (no LLM)."""
     graph = WorkflowGraph(workflow=Workflow(name="Run Scope Test"), nodes=[], edges=[])
-    agent = SimpleNamespace(
+    agent = StandInRunAgent(
         endpoint="stream",
         llm_name="openai",
         model_id="gpt-4o-mini",
