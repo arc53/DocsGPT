@@ -1028,20 +1028,6 @@ def review_is_due(facts: dict[str, Any], maintainers: Maintainers, bot: str) -> 
     return None
 
 
-def reply_waits_for_review(facts: dict[str, Any]) -> bool:
-    """True when the author commented on a new commit whose checks are still running.
-
-    The review sent once they finish reads the comment too (``recent_comments``). An answer
-    before it would judge a commit CI and CodeRabbit have not finished with.
-    """
-    last = facts.get("last_bot_review") or {}
-    if not last.get("sha") or last["sha"] == facts["head_sha"]:
-        return False
-    if facts["draft"] or facts.get("base_merges_only_since_review"):
-        return False  # no review is coming
-    return facts["ci"]["state"] == "pending" or facts["coderabbit"]["status"] == "pending"
-
-
 def sweep_skip_reason(facts: dict[str, Any], maintainers: Maintainers, bot: str) -> Optional[str]:
     """Why the scheduled sweep leaves a PR alone, or None when it should review it.
 
@@ -1195,9 +1181,6 @@ def jobs_for(
     if kind in ("pr_mention", "pr_author_reply"):
         number = decision["number"]
         facts = pr_facts(gh, number, bot)
-        if kind == "pr_author_reply" and reply_waits_for_review(facts):
-            print(f"PR #{number}: checks still running on {facts['head_sha'][:7]}, its review will answer the comment")
-            return []
         mark_maintainer(facts["author"], maintainers)
         comment = gh.get(f"/issues/comments/{decision['comment_id']}")
         commenter = mark_maintainer(

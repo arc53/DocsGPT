@@ -298,8 +298,7 @@ spec:
 
       1. If `last_bot_review` exists for an earlier commit, its `body` is what you asked last time
          (`reviews_posted` counts your reviews so far). Go through it item by item: fixed, still
-         open, or no longer applies. When the author answered an item in `pr.recent_comments` since
-         `last_bot_review.at`, judge their reason as `pr_author_reply` does.
+         open, or no longer applies.
          `base_merges_only_since_review` true means the author only merged the base branch in since
          then; the relay skips those, so you see it only on a manual run.
       2. Decide the verdict and labels: `waiting-on-author` for `changes_needed`, `maintainer-review` for
@@ -348,6 +347,9 @@ spec:
       - Nothing to answer ("thanks"): post nothing.
 
       Always drop `stale`, and update `waiting-on-author` and `maintainer-review` as `pr_review` would.
+      Except when `pr.head_sha` has moved since `last_bot_review.sha` and it wasn't only base merges
+      (`base_merges_only_since_review`): then leave both labels alone and keep `last_bot_review.verdict`.
+      The review of the new commit, sent once its checks finish, decides them.
       When the reply drops an item or says what is still open, list every item still open and end with
       `<!-- docsgpt-triage kind=reply verdict=<verdict> -->` on its own line, so your next review starts
       from that list; any other reply carries no marker. Send Telegram only when the verdict becomes
