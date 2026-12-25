@@ -1,0 +1,212 @@
+// Turns <table data-chart="..."> into the rows, series and colours of a chart.
+
+// What to call the parts that were added up, in the languages of the app.
+const OTHER_WORDS = {
+  en: 'Other',
+  de: 'Andere',
+  es: 'Otros',
+  fr: 'Autre',
+  ja: 'その他',
+  ru: 'Другие',
+  zh: '其他',
+};
+const IS_OTHER =
+  /^(others?|the rest|rest|andere|sonstige|übrige|otros?|autres?|другие|прочие|その他|其他|其它)([\s(]|$)/i;
+const IS_TOTAL = /^(grand )?(total|sum|gesamt|summe|insgesamt|suma|somme|итог|всего|合計|总计|總計)/i;
+const TONE_COLORS = { good: '--success', careful: '--warning', bad: '--destructive', neutral: '--chart-other' };
+// Names models use for the same six kinds.
+const KIND_ALIASES = {
+  column: 'columns',
+  bar: 'bars',
+  horizontal: 'bars',
+  lines: 'line',
+  area: 'line',
+  stack: 'stacked',
+  group: 'grouped',
+  pie: 'share',
+  donut: 'share',
+  doughnut: 'share',
+};
+const MAX_NAMED_SERIES = 8; // there are eight series colours
+const MAX_NUMBERS = 5000; // drawing more holds the browser for seconds
+
+const tableLanguage = (table) => table.closest('[lang]')?.lang || navigator.language || 'en';
+
+// The numbers of a table, or null when it has none.
+function readTable(table) {
+  const lang = tableLanguage(table);
+  const head = table.querySelector('thead > tr:last-child') || table.rows[0];
+  const lines = [...table.rows].filter((row) => row !== head && !row.closest('thead, tfoot') && row.cells.length > 1);
+  const separators = numberSeparators(
+    lines.flatMap((row) => [...row.cells].slice(1).map((cell) => cell.textContent)),
+    lang,
+  );
+  const headings = [...head.cells];
+  let columns = headings
+    .slice(1)
+    .map((heading, index) => {
+      const texts = lines.map((row) => trimText(row.cells[index + 1]?.textContent));
+      const cells = texts.map((text) => readNumber(text, separators));
+      return {
+        name: trimText(heading.textContent),
+        tone: heading.dataset.tone,
+        focus: 'focus' in heading.dataset,
+        texts,
+        cells,
+        values: cells.map((cell) => cell?.value ?? null),
+      };
+    })
+    .filter((column) => column.cells.some(Boolean));
+  if (!columns.length) return null;
+
+  // A "% of total" or a "Total" column belongs in the table, not in the picture.
+  const isPercent = (column) => column.cells.every((cell) => !cell || cell.after.includes('%'));
+  if (columns.length > 1) columns = columns.filter((column) => isPercent(column) === isPercent(columns[0]));
+  const isTotal = (column) => {
+    if (IS_TOTAL.test(column.name)) return true;
+    const rest = columns.filter((one) => one !== column);
+    return lines.every((_, i) => {
+      const difference = sum(rest.map((one) => one.values[i])) - column.values[i];
+      return Math.abs(difference) <= Math.abs(column.values[i]) * 0.001;
+    });
+  };
+  const totals = columns.length > 2 ? columns.find(isTotal) : undefined;
+  columns = columns.filter((column) => column !== totals);
+
+  const rowName = (row) => trimText(row.cells[0].textContent);
+  const kept = lines.map((_, i) => i).filter((i) => !(lines.length > 2 && IS_TOTAL.test(rowName(lines[i]))));
+  if (!kept.length) return null;
+  const pick = (list) => kept.map((i) => list[i]);
+
+  // What stands around every number (a currency, "%") also goes on totals. On the axis only a short sign does.
+  const cells = columns.flatMap((column) => pick(column.cells)).filter(Boolean);
+  const shared = (side) => (cells.every((cell) => cell[side] === cells[0][side]) ? cells[0][side] : '');
+  const [before, after] = [shared('before'), shared('after')];
+  const signOnly = (text) => (text.trim().length < 3 && !/\p{L}/u.test(text) ? text : '');
+
+  return {
+    lang,
+    kind: KIND_ALIASES[table.dataset.chart] || table.dataset.chart,
+    corner: trimText(headings[0]?.textContent),
+    rows: kept.map((i) => ({
+      name: rowName(lines[i]),
+      tone: lines[i].dataset.tone,
+      focus: 'focus' in lines[i].dataset || 'focus' in lines[i].cells[0].dataset,
+      total: totals?.texts[i],
+    })),
+    series: columns.map(({ name, tone, focus, texts, values }) => ({
+      name,
+      tone,
+      focus,
+      texts: pick(texts),
+      values: pick(values),
+    })),
+    write: numberWriter(separators, lang, before, after),
+    writeTick: numberWriter(separators, lang, signOnly(before), signOnly(after)),
+  };
+}
+
+// With one column of numbers each row becomes a part of one strip.
+const rowsAsParts = (data) => ({
+  ...data,
+  rows: [{ name: data.series[0].name }],
+  series: data.rows.map((row, i) => ({
+    ...row,
+    texts: [data.series[0].texts[i]],
+    values: [data.series[0].values[i]],
+  })),
+});
+
+// More than eight names: the eight largest keep their place and the rest is added up. "Other" is always last and grey.
+function foldSeries(data) {
+  let named = data.series.filter((one) => !IS_OTHER.test(one.name));
+  let rest = data.series.filter((one) => IS_OTHER.test(one.name));
+  if (named.length > MAX_NAMED_SERIES && !named.some((one) => one.tone || one.focus)) {
+    const size = (one) => sum(one.values.map(Math.abs));
+    const largest = new Set([...named].sort((a, b) => size(b) - size(a)).slice(0, MAX_NAMED_SERIES));
+    rest = [...named.filter((one) => !largest.has(one)), ...rest];
+    named = named.filter((one) => largest.has(one));
+  }
+  if (rest.length > 1) {
+    const values = data.rows.map((_, i) =>
+      rest.every((one) => one.values[i] === null) ? null : sum(rest.map((one) => one.values[i])),
+    );
+    const word = OTHER_WORDS[data.lang.slice(0, 2)] || OTHER_WORDS.en;
+    rest = [
+      {
+        name: `${word} (${rest.length})`,
+        values,
+        texts: values.map((value) => (value === null ? '—' : data.write(value))),
+      },
+    ];
+  }
+  return { ...data, series: [...named, ...rest.map((one) => ({ ...one, isOther: true }))] };
+}
+
+const YEAR = /(?:19|20)\d\d/;
+
+// The index of the earlier year when two series differ only in the year, else -1.
+function earlierYear(series) {
+  if (series.length !== 2) return -1;
+  const [first, second] = series.map((one) => one.name.match(YEAR)?.[0]);
+  const [firstRest, secondRest] = series.map((one) => one.name.replace(YEAR, '').trim());
+  if (!first || !second || first === second || firstRest !== secondRest) return -1;
+  return first < second ? 0 : 1;
+}
+
+// Colours by meaning, then by highlight, then in order. The earlier of two years is grey.
+function colorSeries(data) {
+  const past = earlierYear(data.series);
+  // In one single strip two paler parts next to each other could not be told apart.
+  const oneStrip = data.kind === 'share' && data.rows.length === 1;
+  const highlights = !oneStrip && data.series.some((one) => one.focus);
+  let next = 0;
+  const colored = data.series.map((one, i) => {
+    let color;
+    if (TONE_COLORS[one.tone]) color = TONE_COLORS[one.tone];
+    else if (one.isOther || (i === past && !highlights)) color = '--chart-other';
+    else if (highlights) color = one.focus ? '--chart-1' : '--chart-quiet';
+    else color = `--chart-${(next++ % MAX_NAMED_SERIES) + 1}`;
+    return { ...one, color };
+  });
+  // The first two colours are close to each other, so a line in the second one is dashed.
+  const hasFirst = colored.some((one) => one.color === '--chart-1');
+  const series = colored.map((one) => ({ ...one, dashed: hasFirst && one.color === '--chart-2' }));
+  return { ...data, series };
+}
+
+const monthNames = new Map(); // language -> the first three letters of its month names
+
+// Whether the rows have an order (dates, months, "Q1", "Day 5"). Such names are thinned out when there is no room;
+// other names must all show.
+function haveOrder(rows, lang) {
+  if (!monthNames.has(lang)) {
+    const names = new Set();
+    for (const language of ['en', lang])
+      for (const style of ['long', 'short'])
+        for (let month = 0; month < 12; month++)
+          try {
+            const name = new Date(2026, month, 15).toLocaleString(language, { month: style });
+            names.add(name.slice(0, 3).toLowerCase());
+          } catch {
+            // not a language the browser knows
+          }
+    monthNames.set(lang, names);
+  }
+  return rows.every(({ name }) => /^\D{0,6}\d/.test(name) || monthNames.get(lang).has(name.slice(0, 3).toLowerCase()));
+}
+
+// Everything a chart needs from its table. Throws when there is nothing to draw, and the table stays on show.
+function chartData(table) {
+  let data = readTable(table);
+  if (!data) throw new Error('No numbers in the table');
+  if (data.rows.length * data.series.length > MAX_NUMBERS) throw new Error('Too many numbers for a chart');
+  if (data.kind === 'share') {
+    // Parts of a whole can't be negative.
+    if (data.series.some((one) => one.values.some((value) => value < 0))) data.kind = 'bars';
+    else if (data.series.length === 1) data = rowsAsParts(data);
+  }
+  data = colorSeries(foldSeries(data));
+  if (data.kind === 'columns' && data.series.length > 1) data.kind = 'grouped';
+  return { ...data, ordered: haveOrder(data.rows, data.lang) };
+}

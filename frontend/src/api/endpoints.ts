@@ -434,6 +434,8 @@ const endpoints = {
     DELETE: (id: string) => `/api/delete_conversation?id=${id}`,
     DELETE_ALL: '/api/delete_all_conversations',
     UPDATE: '/api/update_conversation_name',
+    VISUAL_FRAME: (scripts: boolean) =>
+      scripts ? '/api/visual' : '/api/visual?scripts=off',
   },
 };
 

@@ -453,7 +453,9 @@
   ---break---
 */
 
-:root {
+/* `.light` keeps a part of the page light while the app is dark. */
+:root,
+.light {
   --radius: 0.625rem;
   --background: #ffffff;
   --foreground: #171717;

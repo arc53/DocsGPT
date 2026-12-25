@@ -1,0 +1,157 @@
+import { type App, expect, script, test } from './app';
+
+const FEES = `<table data-chart="stacked">
+  <caption>Late fees by quarter <small>EUR, 2026</small></caption>
+  <thead><tr><th>Quarter<th>Baltic<th>Nordline<th>Kestrel</thead>
+  <tbody><tr><td>Q1<td>4,500<td>3,600<td>2,500<tr><td>Q2<td>6,000<td>4,400<td>3,200
+  <tr><td>Q3<td>7,400<td>5,100<td>3,000</table>`;
+
+const bars = (app: App) => app.frame.locator('.chart-plot rect');
+const tooltip = (app: App) => app.frame.locator('.chart-tooltip');
+
+for (const scripts of [true, false])
+  test(`a table becomes a chart, scripts ${scripts ? 'on' : 'off'}`, async ({
+    app,
+  }) => {
+    await app.show(FEES, { scripts });
+    await expect(bars(app)).toHaveCount(9);
+    expect(await app.events()).toEqual([['charts', 1]]);
+    await expect(app.frame.locator('.title')).toHaveText(
+      'Late fees by quarter EUR, 2026',
+    );
+
+    const plot = app.frame.locator('.chart-plot');
+    const box = await plot.boundingBox();
+    if (!box) throw new Error('No plot');
+    const height = await app.height();
+    await app.page.mouse.move(box.x + box.width * 0.52, box.y + 100);
+    await expect(tooltip(app)).toHaveText(
+      'Q2Baltic6,000Nordline4,400Kestrel3,200',
+    );
+    // A driven mouse that leaves the frame is not told to it in Chromium.
+    await plot.dispatchEvent('pointerleave', { pointerType: 'mouse' });
+    await expect(tooltip(app)).toBeHidden();
+    expect(await app.height()).toBe(height);
+
+    await app.frame.locator('.chart-legend button').first().click();
+    await expect(bars(app)).toHaveCount(6);
+  });
+
+test('the arrow keys go through a chart and read it out', async ({ app }) => {
+  await app.show(FEES);
+  const plot = app.frame.locator('.chart-plot');
+  await plot.click({ position: { x: 100, y: 100 } });
+  await plot.click({ position: { x: 100, y: 100 } });
+  for (let i = 0; i < 4; i++) await app.page.keyboard.press('ArrowRight');
+  await expect(plot).toHaveAttribute(
+    'aria-valuetext',
+    'Q3: Baltic 7,400, Nordline 5,100, Kestrel 3,000',
+  );
+  await app.page.keyboard.press('Escape');
+  await expect(tooltip(app)).toBeHidden();
+});
+
+test('shows its table, and gives a CSV and a light picture', async ({
+  app,
+}) => {
+  await app.show(FEES.replace('Q3', '=HYPERLINK(1)'), { dark: true });
+  await app.page.evaluate(() => window.visual?.showAsTable(true));
+  await expect(app.frame.locator('table')).toBeVisible();
+  await expect(app.frame.locator('.chart-plot')).toBeHidden();
+  await app.page.evaluate(() => window.visual?.showAsTable(false));
+  await expect(app.frame.locator('.chart-plot')).toBeVisible();
+
+  const csv = await app.page.evaluate(() => window.visual?.exportChart('csv'));
+  expect(csv?.split('\n')).toEqual([
+    'Quarter,Baltic,Nordline,Kestrel',
+    'Q1,"4,500","3,600","2,500"',
+    'Q2,"6,000","4,400","3,200"',
+    '\'=HYPERLINK(1),"7,400","5,100","3,000"',
+  ]);
+
+  const png = await app.page.evaluate(() => window.visual?.exportChart('png'));
+  const pixels = await app.page.evaluate(async (url) => {
+    const image = new Image();
+    image.src = url ?? '';
+    await image.decode();
+    const canvas = document.createElement('canvas');
+    canvas.width = image.width;
+    canvas.height = image.height;
+    const context = canvas.getContext('2d') as CanvasRenderingContext2D;
+    context.drawImage(image, 0, 0);
+    const { data } = context.getImageData(0, 0, image.width, image.height);
+    const colors = new Set<string>();
+    for (let i = 0; i < data.length; i += 4)
+      colors.add([...data.slice(i, i + 3)].join());
+    return {
+      width: image.width,
+      ground: [...data.slice(0, 4)],
+      purple: colors.has('125,84,209'),
+    };
+  }, png);
+  expect(pixels).toEqual({
+    width: 1440,
+    ground: [255, 255, 255, 255],
+    purple: true, // the light --chart-1
+  });
+});
+
+test('a new theme or width needs no second chart', async ({ app }) => {
+  await app.show(FEES);
+  const fill = () =>
+    app.frame.evaluate(() => {
+      const bar = document.querySelector('.chart-plot rect');
+      return bar && getComputedStyle(bar).fill;
+    });
+  const light = await fill();
+  await app.page.evaluate(() => window.visual?.setTheme(window.theme('dark')));
+  await expect.poll(fill).not.toBe(light);
+
+  await app.page.evaluate(() => {
+    const box = document.getElementById('box');
+    if (box) box.style.width = '340px';
+  });
+  await expect
+    .poll(() =>
+      app.frame.evaluate(() => {
+        const drawing = document.querySelector('.chart-plot svg');
+        return (
+          Number(drawing?.getAttribute('width')) -
+          (drawing?.parentElement?.clientWidth ?? 0)
+        );
+      }),
+    )
+    .toBe(0);
+  await expect(app.frame.locator('.chart')).toHaveCount(1);
+});
+
+test('follows a script that fills or replaces its table', async ({ app }) => {
+  await app.show(
+    `<input id=days type=range min=1 max=9 value=3><table data-chart="bars" id=t><thead><tr><th>Day<th>Fee</thead><tbody id=rows></table>
+    <button id=go onclick="t.outerHTML = '<table data-chart=bars><tr><th>A<th>B<tr><td>new<td>9</table>'">x</button>${script(
+      "const fill = () => { rows.innerHTML = Array.from({length: days.value}, (_, i) => `<tr><td>Day ${i + 1}<td>${(i + 1) * 100}`).join('') }; days.oninput = fill; fill()",
+    )}`,
+  );
+  await expect(bars(app)).toHaveCount(3);
+  await app.frame.locator('#days').fill('5');
+  await expect(bars(app)).toHaveCount(5);
+  await app.frame.click('#go');
+  await expect(app.frame.locator('.chart')).toHaveCount(1);
+  await expect(app.frame.locator('.chart-plot svg')).toContainText('new');
+});
+
+test('shows the table when there is nothing to draw', async ({ app }) => {
+  await app.show(
+    '<table data-chart="columns"><tr><th>A<th>B<tr><td>x<td>none</table>',
+  );
+  await expect(app.frame.locator('.chart table')).toBeVisible();
+  await expect(app.frame.locator('.chart-plot')).toBeHidden();
+});
+
+test('text in a table never becomes markup', async ({ app }) => {
+  await app.show(
+    '<table data-chart="bars"><tr><th>A<th>B<tr><td>&lt;img src=x&gt;<td>5<tr><td>y<td>6</table>',
+  );
+  await expect(bars(app)).toHaveCount(2);
+  await expect(app.frame.locator('img')).toHaveCount(0);
+});

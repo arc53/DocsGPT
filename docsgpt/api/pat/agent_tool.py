@@ -844,6 +844,7 @@ LEFT_OUT: dict[str, tuple[tuple[str, str], ...]] = {
     "serves the app's screens, not a task": (
         ("/api/health", "GET"),
         ("/api/config", "GET"),
+        ("/api/visual", "GET"),
         ("/api/pinned_agents", "GET"),
         ("/api/pin_agent", "POST"),
         ("/api/template_agents", "GET"),

@@ -243,6 +243,8 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/user/quota", "GET"): _rule(open=True),
     ("/api/health", "GET"): _rule(open=True),
     ("/api/config", "GET"): _rule(open=True),
+    # The frame a visual runs in: a static public page.
+    ("/api/visual", "GET"): _rule(open=True),
     # Agents
     ("/api/get_agent", "GET"): _rule("agents:read", (QUERY, "id")),
     ("/api/get_agents", "GET"): _rule("agents:read", listing=True),

@@ -33,6 +33,7 @@ from docsgpt.api.user.routes import user  # noqa: E402
 from docsgpt.api.connector.routes import connector  # noqa: E402
 from docsgpt.api.connector import connections as _connections  # noqa: E402,F401
 from docsgpt.api.v1 import v1_bp  # noqa: E402
+from docsgpt.api.visual import visual_bp  # noqa: E402
 from docsgpt.celery_init import celery  # noqa: E402
 from docsgpt.core.secret_key import resolve_jwt_secret_key  # noqa: E402
 from docsgpt.core.settings import settings  # noqa: E402
@@ -132,6 +133,7 @@ app.register_blueprint(devices_bp)
 app.register_blueprint(oidc_bp)
 app.register_blueprint(scim_bp)
 app.register_blueprint(v1_bp)
+app.register_blueprint(visual_bp)
 # Register the admin namespace once. The membership guard makes this idempotent
 # if docsgpt.app is re-imported (coverage tests reload the module): without
 # it, re-running add_namespace would re-register routes on the already-served

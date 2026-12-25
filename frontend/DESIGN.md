@@ -30,7 +30,8 @@ escapeValue: false }`, or `/` renders as `&#x2F;`.
 
 ## Colour tokens
 
-Defined in `src/index.css` (`:root` for light, `.dark` for dark) and exposed
+Defined in `src/index.css` (`:root` for light, `.dark` for dark; the class
+`light` gives a part of a dark page the light values) and exposed
 through `@theme inline`, so `bg-`, `text-`, `border-`, `ring-`, `fill-` and
 `stroke-` all accept them, including opacity modifiers such as
 `bg-success/10`. One token class replaces a light + dark pair.

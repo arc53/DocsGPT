@@ -33,6 +33,23 @@ npm run e2e:ui    # open Playwright UI against the running stack
 npm run e2e:down  # tear down when done
 ```
 
+## Visuals
+
+`visuals/` tests the sandboxed frame that visuals run in, in Chromium, Firefox
+and WebKit. It needs no Postgres, Redis or worker: its config starts only the
+API (port 7098) and Vite (port 5178).
+
+```bash
+npm run e2e:visuals:install   # the three browsers, first time only
+npm run e2e:visuals
+npm run e2e:visuals -- --project firefox messages
+```
+
+Run it after every change to `docsgpt/visuals/` or to
+`frontend/src/conversation/visual*.ts`: these browser tests are not part of CI.
+`ways-out.ts` lists the ways a page could send data out. When you find a new
+one, add it there first and see the test fail.
+
 ## Reports
 
 After a run, view the HTML report:
@@ -48,6 +65,8 @@ records for debugging).
 ## Structure
 
 - `specs/` — test files, grouped by tier (`auth/`, `tier-a/`, `tier-b/`, `tier-c/`).
+- `visuals/` — the browser tests of visuals, with a config of their own
+  (`playwright.visuals.config.ts`).
 - `helpers/` — shared TypeScript helpers: `auth.ts`, `db.ts`, `reset.ts`,
   `api.ts`. Imported via the `@helpers/*` path alias.
 - `fixtures/` — static fixture documents (PDFs, markdown, text) used by
