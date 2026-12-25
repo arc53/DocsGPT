@@ -10,11 +10,12 @@ from docsgpt.vectorstore.elasticsearch import ElasticsearchStore
 from docsgpt.vectorstore.faiss import FaissStore
 from docsgpt.vectorstore.milvus import MilvusStore
 from docsgpt.vectorstore.mongodb import MongoDBVectorStore
+from docsgpt.vectorstore.oceanbase import OceanBaseStore
 from docsgpt.vectorstore.pgvector import PGVectorStore
 from docsgpt.vectorstore.qdrant import QdrantStore
 from docsgpt.vectorstore.vector_creator import VectorCreator
 
-STORES = [PGVectorStore, FaissStore, QdrantStore, MilvusStore, ElasticsearchStore, MongoDBVectorStore]
+STORES = [PGVectorStore, FaissStore, QdrantStore, MilvusStore, ElasticsearchStore, MongoDBVectorStore, OceanBaseStore]
 
 
 def _overrides(cls, name):
@@ -25,7 +26,7 @@ def _overrides(cls, name):
 class TestTiers:
     @pytest.mark.parametrize("cls, tier", [
         (PGVectorStore, "full"), (FaissStore, "standard"), (QdrantStore, "standard"),
-        (MilvusStore, "basic"), (ElasticsearchStore, "basic"), (MongoDBVectorStore, "basic"),
+        (OceanBaseStore, "basic"), (MilvusStore, "basic"), (ElasticsearchStore, "basic"), (MongoDBVectorStore, "basic"),
     ])
     def test_each_store_has_its_tier(self, cls, tier):
         assert cls.tier == tier
@@ -75,6 +76,9 @@ class TestCapabilities:
         assert MilvusStore.capabilities() == {"score_threshold"}
         assert ElasticsearchStore.capabilities() == frozenset()
         assert MongoDBVectorStore.capabilities() == frozenset()
+        assert OceanBaseStore.capabilities() == {
+            "metadata_rewrite", "stable_chunk_ids", "score_threshold", "keyword_search", "filtered_search",
+        }
 
     @pytest.mark.parametrize("cls", STORES)
     def test_only_known_names(self, cls):

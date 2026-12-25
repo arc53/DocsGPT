@@ -582,6 +582,31 @@ class TestDestinationCheckpoints:
         if destination is not first:
             assert first.rows == self.texts[:2]
 
+    @pytest.mark.parametrize("changed", [None, "OCEANBASE_URI", "OCEANBASE_TABLE_NAME"])
+    def test_oceanbase_resume_requires_the_same_database_and_table(
+        self, pg_conn: Connection, patch_pipeline_db: None, tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch, changed: str | None,
+    ) -> None:
+        """A matching row count in another OceanBase destination cannot justify skipping chunks."""
+        monkeypatch.setattr(ep.settings, "VECTOR_STORE", "oceanbase")
+        monkeypatch.setattr(ep.settings, "OCEANBASE_URI", "mysql://user@host:2881/first")
+        monkeypatch.setattr(ep.settings, "OCEANBASE_TABLE_NAME", "chunks")
+        source_id = str(uuid.uuid4())
+        docs = _make_docs(3)
+        _seed_checkpoint(pg_conn, source_id, docs, last_index=1, attempt_id="job")
+
+        destination = _Destination()
+        monkeypatch.setattr(ep.VectorCreator, "create_vectorstore", lambda *args, **kwargs: destination)
+        if changed == "OCEANBASE_URI":
+            monkeypatch.setattr(ep.settings, changed, "mysql://user@host:2881/second")
+        elif changed == "OCEANBASE_TABLE_NAME":
+            monkeypatch.setattr(ep.settings, changed, "other_chunks")
+        destination.rows = ["stale", "rows"] if changed else self.texts[:2]
+        ep.embed_and_store_documents(docs, str(tmp_path), source_id, MagicMock(), attempt_id="job")
+        ep.assert_index_complete(source_id)
+        assert destination.rows == self.texts
+        assert destination.written == (self.texts if changed else self.texts[2:])
+
     @pytest.mark.parametrize("renamed", [True, False])
     def test_resuming_identical_text_requires_the_same_document_identities(
         self, pg_conn, tmp_path, destinations, renamed,
