@@ -321,6 +321,7 @@ class Sweep:
         self._cut = False  # LONE_FAILURES of them: the running pass ends
         self._lone_stop: Optional[str] = None  # how the sweep reports parked items no call vouched for
         self._touched: set[tuple[str, Optional[str]]] = set()  # (user_id, agent_id) changed this sweep
+        self._touched_agents: set[str] = set()  # agent_ids whose authorized readers should be notified
 
     # ---- control --------------------------------------------------------------------------------------------------
 
@@ -598,6 +599,7 @@ class Sweep:
                 if seen.again(cid):
                     continue
                 seen.add(cid, ())
+                deleted = False
                 try:
                     with db_session() as conn:
                         repo = ConversationLabelsRepository(conn)
@@ -606,6 +608,7 @@ class Sweep:
                             repo.upsert_many(rows)
                         else:
                             repo.delete_outcome(cid)
+                            deleted = True
                 except IntegrityError:  # deleted meanwhile, as in ``_write``
                     logger.debug("Analytics: conversation %s changed while it was settled; skipped", cid)
                     rows = []
@@ -613,7 +616,8 @@ class Sweep:
                 if rows:
                     self.stats["resolutions"] += 1
                     self.stats["rows"] += len(rows)
-                    self._touch(candidate.get("user_id"), candidate.get("agent_id"), resolve_owner=True)
+                if rows or deleted:
+                    self._touch(candidate.get("user_id"), candidate.get("agent_id"))
 
     # ---- calls and writes -----------------------------------------------------------------------------------------
 
@@ -837,29 +841,41 @@ class Sweep:
         if rows or derived:
             self._touch(rows[0].get("user_id"), rows[0].get("agent_id"))
 
-    def _touch(self, user_id: Optional[str], agent_id: Optional[str], *, resolve_owner: bool = False) -> None:
-        """Record a ``(user_id, agent_id)`` whose Insights changed so ``run`` emits one event for it."""
+    def _touch(self, user_id: Optional[str], agent_id: Optional[str]) -> None:
+        """Record a ``(user_id, agent_id)`` (and agent) whose Insights changed so ``run`` emits one event each."""
         if user_id:
             self._touched.add((str(user_id), agent_id))
         if agent_id:
-            agent = self._agents.get(agent_id)
-            if agent is None and resolve_owner and agent_id not in self._agents:
-                with db_readonly() as conn:
-                    agent = self._agent(conn, agent_id)
-            owner = agent.row.get("user_id") if agent is not None else None
-            if owner:
-                self._touched.add((str(owner), agent_id))
+            self._touched_agents.add(str(agent_id))
+
+    def _resolve_agent_recipients(self, agent_id: str) -> list[str]:
+        """Resolve current authorized Insights readers for ``agent_id`` (team-aware); never raises."""
+        from docsgpt.analytics.digest import editor_ids
+
+        try:
+            with db_readonly() as conn:
+                agent = AgentsRepository(conn).get_by_id(agent_id)
+                if agent is None:
+                    return []
+                return editor_ids(conn, agent)
+        except Exception:  # noqa: BLE001 - lookup failure must not abort the sweep or other notifications
+            logger.warning("Analytics: failed to resolve Insights recipients for agent %s", agent_id, exc_info=True)
+            return []
 
     def _publish_insights_updated(self) -> None:
-        """Emit ``insights.updated`` once per touched ``(user_id, agent_id)``; never raises."""
-        if not self._touched:
+        """Emit ``insights.updated`` once per touched ``(user_id, agent_id)`` and authorized agent reader."""
+        if not self._touched and not self._touched_agents:
             return
         try:
             from docsgpt.events.publisher import publish_user_event
         except Exception:  # noqa: BLE001
             logger.debug("Analytics: could not import event publisher", exc_info=True)
             return
-        for user_id, agent_id in sorted(self._touched, key=lambda pair: (pair[0], pair[1] or "")):
+        targets: set[tuple[str, Optional[str]]] = set(self._touched)
+        for agent_id in sorted(self._touched_agents):
+            for recipient in self._resolve_agent_recipients(agent_id):
+                targets.add((str(recipient), agent_id))
+        for user_id, agent_id in sorted(targets, key=lambda pair: (pair[0], pair[1] or "")):
             try:
                 payload = {"agent_id": agent_id} if agent_id else {}
                 scope = {"kind": "agent", "id": agent_id} if agent_id else {}

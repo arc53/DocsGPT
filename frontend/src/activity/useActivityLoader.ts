@@ -13,11 +13,16 @@ import {
 } from './activitySlice';
 
 /**
- * Fallback refresh while the event stream is down and the tab is visible.
- * While the stream is healthy, live events keep the snapshot current with
- * no periodic polling.
+ * Fallback refresh while the event stream is down or a refresh failed.
  */
 export const ACTIVITY_REFRESH_MS = 60_000;
+
+/**
+ * Slow safety reconciliation while the stream is healthy, so silent heartbeat
+ * expiries and 24-hour time-window counts (`next_24h`, `failed_24h`) still
+ * settle without minute-by-minute polling.
+ */
+export const ACTIVITY_SAFETY_REFRESH_MS = 5 * 60_000;
 
 /**
  * Keeps the Activity snapshot loaded for the whole app: the sidebar's marks
@@ -65,10 +70,14 @@ export default function useActivityLoader(): void {
   }, [dispatch, streamHealth, streamHealthy, visible]);
 
   useEffect(() => {
-    if (!visible || (streamHealthy && !hasError)) return;
+    if (!visible) return;
+    const intervalMs =
+      streamHealthy && !hasError
+        ? ACTIVITY_SAFETY_REFRESH_MS
+        : ACTIVITY_REFRESH_MS;
     const timer = window.setInterval(
       () => void dispatch(loadActivityNow('poll')),
-      ACTIVITY_REFRESH_MS,
+      intervalMs,
     );
     return () => window.clearInterval(timer);
   }, [dispatch, token, visible, workspaceId, streamHealthy, hasError]);

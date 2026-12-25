@@ -15,6 +15,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import {
   selectActivityRevision,
   selectRunningKey,
+  selectWorkflowStepRevision,
 } from '../activity/activitySlice';
 import { formatElapsed, workflowStep } from '../activity/format';
 import {
@@ -214,6 +215,7 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
   const logs = uniqueLogs(Object.values(logsByPage));
   const activityRevision = useSelector(selectActivityRevision);
   const runningKey = useSelector(selectRunningKey);
+  const workflowStepRevision = useSelector(selectWorkflowStepRevision);
 
   // Identifies the filter combination a request was issued under, so a
   // slow response from a previous combination is discarded instead of
@@ -518,6 +520,12 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
     startRefreshWithRetry();
   }, [activityRevision, runningKey, startRefreshWithRetry]);
   const showsRunning = logs.some((log) => log.running);
+  const seenWorkflowStep = useRef(workflowStepRevision);
+  useEffect(() => {
+    if (seenWorkflowStep.current === workflowStepRevision) return;
+    seenWorkflowStep.current = workflowStepRevision;
+    if (showsRunning) startRefreshWithRetry();
+  }, [workflowStepRevision, showsRunning, startRefreshWithRetry]);
   const streamHealth = useSelector(
     (state: { notifications?: { health?: string } }) =>
       state.notifications?.health,

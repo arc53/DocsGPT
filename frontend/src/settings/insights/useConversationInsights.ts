@@ -2,9 +2,9 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSelector } from 'react-redux';
 
 import userService from '../../api/services/userService';
-import type {
-  PushHealth,
-  SSEEvent,
+import {
+  selectInsightsVersion,
+  type PushHealth,
 } from '../../notifications/notificationsSlice';
 import { selectToken } from '../../preferences/preferenceSlice';
 import type { ConversationInsights } from '../types';
@@ -70,9 +70,13 @@ export function useConversationInsights(
       state.notifications?.health,
   );
   const streamHealthy = streamHealth === 'healthy';
-  const recentEvents = useSelector(
-    (state: { notifications?: { recentEvents?: SSEEvent[] } }) =>
-      state.notifications?.recentEvents,
+  const insightsVersion = useSelector(
+    (state: {
+      notifications?: {
+        insightsVersion?: number;
+        insightsVersionsByAgent?: Record<string, number>;
+      };
+    }) => selectInsightsVersion(state, agentId),
   );
   const [state, setState] = useState<{
     status: InsightsFetchStatus;
@@ -147,26 +151,14 @@ export function useConversationInsights(
     }
   }, [state.status, refresh]);
 
-  // Scan all unseen events in the ring buffer (newest first) so a burst of
-  // events in one SSE chunk cannot hide a matching `insights.updated`.
-  const seenEvent = useRef<SSEEvent | undefined>(recentEvents?.[0]);
+  // Track `insights.updated` via monotonic counters outside the bounded
+  // `recentEvents` ring so large bursts cannot drop an invalidation.
+  const seenInsightsVersion = useRef(insightsVersion);
   useEffect(() => {
-    if (!recentEvents?.length) return;
-    const cursor = seenEvent.current;
-    if (recentEvents[0] === cursor) return;
-    seenEvent.current = recentEvents[0];
-    let matched = false;
-    for (const event of recentEvents) {
-      if (event === cursor) break;
-      if (event.type !== 'insights.updated') continue;
-      const eventAgentId = (event.payload as { agent_id?: string } | undefined)
-        ?.agent_id;
-      if (agentId && eventAgentId !== agentId) continue;
-      matched = true;
-      break;
-    }
-    if (matched) requestQuietRefresh();
-  }, [recentEvents, agentId, requestQuietRefresh]);
+    if (insightsVersion === seenInsightsVersion.current) return;
+    seenInsightsVersion.current = insightsVersion;
+    requestQuietRefresh();
+  }, [insightsVersion, requestQuietRefresh]);
 
   // Catch up once when the event stream reconnects after being unhealthy.
   const sawUnhealthy = useRef(false);
@@ -181,17 +173,17 @@ export function useConversationInsights(
     }
   }, [streamHealth, streamHealthy, requestQuietRefresh]);
 
-  // Always flush any deferred refresh when the tab becomes visible again.
+  // Always flush any deferred refresh when the tab becomes visible again,
+  // using requestQuietRefresh so an unfinished initial load is never superseded.
   useEffect(() => {
     const onVisible = () => {
       if (!document.hidden && pendingRefresh.current) {
-        pendingRefresh.current = false;
-        refresh();
+        requestQuietRefresh();
       }
     };
     document.addEventListener('visibilitychange', onVisible);
     return () => document.removeEventListener('visibilitychange', onVisible);
-  }, [refresh]);
+  }, [requestQuietRefresh]);
 
   // Fall back to polling only while the event stream is not healthy.
   useEffect(() => {

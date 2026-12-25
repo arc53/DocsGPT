@@ -6,11 +6,8 @@ const store = vi.hoisted(() => ({
   notifications: undefined as
     | {
         health?: 'connecting' | 'healthy' | 'unhealthy';
-        recentEvents?: Array<{
-          id?: string;
-          type: string;
-          payload?: Record<string, unknown>;
-        }>;
+        insightsVersion?: number;
+        insightsVersionsByAgent?: Record<string, number>;
       }
     | undefined,
 }));
@@ -213,7 +210,11 @@ describe('useConversationInsights refresh while labelling', () => {
   });
 
   it('does not poll while the event stream is healthy and refreshes on matching insights.updated', async () => {
-    store.notifications = { health: 'healthy', recentEvents: [] };
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 0,
+      insightsVersionsByAgent: {},
+    };
     getConversationInsights
       .mockReturnValueOnce(respond(body(2, 40)))
       .mockReturnValueOnce(respond(body(10, 32)));
@@ -226,9 +227,8 @@ describe('useConversationInsights refresh while labelling', () => {
     // Event for another agent is ignored.
     store.notifications = {
       health: 'healthy',
-      recentEvents: [
-        { id: '1-0', type: 'insights.updated', payload: { agent_id: 'other' } },
-      ],
+      insightsVersion: 1,
+      insightsVersionsByAgent: { other: 1 },
     };
     await act(async () => root.render(createElement(Probe)));
     expect(getConversationInsights).toHaveBeenCalledTimes(1);
@@ -236,7 +236,8 @@ describe('useConversationInsights refresh while labelling', () => {
     // Event without agent_id is ignored on an agent-scoped view.
     store.notifications = {
       health: 'healthy',
-      recentEvents: [{ id: '2-0', type: 'insights.updated', payload: {} }],
+      insightsVersion: 2,
+      insightsVersionsByAgent: { other: 1 },
     };
     await act(async () => root.render(createElement(Probe)));
     expect(getConversationInsights).toHaveBeenCalledTimes(1);
@@ -244,13 +245,8 @@ describe('useConversationInsights refresh while labelling', () => {
     // Event for this agent triggers a quiet refresh.
     store.notifications = {
       health: 'healthy',
-      recentEvents: [
-        {
-          id: '3-0',
-          type: 'insights.updated',
-          payload: { agent_id: 'agent-1' },
-        },
-      ],
+      insightsVersion: 3,
+      insightsVersionsByAgent: { other: 1, 'agent-1': 1 },
     };
     await act(async () => root.render(createElement(Probe)));
     await flush();
@@ -259,14 +255,14 @@ describe('useConversationInsights refresh while labelling', () => {
   });
 
   it('catches up once when the event stream reconnects after being unhealthy', async () => {
-    store.notifications = { health: 'unhealthy', recentEvents: [] };
+    store.notifications = { health: 'unhealthy', insightsVersion: 0 };
     getConversationInsights
       .mockReturnValueOnce(respond(body(2, 40)))
       .mockReturnValueOnce(respond(body(7, 35)));
     await mount();
     expect(getConversationInsights).toHaveBeenCalledTimes(1);
 
-    store.notifications = { health: 'healthy', recentEvents: [] };
+    store.notifications = { health: 'healthy', insightsVersion: 0 };
     await act(async () => root.render(createElement(Probe)));
     await flush();
     expect(getConversationInsights).toHaveBeenCalledTimes(2);
@@ -277,36 +273,12 @@ describe('useConversationInsights refresh while labelling', () => {
     expect(getConversationInsights).toHaveBeenCalledTimes(2);
   });
 
-  it('refreshes when a matching insights.updated event is behind another event in a burst', async () => {
-    const initial = { id: '0-0', type: 'heartbeat', payload: {} };
-    store.notifications = { health: 'healthy', recentEvents: [initial] };
-    getConversationInsights
-      .mockReturnValueOnce(respond(body(2, 40)))
-      .mockReturnValueOnce(respond(body(11, 31)));
-    await mount();
-    expect(getConversationInsights).toHaveBeenCalledTimes(1);
-
-    // Deliver another event on top of the matching event in one batch.
+  it('defers a matching event while hidden and refreshes when the tab returns', async () => {
     store.notifications = {
       health: 'healthy',
-      recentEvents: [
-        { id: '2-0', type: 'insights.updated', payload: { agent_id: 'other' } },
-        {
-          id: '1-0',
-          type: 'insights.updated',
-          payload: { agent_id: 'agent-1' },
-        },
-        initial,
-      ],
+      insightsVersion: 0,
+      insightsVersionsByAgent: {},
     };
-    await act(async () => root.render(createElement(Probe)));
-    await flush();
-    expect(getConversationInsights).toHaveBeenCalledTimes(2);
-    expect(seen.data?.coverage.labelled_turns).toBe(11);
-  });
-
-  it('defers a matching event while hidden and refreshes when the tab returns', async () => {
-    store.notifications = { health: 'healthy', recentEvents: [] };
     getConversationInsights
       .mockReturnValueOnce(respond(body(2, 40)))
       .mockReturnValueOnce(respond(body(15, 27)));
@@ -316,13 +288,8 @@ describe('useConversationInsights refresh while labelling', () => {
     hidden = true;
     store.notifications = {
       health: 'healthy',
-      recentEvents: [
-        {
-          id: '1-0',
-          type: 'insights.updated',
-          payload: { agent_id: 'agent-1' },
-        },
-      ],
+      insightsVersion: 1,
+      insightsVersionsByAgent: { 'agent-1': 1 },
     };
     await act(async () => root.render(createElement(Probe)));
     expect(getConversationInsights).toHaveBeenCalledTimes(1);
@@ -334,5 +301,51 @@ describe('useConversationInsights refresh while labelling', () => {
     await flush();
     expect(getConversationInsights).toHaveBeenCalledTimes(2);
     expect(seen.data?.coverage.labelled_turns).toBe(15);
+  });
+
+  it('does not supersede an unfinished initial load when returning to the tab', async () => {
+    let resolveInitial: (value: unknown) => void = () => undefined;
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 0,
+      insightsVersionsByAgent: {},
+    };
+    getConversationInsights
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveInitial = resolve;
+        }),
+      )
+      .mockReturnValueOnce(respond(body(12, 30)));
+
+    act(() => root.render(createElement(Probe)));
+    expect(seen.status).toBe('loading');
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    // Matching event arrives while hidden and initial load is still in flight.
+    hidden = true;
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 1,
+      insightsVersionsByAgent: { 'agent-1': 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    // Tab becomes visible while initial load is still unfinished: must NOT supersede it.
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    // Once initial load resolves, the deferred refresh runs quietly.
+    await act(async () => {
+      resolveInitial({ ok: true, json: () => Promise.resolve(body(2, 40)) });
+    });
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+    expect(seen.status).toBe('ready');
+    expect(seen.data?.coverage.labelled_turns).toBe(12);
   });
 });
