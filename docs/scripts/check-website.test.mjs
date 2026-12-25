@@ -94,6 +94,12 @@ test('a sitemap that cannot be read whole gives no routes at all', async (t) => 
     files = { '/sitemap.xml': index(`${own}/a.xml`, `${own}/b`), '/a.xml': urlset, '/b': broken };
     await assert.rejects(liveRoutes(), /\/b is not a sitemap/, broken);
   }
+  const cutEntry = `<urlset><url><loc>${own}/deploy</loc></url><url><loc>${own}/product/agents</url></urlset>`;
+  files = { '/sitemap.xml': cutEntry };
+  await assert.rejects(liveRoutes(), /sitemap\.xml has entries without a readable URL/);
+  const cdata = index(`${own}/a.xml`, `<![CDATA[${own}/b]]>`);
+  files = { '/sitemap.xml': cdata, '/a.xml': urlset, '/b': urlset };
+  await assert.rejects(liveRoutes(), /sitemap\.xml has entries without a readable URL/);
   files = { '/sitemap.xml': '<!doctype html>' };
   await assert.rejects(liveRoutes(), /sitemap\.xml is not a sitemap/);
   files = { '/sitemap.xml': index(`${own}/a.xml`, 'https://cdn.example.com/b.xml'), '/a.xml': urlset };

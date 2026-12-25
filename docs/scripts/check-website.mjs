@@ -152,15 +152,20 @@ export async function fetchText(url, signal) {
 }
 
 /**
- * Reads a sitemap's routes after making sure it arrived whole, so a missing route means a missing page.
+ * Makes sure a sitemap or a sitemap index arrived whole and every entry's URL was read, so that a route missing from
+ * it means a missing page.
  *
- * @param {string} url Where the text came from.
+ * @param {string} url Where the text came from; the error names it.
  * @param {string} xml The text.
- * @returns {Set<string>} The routes; it throws when the text is no sitemap or is cut short.
+ * @param {string} root The root element, `urlset` or `sitemapindex`.
+ * @param {string} entry The element each entry is, `url` or `sitemap`.
+ * @returns {string} The text; it throws when an entry could be missing.
  */
-function wholeSitemapRoutes(url, xml) {
-  if (!/<urlset[\s>]/.test(xml) || !xml.includes('</urlset>')) throw new Error(`${url} is not a sitemap`);
-  return sitemapRoutes(xml);
+function whole(url, xml, root, entry) {
+  if (!new RegExp(`<${root}[\\s>]`).test(xml) || !xml.includes(`</${root}>`)) throw new Error(`${url} is not a sitemap`);
+  const entries = xml.match(new RegExp(`<${entry}[\\s>]`, 'g')) ?? [];
+  if (entries.length !== sitemapLocations(xml).length) throw new Error(`${url} has entries without a readable URL`);
+  return xml;
 }
 
 /**
@@ -172,12 +177,13 @@ function wholeSitemapRoutes(url, xml) {
 export async function liveRoutes(limit = 30_000) {
   const signal = AbortSignal.timeout(limit);
   const root = await fetchText(SITEMAP, signal);
-  if (!root.includes('</sitemapindex>')) return wholeSitemapRoutes(SITEMAP, root);
+  if (!root.includes('<sitemapindex')) return sitemapRoutes(whole(SITEMAP, root, 'urlset', 'url'));
   const routes = new Set();
-  for (const loc of sitemapLocations(root)) {
+  for (const loc of sitemapLocations(whole(SITEMAP, root, 'sitemapindex', 'sitemap'))) {
     // Only the website's own sitemaps: the index is fetched text, not a list to follow anywhere.
     if (new URL(loc).origin !== WEBSITE) throw new Error(`${loc} is on another origin`);
-    for (const route of wholeSitemapRoutes(loc, await fetchText(loc, signal))) routes.add(route);
+    const xml = whole(loc, await fetchText(loc, signal), 'urlset', 'url');
+    for (const route of sitemapRoutes(xml)) routes.add(route);
   }
   return routes;
 }
