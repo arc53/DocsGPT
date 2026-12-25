@@ -106,20 +106,14 @@ def test_write_does_not_touch_rolled_back_group():
     fake_conn = MagicMock()
     cm = MagicMock()
     cm.__enter__.return_value = fake_conn
-    cm.__exit__.return_value = False
+    cm.__exit__.side_effect = IntegrityError("stmt", {}, Exception("commit failed"))
     rows = [{"conversation_id": "c-1", "user_id": "user-a", "agent_id": "agent-1", "label": "topic", "message_id": "m-1"}]
 
     with (
         patch("docsgpt.analytics.tasks.db_session", return_value=cm),
-        patch.object(
-            sweep,
-            "_write_group",
-            side_effect=[("user-a", "agent-1"), IntegrityError("stmt", {}, Exception("dup"))],
-        ),
+        patch.object(sweep, "_write_group", return_value=("user-a", "agent-1")),
     ):
-        # First (batch) commit raises IntegrityError on exit -> retry singly also fails.
-        with patch.object(sweep, "_write_group", side_effect=IntegrityError("stmt", {}, Exception("dup"))):
-            sweep._write(rows, conversation_level=False)
+        sweep._write(rows, conversation_level=False)
 
     assert sweep._touched == set()
     assert sweep._touched_agents == set()

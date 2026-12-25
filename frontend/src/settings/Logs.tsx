@@ -448,8 +448,8 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
       };
       if (issuedKey !== filterKeyRef.current) return true;
       if (issuedGeneration !== generationRef.current) return true;
-      parts.forEach((part) => addTagNames(part.tag_names));
       if (seq !== refreshSeqRef.current) return true;
+      parts.forEach((part) => addTagNames(part.tag_names));
       const previous = logsByPageRef.current;
       if (!previous[1]) {
         pendingFirstPageRefreshRef.current = true;
@@ -503,6 +503,7 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
     return () => {
       stopRetrying();
       window.clearTimeout(stepDebounceTimerRef.current);
+      stepDebounceTimerRef.current = undefined;
     };
   }, [filterKey]);
 
@@ -545,18 +546,21 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
     startRefreshWithRetry();
   }, [activityRevision, runningKey, startRefreshWithRetry]);
   const showsRunning = logs.some((log) => log.running);
+  const showsActive = logs.some((log) => log.running || log.waiting);
   const seenWorkflowStep = useRef(workflowStepRevision);
   useEffect(() => {
     if (!hasFirstPage) return;
     if (seenWorkflowStep.current === workflowStepRevision) return;
     seenWorkflowStep.current = workflowStepRevision;
-    if (!showsRunning) return;
-    window.clearTimeout(stepDebounceTimerRef.current);
-    stepDebounceTimerRef.current = window.setTimeout(
-      () => startRefreshWithRetry(),
-      WORKFLOW_STEP_DEBOUNCE_MS,
-    );
-  }, [hasFirstPage, workflowStepRevision, showsRunning, startRefreshWithRetry]);
+    if (!showsActive) return;
+    // Leading-bounded batching: leave an already scheduled timer running so
+    // sustained step traffic still refreshes every WORKFLOW_STEP_DEBOUNCE_MS.
+    if (stepDebounceTimerRef.current !== undefined) return;
+    stepDebounceTimerRef.current = window.setTimeout(() => {
+      stepDebounceTimerRef.current = undefined;
+      startRefreshWithRetry();
+    }, WORKFLOW_STEP_DEBOUNCE_MS);
+  }, [hasFirstPage, workflowStepRevision, showsActive, startRefreshWithRetry]);
   const streamHealth = useSelector(
     (state: { notifications?: { health?: string } }) =>
       state.notifications?.health,

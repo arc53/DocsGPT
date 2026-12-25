@@ -95,31 +95,52 @@ export function useConversationInsights(
   // the longer windows meanwhile.
   const [retentionDays, setRetentionDays] = useState<number | undefined>();
   const pendingRefresh = useRef(false);
+  const invalidationSeq = useRef(0);
   const backgroundRetryTimer = useRef<number | undefined>(undefined);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
-    return () => window.clearTimeout(backgroundRetryTimer.current);
+    mountedRef.current = true;
+    return () => {
+      mountedRef.current = false;
+      requestId.current += 1;
+      window.clearTimeout(backgroundRetryTimer.current);
+      backgroundRetryTimer.current = undefined;
+    };
+  }, []);
+
+  useEffect(() => {
+    pendingRefresh.current = false;
+    return () => {
+      window.clearTimeout(backgroundRetryTimer.current);
+      backgroundRetryTimer.current = undefined;
+    };
   }, [agentId, filter, token]);
 
   const read = useCallback(
     (background: boolean) => {
+      if (!mountedRef.current) return;
       const id = ++requestId.current;
+      const issuedSeq = invalidationSeq.current;
       window.clearTimeout(backgroundRetryTimer.current);
+      backgroundRetryTimer.current = undefined;
       if (!background) {
         statusRef.current = 'loading';
         setState({ status: 'loading', data: null });
       }
       fetchInsights(agentId, filter, token)
         .then((body) => {
-          if (id !== requestId.current) return;
-          if (background) pendingRefresh.current = false;
+          if (!mountedRef.current || id !== requestId.current) return;
+          if (background && invalidationSeq.current === issuedSeq) {
+            pendingRefresh.current = false;
+          }
           setState({ status: 'ready', data: body });
           if (typeof body.retention_days === 'number')
             setRetentionDays(body.retention_days);
         })
         .catch((error) => {
+          if (!mountedRef.current || id !== requestId.current) return;
           const denied = [401, 403, 404].includes(error?.status);
-          if (id !== requestId.current) return;
           if (!background || denied) {
             pendingRefresh.current = false;
             setState({ status: 'error', data: null });
@@ -129,10 +150,10 @@ export function useConversationInsights(
           // event/reconnect update is not dropped while the stream is healthy.
           pendingRefresh.current = true;
           if (!document.hidden && streamHealthyRef.current) {
-            backgroundRetryTimer.current = window.setTimeout(
-              () => activeRead.current(true),
-              INSIGHTS_RETRY_MS,
-            );
+            backgroundRetryTimer.current = window.setTimeout(() => {
+              backgroundRetryTimer.current = undefined;
+              if (mountedRef.current) activeRead.current(true);
+            }, INSIGHTS_RETRY_MS);
           }
         });
     },
@@ -160,6 +181,7 @@ export function useConversationInsights(
   statusRef.current = state.status;
 
   const requestQuietRefresh = useCallback(() => {
+    invalidationSeq.current += 1;
     if (document.hidden || statusRef.current === 'loading') {
       pendingRefresh.current = true;
       return;
