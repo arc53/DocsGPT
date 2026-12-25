@@ -186,14 +186,15 @@ class GuardrailsConfig(BaseModel):
         Args:
             stage: The stage.
             item_level: ``True`` for only the checks that score items one by
-                one (``GuardrailCheck.item_level``), ``False`` for only the
-                others, ``None`` for both.
+                one (``GuardrailCheck.item_level``, and every check on
+                attached files), ``False`` for only the others, ``None`` for
+                both.
         """
         if not self.enabled:
             return []
         selected = [c for c in self.controls if c.enabled and c.stage == stage]
         if item_level is not None:
-            selected = [c for c in selected if _item_level(c.check) is item_level]
+            selected = [c for c in selected if (stage is Stage.ATTACHMENT or _item_level(c.check)) is item_level]
         if self.mode != "scan_all":
             return [c.model_copy(update={"action": Action.FLAG}) for c in selected]
         return selected

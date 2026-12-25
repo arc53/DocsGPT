@@ -14,6 +14,7 @@ _ALL_TEXT_STAGES = {
     Stage.RETRIEVAL,
     Stage.OUTPUT,
     Stage.TOOL_RESULT,
+    Stage.ATTACHMENT,
 }
 
 
@@ -85,7 +86,8 @@ def _iban_spans(pattern: Pattern[str], text: str) -> List[Tuple[int, int]]:
 
 
 PII_PATTERNS: Dict[str, Pattern[str]] = {
-    "EMAIL": re.compile(r"\b[\w.%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+    # 64 is the longest local part (RFC 5321); without a limit, a long run such as base64url takes quadratic time.
+    "EMAIL": re.compile(r"\b[\w.%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
     "PHONE": re.compile(
         r"(?<![\w-])(?:\+?\d{1,3}[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]\d{3}[ .-]\d{4}(?![\w-])"
     ),

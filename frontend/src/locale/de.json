@@ -3543,8 +3543,8 @@
         "other": "Das fügt DocsGPT bereits selbst hinzu"
       },
       "templateInvalid": "Die Vorlage lässt sich nicht ausführen",
-      "toolVariables_one": "{{variables}} ruft sein Tool vor jeder Nachricht auf",
-      "toolVariables_other": "{{variables}} rufen ihre Tools vor jeder Nachricht auf"
+      "toolVariables_one": "{{variables}} ruft sein Tool vor jeder Nachricht auf, aber nur lesende Aktionen",
+      "toolVariables_other": "{{variables}} rufen ihre Tools vor jeder Nachricht auf, aber nur lesende Aktionen"
     },
     "checksHint": {
       "count_one": "{{count}} Punkt zum Prüfen",
@@ -5719,7 +5719,7 @@
         "settings": {
           "loadError": "Die Wiki-Einstellungen konnten nicht geladen werden.",
           "outsideEdits": {
-            "description": "Wenn das aus ist, können Personen, die einen Agenten über seinen API-Schlüssel oder sein Widget nutzen, dieses Wiki lesen, aber nicht ändern. Besucher über einen öffentlichen Link können nur Wikis bearbeiten, die sie selbst bearbeiten dürfen, und werden vor jeder Änderung gefragt. Du und die Bearbeiter des Wikis können es immer bearbeiten.",
+            "description": "Wenn das aus ist, können Personen, die einen Agenten über seinen API-Schlüssel oder sein Widget nutzen, dieses Wiki lesen, aber nicht ändern. Besucher über einen öffentlichen Link können nur Wikis bearbeiten, die sie selbst bearbeiten dürfen, und werden vor jeder Änderung gefragt. Ein Workflow kann sie nicht fragen, dort entscheidet diese Einstellung. Du und die Bearbeiter des Wikis können es immer bearbeiten.",
             "label": "API- und Widget-Nutzern erlauben, dieses Wiki zu bearbeiten"
           },
           "saveError": "Die Änderung konnte nicht gespeichert werden. Bitte versuche es erneut.",

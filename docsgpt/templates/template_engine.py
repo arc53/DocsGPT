@@ -1245,7 +1245,16 @@ class TemplateEngine:
     def extract_tool_usages(
         self, template_content: str
     ) -> Dict[str, Set[Optional[str]]]:
-        """Extract tool and action references from a template"""
+        """The tools a template names as ``tools.<tool>.<action>``, with dots, brackets or both.
+
+        Args:
+            template_content: Template string to analyze.
+
+        Returns:
+            The named actions by tool name or id; None among them stands for
+            every action (``tools.memory``). Empty for a template that does
+            not parse.
+        """
         if not template_content:
             return {}
         try:
@@ -1257,56 +1266,20 @@ class TemplateEngine:
             logger.debug(f"extract_tool_usages - parse error: {type(e).__name__}")
             return {}
 
+        # Only the longest fixed path of a lookup counts: ``tools.memory.view`` must not
+        # also record ``tools.memory``, whose missing action (None) means "run all
+        # actions" downstream.
+        # A method called on the results, as in ``tools.memory.items()``, is no action.
+        called = {id(call.node) for call in ast.find_all(nodes.Call)}
+        lookups = [
+            (node, _static_path(node))
+            for node in ast.find_all((nodes.Getattr, nodes.Getitem)) if id(node) not in called
+        ]
+        inner = {id(node.node) for node, path in lookups if path}
         usages: Dict[str, Set[Optional[str]]] = {}
-
-        def record(path: List[str]) -> None:
-            if not path:
-                return
-            tool_name = path[0]
-            action_name = path[1] if len(path) > 1 else None
-            if not tool_name:
-                return
-            tool_entry = usages.setdefault(tool_name, set())
-            tool_entry.add(action_name)
-
-        # Only record maximal chains: ``tools.memory.view`` must not also
-        # record the intermediate ``tools.memory`` node, whose missing
-        # action (None) means "run all actions" downstream.
-        getattr_nodes = list(ast.find_all(nodes.Getattr))
-        inner_getattrs = {
-            id(n.node) for n in getattr_nodes if isinstance(n.node, nodes.Getattr)
-        }
-        for node in getattr_nodes:
-            if id(node) in inner_getattrs:
+        for node, path in lookups:
+            keys = [part.key for part in path or ()][:3]
+            if id(node) in inner or keys[:1] != ["tools"] or not all(isinstance(key, str) for key in keys):
                 continue
-            path = []
-            current = node
-            while isinstance(current, nodes.Getattr):
-                path.append(current.attr)
-                current = current.node
-            if isinstance(current, nodes.Name) and current.name == "tools":
-                path.reverse()
-                record(path)
-
-        getitem_nodes = list(ast.find_all(nodes.Getitem))
-        inner_getitems = {
-            id(n.node) for n in getitem_nodes if isinstance(n.node, nodes.Getitem)
-        }
-        for node in getitem_nodes:
-            if id(node) in inner_getitems:
-                continue
-            path = []
-            current = node
-            while isinstance(current, nodes.Getitem):
-                key = current.arg
-                if isinstance(key, nodes.Const) and isinstance(key.value, str):
-                    path.append(key.value)
-                else:
-                    path = []
-                    break
-                current = current.node
-            if path and isinstance(current, nodes.Name) and current.name == "tools":
-                path.reverse()
-                record(path)
-
+            usages.setdefault(keys[1], set()).add(keys[2] if len(keys) > 2 else None)
         return usages

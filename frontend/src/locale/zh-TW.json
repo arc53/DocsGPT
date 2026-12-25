@@ -3505,8 +3505,8 @@
         "other": "DocsGPT 已經會加入這一行"
       },
       "templateInvalid": "範本無法解析",
-      "toolVariables_one": "{{variables}} 會在每則訊息之前執行它的工具",
-      "toolVariables_other": "{{variables}} 會在每則訊息之前執行它們的工具"
+      "toolVariables_one": "{{variables}} 會在每則訊息之前執行它的工具（僅限讀取操作）",
+      "toolVariables_other": "{{variables}} 會在每則訊息之前執行它們的工具（僅限讀取操作）"
     },
     "checksHint": {
       "count_one": "{{count}} 處需要檢查",
@@ -5670,7 +5670,7 @@
         "settings": {
           "loadError": "無法載入 Wiki 設定。",
           "outsideEdits": {
-            "description": "關閉時，透過代理的 API 金鑰或小工具使用它的人可以閱讀此 Wiki，但無法變更。公開連結的訪客只能編輯他們自己有權編輯的 Wiki，且每次變更前都會被詢問。你和此 Wiki 的編輯者隨時都能編輯它。",
+            "description": "關閉時，透過代理的 API 金鑰或小工具使用它的人可以閱讀此 Wiki，但無法變更。公開連結的訪客只能編輯他們自己有權編輯的 Wiki，且每次變更前都會被詢問。工作流程無法詢問，因此以此設定為準。你和此 Wiki 的編輯者隨時都能編輯它。",
             "label": "允許 API 和小工具使用者編輯此 Wiki"
           },
           "saveError": "無法儲存變更。請再試一次。",
