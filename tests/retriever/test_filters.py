@@ -72,6 +72,50 @@ class TestParse:
         assert flt.needs_catalog
         assert flt.describe() == "dated 2026-01-01 to 2026-03-31"
 
+    @pytest.mark.parametrize("field", ["date_from", "date_to"])
+    @pytest.mark.parametrize("value", [
+        "2026-03-01garbage",
+        "2026-03-01T",
+        "2026-03-01x12:00:00",
+        "2026-02-30",
+        "2026-03-01T25:00:00",
+        "2026-03-01T12:60:00Z",
+        "2026-03-01T12:00:00+01:99",
+        "2026-03-01T12:00:00Zjunk",
+        "20260301xx",
+        "20260301T1",
+        123,
+        False,
+        [],
+        {},
+    ])
+    def test_invalid_dates_are_rejected(self, field, value):
+        with pytest.raises(ValueError, match=field):
+            DocumentFilter.parse(**{field: value})
+
+    @pytest.mark.parametrize(("value", "expected"), [
+        ("2026-03-01", datetime.date(2026, 3, 1)),
+        ("20260301", datetime.date(2026, 3, 1)),
+        ("20260301T123000Z", datetime.date(2026, 3, 1)),
+        ("2026-W09", datetime.date(2026, 2, 23)),
+        ("2026-W09-7T12:00:00Z", datetime.date(2026, 3, 1)),
+        ("2026W097T120000Z", datetime.date(2026, 3, 1)),
+        ("2026-03-01t12:00:00+01:30:45.123456", datetime.date(2026, 3, 1)),
+        (" 2026-03-01T23:00:00Z ", datetime.date(2026, 3, 1)),
+        ("2026-03-01T00:30:00+14:00", datetime.date(2026, 3, 1)),
+        ("2026-03-01T00:30:00+0530", datetime.date(2026, 3, 1)),
+        ("2026-03-01T23:30:00-05:00", datetime.date(2026, 3, 1)),
+        ("2026-03-01 12:30:45.123", datetime.date(2026, 3, 1)),
+        (datetime.date(2026, 3, 1), datetime.date(2026, 3, 1)),
+        (datetime.datetime(2026, 3, 1, 0, 30, tzinfo=datetime.timezone(datetime.timedelta(hours=14))),
+         datetime.date(2026, 3, 1)),
+        (None, None),
+        ("  ", None),
+    ])
+    def test_supported_dates_keep_their_calendar_day(self, value, expected):
+        flt = DocumentFilter.parse(date_from=value, date_to=value)
+        assert (flt.date_from, flt.date_to) == (expected, expected)
+
     def test_a_name_is_trimmed_and_read_from_the_catalog(self):
         flt = DocumentFilter.parse(name_contains="  X1241241 ")
         assert flt.name_contains == "X1241241" and flt.name_words == ("x1241241",)
