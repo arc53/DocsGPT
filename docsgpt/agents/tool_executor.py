@@ -30,7 +30,7 @@ from docsgpt.agents.questions import QuestionsInvalid, normalize_questions
 from docsgpt.agents.tools import ask_user
 from docsgpt.agents.tools.report_cannot_complete import REPORT_CANNOT_COMPLETE
 from docsgpt.agents.tools.tool_action_parser import ToolActionParser
-from docsgpt.agents.tools.tool_manager import ToolManager
+from docsgpt.agents.tools.tool_manager import ToolManager, tool_output_tokens
 from docsgpt.agents.unattended_approvals import TOO_MANY_WAITING
 from docsgpt.guardrails.types import (
     TOOL_RESULT_BLOCKED_NOTE,
@@ -1051,6 +1051,8 @@ class ToolExecutor:
         # every call in the foreground.
         self.background = None
         self._name_to_tool: Dict[str, Tuple[str, str]] = {}
+        # Output tokens the turn's tools ask for (``Tool.output_tokens``), by the name the model calls them.
+        self.output_tokens: Dict[str, int] = {}
         # Per-NAME failure counts for invented tool names this turn. After
         # ``UNRESOLVABLE_CALL_LIMIT`` the model is handed a directive message
         # instead of the generic error; this is a prompt-level nudge, not a hard
@@ -1514,6 +1516,8 @@ class ToolExecutor:
         # Pass 2: assign LLM-visible names and build mappings
         self._name_to_tool = {}
         self._tool_to_name = {}
+        needs = {name: tool_output_tokens(name) for name in {entry[1] for entry in entries if not entry[4]}}
+        self.output_tokens = {}
         all_llm_names: set = set()
 
         # Connection tools that share an action name are told apart by what
@@ -1560,6 +1564,8 @@ class ToolExecutor:
             all_llm_names.add(llm_name)
             self._name_to_tool[llm_name] = (tool_id, action_name)
             self._tool_to_name[(tool_id, action_name)] = llm_name
+            if not is_client and needs[tool_name]:
+                self.output_tokens[llm_name] = needs[tool_name]
 
             if is_client:
                 params = action.get("parameters", {})

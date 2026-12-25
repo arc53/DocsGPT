@@ -18,7 +18,14 @@ from docsgpt.agents.tools.internal_search import add_internal_search_tool
 from docsgpt.agents.tools.wiki import add_wiki_tool
 from docsgpt.agents.tools.think import THINK_TOOL_ENTRY, THINK_TOOL_ID
 from docsgpt.agents.tool_search import activate_called
-from docsgpt.llm.handlers.base import ToolCall, bound_tool_result_for_llm, take_tool_images
+from docsgpt.llm.handlers.base import (
+    CUT_OFF_RESULT,
+    ToolCall,
+    bound_tool_result_for_llm,
+    mark_cut_off_call,
+    record_cut_off_call,
+    take_tool_images,
+)
 from docsgpt.logging import LogContext
 from docsgpt.retriever.base import quote_source_name
 from docsgpt.retriever.labels import UNTITLED, prompt_fields, title_withheld
@@ -695,6 +702,9 @@ class ResearchAgent(BaseAgent):
                 report = parsed.content or "No findings for this step."
                 return self._take_step_marker(report, executor) if marks_answer else report
 
+            if parsed.finish_reason == "length":
+                mark_cut_off_call(parsed.tool_calls)
+
             # Execute tool calls
             messages, last_search_empty = self._execute_step_tools_with_refinement(
                 parsed.tool_calls,
@@ -767,7 +777,12 @@ class ResearchAgent(BaseAgent):
             # A step runs inside one turn and nobody can answer a pause here,
             # so a call that would pause (approval, a connection, the client,
             # an outside caller's write on the owner's account) is refused.
-            refusal = self._refuse_paused_call(tools_dict, call, executor)
+            if call.cut_off:
+                call.id = call.id or str(uuid.uuid4())
+                record_cut_off_call(self, tools_dict, call, CUT_OFF_RESULT)
+                refusal = CUT_OFF_RESULT, call.id
+            else:
+                refusal = self._refuse_paused_call(tools_dict, call, executor)
             if refusal is not None:
                 result, call_id = refusal
             else:

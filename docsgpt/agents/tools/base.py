@@ -1,11 +1,15 @@
 from abc import ABC, abstractmethod
-from typing import Any, ClassVar, Dict
+from typing import Any, ClassVar, Dict, Optional
 
 
 class Tool(ABC):
     internal: bool = False
     #: Per action name, its ``returns`` schema and ``annotations`` (see ``action_contracts``).
     action_contracts: ClassVar[Dict[str, Dict[str, Any]]] = {}
+    #: Output tokens an answer needs when it calls this tool with long arguments (a whole page). While the tool is
+    #: offered, a provider that applies a default output limit gets this one instead, lowered to the model's own
+    #: ``max_output_tokens``; a limit the caller set stands. None keeps the default.
+    output_tokens: ClassVar[Optional[int]] = None
 
     @abstractmethod
     def execute_action(self, action_name: str, **kwargs):

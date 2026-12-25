@@ -49,6 +49,7 @@ from docsgpt.llm.handlers.base import (
     ToolCall,
     _bound_tool_response_for_llm,
     bound_tool_result_for_llm,
+    output_request,
     take_tool_images,
 )
 from docsgpt.llm.tool_images import IMAGES_KEY, reads_images, replayed_result, split_content
@@ -3488,6 +3489,7 @@ class BaseAgent(ABC):
 
         if self.tools and self._llm_supports_tools():
             gen_kwargs["tools"] = self.tools
+            gen_kwargs.update(output_request(self, self.tools))
         if (
             self.json_schema
             and hasattr(self.llm, "_supports_structured_output")

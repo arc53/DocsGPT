@@ -148,6 +148,23 @@ def _with_output_limit(llm: Any, kwargs: Dict, wanted: Optional[int]) -> Dict:
     return mapped
 
 
+def responder(llm: Any) -> Any:
+    """The instance that gave ``llm``'s latest answer: the fallback, when it did.
+
+    ``BaseLLM.answered_by``'s last entry is the latest call's.
+    """
+    answered = getattr(llm, "answered_by", None)
+    last = answered[-1] if isinstance(answered, list) and answered else None
+    if isinstance(last, dict) and last.get("fallback"):
+        return getattr(llm, "_fallback_llm", None)
+    return llm
+
+
+def cut_off(llm: Any) -> bool:
+    """Whether ``llm``'s last answer stopped at its output limit, read from the instance that answered."""
+    return getattr(responder(llm), "_last_finish_reason", None) == "length"
+
+
 def _clear_finish(llm: Any) -> None:
     """Forget the finish signal of ``llm``'s previous streamed call before the next one starts.
 

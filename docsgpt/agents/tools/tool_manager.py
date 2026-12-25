@@ -17,6 +17,14 @@ def tool_class(tool_name: str) -> Optional[Type[Tool]]:
     return (own or found or [None])[0]
 
 
+def tool_output_tokens(tool_name: str) -> Optional[int]:
+    """The output room the tool ``tool_name`` asks for (``Tool.output_tokens``), or None."""
+    try:
+        return getattr(tool_class(tool_name), "output_tokens", None)
+    except ImportError:
+        return None
+
+
 def accepts_user_id(tool_cls: Type[Tool]) -> bool:
     """Whether ``tool_cls``'s constructor takes a ``user_id`` keyword argument.
 
