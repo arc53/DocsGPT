@@ -36,7 +36,7 @@ The API Tool only calls hosts on the public internet. It refuses `localhost`, lo
     * **Headers:** Define static or dynamic HTTP headers for authentication (e.g., API keys), content type specification, etc.
     * **Query Parameters:** Specify URL query parameters, which can be static or dynamically filled by the LLM based on user input.
     * **Path parameters:** Write a placeholder such as `{userId}` in the URL. A query parameter with the same name fills it (URL-encoded) instead of being appended to the query string.
-    * **Request Body:** Define the fields of the request body, static or filled by the LLM, and pick its **Body content type**: JSON (the default), form-urlencoded, multipart form data, plain text, XML or raw bytes (`application/octet-stream`).
+    * **Request Body:** Define the fields of the request body, static or filled by the LLM, and pick its **Body Content Type**: JSON (the default), form-urlencoded, multipart form data, plain text, XML or raw bytes (`application/octet-stream`).
 
 **Timeout:** Each request times out after 90 seconds, the response included. `API_TOOL_TIMEOUT_SECONDS` changes it for the instance.
 
@@ -90,7 +90,7 @@ When you configure a new API action, you'll fill in the following fields:
     * `Description`: Context for the LLM if the parameter is to be filled dynamically, or for your own reference if static.
     * `Value`: The static value if not filled by LLM.
 
--   **`Request Body`:** Used to send data to the API, encoded as the selected **Body content type**. Similar to Query Parameters, you define fields with `Name`, `Type`, whether it's `Filled by LLM`, a `Description` for dynamic fields, and a static `Value` if applicable.
+-   **`Request Body`:** Used to send data to the API, encoded as the selected **Body Content Type**. Similar to Query Parameters, you define fields with `Name`, `Type`, whether it's `Filled by LLM`, a `Description` for dynamic fields, and a static `Value` if applicable.
 
 **Response Handling Guidance for the LLM:**
 
@@ -176,13 +176,16 @@ The schema is not sent to the model with the tool. [Tool search](/Tools/large-to
 - The API Tool calls only hosts on the public internet. It refuses loopback, private and other reserved addresses unless the operator allows them in `SAFE_URL_ALLOWED_HOSTS` (loopback only through an IP entry), and it refuses cloud metadata and link-local addresses whatever is listed. See [Outbound network access](/Deploying/Security#outbound-network-access).
 - The API Tool doesn't follow redirects. A `301`, `302`, `303`, `307` or `308` response returns an error naming the new address, and the action's URL has to be changed in the tool's settings.
 - The API Tool sends `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` and `OPTIONS` requests. An action with any other method fails with `Unsupported HTTP method`.
-- The API Tool authenticates only with values sent in headers or query parameters, such as an API key or a bearer token. It has no OAuth sign-in and doesn't sign requests.
-- An API Tool request times out when connecting, or waiting for the next part of the response, takes over 90 seconds. The timeout is fixed, with no setting to change it.
+- The API Tool authenticates only with fixed values saved in the action, such as an API key or a bearer token in a header, a query parameter or a body field. It has no OAuth sign-in and doesn't sign requests.
+- An API Tool request may take at most `API_TOOL_TIMEOUT_SECONDS` (90 seconds) from connecting to the last byte of the response. Past it the action fails with a timeout error.
 - The API Tool makes one request and waits for the whole response. It doesn't hold a streaming connection open (server-sent events or WebSockets), and it calls only `http` and `https` URLs.
-- The API Tool parses a response as JSON only when its `Content-Type` is `application/json`. Any other response reaches the model as text, so a binary response such as an image or a PDF is not saved as a file or an artifact.
-- The API Tool reads the whole response without a size cap. A response over `TOOL_RESULT_MAX_TOKENS` (20,000 tokens) doesn't reach the model whole; it is handled as any [large tool result](/Tools/large-toolsets#large-tool-results) is.
+- The API Tool parses a successful response as JSON only when its `Content-Type` is `application/json`. Any other one reaches the model as text, so a binary response such as an image or a PDF is not saved as a file or an artifact.
+- The API Tool reads at most `API_TOOL_MAX_RESPONSE_BYTES` (8,000,000 bytes) of a response, counted after decompression. An action whose response is larger fails with an error; the body of an error response is cut at that size instead.
+- An API Tool response over `TOOL_RESULT_MAX_TOKENS` (20,000 tokens) doesn't reach the model whole; it is handled as any [large tool result](/Tools/large-toolsets#large-tool-results) is.
 - A multipart request body from the API Tool carries form fields only; the API Tool can't upload a file.
 - **Import Spec** reads OpenAPI 3.x and Swagger 2.0 files of up to 10 MB (`PARSE_SPEC_MAX_BYTES`). Other versions and larger files are refused.
-- **Import Spec** resolves only references inside the spec file and doesn't import the spec's security schemes, so headers or query parameters for authentication are added by hand.
+- **Import Spec** resolves only references inside the spec file, not references to other files or URLs.
+- **Import Spec** imports a spec's API keys (in a header or query parameter), bearer tokens and basic auth as empty values to fill in. It doesn't import OAuth, OpenID Connect or cookie authentication, or any other cookie parameter.
+- A parameter or body field of an API Tool action is either a string or an integer. **Import Spec** turns numbers into integers and every other type, nested objects and arrays included, into strings.
 - An API Tool write action that sends a saved header or query value is refused for callers through the agent's API key, widget or public link, unless the owner allows it. See [Permissions and approval](#permissions-and-approval).
 - A [tool script](/Tools/large-toolsets#tool-scripts) can call only the API Tool's `GET`, `HEAD` and `OPTIONS` actions. See [Response schemas and tool scripts](#response-schemas-and-tool-scripts).

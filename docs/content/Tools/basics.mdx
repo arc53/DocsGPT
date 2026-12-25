@@ -115,7 +115,7 @@ Code Executor and Artifact run code in a sandbox that you set up first; see [Cod
 
 Some built-in tools aren't in the catalog because DocsGPT attaches them itself:
 
-- **Scheduler** lets the assistant schedule a task to run later. It is one of the default chat tools below, and you can also enable it per agent in the agent's tool picker. Scheduled and webhook runs never get it.
+- **Scheduling** lets the assistant schedule a task to run later. It is one of the default chat tools below, and you can also enable it per agent in the agent's tool picker. Scheduled and webhook runs never get it.
 - **Read Document** parses an uploaded or produced file into text or structured data. It is offered only in workflow nodes; see [Artifacts and Code Execution](/Tools/artifacts-and-code-execution#read-document).
 - **Wiki** reads and edits a wiki source. It is attached automatically to a chat, agent or workflow step that uses a wiki source you can edit, except a step that returns JSON; see [Wiki Sources](/Sources/Wiki-sources).
 
@@ -182,10 +182,10 @@ By harnessing the power of Tools, you can transform DocsGPT into a more versatil
 
 ## Limits
 
-- DocsGPT tools work only with a model that supports tool calling. With a model that doesn't, DocsGPT sends no tools and the model answers without them.
-- An agent's tool calls in one turn are capped at 25 rounds by default (`MAX_TOOL_ITERATIONS`), after which the model answers without tools. See [Limits on a turn's tool calls](/Agents/basics#tool-call-limits).
+- A model can call DocsGPT tools only if it supports tool calling. With a model that doesn't, DocsGPT sends no tools and the model answers without them; only the read-only results a [prompt prints](/Agents/prompts#tool-pre-fetching) still reach it.
+- A turn in a chat, or with a Classic or Agentic agent, runs at most 25 rounds of tool calls by default (`MAX_TOOL_ITERATIONS`), after which the model answers without tools. An agent can set its own **Tool rounds**, up to 200, and a Research agent has budgets of its own. See [Limits on a turn's tool calls](/Agents/basics#tool-call-limits).
 - The default chat tools (`DEFAULT_CHAT_TOOLS`) apply only to chats without an agent. An agent gets the tools picked for it and the ones DocsGPT attaches itself, not the default chat tools. `monitor` is a default chat tool only while `MONITORS_ENABLED` is on.
-- Scheduled and webhook runs never get the **Scheduler** tool, and they can't ask the user clarifying questions.
+- Scheduled and webhook runs never get the **Scheduling** tool, and they can't ask the user clarifying questions.
 - A tool that calls a URL you enter, such as the API Tool or an MCP server, reaches only public hosts unless the operator allows a private one. See [Outbound network access](/Deploying/Security#outbound-network-access).
 - Code Executor and Artifact work only once a code execution sandbox is set up. See [Code Execution Sandbox](/Deploying/Sandbox).
-- A workflow's [AI Agent step](/Agents/nodes#ai-agent-node) can't wait for an approval or for an account to be connected. A tool call that needs either stops the run with an error, except in a scheduled or webhook run, where the call is refused and the step goes on without it.
+- A workflow's [AI Agent step](/Agents/nodes#ai-agent-node) can't wait for an approval or for an account to be connected. In a run started from a chat, a tool call that needs either fails a Classic step and stops the run; a Research step, or a scheduled or webhook run, goes on without the call. A schedule can allow a tool that needs approval in advance. See the [limits of workflow nodes](/Agents/nodes#limits).

@@ -329,8 +329,8 @@ Checks are spread out: each next check is jittered and never lands on the hour o
 - Email delivery and provider push subscriptions (such as Gmail's watch) are not used. A mailbox is watched by
   polling a search with `{{last_checked_date}}`.
 - `monitor_create` works only in conversations it can resume: not through the `/v1` API, an agent API key, the
-  widget or a shared agent's public link, and not in workflow nodes or scheduled, webhook or continuation runs
-  (see [Where it works](#where-it-works)).
+  widget or a shared agent's public link, and not in a team chat without an agent, workflow nodes or scheduled,
+  webhook or continuation runs (see [Where it works](#where-it-works)).
 - A user may have 5 active or paused monitors (`MONITOR_MAX_ACTIVE_PER_USER`). Past that, `monitor_create` is
   refused until one ends or is cancelled.
 - A polled monitor checks at most every 5 minutes (`MONITOR_MIN_INTERVAL_SECONDS`): a shorter interval is raised

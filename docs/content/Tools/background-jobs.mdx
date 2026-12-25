@@ -321,6 +321,7 @@ failing is dropped.
 | `AUTO_RESUME_ENABLED` | `true` | Resume conversations with finished results |
 | `AUTO_RESUME_MAX_RESULT_CHARS` | `16000` | Result length a continuation sees (head and tail kept) |
 | `AUTO_RESUME_MAX_CONSECUTIVE` | `5` | Continuations in a row without a user message |
+| `CONTINUATION_RUN_TIMEOUT` | `1200` | Seconds one continuation turn may run |
 | `WEBPUSH_VAPID_PRIVATE_KEY` | unset | VAPID private key; unset, Web Push is off |
 | `WEBPUSH_VAPID_PUBLIC_KEY` | unset | VAPID public key; derived from the private key when unset |
 | `WEBPUSH_VAPID_SUBJECT` | unset | Contact for the push services (`mailto:` or `https:`) |
@@ -331,8 +332,8 @@ running job. See the [Settings Reference](/Deploying/Settings-Reference) for eve
 
 ## Limits
 
-- Background jobs start only in chat turns and in the continuation turns that answer them. Calls in workflow
-  nodes, scheduled and webhook runs, and client-side tools never become jobs (see
+- Background jobs start only in chat turns and in continuation turns. Calls in workflow nodes, scheduled
+  and webhook runs, and client-side tools never become jobs (see
   [How a call becomes a job](#how-a-call-becomes-a-job)).
 - Some built-in tools are never handed off to a background job, however long they take: `check_job`,
   `view_image`, `attachments`, `monitor`, `ask_user`, `report_cannot_complete`, `query_tool_result`,
@@ -354,7 +355,16 @@ running job. See the [Settings Reference](/Deploying/Settings-Reference) for eve
 - At most `AUTO_RESUME_MAX_CONSECUTIVE` (5) continuation turns follow one another without a user message. Past
   that, results wait for `check_job` or the user's next message.
 - A continuation turn answers at most eight job results at once and sees at most `AUTO_RESUME_MAX_RESULT_CHARS`
-  (16,000) characters of each result, keeping its head and tail.
+  (16,000) characters of each result, keeping its head and tail. A longer result that was stored whole reaches it
+  as a preview and a reference that `query_tool_result` reads (see
+  [Large tool results](/Tools/large-toolsets#large-tool-results)).
+- A continuation turn runs for at most `CONTINUATION_RUN_TIMEOUT` (1200 seconds). Past that it ends with a time
+  limit error, and the job results it was given wait for `check_job` or the user's next message. On a worker that
+  uses Celery's solo pool, the default of `docsgpt worker` on macOS and Windows, this limit doesn't apply.
+- In a chat that auto-resume applies to, a chat or continuation turn that has run for about nine minutes stops at its
+  next step, saves its progress and carries on in a new continuation turn, which counts toward
+  `AUTO_RESUME_MAX_CONSECUTIVE`. Workflow agents are not split this way.
+- In a chat without an agent, a continuation turn doesn't search the sources picked for the chat.
 - A continuation turn can't use tools that need approval: such calls are denied.
 - Images a tool shows the model (charts) are shown only in the turn the call ran in. A background job's charts
   are saved as artifacts instead.

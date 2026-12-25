@@ -183,6 +183,6 @@ The view runs on a sandbox origin, which must differ from the app's. On a local 
 - When an MCP tool returns audio, or a binary resource that isn't an image, the model gets a note that it is there, not the content. Images past `ATTACHMENT_MAX_NATIVE_PARTS` (40) in one turn are left out with a note.
 - MCP tool-description warnings only mark an action; DocsGPT never turns a flagged action off. Descriptions are scored only when the server is saved or refreshed, and only while the admin switch and the decision model are both on. See [MCP tool descriptions](/Agents/guardrails#mcp-tool-descriptions).
 - MCP Apps render only with a sandbox origin other than the app's (`MCP_APPS_SANDBOX_URL`, automatic when `API_URL` is on `localhost` or `127.0.0.1`) and `MCP_APPS_ENABLED` on; otherwise their tools show as ordinary steps. See [MCP Apps](#mcp-apps).
-- MCP App views render in the DocsGPT web app's chat. The chat widget doesn't render them.
+- MCP App views render in the DocsGPT web app's chat. The chat widget doesn't render them, and neither do the shared messages on the page of a [shared conversation](/Using/sharing).
 - An MCP App view's HTML can be up to 5 MB; a larger view isn't shown. The tool result handed to a view is limited to 200,000 characters: past that, its content blocks are dropped, then its structured content.
 - An MCP App view can't run a write action on a tool that runs on another person's account. On a team's tool, the view asks first.

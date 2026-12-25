@@ -199,17 +199,18 @@ Revoking a device stops its daemon: the next time it checks in it sees the revoc
   saved **Approve, don't ask again** patterns alike (see [Approval modes](#approval-modes)). The denylist is fixed
   and can't be changed per device.
 - In a scheduled or webhook run, a command on the denylist never runs unattended, even when the schedule lets the
-  device run without approval.
+  device run without approval. It is refused, unless the agent is set to **Ask in Activity and wait** and the person
+  asked approves it (see [Tools that need approval](/Agents/basics#core-components-of-an-agent)).
 - A command in the foreground runs for 30 seconds unless the agent passes a longer `timeout_ms`, which is capped at
   600 seconds. A command started with `background=true` may run up to `DEVICE_JOB_MAX_SECONDS` (3600 seconds by
-  default). Scheduled runs and monitor checks always run commands in the foreground.
+  default). Scheduled and webhook runs, workflow steps and monitor checks always run commands in the foreground.
 - A foreground command whose device doesn't report back within its timeout fails with "device did not respond
   (timed out)". In a background job, a device not heard from for 90 seconds counts as offline (see
   [Long commands as background jobs](#long-commands-as-background-jobs)).
 - Cancelling a running command and keeping a report through a network drop need a `docsgpt-cli` that sends
   `X-Device-Capabilities: cancel,outbox`. An older client can't stop a running command.
 - The device's activity log records each command when it is sent, with its working directory, the approval mode
-  it ran under and why it did or didn't ask. When the device reports back, the log adds the exit code, duration,
-  any error and the size in bytes of the output; a denied command gets the error `denied`, and a command the
-  device never reports on keeps only what was recorded when it was sent. The activity log doesn't store the
-  output itself.
+  it ran under and why it did or didn't ask. The log then adds the device's answer (accepted, denied or
+  auto-approved) and, when the command ends, its exit code, duration, any error and the size in bytes of the output.
+  A command the device never answers keeps only what was recorded when it was sent. The activity log doesn't store
+  the output itself.

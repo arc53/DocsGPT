@@ -215,8 +215,8 @@ An agent's `config` can turn tool search and tool scripts on or off for that age
 
 ## Limits
 
-- A tool result is stored for `query_tool_result` only when it is over `TOOL_RESULT_MAX_TOKENS` (20,000 tokens) and at most `TOOL_RESULT_REF_MAX_BYTES` (8 MB). A larger result, or one from the turn's last tool round, is cut to its start and end instead. See [Large tool results](#large-tool-results).
-- `query_tool_result` takes JMESPath expressions over JSON results only; a text result is read by lines and patterns. One page is at most 8,000 tokens and 1,000 items or lines. See [`query_tool_result`](#query_tool_result).
+- A tool result in a turn is stored for `query_tool_result` only when it is over `TOOL_RESULT_MAX_TOKENS` (20,000 tokens) and at most `TOOL_RESULT_REF_MAX_BYTES` (8 MB). A larger result, or one from the turn's last tool round, is cut to its start and end instead. A [background job](/Tools/background-jobs)'s result is stored once it is over `AUTO_RESUME_MAX_RESULT_CHARS` (16,000 characters). See [Large tool results](#large-tool-results).
+- `query_tool_result` takes JMESPath expressions over JSON results only; a text result is read by lines and patterns. One page is at most 8,000 tokens, and a query can ask for up to 1,000 items or lines. See [`query_tool_result`](#query_tool_result).
 - A stored tool result can be read only by the user whose turn stored it, in the same conversation or run, and only for `TOOL_RESULT_REF_RETENTION_DAYS` (30 days). See [Where results are stored](#where-results-are-stored).
 - Tool search starts only when an agent's own tool actions in a turn are more than `TOOL_SEARCH_THRESHOLD` (30). DocsGPT's server tools don't count, and a model without tool calling never gets it.
 - Tool search doesn't start when another tool of the turn already has an action named `search_tools`.
