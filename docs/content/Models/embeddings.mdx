@@ -44,7 +44,7 @@ The model is downloaded on first use and cached, together with its tokenizer, un
 
 DocsGPT knows the pooling, vector width and context window of the models in its registry (`all-mpnet-base-v2`, `granite-embedding-311m-multilingual-r2`, `granite-embedding-97m-multilingual-r2`). For any other repository it reads those from the repository's own `1_Pooling/config.json` and `modules.json`. If a repository declares neither, mean pooling with L2 normalization is assumed and a warning is logged — pin the real values with `EMBEDDINGS_POOLING` (`cls` or `mean`) and `EMBEDDINGS_NORMALIZE`.
 
-Models with a Dense projection layer (for example `sentence-transformers/LaBSE`) are refused at startup: FastEmbed cannot apply the projection, so the vectors would be the wrong width and in a different space.
+Models with a Dense projection layer (for example `sentence-transformers/LaBSE`) are refused when DocsGPT loads them: FastEmbed cannot apply the projection, so the vectors would be the wrong width and in a different space.
 
 For an offline or air-gapped install, pre-fetch the model at build or setup time:
 
@@ -181,7 +181,7 @@ Raise it only if your chunks are short and uniform in length.
 
 Each embedding model produces vectors of a fixed dimension, and your vector store is created with that dimension. **Changing `EMBEDDINGS_NAME` to a model with a different dimension is not compatible with an existing index** — FAISS will raise a dimension-mismatch error, and pgvector/Qdrant tables are sized to the original dimension.
 
-After a model change, a reingest of an uploaded source first re-embeds its stored chunks with the new model, as `python -m docsgpt.scripts.reembed` does for every source, wikis included; a wiki can't be re-ingested, so the script is its only route. That rebuilds a FAISS index at a new dimension, but `pgvector` and Qdrant hold every source at one width. How to switch depends on the store; the end of this section covers FAISS and `pgvector`. The [GraphRAG](/Sources/GraphRAG) graph tables are sized to the embedding dimension at creation time too.
+After a model change, a reingest of an uploaded source first re-embeds its stored chunks with the new model, as `python -m docsgpt.scripts.reembed` does for every source, wikis included. A wiki can't be re-ingested: run the script, or edit one of its pages, which embeds every page of that wiki again. Re-embedding rebuilds a FAISS index at a new dimension, but `pgvector` and Qdrant hold every source at one width. How to switch depends on the store; the end of this section covers FAISS and `pgvector`. The [GraphRAG](/Sources/GraphRAG) graph tables are sized to the embedding dimension at creation time too.
 
 ### A matching dimension is not a matching model
 
@@ -215,12 +215,12 @@ To plug in a different embedding library, look at these classes:
 - One embedding model, `EMBEDDINGS_NAME`, serves the whole install: every source is embedded and searched with it, and there is no per-source choice.
 - With `EMBEDDINGS_NAME` unset, the first boot pins the model in the database: `ibm-granite/granite-embedding-311m-multilingual-r2` for a new install, `huggingface_sentence-transformers/all-mpnet-base-v2` for an install that already has sources. Setting `EMBEDDINGS_NAME` overrides the pin.
 - A local model must be one FastEmbed ships or a Hugging Face repository with an ONNX export at `onnx/model.onnx`. A repository with PyTorch weights only doesn't load, and a model with a Dense projection layer is refused when DocsGPT loads it.
-- The only OpenAI model built in is `text-embedding-ada-002`; other OpenAI embedding models work only through `EMBEDDINGS_BASE_URL`. See [Using OpenAI Embeddings](#using-openai-embeddings).
-- Azure OpenAI is supported for embeddings only, and only for the built-in `text-embedding-ada-002` entry. See [Azure OpenAI Embeddings](#azure-openai-embeddings).
+- Two OpenAI models are built in: `openai_text-embedding-3-small` and `openai_text-embedding-ada-002`. Other OpenAI embedding models, such as `text-embedding-3-large`, work only through `EMBEDDINGS_BASE_URL`. See [Using OpenAI Embeddings](#using-openai-embeddings).
+- Azure OpenAI is supported for embeddings only, not for chat models, and only under one of the two built-in OpenAI names; the deployment decides which model answers. See [Azure OpenAI Embeddings](#azure-openai-embeddings).
 - Changing `EMBEDDINGS_NAME` doesn't re-embed existing sources. A model of the same width raises no error and searches a different vector space, and a source's chunks can't be added or edited (`409` `embedding_model_mismatch`) until it is re-embedded or re-ingested. See [A matching dimension is not a matching model](#a-matching-dimension-is-not-a-matching-model).
 - The re-embed script, and the re-embedding a reingest does after a model change, work on pgvector, Qdrant and FAISS; not on Milvus, Elasticsearch or MongoDB, where a reingest of an uploaded source is refused and the source has to be deleted and added again. On pgvector and Qdrant every source shares one vector width; see [Vector Stores](/Deploying/Vector-Stores#limits).
 - Each search query is clipped to `EMBEDDINGS_MAX_QUERY_TOKENS` tokens (`512`) before it is embedded, whichever embedder runs; the rest of a longer query is not searched. See [Search query length](#search-query-length).
-- With `EMBEDDINGS_DELEGATE_TO_WORKER` on (the default), search depends on a worker consuming `EMBEDDINGS_QUEUE`: without one, a search fails after waiting up to `EMBEDDINGS_DELEGATE_TIMEOUT` (60 seconds), and the answer then says the sources could not be searched. See [Where the model runs](#where-the-model-runs).
+- With `EMBEDDINGS_DELEGATE_TO_WORKER` on (the default), search depends on a worker consuming `EMBEDDINGS_QUEUE`: without one, a search fails after waiting up to `EMBEDDINGS_DELEGATE_TIMEOUT` (60 seconds), and the answer then says the sources could not be searched. `POST /api/search` answers `500`, and the MCP `search_docs` tool returns an error. See [Where the model runs](#where-the-model-runs).
 - In remote mode (`EMBEDDINGS_BASE_URL`), `EMBEDDINGS_KEY` is the only key sent, and worker delegation is off.
 
 | Setting | Default | Effect |

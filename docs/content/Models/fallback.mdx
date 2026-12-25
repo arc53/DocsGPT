@@ -64,8 +64,10 @@ See [Cloud Providers](/Models/cloud-providers) for provider names and model ids,
 ## Limits
 
 - A failed model call gets one fallback attempt. If the fallback model fails too, the error is returned, and no third model is tried, even when the agent has more models selected.
+- A fallback takes over only from a model that was called and failed. A missing default model, or a saved model that is disabled or deleted, stops the request before any fallback is tried.
+- An agent's other models back up only that agent's own chats and runs. A workflow's **AI Agent** step, and a chat without an agent, can fall back only to the global fallback.
 - The fallback is skipped, and the primary model's error returned, when the request would not fit it: the primary failed on its context window and the fallback's window is no larger, the estimated prompt is more than 10% over the fallback's window, or an attached file has no text the fallback could read instead.
-- A streamed answer that stalls after its text has started is not handed to the fallback: the turn ends with the error, since a fallback would repeat what the user already has.
+- A streamed answer that stalls after its text or a tool call has started is not handed to the fallback: the turn ends with the error, since a fallback would repeat what the user already has. After other errors the fallback does take over, and its answer follows the partial text already sent.
 - A stream that has already sent its finish signal is not handed to the fallback when only its closing frames (the usage chunk, `[DONE]`) fail.
 - In a streamed call, a transport error before the model sends anything is retried once on the same model before the fallback is tried.
 - A run that reaches its time limit or its payer's or agent's allowance stops; the fallback is not tried.
@@ -74,5 +76,5 @@ See [Cloud Providers](/Models/cloud-providers) for provider names and model ids,
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `LLM_FIRST_TOKEN_TIMEOUT` | `300` | Seconds a stream may take to send its first chunk; past it the call hands off to the fallback. |
-| `LLM_STREAM_STALL_TIMEOUT` | `120` | Longest gap between chunks after the first; past it the call hands off, unless answer text has started. |
+| `LLM_STREAM_STALL_TIMEOUT` | `120` | Longest gap in seconds between chunks after the first; past it the call hands off, unless the answer has started. After a reasoning chunk the longer of this and the first-token timeout applies, so 300 seconds by default. |
 | `LLM_ANSWER_TIMEOUT` | `600` | Seconds from the start of a stream for the answer to begin; a model still only reasoning then hands off. Raised to the first-token timeout when that is longer; `0` turns it off. |

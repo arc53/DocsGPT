@@ -41,7 +41,7 @@ Operators who want a model available to everyone configure it on the server inst
 **Test** sends a tiny request (`hi`, with a 1-token limit, or 16 for the Responses protocol) to the endpoint with the values currently in the form, before anything is saved, and shows **Connection successful.** or the provider's error. It gives up when the endpoint stays silent for 20 seconds, so a reasoning model that takes a while to answer still passes, and it doesn't follow redirects. When you edit a saved model, leave **API key** blank to test (and keep) the stored key. If you change the base URL to another host (a different scheme, host or port), enter the key again: the stored key is only sent to the host it was saved for, so the test and the save are refused without it.
 
 If the endpoint is [hosted DocsGPT](/Models/cloud-providers#hosted-docsgpt), the operator's opt-in also
-applies to **Test connection** and to saved models under other names. When the service is off, a
+applies to **Test** and to saved models under other names. When the service is off, a
 connection test stops before sending a request.
 
 ## Where the model appears
@@ -82,7 +82,7 @@ The copy belongs to the team and names you as the person who added it. From then
 
 ## Public endpoints only
 
-The base URL must resolve to a public address. DocsGPT refuses `localhost`, loopback, private (RFC 1918), link-local, carrier-grade NAT, multicast and reserved addresses, both when you save the model and on every request, and pins each request to the address it checked. This stops users from turning the instance into a proxy to its internal network. The operator can open specific private hosts with `SAFE_URL_ALLOWED_HOSTS`; see [Allowing private hosts](/Deploying/Security#allowing-private-hosts) and [Outbound network access](/Deploying/Security#outbound-network-access).
+The base URL must resolve to a public address. DocsGPT refuses `localhost`, loopback, private (RFC 1918), link-local, carrier-grade NAT, multicast and reserved addresses, both when you save the model and on every request, and pins each request to the address it checked. This stops users from turning the instance into a proxy to its internal network. The operator can open specific private hosts with `SAFE_URL_ALLOWED_HOSTS`, but the name `localhost` stays refused even when listed: for a loopback server, list its IP address and use it in the base URL. See [Allowing private hosts](/Deploying/Security#allowing-private-hosts) and [Outbound network access](/Deploying/Security#outbound-network-access).
 
 So, unless the operator has opened its host, a model running on the same machine or your LAN (a local Ollama, LM Studio or vLLM) can't be added here. Configure it as the operator instead, with `OPENAI_BASE_URL` or a model YAML, which aren't checked: see [Local inference](/Models/local-inference).
 
@@ -133,13 +133,13 @@ The response is the saved model without its key. Its `id` is what an agent's `de
 ## Limits
 
 - Custom Models adds only endpoints that speak the OpenAI API, through Chat Completions (`/chat/completions`) or Responses (`/responses`). A provider's own API shape, such as Anthropic's or Gemini's, can't be added here.
-- A custom model's base URL must be a public address, checked when the model is saved and on every request, unless the operator opens its host with `SAFE_URL_ALLOWED_HOSTS`. See [Public endpoints only](#public-endpoints-only).
+- A custom model's base URL must be a public address, checked when the model is saved and on every request, unless the operator opens its host with `SAFE_URL_ALLOWED_HOSTS`. The name `localhost` is refused even when listed. See [Public endpoints only](#public-endpoints-only).
 - A custom model can't be saved without an API key. The key is stored encrypted and the API never returns it; see [How the API key is stored](#how-the-api-key-is-stored).
 - A custom model's stored key is sent only to the host it was saved for: moving the base URL to another scheme, host or port needs the key again, and the test or save is refused without it.
 - A custom model's context window is between 1,000 and 10,000,000 tokens, `128000` by default; a value outside that range is refused.
 - **Test** gives up when the endpoint stays silent for 20 seconds, and it doesn't follow redirects.
 - A team workspace never offers a person's own custom models: a team chat offers the instance's models and the team's, a team's agents and workflows can use no custom model but the team's, and personal agents never run on a team's. See [Team models](#team-models).
 - Only a team's Admins and Owner add, change, test, copy into or delete the team's custom models, and only in the app: a personal access token can read them but gets `403` `not_available_to_tokens` for every change.
-- When a custom model is deleted, or its key can no longer be decrypted, agents that use it fall back to the instance's default model, but workflow nodes set to it fail until another model is picked. See [Where the model appears](#where-the-model-appears).
+- When a custom model is disabled or deleted, or its key can no longer be decrypted, agents that have it as their default model and workflow steps set to it stop until another model is picked or the original works again. Neither moves to the instance's default model. See [Where the model appears](#where-the-model-appears).
 - Calls to a custom model are recorded with their tokens and a cost of $0, so they count toward token limits and never toward cost limits.
 - No setting turns Custom Models off: every signed-in user can add models of their own, and every team Admin can add models for the team.
