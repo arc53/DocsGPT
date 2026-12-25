@@ -22,7 +22,6 @@ _HTML_TAG_NAMES = """
     template textarea tfoot th thead time title tr track tt u ul var video wbr
 """.split()
 _HTML_TAG_PATTERN = "|".join(_HTML_TAG_NAMES)
-_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _HTML_TAG_LOWERCASE = re.compile(r"</?(?:%s)(?=[\s/>])[^<>]*>" % _HTML_TAG_PATTERN)
 # Tag-shapes inside an <svg> are all markup, so strip them there rather than
 # listing names like "path" globally, where they would eat prose placeholders.
@@ -41,23 +40,6 @@ _HTML_BARE_TAG = re.compile(r"</?(%s)\s*>" % _HTML_TAG_PATTERN, re.IGNORECASE)
 _HTML_CLOSING_TAG = re.compile(r"</(%s)\s*>" % _HTML_TAG_PATTERN, re.IGNORECASE)
 
 
-def _strip_html(text: str) -> str:
-    """Remove inline SVG markup, known HTML tags and HTML comments from text.
-
-    Comments go first, so a tag commented out cannot make a generic argument of
-    the same name look like markup.
-    """
-    text = _HTML_COMMENT.sub("", text)
-    text = _SVG_ELEMENT.sub(lambda match: _ANY_TAG.sub("", match.group(0)), text)
-    text = _HTML_TAG_ANY_CASE.sub("", text)
-    closed = {match.group(1).lower() for match in _HTML_CLOSING_TAG.finditer(text)}
-    if closed:
-        text = _HTML_BARE_TAG.sub(
-            lambda match: "" if match.group(1).lower() in closed else match.group(0), text
-        )
-    return _HTML_TAG_LOWERCASE.sub("", text)
-
-
 # A fenced code block opens with three or more backticks or tildes, indented by
 # at most three spaces (CommonMark). Backtick info strings cannot hold backticks.
 _FENCE_OPEN = re.compile(r"^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
@@ -74,26 +56,87 @@ def _header_text(line: str) -> str:
     return _ATX_MARKS.sub("", line).strip()
 
 
-def _strip_html_outside_fences(text: str) -> str:
-    """Strip HTML tags and comments from Markdown while preserving fenced code blocks."""
+def _strip_comments(text: str) -> str:
+    """Remove complete comments before their contents can open fences or headings.
+
+    Args:
+        text: Markdown source.
+
+    Returns:
+        The source with literal comments in fenced examples left intact.
+        Each search resumes after the last closer. If no closer remains,
+        the entire unmatched suffix is literal and needs no further searches.
+    """
+    if "<!--" not in text:
+        return text
+
     out: List[str] = []
-    prose: List[str] = []
     open_fence: Optional[str] = None
+    end = 0
+    keep_from = 0
+    for line in text.splitlines(keepends=True):
+        start, end = end, end + len(line)
+        if start >= keep_from:
+            was_fenced = open_fence is not None
+            open_fence = MarkdownParser._next_fence_state(line.rstrip("\r\n"), open_fence)
+            if was_fenced or open_fence is not None:
+                continue
+
+        opener = text.find("<!--", max(start, keep_from), end)
+        while opener != -1:
+            closer = text.find("-->", opener + 4)
+            if closer == -1:
+                return "".join(out) + text[keep_from:]
+            out.append(text[keep_from:opener])
+            keep_from = closer + 3
+            opener = text.find("<!--", keep_from, end)
+    out.append(text[keep_from:])
+    return "".join(out)
+
+
+def _strip_html_outside_fences(text: str) -> str:
+    """Strip prose tags using closing tags from the entire section.
+
+    Args:
+        text: A Markdown section after comment removal.
+
+    Returns:
+        The cleaned section, preserving code and ignoring tags in examples
+        when deciding whether a bare tag like Array<Map> is markup.
+    """
+    parts: List[str] = []
+    prose: List[str] = []
+    prose_indices: List[int] = []
+    closed = set()
+    open_fence: Optional[str] = None
+
+    def flush_prose() -> None:
+        if not prose:
+            return
+        run = _SVG_ELEMENT.sub(lambda match: _ANY_TAG.sub("", match.group(0)), "".join(prose))
+        run = _HTML_TAG_ANY_CASE.sub("", run)
+        closed.update(match.group(1).lower() for match in _HTML_CLOSING_TAG.finditer(run))
+        prose_indices.append(len(parts))
+        parts.append(run)
+        prose.clear()
 
     for line in text.splitlines(keepends=True):
         was_fenced = open_fence is not None
         open_fence = MarkdownParser._next_fence_state(line.rstrip("\r\n"), open_fence)
         if was_fenced or open_fence is not None:
-            if prose:
-                out.append(_strip_html("".join(prose)))
-                prose.clear()
-            out.append(line)
+            flush_prose()
+            parts.append(line)
         else:
             prose.append(line)
+    flush_prose()
 
-    if prose:
-        out.append(_strip_html("".join(prose)))
-    return "".join(out)
+    for i in prose_indices:
+        if closed:
+            parts[i] = _HTML_BARE_TAG.sub(
+                lambda match: "" if match.group(1).lower() in closed else match.group(0), parts[i]
+            )
+        parts[i] = _HTML_TAG_LOWERCASE.sub("", parts[i])
+    return "".join(parts)
 
 
 class MarkdownParser(BaseParser):
@@ -155,7 +198,7 @@ class MarkdownParser(BaseParser):
         """
         markdown_tups: List[Tuple[Optional[str], str]] = []
         paths: List[List[str]] = []
-        lines = markdown_text.split("\n")
+        lines = _strip_comments(markdown_text).split("\n")
 
         current_header = None
         current_text = ""

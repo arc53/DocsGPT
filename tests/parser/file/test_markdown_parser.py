@@ -300,3 +300,29 @@ def test_markdown_strips_comment_spanning_chunk_boundary() -> None:
     assert "secret" not in joined
     assert "<!--" not in joined
     assert "visible text" in joined
+
+
+def test_markdown_keeps_repeated_unmatched_comment_openers() -> None:
+    content = "<!-- removed -->visible\n" + "<!-- draft note\n" * 2000
+    tups = MarkdownParser(max_tokens=256).markdown_to_tups(content)
+    assert "".join(body for _, body in tups) == "visible\n" + ("<!-- draft note\n" * 2000).rstrip("\n")
+
+
+def test_markdown_comments_hide_fences_and_headings_but_not_real_code() -> None:
+    content = "# H\n<!--\n```\nhidden note\n```\n# hidden title\n-->\n~~~html\n<!-- literal -->\n~~~\n"
+    assert MarkdownParser().markdown_to_tups(content) == [("H", "\n~~~html\n<!-- literal -->\n~~~\n\n")]
+
+
+def test_markdown_matches_prose_tags_across_fences_only() -> None:
+    content = "# H\n<DIV>\n```html\n</Map>\n<b>example</b>\n```\n</DIV>\nArray<Map>\n"
+    assert MarkdownParser().markdown_to_tups(content) == [
+        ("H", "\n```html\n</Map>\n<b>example</b>\n```\n\nArray<Map>\n\n")
+    ]
+
+
+def test_markdown_resumes_after_a_comment_on_the_same_line() -> None:
+    content = "first<!--\n```\n--> second<!-- another --> third\n# Visible\nbody"
+    assert MarkdownParser().markdown_to_sections(content) == (
+        [(None, "first second third\n"), ("Visible", "body\n")],
+        [[], ["Visible"]],
+    )
