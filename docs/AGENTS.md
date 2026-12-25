@@ -188,8 +188,8 @@ website: /product/agents
   page may name with the text of its link. To link to a website page that is not there, add
   it with link text that describes that page (its headline, not "learn more"). The build
   fails on a route the list does not hold.
-- **`npm run website:check`** fails on such a route, on a listed route no page uses, and on
-  a listed route missing from the website's sitemap, which is how a page renamed or removed
+- **`npm run website:check`** fails on such a route, on a field that isn't written on one
+  line as above, on a listed route no page uses, and on a listed route missing from the website's sitemap, which is how a page renamed or removed
   there is noticed (the internal link check never sees these links). It fetches
   `https://www.docsgpt.cloud/sitemap.xml`; when that cannot be read it warns and
   checks the rest, and `-- --offline` skips the fetch.

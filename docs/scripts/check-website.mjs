@@ -30,7 +30,8 @@ const SITEMAP = `${WEBSITE}/sitemap.xml`;
 
 const PAGE_RE = /\.mdx?$/;
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?\r?\n)?---/;
-// The key and the route, each quoted or not; a YAML comment may follow the route.
+const KEY_RE = /^(['"]?)website\1[ \t]*:/m;
+// The key and the route on one line, each quoted or not; a YAML comment may follow the route.
 const FIELD_RE = /^(['"]?)website\1[ \t]*:[ \t]*(['"]?)(\S*?)\2(?:[ \t]+#.*)?[ \t]*$/m;
 // A website route: "/product/agents", no host, no trailing slash, no query.
 const ROUTE_RE = /^\/[a-z0-9-]+(\/[a-z0-9-]+)*$/;
@@ -39,11 +40,12 @@ const ROUTE_RE = /^\/[a-z0-9-]+(\/[a-z0-9-]+)*$/;
  * Reads a page's `website` frontmatter field.
  *
  * @param {string} text The page's source.
- * @returns {string | undefined} The route, or undefined when the page has none.
+ * @returns {string | undefined} The route, undefined when the page has no such field, or an empty string when the
+ *   field is not a route on one line. YAML has more ways to write a value than this reads, so those fail the check.
  */
 export function readWebsite(text) {
-  const block = text?.match(FRONTMATTER_RE)?.[1];
-  return block?.match(FIELD_RE)?.[3] || undefined;
+  const block = text?.match(FRONTMATTER_RE)?.[1] ?? '';
+  return KEY_RE.test(block) ? (block.match(FIELD_RE)?.[3] ?? '') : undefined;
 }
 
 /**
@@ -83,6 +85,12 @@ export function websiteProblems({ pages, catalogue, live }) {
   const used = new Set();
   for (const { page, website } of pages) {
     if (website === undefined) continue;
+    if (!website) {
+      problems.push(
+        `content/${page} has a \`website\` field without a route on one line, such as \`website: /deploy\`.`,
+      );
+      continue;
+    }
     used.add(website);
     if (!Object.hasOwn(catalogue, website)) {
       problems.push(
@@ -144,21 +152,32 @@ export async function fetchText(url, signal) {
 }
 
 /**
+ * Reads a sitemap's routes after making sure it arrived whole, so a missing route means a missing page.
+ *
+ * @param {string} url Where the text came from.
+ * @param {string} xml The text.
+ * @returns {Set<string>} The routes; it throws when the text is no sitemap or is cut short.
+ */
+function wholeSitemapRoutes(url, xml) {
+  if (!/<urlset[\s>]/.test(xml) || !xml.includes('</urlset>')) throw new Error(`${url} is not a sitemap`);
+  return sitemapRoutes(xml);
+}
+
+/**
  * Reads the routes the website serves, from its sitemap index and the sitemaps it names.
  *
  * @param {number} [limit] Milliseconds all the requests may take together, so a slow website can't hold up the job.
- * @returns {Promise<Set<string>>} The routes; it throws when the time is up.
+ * @returns {Promise<Set<string>>} The routes; it throws when the time is up or a sitemap can't be read.
  */
 export async function liveRoutes(limit = 30_000) {
   const signal = AbortSignal.timeout(limit);
-  const index = await fetchText(SITEMAP, signal);
-  const nested = sitemapLocations(index).filter((loc) => loc.endsWith('.xml'));
-  if (!nested.length) return sitemapRoutes(index);
+  const root = await fetchText(SITEMAP, signal);
+  if (!root.includes('</sitemapindex>')) return wholeSitemapRoutes(SITEMAP, root);
   const routes = new Set();
-  for (const loc of nested) {
+  for (const loc of sitemapLocations(root)) {
     // Only the website's own sitemaps: the index is fetched text, not a list to follow anywhere.
-    if (new URL(loc).origin !== WEBSITE) continue;
-    for (const route of sitemapRoutes(await fetchText(loc, signal))) routes.add(route);
+    if (new URL(loc).origin !== WEBSITE) throw new Error(`${loc} is on another origin`);
+    for (const route of wholeSitemapRoutes(loc, await fetchText(loc, signal))) routes.add(route);
   }
   return routes;
 }

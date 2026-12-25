@@ -32,7 +32,7 @@ test('leaves a YAML comment after the route out', () => {
   assert.equal(readWebsite(page('website: /deploy # note\n')), '/deploy');
   assert.equal(readWebsite(page('website: "/deploy" # note\n')), '/deploy');
   assert.equal(readWebsite(page('website: /deploy#note\n')), '/deploy#note');
-  assert.equal(readWebsite(page('website: # /deploy\n')), undefined);
+  assert.equal(readWebsite(page('website: # /deploy\n')), '');
 });
 
 test('reads the routes of a sitemap, the home page as "/"', () => {
@@ -65,6 +65,39 @@ test('a sitemap request follows no redirect', async (t) => {
   await assert.rejects(fetchText(`${origin}/sitemap.xml`), /answered 302/);
   assert.deepEqual(asked, ['/sitemap.xml']);
   assert.equal(await fetchText(`${origin}/sitemap-0.xml`), '<urlset></urlset>');
+});
+
+test('a website field that is not a route on one line fails, naming the page', () => {
+  for (const field of ['website:\n  /deploy\n', 'website: !!str /deploy\n', 'website: # /deploy\n', '"website":\n']) {
+    const website = readWebsite(page(field));
+    assert.equal(website, '', field);
+    const problems = websiteProblems({ pages: [...PAGES, { page: 'Tools/basics.mdx', website }], catalogue: CATALOGUE });
+    assert.equal(problems.length, 1, field);
+    assert.match(problems[0], /Tools\/basics\.mdx.*on one line/);
+  }
+});
+
+test('a sitemap that cannot be read whole gives no routes at all', async (t) => {
+  const own = 'https://www.docsgpt.cloud';
+  const urlset = `<urlset><url><loc>${own}/deploy</loc></url></urlset>`;
+  const index = (...urls) =>
+    `<sitemapindex>${urls.map((url) => `<sitemap><loc>${url}</loc></sitemap>`).join('')}</sitemapindex>`;
+  let files;
+  t.mock.method(globalThis, 'fetch', async (url) => new Response(files[new URL(url).pathname]));
+
+  files = { '/sitemap.xml': index(`${own}/a.xml`, `${own}/b`), '/a.xml': urlset, '/b': '<urlset></urlset>' };
+  assert.deepEqual(await liveRoutes(), new Set(['/deploy']));
+  files = { '/sitemap.xml': urlset };
+  assert.deepEqual(await liveRoutes(), new Set(['/deploy']));
+
+  for (const broken of ['<!doctype html><title>Down</title>', '', '<urlset><url><loc>https://www.do', index(`${own}/c.xml`)]) {
+    files = { '/sitemap.xml': index(`${own}/a.xml`, `${own}/b`), '/a.xml': urlset, '/b': broken };
+    await assert.rejects(liveRoutes(), /\/b is not a sitemap/, broken);
+  }
+  files = { '/sitemap.xml': '<!doctype html>' };
+  await assert.rejects(liveRoutes(), /sitemap\.xml is not a sitemap/);
+  files = { '/sitemap.xml': index(`${own}/a.xml`, 'https://cdn.example.com/b.xml'), '/a.xml': urlset };
+  await assert.rejects(liveRoutes(), /another origin/);
 });
 
 test('the time limit covers all the sitemaps together, not each one', async (t) => {
