@@ -42,6 +42,8 @@ interface ParsedResult {
       parameter: string;
       reason?: 'duplicate_credential';
     }[];
+    /** Indexes into `actions` of those whose URL comes from their path's or operation's own server. */
+    own_server_action_indexes?: number[];
   };
   actions: APIActionType[];
 }
@@ -177,31 +179,34 @@ export default function ImportSpecModal({
       : selectedActions.has(warning.action_index),
   );
 
-  // Without a spec-wide server the parser leaves an action's URL as its path,
-  // so the entered base is prefixed; an operation's or path's own absolute
-  // server keeps its host. With one, only a URL that starts with the spec's
-  // base at a segment boundary is rebased, so text that merely contains it
-  // (an override's own path, `/v10` for `/v1`) is left alone.
-  const rebaseUrl = (url: string, specBase: string, base: string) => {
-    if (!specBase) return /^https?:\/\//i.test(url) ? url : `${base}${url}`;
-    const rest = url.slice(specBase.length);
-    return url.startsWith(specBase) && /^(?:$|[/?#])/.test(rest)
-      ? `${base}${rest}`
-      : url;
-  };
+  // The parser lists the actions that use their path's or operation's own
+  // server; they keep their URL. Every other action inherits the spec's
+  // server, so its leading spec base (empty when the spec has none) is
+  // swapped for the entered one.
+  const rebaseUrl = (url: string, specBase: string, base: string) =>
+    url.startsWith(specBase) ? `${base}${url.slice(specBase.length)}` : url;
 
   const handleImport = () => {
     if (!parsedResult) return;
-    const actionsToImport = parsedResult.actions
-      .filter((_, i) => selectedActions.has(i))
-      .map((action) => ({
-        ...action,
-        url: rebaseUrl(
-          action.url,
-          parsedResult.metadata.base_url,
-          baseUrl.trim(),
-        ),
-      }));
+    const ownServer = new Set(
+      parsedResult.metadata.own_server_action_indexes ?? [],
+    );
+    const actionsToImport = parsedResult.actions.flatMap((action, i) =>
+      selectedActions.has(i)
+        ? [
+            {
+              ...action,
+              url: ownServer.has(i)
+                ? action.url
+                : rebaseUrl(
+                    action.url,
+                    parsedResult.metadata.base_url,
+                    baseUrl.trim(),
+                  ),
+            },
+          ]
+        : [],
+    );
     onImport(actionsToImport);
     handleClose();
   };

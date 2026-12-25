@@ -385,11 +385,13 @@ describe('ImportSpecModal auth warnings', () => {
 
 describe('ImportSpecModal base URL', () => {
   // Imports the parsed actions with the Base URL field set to `entered` and
-  // returns the URLs handed to onImport.
+  // returns the URLs handed to onImport. `ownServer` lists the actions the
+  // parser reports as using their own server.
   const importUrls = async (
     specBase: string,
     urls: string[],
     entered: string,
+    ownServer: number[] = [],
   ) => {
     parseSpec.mockResolvedValueOnce({
       ok: true,
@@ -400,6 +402,7 @@ describe('ImportSpecModal base URL', () => {
           description: '',
           version: '1',
           base_url: specBase,
+          own_server_action_indexes: ownServer,
         },
         actions: urls.map((url, i) => ({
           name: `action_${i}`,
@@ -450,6 +453,7 @@ describe('ImportSpecModal base URL', () => {
         '',
         ['https://uploads.example.com/files', '/files'],
         'https://api.example.com',
+        [0],
       ),
     ).toEqual([
       'https://uploads.example.com/files',
@@ -464,6 +468,7 @@ describe('ImportSpecModal base URL', () => {
         '/api/v1',
         ['https://uploads.example.com/api/v1/files', '/api/v1/users'],
         'https://api.example.com/v2',
+        [0],
       ),
     ).toEqual([
       'https://uploads.example.com/api/v1/files',
@@ -480,9 +485,28 @@ describe('ImportSpecModal base URL', () => {
           'https://api.example.com/v1/users',
         ],
         'https://api.example.com/v2',
+        [0],
       ),
     ).toEqual([
       'https://api.example.com/v10/files',
+      'https://api.example.com/v2/users',
+    ]);
+  });
+
+  // An override whose server starts with the spec's base is not inherited.
+  it('keeps an own-server URL that starts with the spec base', async () => {
+    expect(
+      await importUrls(
+        'https://api.example.com/v1',
+        [
+          'https://api.example.com/v1/uploads/files',
+          'https://api.example.com/v1/users',
+        ],
+        'https://api.example.com/v2',
+        [0],
+      ),
+    ).toEqual([
+      'https://api.example.com/v1/uploads/files',
       'https://api.example.com/v2/users',
     ]);
   });
