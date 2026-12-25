@@ -351,8 +351,8 @@ curl -X POST http://localhost:7091/v1/chat/completions \
 
 - **Opt-in** — no header means today's behavior (every request runs).
 - **Non-streaming only** — streaming replay is not supported.
-- A completed key **replays the cached body** (and status) for **24 hours**.
-- A request with a key whose first attempt is **still in flight** returns **HTTP 409**.
+- A key whose request succeeded **replays the cached body** (and status) for **24 hours**. An error is not kept: the retry runs the agent again.
+- A request with a key whose first attempt is **still in flight** returns **HTTP 409**. After 5 minutes the first attempt counts as dead, even if it is still running: the retry then runs the agent again.
 - Keys are scoped per agent and capped at **256 characters** (oversized keys are rejected).
 
 ## System Prompt Override
@@ -453,8 +453,7 @@ Use [`/api/answer` or `/stream`](/API/agent-api) if you need sidebar visibility 
 - Nobody can approve a tool action through `/v1`: a `role: "tool"` message a client posts for a call that needs approval is not taken as its result, and the call is recorded as denied. See [Base URL & Auth](#base-url--auth).
 - `/v1` never asks clarifying questions: the assistant answers without asking.
 - When a client disconnects from a streamed `/v1` answer, the agent stops and saves what it wrote so far; a `/v1` stream can't be reconnected.
-- `/v1` sends the `usage` chunk just before the chunk with `finish_reason`, not after it. See [Streaming](#streaming).
-- `/v1` replays a response for an `Idempotency-Key` only on non-streaming requests, for 24 hours, with keys of up to 256 characters. See [Idempotent Retries](#idempotent-retries).
+- `/v1` replays a successful response for an `Idempotency-Key` only on non-streaming requests, for 24 hours, with keys of up to 256 characters. A retry sent more than 5 minutes after a first request that is still running runs the agent again. See [Idempotent Retries](#idempotent-retries).
 - `/v1` session headers link requests to a conversation only while Redis is reachable, for `V1_SESSION_TTL_SECONDS` (24 hours by default) after the last request. See [Session headers](#session-headers).
 - Conversations made through `/v1` never appear in the agent owner's sidebar.
 - A file sent inline to `/v1` can be up to `UPLOAD_MAX_FILE_BYTES` (100 MB by default); a larger, unreadable or unsupported file is removed from the request. `file_id` parts and remote image URLs are passed on unchanged. See [Files and Images](#files-and-images).

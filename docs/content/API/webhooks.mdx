@@ -148,9 +148,9 @@ When the agent's own limit is reached, the agent does not run, but the task stil
 }
 ```
 
-While outside access is paused, the task ends the same way with `"status": "agent_paused"`: the [usage quota](/Deploying/Usage-Quotas) of the person who pays for the agent's outside access is used up (before the run or part way, with what it did so far under `result`), the payer's account is deactivated or, on a team agent, the payer is no longer an Admin there. The error says only that the agent is paused, never whose quota or how much is used. A team agent with nobody to pay for its outside access ends with `"status": "no_payer"`. See [Who pays](/Using/team-workspaces#who-pays).
+While outside access is paused, the task ends the same way with `"status": "agent_paused"`: the [usage quota](/Deploying/Usage-Quotas) of the person who pays for the agent's outside access is used up (before the run or part way, with what it did so far under `result`), the payer's account is deactivated or, on a team agent, the payer no longer has a role that may [take the team's items outside](/Using/team-workspaces#who-can-take-items-outside) (Admin, or Editor where the team allows **Editors too**) or the team is locked. The error says only that the agent is paused, never whose quota or how much is used. A team agent with nobody to pay for its outside access ends with `"status": "no_payer"`. See [Who pays](/Using/team-workspaces#who-pays).
 
-A run that takes longer than `WEBHOOK_RUN_TIMEOUT` (default 600 seconds; a value below 30 counts as 30) is stopped, and the task also ends with `SUCCESS`, with `"status": "timeout"`. A run that still hasn't stopped 60 seconds later is killed by the worker, and its task ends with `FAILURE`. Anything the agent did before it was stopped, such as a tool action, has already taken effect. On a self-hosted instance, raise the setting if your agent legitimately needs longer.
+A run that takes longer than `WEBHOOK_RUN_TIMEOUT` (default 600 seconds; a value below 30 counts as 30) is stopped, and the task also ends with `SUCCESS`, with `"status": "timeout"`. A run that still hasn't stopped 60 seconds later is killed by the worker, and its task ends with `FAILURE`. Anything the agent did before it was stopped, such as a tool action, has already taken effect. If the time runs out while DocsGPT is still loading the agent, before the run has started, the task ends with `FAILURE` instead. On a self-hosted instance, raise the setting if your agent legitimately needs longer.
 
 ```json
 {
@@ -159,13 +159,15 @@ A run that takes longer than `WEBHOOK_RUN_TIMEOUT` (default 600 seconds; a value
 }
 ```
 
+Both time limits need a worker on Celery's prefork pool, the default on Linux and in the Docker images. The solo pool, which `docsgpt worker` uses on macOS and Windows, applies neither, so a run there lasts until it ends by itself.
+
 While a task is `PENDING`, `/api/task_status` returns `503` if no worker answers; a `PENDING` task and no reachable worker usually means the worker isn't running.
 
 The `task_id` is the only credential the poll needs, so keep it as private as the webhook URL. `/api/task_status` answers `404` for an id it doesn't know, or once the result has expired (7 days after the trigger).
 
 Two more cases to handle:
 
-- **A run that fails inside the agent ends `SUCCESS` with `"status": "failed"`.** When the model or a workflow node reports an error during the run, or the agent needed a tool the run refused, the task finishes with `"status": "failed"`, the reason as `error_type` (such as `stream_error` or `tool_not_allowed`) and its message as `error`, and what the run produced before it failed (an empty or partial `answer`, the tool calls it made) under `result`. The agent's logs in DocsGPT (**Settings > Logs**) have the details.
+- **A run that fails inside the agent ends `SUCCESS` with `"status": "failed"`.** This is how the task finishes, for example, when a workflow agent's run stops at a failed step (a model error in a step included) or at the [visit limit](/Agents/nodes#node-visits-and-file-size), when a [guardrail](/Agents/guardrails) blocks the run, or when an agent that isn't a workflow was refused a tool and then gave no answer. The reason is in `error_type` (such as `stream_error` or `tool_not_allowed`) and its message in `error` (for a guardrail, the block message). What the run produced before it failed (an empty or partial `answer`, the tool calls it made) is under `result`. The agent's logs in DocsGPT (**Settings > Logs**) have the details.
 
   ```json
   {
@@ -181,7 +183,7 @@ Two more cases to handle:
     }
   }
   ```
-- **A crashed run is not retried.** If the run raises an error (for example the model provider is unreachable), the task ends `FAILURE` and the agent does not run again on its own: a retry would repeat any tool actions that already took effect. To try again, send the webhook again, with a new `Idempotency-Key` if you set one. If the worker process itself dies mid-run (a restart or a deploy), the task is delivered again and the agent runs from the start.
+- **A crashed run is not retried.** If the run raises an error (for example the model of an agent that isn't a workflow fails or can't be reached), the task ends `FAILURE` and the agent does not run again on its own: a retry would repeat any tool actions that already took effect. To try again, send the webhook again, with a new `Idempotency-Key` if you set one. If the worker process itself dies mid-run (a restart or a deploy), the task is delivered again and the agent runs from the start.
 
 <Tabs items={['cURL', 'Python', 'JavaScript']}>
   <Tab>
@@ -261,9 +263,9 @@ A webhook run happens in the background, with nobody watching it. While it runs,
 - **It acts as the agent's owner.** Tools use the owner's connected accounts and saved credentials. A webhook is the owner's own automation, so the [API write allowlist](/API/agent-api#letting-api-callers-make-changes) that limits API-key and widget callers does not apply to it.
 - **Nobody can approve in the run.** A tool action that needs approval is refused, and the agent is told so and carries on, unless the agent's **When a tool needs approval and nobody is in the chat** setting is **Ask in Activity and wait** (see [Agents](/Agents/basics#core-components-of-an-agent)): then the run stops at the call and the team's Admins (or the people the setting names; in Personal, the owner) are asked in Activity. The task's result is `{"status": "waiting", "result": {...}, "waiting": {"status": "waiting", "request_id", "title", "deadline"}}`, and the rest of the run, once someone answers, is recorded in the agent's logs only. Client-side tools and tools whose connection needs signing in again are always refused.
 - **Wikis are read-only unless their owner allows outside edits.** Anyone with the URL decides the run's input, so the agent edits a [wiki source](/Sources/Wiki-sources#edits-from-the-api-widget-and-public-links) only when the wiki's owner turned on **Let API and widget users edit this wiki**. It can always read the wiki.
-- **Sources are searched with the payload's text, not the whole payload.** An agent that searches its sources before it answers (a classic agent does) searches them with the payload's human-written fields: the values of `question`, `query`, `prompt`, `title`, `subject`, `summary`, `name`, `description`, `body`, `text`, `message` and `content`, from the top three levels of the payload (and the first five items of each list). Each distinct value is used once, and the search is cut at 2,000 characters. A payload without any of those fields is searched with its JSON, cut the same way. Searching with the raw JSON would match on keys, ids and URLs rather than on what the event is about. The agent still receives the whole payload.
+- **Sources are searched with the payload's text, not the whole payload.** An agent that searches its sources before it answers (a classic agent does) searches them with the payload's human-written fields: the values of `question`, `query`, `prompt`, `title`, `subject`, `summary`, `name`, `description`, `body`, `text`, `message` and `content`, from the top level of the payload and up to three levels below it (a list counts as a level, and only its first five items are read). Each distinct value is used once, and the search is cut at 2,000 characters. A payload without any of those fields is searched with its JSON, cut the same way. Searching with the raw JSON would match on keys, ids and URLs rather than on what the event is about. The agent still receives the whole payload.
 - **Chat-only tools are unavailable.** The `scheduler` tool is not offered to the agent during a webhook run.
-- **Usage counts against the quota of whoever pays for the agent's outside access.** On a personal agent that is its owner; on a team agent, the Admin who turned outside access on or took it over. When it is used up, the run is skipped (see the `agent_paused` result above).
+- **Usage counts against the quota of whoever pays for the agent's outside access.** On a personal agent that is its owner; on a team agent, the person who turned outside access on or took it over. When it is used up, the run is skipped (see the `agent_paused` result above).
 
 ### Keep the URL secret
 
@@ -282,9 +284,10 @@ Both are for whoever manages the agent's access details, as resetting its API ke
 - An agent webhook's URL token is its only credential: the webhook checks no signature (such as GitHub's or Stripe's), so anyone with the URL can run the agent until the URL is reset or the webhook is turned off. See [Keep the URL secret](#keep-the-url-secret).
 - An agent webhook `POST` takes only a JSON body; any other content type is refused with `415`. A `GET` keeps one value per query parameter, as text.
 - An agent webhook's `Idempotency-Key` deduplicates for 24 hours, and a key longer than 256 characters is refused with `400`.
-- Agent webhook triggers have no rate limit of their own. The agent's usage limits and the payer's quota are checked when the run starts, so a trigger still gets a `task_id` and the task ends with `quota_exceeded` or `agent_paused`. The trigger itself is refused with `403` only while the agent's outside access is paused or nobody pays for it.
-- A webhook run stops after `WEBHOOK_RUN_TIMEOUT` (600 seconds by default, never less than 30) and ends with `"status": "timeout"`; a run that hasn't stopped 60 seconds later is killed by the worker and its task ends with `FAILURE`. See [Step 2: Poll for the Result](#step-2-poll-for-the-result).
+- Agent webhook triggers have no rate limit of their own. The agent's usage limits and the payer's quota are checked when the run starts, so a trigger still gets a `task_id` and the task ends with `quota_exceeded` or `agent_paused`. The trigger itself is refused with `403` only when outside access is paused for another reason, such as a locked team or a deactivated payer, or when nobody pays for it.
+- A webhook run stops after `WEBHOOK_RUN_TIMEOUT` (600 seconds by default, never less than 30) and ends with `"status": "timeout"`; a run that hasn't stopped 60 seconds later is killed by the worker and its task ends with `FAILURE`. On a worker that uses Celery's solo pool, as `docsgpt worker` does on macOS and Windows, neither time limit applies. See [Step 2: Poll for the Result](#step-2-poll-for-the-result).
 - A webhook run never hands a tool call off to a background job: every call runs inside the run, within `WEBHOOK_RUN_TIMEOUT`. See [Background Jobs](/Tools/background-jobs#limits).
 - A webhook run has nobody in a chat: it never asks clarifying questions, isn't offered the `scheduler` tool, and refuses a tool that needs approval unless the agent asks in Activity. See [How a webhook run behaves](#how-a-webhook-run-behaves).
+- A webhook run that stops to wait for a person's answer in Activity ends its task with `"status": "waiting"`: what the run does after the answer is recorded in the agent's Logs, never in the task's result. See [How a webhook run behaves](#how-a-webhook-run-behaves).
 - A webhook run has no conversation: each call starts without the history of earlier calls, and its answer is kept only in the task result and the agent's Logs.
 - A webhook run of an agent that isn't a workflow agent saves no files: the Code Executor runs, but the files it makes are not kept, and the Artifact tool can't create one.

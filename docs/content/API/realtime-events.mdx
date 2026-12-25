@@ -151,7 +151,7 @@ Operators debugging delivery issues ("the toast never appeared", "the answer did
 - A connection to `GET /api/events` without a `Last-Event-ID` starts live and replays nothing: only a client that sends its last id catches up on what it missed.
 - A replay of `GET /api/events` reaches back at most `EVENTS_STREAM_MAXLEN` events (1000 by default) and `EVENTS_REPLAY_MAX_AGE_HOURS` (48 by default), and returns at most `EVENTS_REPLAY_MAX_PER_REQUEST` events (200) per connection. A cursor older than that reach gets `backlog.truncated`. See [Reconnecting and backlog replay](#reconnecting-and-backlog-replay).
 - A user can hold at most `SSE_MAX_CONCURRENT_PER_USER` event connections at once (8 by default), counting both channels. Each browser tab with the web app open holds its own, and a new connection past the cap gets `429`; a chat reconnect evicts the user's oldest streams first. See [Chat answer reconnect](#chat-answer-reconnect).
-- At most `EVENTS_REPLAY_BUDGET_REQUESTS_PER_WINDOW` reconnects to `GET /api/events` that send a `Last-Event-ID` (30 by default) are served per user in `EVENTS_REPLAY_BUDGET_WINDOW_SECONDS` (60); past that they get `429`.
+- At most `EVENTS_REPLAY_BUDGET_REQUESTS_PER_WINDOW` reconnects to `GET /api/events` that send a `Last-Event-ID` (30 by default) are served per user in `EVENTS_REPLAY_BUDGET_WINDOW_SECONDS` (60); past that they get `429`. Every such reconnect, refused ones included, starts the window again, so the count clears only after a full window without one.
 - An answer can be resumed for `MESSAGE_EVENTS_RETENTION_DAYS` (14 by default), and only by the user who owns the message.
 
 The settings and their defaults are in [Settings](#settings).

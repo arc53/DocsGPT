@@ -38,7 +38,7 @@ An agent with no sources returns an empty list. Each search is recorded as a tra
 
 - **An agent API key.** Publish an agent with the sources you want to search and copy its key from **Access details**. See [Agent API keys](/API/agent-keys). Anyone holding the key can search those sources.
 - **The ASGI server.** `/mcp` is served by the ASGI app (`uvicorn` or `gunicorn` with `docsgpt.asgi:asgi_app`, which every install uses by default). Under `flask run` it returns `404`. See [ASGI-only features](/Deploying/Development-Environment#asgi-only-features).
-- **A running worker.** The API embeds each query through the Celery worker. Without one, every search waits `EMBEDDINGS_DELEGATE_TIMEOUT` and then fails with a tool error; the cause is in the API log. To search without a worker, set `EMBEDDINGS_DELEGATE_TO_WORKER=false` or point `EMBEDDINGS_BASE_URL` at an embeddings service.
+- **A running worker.** The API embeds each query through the Celery worker. Without one, every search fails with a tool error, after waiting up to `EMBEDDINGS_DELEGATE_TIMEOUT`; the cause is in the API log. To search without a worker, set `EMBEDDINGS_DELEGATE_TO_WORKER=false` or point `EMBEDDINGS_BASE_URL` at an embeddings service.
 
 The server doesn't check the key when a client connects: the connection and the tool list work without one. A missing or wrong key shows up when the tool runs, as a tool error that reads `Missing Bearer token` or `Invalid API key`.
 
@@ -128,14 +128,16 @@ curl -i http://localhost:7091/mcp \
 ## Limits
 
 - The MCP server offers one tool, `search_docs`, and no resources or prompts. It doesn't run the agent: no model writes an answer, and the agent's prompt and tools are not used.
-- `search_docs` runs a plain vector search over each of the agent's sources. A source's **Retriever** (**Hybrid** or **GraphRAG**), **Similarity threshold** and **Rephrase query before search** settings apply to the agent's answers, not to `search_docs`.
-- `search_docs` returns 5 passages unless the client passes `chunks`; the agent's own chunk count is not used.
+- `search_docs` runs a vector search over each of the agent's sources; on pgvector, Qdrant and FAISS, a query that names a document by a code also searches that document and puts its best passages first (the [automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup)). A source's **Retriever** (**Hybrid** or **GraphRAG**), **Similarity threshold**, **Rephrase query before search** and **Relevance** settings apply to the agent's answers, not to `search_docs`.
+- `search_docs` returns 5 passages unless the client passes `chunks`, and never more than 50: a larger number is read as 50. The agent's own chunk count is not used.
+- `search_docs` returns an empty list for a workflow agent: its sources are set on its steps, not on the agent.
+- `search_docs` doesn't rank results across an agent's sources: it fills its list source by source, in the order the agent lists them, so with several sources the last ones can get few places or none.
 - The MCP server speaks streamable HTTP only, not the older HTTP with SSE transport or stdio. Claude Desktop reaches it through `mcp-remote`; see [Claude Desktop](#claude-desktop).
 - The MCP server accepts only an agent API key as its bearer token, not a personal access token or a session token, and checks it only when the tool runs. See [Before you start](#before-you-start).
 - With **Allowed origins** on for the agent, the MCP server refuses its key from any client that sends no `Origin` or `Referer` header, as desktop and command-line MCP clients don't. See [Restricting which websites can use the key](/API/agent-api#restricting-which-websites-can-use-the-key).
 - The MCP server runs only under the ASGI app: under `flask run`, `/mcp` returns `404`.
-- While the API embeds queries on the worker (`EMBEDDINGS_DELEGATE_TO_WORKER` on and `EMBEDDINGS_BASE_URL` unset, the default), `search_docs` with no running worker returns an empty list, with no error, after waiting up to `EMBEDDINGS_DELEGATE_TIMEOUT` (60 seconds by default). See [Before you start](#before-you-start).
-- A `search_docs` search is checked against the agent's usage limits and its payer's allowance only when a `policy` guardrail runs at `retrieval`. Without one, searches count against no limit.
+- While the API embeds queries on the worker (`EMBEDDINGS_DELEGATE_TO_WORKER` on and `EMBEDDINGS_BASE_URL` unset, the default), `search_docs` with no running worker fails with a tool error after waiting up to `EMBEDDINGS_DELEGATE_TIMEOUT` (60 seconds by default). See [Before you start](#before-you-start).
+- A `search_docs` search is checked against the agent's token limit and its payer's allowance only when a `policy` guardrail runs at `retrieval`, and never against **Request limiting**. Without such a guardrail, searches count against no limit.
 
 ## Related
 

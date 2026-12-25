@@ -19,7 +19,7 @@ Everything the DocsGPT web app does goes through its HTTP API, so the same API l
 
 | Credential | Looks like | How to send it | What it can call | Where to get it |
 | --- | --- | --- | --- | --- |
-| **Agent API key** | a UUID | `api_key` in the request body of `/api/answer`, `/stream`, `/api/search`, `/api/agent_starters` and `/api/store_attachment`; `Authorization: Bearer <key>` for `/v1/*` and `/mcp` | One published agent: ask it questions, search its sources, attach files | Publish the agent, then open **Access details**. See [Agent API keys](/API/agent-keys) |
+| **Agent API key** | a UUID | `api_key` in the request body of `/api/answer`, `/stream`, `/api/search`, `/api/agent_starters` and `/api/store_attachment`; `api_key` as a form field or query parameter for `/api/stt`, and as a query parameter for `/api/tts`; `Authorization: Bearer <key>` for `/v1/*` and `/mcp` | One published agent: ask it questions, search its sources, attach files, use speech-to-text and text-to-speech | Publish the agent, then open **Access details**. See [Agent API keys](/API/agent-keys) |
 | **Personal access token** | `dgpt_pat_...` | `Authorization: Bearer <token>` | The management API, limited by the token's scopes, plus chat for benchmarking | **Settings → Access Tokens**. See [Personal access tokens](/API/personal-access-tokens) |
 | **Session token** | a JWT | `Authorization: Bearer <token>` | Everything the signed-in user can do in the web app | Depends on `AUTH_TYPE`; see below |
 | **Webhook URL** | a URL with a secret token in its path | Call the URL | Start one run of one agent | **Access details → Webhook URL**. See [Agent webhooks](/API/webhooks) |

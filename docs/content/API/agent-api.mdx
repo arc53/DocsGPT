@@ -15,7 +15,7 @@ DocsGPT Agents can be accessed programmatically through API endpoints. This page
 - Tools that need approval (pausing and resuming a turn)
 - Search without generating an answer (`/api/search`)
 - An agent's starters, the suggested first questions (`/api/agent_starters`)
-- File/image attachments (`/api/store_attachment` + `/api/task_status` + `/stream`)
+- File/image attachments (`/api/store_attachment` + `/api/task_status` + `/stream` or `/api/answer`)
 - Agent export and import
 
 When you use an agent `api_key`, DocsGPT loads that agent's configuration automatically (prompt, tools, sources, default model). You usually only need to send `question` and `api_key`.
@@ -82,6 +82,7 @@ Common request body fields:
 | `save_conversation` | `boolean` | No | `/api/answer`, `/stream` | Deprecated, no effect. Conversations are always persisted; use `visibility` to control sidebar listing. |
 | `visibility` | `string` | No | `/api/answer`, `/stream` | `"listed"` shows the conversation in the owner's sidebar. Any other value (or omitting it) persists it hidden. Default `hidden`. |
 | `passthrough` | `object` | No | `/api/answer`, `/stream` | Values for the prompt's `{{ passthrough.* }}` variables, such as the end user's id. Strings, numbers, booleans and `null` are kept with the conversation and on each turn's [Logs](/Using/analytics-and-logs) row. |
+| `timezone` | `string` | No | `/api/answer`, `/stream` | IANA time zone, such as `"Europe/Berlin"`, for the prompt's `{{ system.local_date }}`, `{{ system.local_time }}` and `{{ system.timezone }}`. Left out, or not a known zone: UTC. See [`system`](/Agents/prompts#1-system---system-metadata). |
 | `prompt_id` | `string` | No | `/api/answer`, `/stream` | Ignored when `api_key` already defines prompt. Without it, a chat without an agent uses `default`, not the prompt picked on **Settings → Prompts** (the web app sends that one itself). |
 | `active_docs` | `string` or `string[]` | No | `/api/answer`, `/stream` | Overrides active docs when not using key-owned source config. |
 | `active_folders` | `string[]` | No | `/api/answer`, `/stream` | Knowledge folder ids for a chat without an agent: the sources you filed anywhere in each folder, added to `active_docs`. Only your own folders count; others are ignored. Ignored when `api_key` or `agent_id` selects an agent, which brings its own folders. See [Pick a whole folder](/Sources/adding-knowledge#pick-a-whole-folder). |
@@ -91,11 +92,11 @@ Common request body fields:
 | `agent_id` | `string` | No | `/api/answer`, `/stream` | Alternative to `api_key` when using authenticated user context. |
 | `capabilities` | `string[]` | No | `/api/answer`, `/stream` | What your client can render. `["forms"]` lets the assistant ask clarifying questions, which pause the turn so your client can show them. Optional: unknown values are ignored, and without `"forms"` the assistant never asks. See [Clarifying questions](#clarifying-questions). |
 
-Fields for `/stream` (`/api/answer` ignores `index`):
+Fields for `/stream` (`/api/answer` takes them too, except `index`, which it ignores):
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
-| `attachments` | `string[]` | No | List of attachment IDs from `/api/task_status` success result. `/api/answer` reads it too and the files reach the model, but it doesn't save them with the question, so later turns of the conversation don't see them. |
+| `attachments` | `string[]` | No | List of attachment IDs from `/api/task_status` success result. The files are saved with the question, so later turns of the conversation see them too. |
 | `attachments_mode` | `string` | No | `"auto"` (default) or `"reference"`. In reference mode none of the turn's files go into the prompt; the model reads, searches or processes them with its tools by their `F` ref. Any other value is treated as `"auto"`. See [Reference mode](/API/openai-compatible#reference-mode). |
 | `index` | `number` | No | Update an existing query index. If provided, `conversation_id` is required. The turns from that index on are replaced, so it is refused with HTTP `409` and an `error` event with `code: "request_open"` while one of them waits for a person's answer. |
 
@@ -104,10 +105,6 @@ To resume a turn that paused for tool approval, send `conversation_id` and `tool
 ## Non-Streaming API (`/api/answer`)
 
 `/api/answer` waits for completion and returns one JSON response.
-
-<Callout type="info">
-`attachments` are currently handled through `/stream`. For file/image-attached queries, use the streaming endpoint.
-</Callout>
 
 Response fields:
 
@@ -462,7 +459,7 @@ While it is on, every request that carries the agent's key must come from a list
 
 - The origin is read from the request's `Origin` header. When a browser leaves that header off (a plain `GET`, such as an image or a download link), the origin of the `Referer` header is used instead.
 - A request from any other origin, or from no origin at all, is refused with `403` and `This origin is not allowed to use this agent's API key.` On `/v1` the error has the OpenAI shape, with `"type": "permission_error"`.
-- This applies wherever the key is accepted: `/api/answer`, `/stream`, `/api/search`, `/api/agent_starters`, attachments, feedback, artifact downloads, `/v1` and the MCP server.
+- This applies wherever the key is accepted: `/api/answer`, `/stream`, `/api/search`, `/api/agent_starters`, attachments, speech-to-text and text-to-speech, feedback, artifact downloads, `/v1` and the MCP server.
 - This DocsGPT instance's own website is always allowed, so a [promptable shared conversation](/Using/sharing) keeps working: `API_URL`, `OIDC_FRONTEND_URL`, and `http://localhost:5173` when `API_URL` is on localhost. These come from configuration, never from the request's `Host` header, so set `API_URL` to the address browsers use. On a public instance, leaving `API_URL` at its localhost default also trusts the localhost development origins.
 - So are the origins in [`AGENT_TRUSTED_ORIGINS`](/Deploying/Settings-Reference), DocsGPT Cloud's apps by default. Set it to `none` to trust no extra origin.
 - Turning the setting off keeps the list, so you can turn it back on later.
@@ -496,7 +493,7 @@ S3 storage.
 
 ## Search API
 
-`POST /api/search` returns the chunks of an agent's sources that best match a query. It calls no model unless the agent has a model-backed `retrieval` [guardrail](/Agents/guardrails): a `policy` control costs one model call per search, counted against the agent's usage limits, and an `injection_model` control asks the decision model about each passage it has no stored score for. The [search widget](/Extensions/search-widget) uses it. Within each source's results, passages of the documents the query names by a code, such as `X1241241`, come first ([automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup)).
+`POST /api/search` returns the chunks of an agent's sources that best match a query. It calls no model unless the agent has a model-backed `retrieval` [guardrail](/Agents/guardrails): a `policy` control costs one model call per search, counted against the agent's token limit and its payer's allowance, and an `injection_model` control asks the decision model about each passage it has no stored score for. The [search widget](/Extensions/search-widget) uses it. Within each source's results, passages of the documents the query names by a code, such as `X1241241`, come first ([automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup)).
 
 | Field | Type | Required | Notes |
 | --- | --- | --- | --- |
@@ -558,12 +555,12 @@ To attach an image (or other file) to a query:
 1. Upload file(s) to `/api/store_attachment` (multipart/form-data).
 2. Poll `/api/task_status` until `status=SUCCESS`.
 3. Read `result.attachment_id` from task result.
-4. Send that ID in `/stream` as `attachments: ["..."]`.
+4. Send that ID in `/stream` or `/api/answer` as `attachments: ["..."]`.
 
 A task can be polled only by whoever started it. An upload sent with a JWT or personal access token can be polled with any token for the same user. An upload sent with only an `api_key` is polled without one; its `task_id` is the credential, so keep it private. Any other poll gets `404`.
 
 <Callout type="warning">
-Attachments are processed asynchronously. Do not call `/stream` with an attachment until its task has finished with `SUCCESS`.
+Attachments are processed asynchronously. Do not send a question with an attachment until its task has finished with `SUCCESS`.
 </Callout>
 
 ### Step 1: Upload Attachment
@@ -614,7 +611,7 @@ When complete:
 
 ### Step 3: Attach to `/stream` Request
 
-Use the `attachment_id` in `attachments`.
+Use the `attachment_id` in `attachments`. `/api/answer` takes the same field.
 
 ```bash
 curl -X POST http://localhost:7091/stream \
@@ -827,14 +824,18 @@ Each result includes a `match_field` (`name`, `prompt`, or `response`) and a `ma
 
 **Agent API keys**
 
-- An agent API key reaches one agent, and only through `/api/answer`, `/stream`, `/api/search`, `/api/agent_starters`, attachment uploads and their task status, feedback, the artifacts of that agent's conversations, `/v1` and the MCP server. It can't list or read the agent's conversations, change the agent, or delete or restore an artifact.
+- An agent API key reaches one agent, and only through `/api/answer`, `/stream`, `/api/search`, `/api/agent_starters`, attachment uploads and their task status, speech-to-text and text-to-speech, feedback, the artifacts of that agent's conversations, `/v1` and the MCP server. It can't list or read the agent's conversations, change the agent, or delete or restore an artifact.
 - With authentication on, reconnecting to an interrupted stream (`GET /api/messages/<message_id>/events`) takes a session token or a personal access token; a caller that holds only the agent's API key can't reconnect. See [Reconnecting to an interrupted stream](#reconnecting-to-an-interrupted-stream).
 - **Allowed origins** keeps other websites from using an agent's API key, but it can't stop a server or script that sends any `Origin` it likes, and a restricted key refuses every request that has no origin, such as `curl`. See [Restricting which websites can use the key](#restricting-which-websites-can-use-the-key).
 - A caller with an agent's API key can't approve a write action on the owner's connected accounts or saved credentials: the action is refused unless the owner allows it, and the allowlist holds at most 200 actions. See [Letting API callers make changes](#letting-api-callers-make-changes).
-- A tool approval asked for over the API waits 30 minutes; a team agent called with its key never pauses for one in the conversation. See [Tools that need approval](#tools-that-need-approval).
+- A turn paused through an agent's API key, for a tool approval, a client-side result or clarifying questions, waits 30 minutes for its answer, not the 3 days an approval or question gets in the web app; a team agent called with its key never pauses for an approval in the conversation. See [When a pause ends](#when-a-pause-ends).
 - The Agent API asks clarifying questions only when the request sends `"capabilities": ["forms"]`; without it the assistant answers without asking. See [Clarifying questions](#clarifying-questions).
 - Requests through an agent are refused with `429` once the agent's own **Token limiting** or **Request limiting** budget for the last 24 hours is used up (the run that crosses it completes), or once the payer's quota is used up, which an API caller sees only as `agent_paused`. A turn that reaches the token limit or the payer's quota part way stops before its next model call. See [Outside callers](/Deploying/Usage-Quotas#outside-callers).
 - The `passthrough` values kept with a conversation and its Logs rows are at most 32 keys of up to 64 characters, with text values cut to 1,000 characters. The prompt still reads the values as sent.
+
+**Search API**
+
+- `/api/search` returns at most 50 passages (5 unless the request sets `chunks`) and has the same limits as the MCP server's `search_docs`: no results for a workflow agent, no ranking across the agent's sources, no **Hybrid** or **GraphRAG** retriever, and no usage limit without a `policy` guardrail at `retrieval`. See the [MCP server's limits](/API/mcp-server#limits).
 
 **Attachments**
 
@@ -842,4 +843,5 @@ Each result includes a `match_field` (`name`, `prompt`, or `response`) and a `ma
 
 **Agent export and import**
 
-- An agent import file can be at most 512 KB and list at most 100 sources, tools, prompts or models, and a workflow in it at most 200 nodes and 400 edges. A larger file is refused with `400`, and a workflow agent that uses more than 100 of those can't be exported.
+- An agent import file can by default be at most 512 KB (`AGENT_IMPORT_MAX_BYTES`), list at most 100 each of sources, tools, models and step prompts (`AGENT_IMPORT_MAX_REFERENCES`), create API tools of at most 100 actions each (`AGENT_IMPORT_MAX_API_ACTIONS`), and hold a workflow of at most 50 nodes (`AGENT_IMPORT_MAX_WORKFLOW_NODES`) and 400 edges (`AGENT_IMPORT_MAX_WORKFLOW_EDGES`). An import over one of these is refused with `400`, and so is the export of an agent whose file would be.
+- Only someone with Editor access to an agent and to every item it uses can export it. One item without that access stops the whole export with `403`. See [Agent Portability](#agent-portability-export--import).
