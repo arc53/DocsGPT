@@ -479,8 +479,8 @@ class TestUploadFile:
         # Saved once (as the .docx directly, not extracted)
         assert fake_storage.save_file.call_count == 1
 
-    def _post_files(self, app, files):
-        """Upload ``files`` as job ``job``; return (response, saved files, ingest kwargs).
+    def _post_files(self, app, files, name="job"):
+        """Upload ``files`` as job ``name``; return (response, saved files, ingest kwargs).
 
         ``saved`` maps each storage path to the bytes written there.
         """
@@ -499,7 +499,7 @@ class TestUploadFile:
             return_value=MagicMock(id="folder-task"),
         ) as apply_async, app.test_request_context(
             "/api/upload", method="POST",
-            data={"user": "alice", "name": "job", "file": files},
+            data={"user": "alice", "name": name, "file": files},
             content_type="multipart/form-data",
         ):
             from flask import request
@@ -513,7 +513,7 @@ class TestUploadFile:
         """The folder of an upload named ``job``: the owner, the name and the source's id."""
         from docsgpt.core.settings import settings
 
-        return f"{settings.UPLOAD_FOLDER}/alice/job-{uuid.UUID(kwargs['source_id']).hex[:8]}"
+        return f"{settings.UPLOAD_FOLDER}/alice/job-{uuid.UUID(kwargs['source_id']).hex}"
 
     def test_uploads_of_one_name_get_their_own_folders(self, app):
         first, first_saved, first_kwargs = self._post_files(app, [(io.BytesIO(b"1"), "a.md")])
@@ -526,6 +526,17 @@ class TestUploadFile:
             assert list(saved) == [f"{kwargs['file_path']}/a.md"]
             # What the upload is called in the app stays the plain name.
             assert kwargs["filename"] == "job"
+
+    def test_a_long_name_is_cut_only_in_the_folder(self, app):
+        name = "n" * 255
+
+        response, saved, kwargs = self._post_files(app, [(io.BytesIO(b"1"), "a.md")], name=name)
+
+        assert response.status_code == 200
+        folder = kwargs["file_path"].rsplit("/", 1)[1]
+        assert len(folder) <= 255
+        assert folder.endswith(f"-{uuid.UUID(kwargs['source_id']).hex}")
+        assert kwargs["filename"] == name
 
     def test_folder_upload_keeps_relative_paths(self, app):
         response, saved, kwargs = self._post_files(app, [

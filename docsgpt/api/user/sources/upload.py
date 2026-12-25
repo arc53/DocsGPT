@@ -1585,9 +1585,11 @@ class UploadFile(Resource):
         # The worker is told to use this id verbatim — see
         # ``ingest_worker(source_id=...)``.
         source_uuid = _derive_source_id(scoped_key) if scoped_key else uuid.uuid4()
-        # The id keeps two sources of one name apart: in one folder, each
-        # would index, sync away and delete the other's files.
-        base_path = f"{settings.UPLOAD_FOLDER}/{safe_user}/{safe_name}-{source_uuid.hex[:8]}"
+        # The whole id keeps sources of one name apart, also from the folders
+        # older uploads named after the source alone: in one folder, each
+        # would index, sync away and delete the other's files. The name is cut
+        # so the folder's stays within a file system's 255 bytes.
+        base_path = f"{settings.UPLOAD_FOLDER}/{safe_user}/{safe_name[:200]}-{source_uuid.hex}"
         file_name_map = {}
 
         stager: Optional[_UploadStager] = None

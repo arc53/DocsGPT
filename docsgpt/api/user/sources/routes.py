@@ -3,6 +3,7 @@
 import json
 import math
 import uuid
+from contextlib import nullcontext
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 from urllib.parse import urlparse
 
@@ -53,10 +54,12 @@ from docsgpt.api.user.sources.chunks import (
     write_manual_mark,
 )
 from docsgpt.api.user.sources.upload import (
+    SourceFilesBusy,
     _claim_task_or_get_cached,
     _read_idempotency_key,
     _release_claim,
     _requested_folder,
+    _source_files_lock,
     connection_paused,
     connector_personal_only,
     creation_workspace,
@@ -970,6 +973,9 @@ def delete_source(owner: str, doc: dict, *, actor: Optional[str] = None, raise_b
     waits a few seconds for such a job, and the row goes before the lock is
     released, so a job queued meanwhile finds no source.
 
+    A source with stored files is deleted holding its folder's lock as well:
+    another source may keep its files there, and be deleted at the same time.
+
     Args:
         owner: The source's owner; the row is deleted as them.
         doc: The source row, already authorised for the caller.
@@ -981,20 +987,18 @@ def delete_source(owner: str, doc: dict, *, actor: Optional[str] = None, raise_b
     Raises:
         SourceBusy: With ``raise_busy``, when another job holds the source; nothing was deleted.
     """
+    folder = doc.get("file_path")
     try:
-        with edit_lock(str(doc["id"])):
+        with edit_lock(str(doc["id"])), _source_files_lock(folder) if folder else nullcontext():
             return _delete_source_unlocked(owner, doc, actor=actor)
-    except SourceBusy:
+    except (SourceBusy, SourceFilesBusy) as err:
         if raise_busy:
-            raise
+            raise SourceBusy(str(err)) from err
         current_app.logger.warning(f"Source {doc['id']} is busy; it was not deleted")
         return False
-
-
-def _shares_files(source_id: str, file_path: str) -> bool:
-    """Whether another source still keeps its files in ``file_path``."""
-    with db_readonly() as conn:
-        return SourcesRepository(conn).shares_file_path(source_id, file_path)
+    except Exception as err:
+        current_app.logger.error(f"Error locking source {doc['id']} for its delete: {err}", exc_info=True)
+        return False
 
 
 def _delete_stored_files(storage, file_path: str) -> None:
@@ -1010,7 +1014,9 @@ def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = Non
     """``delete_source``'s work, run holding the source's index lock.
 
     Files that another source shares (see ``SourcesRepository.shares_file_path``)
-    are kept, and go with the last source that uses them.
+    are kept, and go with the last source that uses them. The caller holds the
+    folder's lock too, so of two such sources deleted at once the second sees
+    the first one gone.
 
     Args:
         owner: The source's owner.
@@ -1029,7 +1035,9 @@ def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = Non
 
     try:
         # Asked first: when it can't be told, nothing is deleted.
-        files_shared = bool(file_path) and _shares_files(resolved_id, file_path)
+        if file_path:
+            with db_readonly() as conn:
+                files_shared = SourcesRepository(conn).shares_file_path(resolved_id, file_path)
         store_class = VectorCreator.store_class(settings.VECTOR_STORE)
         if store_class.builds_index_files():
             # The stored index files that exist (FAISS: older sources have only the legacy index.pkl).
@@ -1076,30 +1084,8 @@ def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = Non
             f"Error deleting source row: {err}", exc_info=True
         )
         return False
-    if files_shared:
-        _delete_unshared_files(storage, resolved_id, file_path)
     _delete_source_graph(resolved_id)
     return True
-
-
-def _delete_unshared_files(storage, source_id: str, file_path: str) -> None:
-    """Delete the files a deleted source shared, if the other source went meanwhile. Best effort.
-
-    Two sources of one folder deleted at once each see the other and keep the
-    files; asked again once the rows are gone, the later one deletes them.
-
-    Args:
-        storage: The file storage.
-        source_id: The deleted source.
-        file_path: Its folder (or file) in storage.
-    """
-    try:
-        if not _shares_files(source_id, file_path):
-            _delete_stored_files(storage, file_path)
-    except FileNotFoundError:
-        pass
-    except Exception as err:
-        current_app.logger.warning(f"Could not delete the files deleted source {source_id} shared: {err}")
 
 
 def _delete_source_graph(source_id: str) -> None:

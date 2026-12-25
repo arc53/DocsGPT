@@ -2,6 +2,8 @@
 
 import json
 import threading
+import time
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
@@ -25,6 +27,8 @@ def _patch_db(conn):
         "docsgpt.api.user.sources.routes.db_session", _yield
     ), patch(
         "docsgpt.api.user.sources.routes.db_readonly", _yield
+    ), patch(
+        "docsgpt.api.user.sources.upload.db_session", _yield
     ):
         yield
 
@@ -754,38 +758,86 @@ class TestDeleteKeepsSharedFiles:
         assert self._delete(app, pg_conn, src, storage)[0] is True
         assert storage.files == []
 
-    @pytest.mark.parametrize("still_there", [True, False])
-    def test_two_deletes_at_once_leave_no_files_behind(self, app, pg_conn, still_there):
-        # Each saw the other; asked again after its row is gone, the later one deletes the files.
-        src = _seed_source(pg_conn, "u", name="docs", file_path=self.FOLDER)
+    @pytest.mark.fresh_db
+    def test_two_deletes_at_once_leave_no_files_behind(self, app, pg_engine):
+        # Each on connections of its own: the second waits for the first, then finds itself the last.
+        from docsgpt.api.user.sources import routes
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        with pg_engine.begin() as conn:
+            sources = [_seed_source(conn, owner, name="docs", file_path=self.FOLDER) for owner in ("u", "someone-else")]
         storage = self._storage()
+        started, inside, most = threading.Barrier(2), [0], [0]
 
-        deleted, _ = self._delete(
-            app, pg_conn, src, storage, _shares_files=MagicMock(side_effect=[True, still_there]),
-        )
+        def delete_index():
+            inside[0] += 1
+            most[0] = max(most[0], inside[0])
+            # Long enough for the other delete to get this far too, were it not waiting.
+            time.sleep(0.3)
+            inside[0] -= 1
 
-        assert deleted is True
-        assert len(storage.files) == (2 if still_there else 0)
+        def delete(src):
+            with app.app_context():
+                started.wait(timeout=10)
+                return routes.delete_source(src["user_id"], src)
 
-    def test_a_failure_after_the_row_is_gone_still_counts_as_deleted(self, app, pg_conn):
+        with patch("docsgpt.api.user.sources.routes.db_session", pg_engine.begin), patch(
+            "docsgpt.api.user.sources.routes.db_readonly", pg_engine.connect,
+        ), patch("docsgpt.api.user.sources.upload.db_session", pg_engine.begin), patch(
+            "docsgpt.api.user.sources.routes.settings.VECTOR_STORE", "milvus",
+        ), patch(
+            "docsgpt.api.user.sources.routes.StorageCreator.get_storage", return_value=storage,
+        ), patch(
+            "docsgpt.api.user.sources.routes.VectorCreator.create_vectorstore",
+            return_value=MagicMock(delete_index=delete_index),
+        ), ThreadPoolExecutor(2) as pool:
+            deleted = list(pool.map(delete, sources))
+
+        assert deleted == [True, True]
+        assert most[0] == 1
+        with pg_engine.connect() as conn:
+            repo = SourcesRepository(conn)
+            assert [repo.get_any(str(src["id"]), src["user_id"]) for src in sources] == [None, None]
+        assert storage.files == []
+
+    @pytest.mark.parametrize("raise_busy", [True, False])
+    def test_a_folder_that_stays_busy_keeps_the_source(self, app, pg_conn, raise_busy):
+        from docsgpt.api.user.sources import routes
+        from docsgpt.api.user.sources.upload import SourceFilesBusy
+        from docsgpt.vectorstore.index_lock import SourceBusy
+
         src = _seed_source(pg_conn, "u", name="docs", file_path=self.FOLDER)
-        storage = self._storage()
+        lock = MagicMock(side_effect=SourceFilesBusy(self.FOLDER))
 
-        deleted, _ = self._delete(
-            app, pg_conn, src, storage, _shares_files=MagicMock(side_effect=[True, RuntimeError("db down")]),
-        )
+        with patch.object(routes, "_source_files_lock", lock), app.app_context(), _patch_db(pg_conn):
+            if raise_busy:
+                with pytest.raises(SourceBusy):
+                    routes.delete_source("u", src, raise_busy=True)
+            else:
+                assert routes.delete_source("u", src) is False
+        lock.assert_called_once_with(self.FOLDER)
+        assert self._row(pg_conn, src) is not None
 
-        assert deleted is True
-        assert self._row(pg_conn, src) is None
-        assert len(storage.files) == 2
-
-    def test_nothing_is_deleted_when_sharing_cannot_be_told(self, app, pg_conn):
+    def test_a_failed_lock_keeps_the_source(self, app, pg_conn):
         src = _seed_source(pg_conn, "u", name="docs", file_path=self.FOLDER)
         storage = self._storage()
 
         deleted, create_store = self._delete(
-            app, pg_conn, src, storage, _shares_files=MagicMock(side_effect=RuntimeError("db down")),
+            app, pg_conn, src, storage, _source_files_lock=MagicMock(side_effect=RuntimeError("db down")),
         )
+
+        assert deleted is False
+        assert self._row(pg_conn, src) is not None
+        create_store.assert_not_called()
+
+    def test_nothing_is_deleted_when_sharing_cannot_be_told(self, app, pg_conn):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        src = _seed_source(pg_conn, "u", name="docs", file_path=self.FOLDER)
+        storage = self._storage()
+
+        with patch.object(SourcesRepository, "shares_file_path", side_effect=RuntimeError("db down")):
+            deleted, create_store = self._delete(app, pg_conn, src, storage)
 
         assert deleted is False
         assert self._row(pg_conn, src) is not None
