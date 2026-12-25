@@ -384,9 +384,13 @@ describe('ImportSpecModal auth warnings', () => {
 });
 
 describe('ImportSpecModal base URL', () => {
-  // A spec without a top-level server gives path-only URLs, which take the
-  // entered base; an operation's own absolute server keeps its host.
-  it('prefixes only relative action URLs when the spec has no base URL', async () => {
+  // Imports the parsed actions with the Base URL field set to `entered` and
+  // returns the URLs handed to onImport.
+  const importUrls = async (
+    specBase: string,
+    urls: string[],
+    entered: string,
+  ) => {
     parseSpec.mockResolvedValueOnce({
       ok: true,
       json: async () => ({
@@ -395,16 +399,13 @@ describe('ImportSpecModal base URL', () => {
           title: 'Files',
           description: '',
           version: '1',
-          base_url: '',
+          base_url: specBase,
         },
-        actions: [
-          {
-            name: 'uploadFile',
-            method: 'post',
-            url: 'https://uploads.example.com/files',
-          },
-          { name: 'listFiles', method: 'get', url: '/files' },
-        ],
+        actions: urls.map((url, i) => ({
+          name: `action_${i}`,
+          method: 'get',
+          url,
+        })),
       }),
     });
     const onImport = vi.fn();
@@ -433,16 +434,56 @@ describe('ImportSpecModal base URL', () => {
       Object.getOwnPropertyDescriptor(
         HTMLInputElement.prototype,
         'value',
-      )!.set!.call(input, 'https://api.example.com');
+      )!.set!.call(input, entered);
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
     await act(async () => button('modals.importSpec.import').click());
     expect(onImport).toHaveBeenCalledTimes(1);
+    return onImport.mock.calls[0][0].map((a: { url: string }) => a.url);
+  };
+
+  // A spec without a top-level server gives path-only URLs, which take the
+  // entered base; an operation's own absolute server keeps its host.
+  it('prefixes only relative action URLs when the spec has no base URL', async () => {
     expect(
-      onImport.mock.calls[0][0].map((a: { url: string }) => a.url),
+      await importUrls(
+        '',
+        ['https://uploads.example.com/files', '/files'],
+        'https://api.example.com',
+      ),
     ).toEqual([
       'https://uploads.example.com/files',
       'https://api.example.com/files',
+    ]);
+  });
+
+  // An override that only contains the spec's base keeps its own URL.
+  it('rebases only action URLs that start with the spec base', async () => {
+    expect(
+      await importUrls(
+        '/api/v1',
+        ['https://uploads.example.com/api/v1/files', '/api/v1/users'],
+        'https://api.example.com/v2',
+      ),
+    ).toEqual([
+      'https://uploads.example.com/api/v1/files',
+      'https://api.example.com/v2/users',
+    ]);
+  });
+
+  it('does not rebase a URL that only shares a prefix with the spec base', async () => {
+    expect(
+      await importUrls(
+        'https://api.example.com/v1',
+        [
+          'https://api.example.com/v10/files',
+          'https://api.example.com/v1/users',
+        ],
+        'https://api.example.com/v2',
+      ),
+    ).toEqual([
+      'https://api.example.com/v10/files',
+      'https://api.example.com/v2/users',
     ]);
   });
 });

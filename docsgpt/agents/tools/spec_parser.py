@@ -164,10 +164,11 @@ def _operation_base_url(path_item: Dict[str, Any], operation: Dict[str, Any], ba
     """The base URL an OpenAPI 3 operation is sent to.
 
     An operation's ``servers`` replace its path item's, and a path item's replace the spec's.
-    An override is used only when, once its variables are filled, it is an ``http(s)`` URL with a
-    host and no ``{name}`` left. A relative server URL resolves against the document's location,
-    which the parser does not know; a URL without a host, or with a variable that has no default
-    or would grow past ``MAX_BASE_URL_LENGTH``, cannot be called. Such an override falls through
+    An override is used only when, once its variables are filled and surrounding whitespace is
+    stripped, it is an ``http(s)`` URL with a host, a valid port if any, and no ``{name}`` left.
+    A relative server URL resolves against the document's location, which the parser does not
+    know; a URL without a host or with a bad port, or with a variable that has no default or
+    would grow past ``MAX_BASE_URL_LENGTH``, cannot be called. Such an override falls through
     to the next level.
 
     Args:
@@ -185,11 +186,12 @@ def _operation_base_url(path_item: Dict[str, Any], operation: Dict[str, Any], ba
         url = servers[0].get("url")
         if not isinstance(url, str) or not url:
             continue
-        filled = _fill_server_variables(url, servers[0].get("variables")).rstrip("/")
+        filled = _fill_server_variables(url, servers[0].get("variables")).strip().rstrip("/")
         if re.search(r"\{[^{}]+\}", filled):
             continue
         try:
             parts = urlsplit(filled)
+            parts.port  # raises ValueError for a port that is not a number or is out of range
             usable = parts.scheme.lower() in ("http", "https") and bool(parts.hostname)
         except ValueError:
             usable = False

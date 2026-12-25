@@ -179,9 +179,16 @@ export default function ImportSpecModal({
 
   // Without a spec-wide server the parser leaves an action's URL as its path,
   // so the entered base is prefixed; an operation's or path's own absolute
-  // server keeps its host.
-  const rebaseUrl = (url: string, specBase: string, base: string) =>
-    specBase || !/^https?:\/\//i.test(url) ? url.replace(specBase, base) : url;
+  // server keeps its host. With one, only a URL that starts with the spec's
+  // base at a segment boundary is rebased, so text that merely contains it
+  // (an override's own path, `/v10` for `/v1`) is left alone.
+  const rebaseUrl = (url: string, specBase: string, base: string) => {
+    if (!specBase) return /^https?:\/\//i.test(url) ? url : `${base}${url}`;
+    const rest = url.slice(specBase.length);
+    return url.startsWith(specBase) && /^(?:$|[/?#])/.test(rest)
+      ? `${base}${rest}`
+      : url;
+  };
 
   const handleImport = () => {
     if (!parsedResult) return;

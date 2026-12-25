@@ -1732,6 +1732,8 @@ class TestOperationServers:
             {"url": "https://?bad"},
             {"url": "https:///files"},
             {"url": "https://[::1/v1"},
+            {"url": "https://up.example.com:abc"},
+            {"url": "https://up.example.com:99999"},
             {"url": "https://{region}.uploads.example.com", "variables": {"region": {}}},
             {"url": "https://up.example.com/" + "{a}" * 100, "variables": {"a": {"default": "x" * 1000}}},
         ],
@@ -1751,6 +1753,8 @@ class TestOperationServers:
         "server",
         [
             {"url": "https://?bad"},
+            {"url": "https://up.example.com:abc"},
+            {"url": "https://up.example.com:99999"},
             {"url": "https://{region}.uploads.example.com", "variables": {"region": {}}},
             {"url": "https://up.example.com/" + "{a}" * 100, "variables": {"a": {"default": "x" * 1000}}},
         ],
@@ -1758,6 +1762,23 @@ class TestOperationServers:
     def test_unusable_path_item_servers_fall_back_to_the_spec_servers(self, server):
         urls = _urls_by_action({"/files": {"servers": [server], "get": {"operationId": "listFiles"}}})
         assert urls == {"listFiles": "https://api.example.com/files"}
+
+    def test_a_valid_port_is_kept(self):
+        server = {"url": "https://uploads.example.com:8443"}
+        urls = _urls_by_action({"/files": {"get": {"operationId": "listFiles", "servers": [server]}}})
+        assert urls == {"listFiles": "https://uploads.example.com:8443/files"}
+
+    def test_padded_override_is_stripped_when_the_spec_has_no_server(self):
+        upload = {"operationId": "uploadFile", "servers": [{"url": "  https://uploads.example.com/ "}]}
+        spec = {
+            "openapi": "3.0.0",
+            "paths": {"/files": {"post": upload}, "/users": {"get": {"operationId": "listUsers"}}},
+        }
+        _, actions = parse_spec(json.dumps(spec))
+        assert {action["name"]: action["url"] for action in actions} == {
+            "uploadFile": "https://uploads.example.com/files",
+            "listUsers": "/users",
+        }
 
     def test_expanded_variables_and_endpoint_placeholders_are_kept(self):
         server = {
