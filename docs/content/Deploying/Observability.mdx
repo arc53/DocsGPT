@@ -147,8 +147,9 @@ their spans never appear. `-B` keeps the beat scheduler running, as in productio
 Every request records an **execution trace**: a timed tree of the steps
 behind it. Traces are recorded for chat turns (`/stream`, `/api/answer`,
 `/v1/chat/completions`, including each round of a tool-approval pause),
-scheduled and webhook runs, workflows, the research agent, `/api/search`,
-the MCP `search_docs` tool, and graph builds.
+scheduled and webhook runs, follow-up turns after a
+[background job](/Tools/background-jobs), workflows, the research agent,
+`/api/search`, the MCP `search_docs` tool, and graph builds.
 
 | Step | Recorded when |
 | --- | --- |
@@ -385,11 +386,12 @@ service-name override.
 
 - OpenTelemetry export is off by default: DocsGPT sends spans, metrics and logs to a backend only when the API and worker run under `opentelemetry-instrument` with the OTLP variables set. `docsgpt up`, `docsgpt restart` and `docsgpt upgrade` start a stack without it (see [Enabling](#enabling)).
 - OpenTelemetry tracing under `flask run` misses the [ASGI-only routes](/Deploying/Development-Environment#asgi-only-features): they return 404 there, so their spans never appear.
-- Each request to the ASGI app produces a Starlette span enclosing a Flask span, because both instrumentations are installed.
-- Execution traces cover requests only: the [conversation-analytics sweep](#conversation-analytics) and background prompt-injection scoring run outside any request, leave no trace and are only counted in `decision_usage`.
+- A request that Flask serves inside the ASGI app is traced twice in OpenTelemetry, as a Starlette span enclosing a Flask span, because both instrumentations are installed (see [Enabling](#enabling)).
+- [Draft with DocsGPT](/Agents/draft-with-docsgpt) leaves no [execution trace](#execution-traces), and neither do the [conversation-analytics sweep](#conversation-analytics) and background prompt-injection scoring, whose calls are only counted in `decision_usage`.
 - Stored execution traces never keep full prompts: they keep previews in which each text is cut to `TRACES_PREVIEW_CHARS` (2,000) characters and secret-named fields are redacted, and every preview is dropped from a trace when a guardrail fires during its request.
 - An execution trace keeps at most `TRACES_MAX_SPANS` (500) steps; steps past the cap are counted as dropped, not stored.
 - Execution traces are deleted after `TRACES_RETENTION_DAYS` (30) by a daily task, which runs only while [beat runs](/Deploying/Background-Jobs#running-beat).
-- GenAI spans are exported only when the request finishes, so a long research run appears only when it ends, HTTP and database spans made during a step sit beside the step rather than under it, and log records carry the request's span ids, not the step's.
+- GenAI spans are exported only when the request finishes, so a long research run appears only when it ends.
+- HTTP and database spans made during a step of an exported trace sit beside the step's GenAI span, not under it, and log records carry the request's span ids, not the step's.
 - Prompt and tool content is not exported over OTLP unless `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` opts in, and then only as the same redacted previews the app stores.
 - The `sse_gauge` line's queue fields need a Redis broker, and its connection counts read 0 while `SSE_MAX_CONCURRENT_PER_USER` is 0 (see [Queue and connection gauge](#queue-and-connection-gauge)).

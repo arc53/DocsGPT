@@ -137,6 +137,14 @@ On Qdrant, a rebuild embeds beside the live points and then moves them in, so se
 
 FAISS reports cosine similarity for an index whose vectors are all unit length, which the bundled local models and OpenAI's produce; it records that when the index is saved and checks an index saved before 1.3.0 once when it opens. An index of other vectors reports L2 distance (lower is better) and ignores the threshold.
 
+### An index per large source on pgvector
+
+`PGVECTOR_SOURCE_INDEX_MIN_ROWS` (default `0`, off) sets the number of chunks from which a source gets an HNSW index of its own. The `index-lexical` background task builds them, one per run, the largest source first, and drops one when its source falls below half that number. Three things to know before you turn it on:
+
+- Nothing is built while the table has a vector index over every source (see [Vector indexes on pgvector](/Deploying/DocsGPT-Settings#vector-indexes-on-pgvector)), or while the database's HNSW settings would make such a search return too few chunks or return them out of order. Set `hnsw.iterative_scan = strict_order` on the database, or on pgvector before 0.8 an `hnsw.ef_search` of at least `80`; `docsgpt doctor` warns when the settings don't fit.
+- Each build may use `PGVECTOR_SOURCE_INDEX_BUILD_MEMORY_MB` (default `512`) of the database server's memory.
+- Setting it back to `0` stops new builds but keeps the indexes already built, and searches of those sources stay approximate. Drop them by hand; their names start with `documents_embedding_hnsw_src_`.
+
 ## What the app does with this
 
 The app asks the store what it can do, never its name:
@@ -154,16 +162,19 @@ The [Capabilities](#capabilities) table is the full matrix; these are the limits
 - `VECTOR_STORE` unset means FAISS. `docsgpt up` on a new database and the `.env-template` set `pgvector`; an install that ran without `VECTOR_STORE` stays on FAISS.
 - pgvector, Qdrant and FAISS are in the core install and the pre-built images. Milvus, Elasticsearch and MongoDB Atlas are extras (`milvus`, `elasticsearch`, `mongodb`) that the pre-built images leave out; build an image with `EXTRAS` to include one.
 - The MongoDB store needs Atlas `$vectorSearch`; a plain MongoDB server can't be the vector store.
-- Changing `VECTOR_STORE` doesn't move existing chunks, and a reingest of an unchanged source doesn't fill the new store; see the start of this page for how to rebuild a source.
+- Changing `VECTOR_STORE` doesn't move existing chunks: searches on the new store can miss a source, and the source's syncs and index edits pause, until you confirm a rebuild of it or restore the old store. See [Rebuild a source after changing stores](#rebuild-a-source-after-changing-stores).
+- Changing `VECTOR_STORE` doesn't pause a wiki, and a wiki can't be rebuilt as a whole: searches on the new store miss each of its pages until that page's text next changes.
+- DocsGPT detects a vector store change only by the store's name. Pointing the same store at another host, database, collection or directory pauses nothing, and searches there can return nothing until each source is rebuilt.
 - Hybrid (keyword) retrieval works only on pgvector. On Qdrant, FAISS, Milvus, Elasticsearch and MongoDB Atlas the store returns no keyword matches, so the `hybrid` retriever ranks by vectors alone.
 - GraphRAG works only on pgvector with `GRAPHRAG_ENABLED`; not on Qdrant, FAISS, Milvus, Elasticsearch or MongoDB Atlas.
 - The **Similarity threshold** filters on pgvector, Milvus and Qdrant (with `QDRANT_DISTANCE_FUNC=Cosine`, the default), and on FAISS only for an index whose vectors are unit length. On Elasticsearch and MongoDB Atlas a saved threshold is ignored, and saving one returns a warning. The `hybrid` retriever ignores the threshold on every store.
 - The [automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup) runs on pgvector, Qdrant and FAISS; not on Milvus, Elasticsearch or MongoDB Atlas.
-- On Milvus, Elasticsearch and MongoDB Atlas a document filter runs after the search, on a pool five times wider and at most 1,000 chunks; pgvector, Qdrant and FAISS apply it exactly in the search, except for a source whose document catalog doesn't cover every chunk, which they filter after the search too.
-- DocsGPT creates no vector index (HNSW or IVFFlat) on the pgvector table, so a pgvector search ranks its source's chunks exactly. When an operator adds one, a pgvector search with a document filter still doesn't use it: that search ranks only the filtered documents' chunks, exactly. See [Vector indexes on pgvector](/Deploying/DocsGPT-Settings#vector-indexes-on-pgvector).
+- On Milvus, Elasticsearch and MongoDB Atlas a document filter runs after the search, on a pool five times wider and at most 1,000 chunks; pgvector, Qdrant and FAISS apply it exactly in the search. The exception is a filter by name, path or date on a source whose document catalog doesn't cover every chunk: that one runs after the search on every store.
+- By default DocsGPT creates no vector index on the pgvector table, so a pgvector search ranks its source's chunks exactly. With `PGVECTOR_SOURCE_INDEX_MIN_ROWS` above `0`, each source with at least that many chunks gets an HNSW index of its own, and its vector searches become approximate. See [An index per large source on pgvector](#an-index-per-large-source-on-pgvector).
+- A pgvector search with a document filter never uses a vector index, whether DocsGPT or an operator built it: it ranks only the filtered documents' chunks, exactly. The exception is again a filter by name, path or date on a source whose document catalog doesn't cover every chunk: that search can use the index, and is filtered afterwards.
+- pgvector can't build an HNSW index on vectors wider than 2,000 dimensions, so sources embedded by such a model are always searched without one.
 - A metadata-only change (a title, a link, a date) is written to the chunks without embedding them again on pgvector, Qdrant and FAISS. On Milvus, Elasticsearch and MongoDB Atlas the chunks take it only when they are next embedded.
 - A full rebuild on Milvus, Elasticsearch and MongoDB Atlas clears the source's chunks first, so searches return part of the source until it finishes; pgvector, Qdrant and FAISS build beside the live index and swap.
-- Editing a chunk on Milvus, Elasticsearch and MongoDB Atlas gives it a new id; pgvector, Qdrant and FAISS keep the id.
-- Document records (one per document, with its title, path and link) are kept in PostgreSQL, so every store has them.
-- The re-embed script runs on pgvector, Qdrant and FAISS; not on Milvus, Elasticsearch or MongoDB Atlas. The embedding-width check at startup covers only pgvector and Qdrant; FAISS checks each index's width when it opens. On pgvector and Qdrant every source shares one vector width. See [Embeddings](/Models/embeddings#limits).
+- The re-embed script runs on pgvector, Qdrant and FAISS; not on Milvus, Elasticsearch or MongoDB Atlas. See [Embeddings](/Models/embeddings#limits).
+- On pgvector and Qdrant every source shares one vector width, the one of the embedding model.
 - Qdrant needs server 1.12 or later for `docsgpt ingest orphans` and for the re-embed script without `--sources`; an older server stops them with an error.

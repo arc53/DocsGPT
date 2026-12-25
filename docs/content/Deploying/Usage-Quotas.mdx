@@ -84,7 +84,7 @@ Whoever starts a run pays for it, from their own quota. Where an agent lives and
 
 Per-agent token and request limits still apply on top of the payer's quota. A team has no budget of its own: a [team allowance](#teams) is what each member gets, and the team's **Usage** tab reports what the workspace used without limiting it (see [Usage](/Using/team-workspaces#usage)).
 
-Embeddings and speech-to-text aren't counted against any quota. [OCR](/Sources/ocr#what-it-costs) is counted where it is billed: a request to an OCR model that has a rate is recorded with its cost and tokens as usage of whoever pays for the run that read the file (the person adding or syncing a source, or chatting with an attachment). Free OCR (tesseract or docling in the worker, DeepSeek-OCR on a local Ollama or vLLM that nobody put a price on, or a model whose rate is declared as 0) costs $0 and no tokens, so it uses up nobody's quota.
+Embeddings, speech-to-text, text-to-speech and calls to the [decision model](/Models/decision-model) aren't counted against any quota. [OCR](/Sources/ocr#what-it-costs) is counted where it is billed: a request to an OCR model that has a rate is recorded with its cost and tokens as usage of whoever pays for the run that read the file (the person adding or syncing a source, or chatting with an attachment). Free OCR (tesseract or docling in the worker, DeepSeek-OCR on a local Ollama or vLLM that nobody put a price on, or a model whose rate is declared as 0) costs $0 and no tokens, so it uses up nobody's quota.
 
 ### What people see
 
@@ -94,7 +94,7 @@ Embeddings and speech-to-text aren't counted against any quota. [OCR](/Sources/o
 
 ### Outside callers
 
-When the payer of an agent's outside access is out of quota, people reaching the agent through its API key, widget, webhook, `/v1` or MCP, or through its public link without signing in, are told only that the agent is paused. They never see the payer's usage, limit or reset. A signed-in visitor on the public link pays for their own chat, so only their own quota stops them, with the usual message:
+When the payer of an agent's outside access is out of quota, people reaching the agent through its API key, widget, webhook, `/v1` or MCP, or through its public link without signing in, are told only that the agent is paused (the chat widget shows only its general error when a question is refused before the answer starts). They never see the payer's usage, limit or reset. A signed-in visitor on the public link pays for their own chat, so only their own quota stops them, with the usual message:
 
 ```json
 {
@@ -105,7 +105,7 @@ When the payer of an agent's outside access is out of quota, people reaching the
 }
 ```
 
-It is a `429` with `Retry-After` set to the reset and `x-should-retry: false`. On `/v1` the body has the OpenAI error shape the API's other errors use: `{"error": {"message": "...", "type": "rate_limit_error", "code": "agent_paused"}}`. A run stopped part way for the same reason ends with the same code and message. The agent's own limit keeps its own message, which is about the agent, not a person. The same `agent_paused` refusal, as a `403`, answers outside callers while the payer's account is deactivated or, on a team agent, while the payer is no longer an Admin there. A team agent whose outside access has nobody to pay for it answers `no_payer`.
+It is a `429` with `Retry-After` set to the reset and `x-should-retry: false`. On `/v1` the body has the OpenAI error shape the API's other errors use: `{"error": {"message": "...", "type": "rate_limit_error", "code": "agent_paused"}}`. A run stopped part way for the same reason ends with the same code and message. The agent's own limit keeps its own message, which is about the agent, not a person. The same `agent_paused` refusal, as a `403`, answers outside callers while the payer's account is deactivated or, on a team agent, while the payer no longer has a role that may [take the team's items outside](/Using/team-workspaces#who-can-take-items-outside) or the team is locked. A team agent whose outside access has nobody to pay for it answers `no_payer`.
 
 ## Pricing
 
@@ -173,6 +173,7 @@ On **Admin → Quotas**, and in a user's quota from the Users tab, a picker choo
 - A guardrail judge's model call counts toward the usage quota but is never refused.
 - When the usage-quota check itself fails, for example on a database error, the request is allowed.
 - A cost budget sees only models with a declared price: an unpriced model is recorded at $0 unless `QUOTA_UNPRICED_RATE_PER_MILLION` is set, and a custom model added with its own API key is always recorded at $0, though its tokens still count (see [Pricing](#pricing)). DeepSeek-OCR on a local Ollama or vLLM that `OCR_MODEL` doesn't name stays free with no rate, even with the fallback set (see [How OCR is priced](/Sources/ocr#how-ocr-is-priced)).
-- Embeddings and speech-to-text aren't counted against any usage quota, and OCR counts only where it is billed.
+- Embeddings, speech-to-text, text-to-speech and decision-model calls aren't counted against any usage quota, and OCR counts only where it is billed.
+- When a model provider doesn't report token usage, the usage quota counts DocsGPT's own estimate of the call's tokens.
 - Usage quotas are set only by instance admins, who exist only under `AUTH_TYPE=oidc` or a no-auth install with `LOCAL_MODE_ADMIN=true`. Team admins cannot set them, and under `simple_jwt` every request counts as the one user `local`.
 - A usage quota for `agent` traffic doesn't count OCR: all OCR counts as `direct` traffic, even during an agent run. Billed OCR that an agent run sends itself is still refused once the run's `agent` or `all` limit is reached (see [API](#api)).

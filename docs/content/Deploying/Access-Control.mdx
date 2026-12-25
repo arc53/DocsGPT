@@ -13,7 +13,7 @@ DocsGPT has two independent permission planes:
 - **Global RBAC** — every user holds the `admin` or `user` role for the whole instance. Admins can manage other users and see instance-wide usage and audit data.
 - **Team roles** — within a team a user is its `owner`, an `admin`, an `editor` or a `viewer`. The role decides what they can do with the items the [team workspace](/Using/team-workspaces) owns. Personal resources can still be shared to teams or individual members.
 
-The two planes never mix: a global `admin` can manage every team's members and settings, but a team `admin` is **not** a global admin. A global admin gets no role in a team's workspace from being an admin: they see its items and chats only as a member.
+The two planes never mix: a global `admin` can manage every team's members, name and description, but a team `admin` is **not** a global admin. A global admin gets no role in a team's workspace from being an admin: they see its items only as a member, and other people's chats never.
 
 <Callout type="info">
 Roles are resolved **server-side on every request** and are never trusted from the JWT. The frontend route guards are cosmetic — the server-side decorators are the real boundary. Persisted roles apply under `AUTH_TYPE=oidc`; token-only modes (`simple_jwt`, `session_jwt`) can never hold the admin role.
@@ -349,8 +349,8 @@ Admin, team, token and data-plane actions are appended to the `auth_events` tabl
 | `agent_defaults_set` | `config` | An admin changes the default guardrails for new agents under **Admin → Defaults**, each changed field as `[old, new]`. |
 | `model_defaults_set` | `config` | An admin changes the instance task model under **Admin → Defaults**, as `[old, new]`. |
 | `guardrails_settings_set` | `config` | An admin changes the floor or the MCP tool-description warnings under **Admin → Guardrails**, each changed field as `[old, new]`. |
-| `source.created`, `source.deleted`, `source.reingested`, `source.wiki_settings_updated` | `data` | Knowledge source changes. |
-| `source.wiki_page_created`, `source.wiki_page_edited`, `source.wiki_page_renamed`, `source.wiki_page_deleted`, `source.wiki_page_restored` | `data` | A [wiki page](/Sources/Wiki-sources#page-history) changes. The actor is the person, or `system:api_key` for an agent used through its widget or API key. The metadata has the `source_id`, `page_id`, `path` (and `from_path` for a rename), `version`, `channel`, and for an agent's change its `agent_id`, `conversation_id` and `message_id`. A restore also has `restored_from`. Pages made by a conversion are covered by the copy's `source.created` event. |
+| `source.created`, `source.updated`, `source.deleted`, `source.reingested`, `source.wiki_settings_updated` | `data` | Knowledge source changes. `source.updated` is a new name or description. |
+| `source.wiki_page_created`, `source.wiki_page_edited`, `source.wiki_page_renamed`, `source.wiki_page_deleted`, `source.wiki_page_restored` | `data` | A [wiki page](/Sources/Wiki-sources#page-history) changes. The actor is the person, or `system:api_key` for a run by an outside caller: an agent used through its widget or API key, a webhook run, a schedule set through the API or a public link and, in a workflow, a public-link visitor. The metadata has the `source_id`, `page_id`, `path` (and `from_path` for a rename), `version`, `channel`, and for an agent's change its `agent_id`, `message_id` and `conversation_id`, where the run has them (a workflow's step has no conversation). A restore also has `restored_from`. Pages made by a conversion are covered by the copy's `source.created` event. |
 | `agent.created`, `agent.updated`, `agent.deleted`, `agent.key_regenerated`, `agent.webhook_regenerated`, `agent.webhook_turned_off` | `data` | Agent changes. `agent.updated` records the names of the fields that changed, never their values. A webhook's reset or turn off names the agent, never its URL. |
 | `prompt.created`, `prompt.updated`, `prompt.deleted` | `data` | Prompt changes made in **Settings → Prompts** or through the same API routes; a prompt an agent import brings has no event of its own. The metadata has the `prompt_id`, the prompt's `name` and, for a team's prompt, its `team_id`; `prompt.updated` lists the changed `fields` (`name`, `content`). Never the prompt's text. A save that changes neither is not recorded. |
 | `conversation.deleted`, `conversation.deleted_all` | `data` | Conversations are deleted. |
@@ -386,7 +386,7 @@ Filter by category, event name, actor, affected user, a time window, or a free-t
 
 An unknown filter value is refused with a 400 rather than dropped. Dropping it would leave that facet unfiltered, and no filter means every row, so a typo or a stale bookmark would silently widen an audit view instead of narrowing it.
 
-The per-user panel in **Admin → Users** deliberately lists identity and access events only. Data-plane events are filed under the user who performed them, so on an active account routine activity would push a denied login or a role grant out of the window; use the **Audit log** tab filtered by that user to see everything.
+The per-user panel in **Admin → Users** lists the user's 20 most recent events and leaves out source, agent and conversation events. Those are filed under the user who performed them, so on an active account routine activity would push a denied login or a role grant out of the window; use the **Audit log** tab filtered by that user to see everything.
 
 Two guardrail columns are deliberately never projected into the feed or the export: `api_key` (a raw agent key) and `matched_value` (unredacted source text). Admin-gating is not a reason to widen what a list response carries.
 
@@ -394,15 +394,17 @@ Two guardrail columns are deliberately never projected into the feed or the expo
 
 - DocsGPT has two global roles, `admin` and `user`. There are no custom global roles or per-permission grants.
 - The global `admin` role exists only under `AUTH_TYPE=oidc`, or in a no-auth install with `LOCAL_MODE_ADMIN=true`. Under `simple_jwt` and `session_jwt` nobody can be an admin, so nobody can open the admin dashboard, set quotas or read the audit log there.
-- An instance admin manages every team's members and settings, but sees a team's items and chats only as a member and gets no access to the team's connected accounts or custom models.
+- An instance admin manages every team's members, name and description, and can transfer or delete any team, but can't change who may take a team's items outside without a role in it.
+- An instance admin sees a team's items only as a member of it, can't open other people's team chats, and gets no access to the team's connected accounts or custom models from being an admin.
 - A team role covers the whole team workspace: a member can't hold a different role on one of its items.
 - Team membership is managed in DocsGPT only: OIDC groups and SCIM don't add, remove or change team members, and a person can be added by email only after they have signed in once.
 - The admin dashboard and its API refuse to revoke the admin role of the only admin (`409`), and an admin can't deactivate their own account. An IdP group change, or `docsgpt grant-admin <user_id> --revoke` on the server, can still remove the last admin.
 - Revoking the admin role in DocsGPT removes only a manual grant; an admin who holds the role through `OIDC_ADMIN_GROUPS` stays admin until the IdP sends a group list without an admin group (see [Admin via OIDC groups](#admin-via-oidc-groups)).
 - A team always keeps at least one team admin and its owner, and a team that still owns items, connections or custom models can't be deleted (see [Managing a team](#managing-a-team)).
 - Force-logout revokes all of a user's live sessions and all of their personal access tokens; it doesn't stop agent API keys or public links the user set up.
-- The audit log records sign-ins and changes, not reads: opening a chat, running a search or downloading a file writes no audit event (a team chat export and revealing a monitor's webhook secret are the reads it records).
+- The audit log records sign-ins and the changes in the [event list](#audit-log), not reads: opening a chat, running a search or downloading a file writes no audit event (a team chat export and revealing a monitor's webhook secret are the reads it records).
 - The audit log records prompt and tool changes made in Settings or through the same API routes. A prompt or tool added or removed another way, such as by an agent import or a connector's setup, has no event of its own, and an edit is recorded by the names of what changed, never by a prompt's text or a setting's value (see [Audit log](#audit-log)).
+- Some changes write no audit event, such as a change to a source's retrieval settings, sync schedule or chunks, to an agent's schedules, or to a person's own custom models.
 - An audit log export is CSV or NDJSON and holds at most 100,000 rows; a longer history needs a database dump.
 - DocsGPT never deletes `auth_events` or `device_audit_log` rows, but the guardrail events the audit log feed merges in are deleted after `GUARDRAILS_EVENTS_RETENTION_DAYS` (30) (see [Kept until deleted](/Deploying/Background-Jobs#kept-until-deleted)).
 - SCIM provisions user accounts only (create, deactivate, reactivate); it doesn't provision groups, team membership or roles (see [SSO with OIDC](/Deploying/OIDC-SSO#limits)).
