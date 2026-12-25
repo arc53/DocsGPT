@@ -1640,6 +1640,309 @@ class TestServerVariables:
         assert _get_base_url({"openapi": "3.0.0", "servers": [server]}, False) == "https://{region}.api.test"
 
 
+def _urls_by_action(paths):
+    """{action name: url} for an OpenAPI 3 spec served from api.example.com with ``paths``."""
+    spec = {"openapi": "3.0.0", "servers": [{"url": "https://api.example.com"}], "paths": paths}
+    _, actions = parse_spec(json.dumps(spec))
+    return {action["name"]: action["url"] for action in actions}
+
+
+@pytest.mark.unit
+class TestOperationServers:
+    def test_path_item_servers_replace_the_spec_servers(self):
+        urls = _urls_by_action(
+            {
+                "/files": {
+                    "servers": [{"url": "https://uploads.example.com/"}],
+                    "get": {"operationId": "listFiles"},
+                    "post": {"operationId": "uploadFile"},
+                },
+                "/users": {"get": {"operationId": "listUsers"}},
+            }
+        )
+        assert urls == {
+            "listFiles": "https://uploads.example.com/files",
+            "uploadFile": "https://uploads.example.com/files",
+            "listUsers": "https://api.example.com/users",
+        }
+
+    def test_operation_servers_replace_the_path_item_servers(self):
+        urls = _urls_by_action(
+            {
+                "/files": {
+                    "servers": [{"url": "https://uploads.example.com"}],
+                    "get": {"operationId": "listFiles"},
+                    "post": {"operationId": "uploadFile", "servers": [{"url": "https://bulk.example.com"}]},
+                }
+            }
+        )
+        assert urls == {
+            "listFiles": "https://uploads.example.com/files",
+            "uploadFile": "https://bulk.example.com/files",
+        }
+
+    def test_operation_server_variables_are_filled(self):
+        server = {"url": "https://{region}.uploads.example.com", "variables": {"region": {"default": "eu"}}}
+        urls = _urls_by_action({"/files": {"post": {"operationId": "uploadFile", "servers": [server]}}})
+        assert urls == {"uploadFile": "https://eu.uploads.example.com/files"}
+
+    @pytest.mark.parametrize("servers", [[], None, "https://x.example.com", ["https://x.example.com"], [{"url": ""}]])
+    def test_unusable_servers_keep_the_spec_servers(self, servers):
+        urls = _urls_by_action({"/files": {"servers": servers, "get": {"operationId": "listFiles"}}})
+        assert urls == {"listFiles": "https://api.example.com/files"}
+
+    def test_relative_path_item_servers_keep_the_spec_servers(self):
+        urls = _urls_by_action({"/files": {"servers": [{"url": "/v2"}], "get": {"operationId": "listFiles"}}})
+        assert urls == {"listFiles": "https://api.example.com/files"}
+
+    def test_relative_operation_servers_fall_back_to_the_path_item_servers(self):
+        urls = _urls_by_action(
+            {
+                "/files": {
+                    "servers": [{"url": "https://uploads.example.com"}],
+                    "post": {"operationId": "uploadFile", "servers": [{"url": "/v2"}]},
+                }
+            }
+        )
+        assert urls == {"uploadFile": "https://uploads.example.com/files"}
+
+    def test_github_release_asset_upload_uses_the_uploads_host(self):
+        # The shape of repos/upload-release-asset in GitHub's REST API description.
+        spec = {
+            "openapi": "3.0.3",
+            "info": {"title": "GitHub v3 REST API", "version": "1.1.4"},
+            "servers": [{"url": "https://api.github.com"}],
+            "paths": {
+                "/repos/{owner}/{repo}/releases/{release_id}/assets": {
+                    "post": {
+                        "operationId": "repos/upload-release-asset",
+                        "servers": [{"url": "https://uploads.github.com"}],
+                    }
+                }
+            },
+        }
+        _, actions = parse_spec(json.dumps(spec))
+        assert [action["url"] for action in actions] == [
+            "https://uploads.github.com/repos/{owner}/{repo}/releases/{release_id}/assets"
+        ]
+
+    @pytest.mark.parametrize(
+        "server",
+        [
+            {"url": "https://?bad"},
+            {"url": "https:///files"},
+            {"url": "https://[::1/v1"},
+            {"url": "https://up.example.com:abc"},
+            {"url": "https://up.example.com:99999"},
+            {"url": "https://{region}.uploads.example.com", "variables": {"region": {}}},
+            {"url": "https://up.example.com/" + "{a}" * 100, "variables": {"a": {"default": "x" * 1000}}},
+        ],
+    )
+    def test_unusable_operation_servers_fall_back_to_the_path_item_servers(self, server):
+        urls = _urls_by_action(
+            {
+                "/files": {
+                    "servers": [{"url": "https://uploads.example.com"}],
+                    "post": {"operationId": "uploadFile", "servers": [server]},
+                }
+            }
+        )
+        assert urls == {"uploadFile": "https://uploads.example.com/files"}
+
+    @pytest.mark.parametrize(
+        "server",
+        [
+            {"url": "https://?bad"},
+            {"url": "https://up.example.com:abc"},
+            {"url": "https://up.example.com:99999"},
+            {"url": "https://{region}.uploads.example.com", "variables": {"region": {}}},
+            {"url": "https://up.example.com/" + "{a}" * 100, "variables": {"a": {"default": "x" * 1000}}},
+        ],
+    )
+    def test_unusable_path_item_servers_fall_back_to_the_spec_servers(self, server):
+        urls = _urls_by_action({"/files": {"servers": [server], "get": {"operationId": "listFiles"}}})
+        assert urls == {"listFiles": "https://api.example.com/files"}
+
+    def test_a_valid_port_is_kept(self):
+        server = {"url": "https://uploads.example.com:8443"}
+        urls = _urls_by_action({"/files": {"get": {"operationId": "listFiles", "servers": [server]}}})
+        assert urls == {"listFiles": "https://uploads.example.com:8443/files"}
+
+    def test_padded_override_is_stripped_when_the_spec_has_no_server(self):
+        upload = {"operationId": "uploadFile", "servers": [{"url": "  https://uploads.example.com/ "}]}
+        spec = {
+            "openapi": "3.0.0",
+            "paths": {"/files": {"post": upload}, "/users": {"get": {"operationId": "listUsers"}}},
+        }
+        _, actions = parse_spec(json.dumps(spec))
+        assert {action["name"]: action["url"] for action in actions} == {
+            "uploadFile": "https://uploads.example.com/files",
+            "listUsers": "/users",
+        }
+
+    @pytest.mark.parametrize("url", ["https://api.example.com\\@other.com", "https://up.example .com"])
+    def test_ambiguous_operation_servers_fall_back_to_the_path_item_servers(self, url):
+        urls = _urls_by_action(
+            {
+                "/files": {
+                    "servers": [{"url": "https://uploads.example.com"}],
+                    "post": {"operationId": "uploadFile", "servers": [{"url": url}]},
+                }
+            }
+        )
+        assert urls == {"uploadFile": "https://uploads.example.com/files"}
+
+    @pytest.mark.parametrize("url", ["https://api.example.com\\@other.com", "https://up.example .com"])
+    def test_ambiguous_path_item_servers_fall_back_to_the_spec_servers(self, url):
+        urls = _urls_by_action({"/files": {"servers": [{"url": url}], "get": {"operationId": "listFiles"}}})
+        assert urls == {"listFiles": "https://api.example.com/files"}
+
+    def test_expanded_variables_and_endpoint_placeholders_are_kept(self):
+        server = {
+            "url": "https://{region}.uploads.example.com/{version}",
+            "variables": {"region": {"default": "eu"}, "version": {"default": "v1"}},
+        }
+        urls = _urls_by_action({"/repos/{owner}/files": {"post": {"operationId": "uploadFile", "servers": [server]}}})
+        assert urls == {"uploadFile": "https://eu.uploads.example.com/v1/repos/{owner}/files"}
+
+    def test_expansion_up_to_the_length_limit_is_used(self):
+        default = "x" * (MAX_BASE_URL_LENGTH - len("https://up.example.com/"))
+        server = {"url": "https://up.example.com/{a}", "variables": {"a": {"default": default}}}
+        urls = _urls_by_action({"/files": {"get": {"operationId": "listFiles", "servers": [server]}}})
+        assert urls == {"listFiles": f"https://up.example.com/{default}/files"}
+
+    def test_top_level_server_with_a_placeholder_left_is_unchanged(self):
+        spec = {
+            "openapi": "3.0.0",
+            "servers": [{"url": "https://{region}.api.example.com", "variables": {"region": {}}}],
+            "paths": {"/files": {"get": {"operationId": "listFiles"}}},
+        }
+        _, actions = parse_spec(json.dumps(spec))
+        assert [action["url"] for action in actions] == ["https://{region}.api.example.com/files"]
+
+    @pytest.mark.parametrize(
+        "url", ["https://uploads.example.com/v1?x=1", "https://uploads.example.com/v1#frag", "https://uploads.example.com/v1?"]
+    )
+    def test_operation_servers_with_a_query_or_fragment_fall_back_to_the_path_item_servers(self, url):
+        urls = _urls_by_action(
+            {
+                "/users": {
+                    "servers": [{"url": "https://uploads.example.com"}],
+                    "get": {"operationId": "listUsers", "servers": [{"url": url}]},
+                }
+            }
+        )
+        assert urls == {"listUsers": "https://uploads.example.com/users"}
+
+    @pytest.mark.parametrize(
+        "url", ["https://uploads.example.com/v1?x=1", "https://uploads.example.com/v1#frag", "https://uploads.example.com/v1?"]
+    )
+    def test_path_item_servers_with_a_query_or_fragment_fall_back_to_the_spec_servers(self, url):
+        urls = _urls_by_action({"/users": {"servers": [{"url": url}], "get": {"operationId": "listUsers"}}})
+        assert urls == {"listUsers": "https://api.example.com/users"}
+
+
+def _authenticated_actions(top_level_server, paths):
+    """{action name: (url, header names)} for a bearer-authenticated spec with ``paths``."""
+    spec = {
+        "openapi": "3.0.0",
+        "paths": paths,
+        "components": {"securitySchemes": SCHEMES},
+        "security": [{"bearerAuth": []}],
+    }
+    if top_level_server:
+        spec["servers"] = [{"url": top_level_server}]
+    _, actions = parse_spec(json.dumps(spec))
+    return {action["name"]: (action["url"], set(action["headers"]["properties"])) for action in actions}
+
+
+@pytest.mark.unit
+class TestOverrideScheme:
+    def test_http_path_item_server_does_not_replace_an_https_spec_server(self):
+        paths = {"/files": {"servers": [{"url": "http://uploads.example.com"}], "get": {"operationId": "listFiles"}}}
+        assert _authenticated_actions("https://api.example.com", paths) == {
+            "listFiles": ("https://api.example.com/files", {"Authorization"}),
+        }
+
+    def test_http_operation_server_falls_back_to_the_https_path_item_server(self):
+        paths = {
+            "/files": {
+                "servers": [{"url": "https://uploads.example.com"}],
+                "post": {"operationId": "uploadFile", "servers": [{"url": "HTTP://bulk.example.com"}]},
+            }
+        }
+        assert _authenticated_actions("https://api.example.com", paths) == {
+            "uploadFile": ("https://uploads.example.com/files", {"Authorization"}),
+        }
+
+    def test_http_override_is_used_when_the_spec_server_is_http(self):
+        paths = {"/files": {"servers": [{"url": "http://uploads.example.com"}], "get": {"operationId": "listFiles"}}}
+        assert _authenticated_actions("http://api.example.com", paths) == {
+            "listFiles": ("http://uploads.example.com/files", {"Authorization"}),
+        }
+
+    def test_http_override_is_used_when_the_spec_has_no_server(self):
+        paths = {"/files": {"servers": [{"url": "http://uploads.example.com"}], "get": {"operationId": "listFiles"}}}
+        assert _authenticated_actions(None, paths) == {
+            "listFiles": ("http://uploads.example.com/files", {"Authorization"}),
+        }
+
+    def test_https_override_is_used_for_an_https_spec_server(self):
+        paths = {"/files": {"servers": [{"url": "https://uploads.example.com"}], "get": {"operationId": "listFiles"}}}
+        assert _authenticated_actions("https://api.example.com", paths) == {
+            "listFiles": ("https://uploads.example.com/files", {"Authorization"}),
+        }
+
+    def test_http_path_item_server_does_not_replace_a_padded_https_spec_server(self):
+        paths = {"/files": {"servers": [{"url": "http://uploads.example.com"}], "get": {"operationId": "listFiles"}}}
+        assert _authenticated_actions(" https://api.example.com/v1", paths) == {
+            "listFiles": (" https://api.example.com/v1/files", {"Authorization"}),
+        }
+
+    def test_http_operation_server_does_not_replace_a_padded_https_spec_server(self):
+        paths = {"/files": {"post": {"operationId": "uploadFile", "servers": [{"url": "http://uploads.example.com"}]}}}
+        assert _authenticated_actions(" https://api.example.com/v1", paths) == {
+            "uploadFile": (" https://api.example.com/v1/files", {"Authorization"}),
+        }
+
+    def test_padded_spec_server_is_returned_unchanged(self):
+        path_item = {"servers": [{"url": "http://uploads.example.com"}], "get": {"operationId": "listFiles"}}
+        spec = {"openapi": "3.0.0", "servers": [{"url": " https://api.example.com/v1"}], "paths": {"/files": path_item}}
+        metadata, _ = parse_spec(json.dumps(spec))
+        assert metadata["base_url"] == " https://api.example.com/v1"
+
+    def test_http_override_is_used_when_the_padded_spec_server_is_http(self):
+        paths = {"/files": {"servers": [{"url": "http://uploads.example.com"}], "get": {"operationId": "listFiles"}}}
+        assert _authenticated_actions(" http://api.example.com", paths) == {
+            "listFiles": ("http://uploads.example.com/files", {"Authorization"}),
+        }
+
+
+@pytest.mark.unit
+class TestOwnServerActionIndexes:
+    def test_lists_the_actions_that_use_their_own_server(self):
+        own = [{"url": "https://uploads.example.com"}]
+        spec = {
+            "openapi": "3.0.0",
+            "servers": [{"url": "https://api.example.com/v1"}],
+            "paths": {
+                "/skipped": "not a path item",
+                "/also-skipped": {"get": "not an operation"},
+                "/uploads": {"servers": own, "post": {"operationId": "upload"}},
+                "/users": {"get": {"operationId": "listUsers"}},
+                "/shared": {"get": {"operationId": "shared", "servers": [{"url": "https://api.example.com/v1/up"}]}},
+                "/relative": {"get": {"operationId": "relative", "servers": [{"url": "/v2"}]}},
+            },
+        }
+        metadata, actions = parse_spec(json.dumps(spec))
+        assert [action["name"] for action in actions] == ["upload", "listUsers", "shared", "relative"]
+        assert metadata["own_server_action_indexes"] == [0, 2]
+
+    def test_a_spec_without_overrides_lists_none(self):
+        metadata, _ = parse_spec(MINIMAL_OPENAPI)
+        assert metadata["own_server_action_indexes"] == []
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize("version", ["openapi: 3.0", "openapi: 3.1", "swagger: 2.0"])
 def test_unquoted_yaml_version_is_accepted(version):
