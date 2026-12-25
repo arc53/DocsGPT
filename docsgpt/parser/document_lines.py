@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 # Bumped whenever the line format changes, so cached line text from an
 # older format is never served.
-FORMAT_VERSION = 2  # Pre-check OCR results may have silently dropped a requested language.
+FORMAT_VERSION = 4  # Discard mixed-PDF results cached without available OCR in v3.
 
 CELL_SEPARATOR = " | "
 
@@ -298,24 +298,95 @@ def _cell_text(value: Any) -> str:
 
 
 def _pdf_lines(data: bytes, safe_name: str) -> Dict[str, Any]:
-    """Text-layer lines with a page marker; a PDF with no text layer goes to the configured (OCR) parser."""
+    """Read text pages and fill missing pages with configured OCR, keeping page markers."""
     from pypdf import PdfReader
 
     reader = PdfReader(io.BytesIO(data))
     if reader.is_encrypted:
         reader.decrypt("")
-    out = _Lines()
-    for page_number, page in enumerate(reader.pages, start=1):
-        out.text(page.extract_text() or "", f"p.{page_number}")
-    if out.lines:
+    pages = [page.extract_text() or "" for page in reader.pages]
+    if not any(page.strip() for page in pages):
+        text = _parse_with_configured_parser(data, safe_name, ".pdf")
+        if "\f" not in text:
+            return _text_lines(text)
+        out = _Lines()
+        for page_number, page_text in enumerate(text.split("\f"), start=1):
+            _text_lines(page_text, f"p.{page_number}", out)
         return out.result()
-    text = _parse_with_configured_parser(data, safe_name, ".pdf")
-    if "\f" not in text:
-        return _text_lines(text)
+    missing = [
+        index for index, page in enumerate(pages) if not page.strip() and _pdf_page_may_have_content(reader.pages[index])
+    ]
+    if missing:
+        for index, text in _ocr_missing_pdf_pages(data, safe_name, missing).items():
+            pages[index] = text
     out = _Lines()
-    for page_number, page_text in enumerate(text.split("\f"), start=1):
-        _text_lines(page_text, f"p.{page_number}", out)
+    for page_number, page_text in enumerate(pages, start=1):
+        out.text(page_text, f"p.{page_number}")
     return out.result()
+
+
+def _pdf_page_may_have_content(page: Any) -> bool:
+    """Skip only pages whose content stream contains no drawing operations."""
+    try:
+        stream = page.get_contents()
+        if stream is None:
+            return False
+        state_ops = {b"q", b"Q", b"cm", b"BT", b"ET", b"Tf", b"TL", b"Tm", b"Td", b"TD", b"T*"}
+        return any(operator not in state_ops for _, operator in stream.operations)
+    except Exception:  # An unreadable stream must still be offered to OCR.
+        return True
+
+
+def _ocr_missing_pdf_pages(data: bytes, safe_name: str, indices: List[int]) -> Dict[int, str]:
+    """Use the configured parser's selective OCR without rereading text pages."""
+    from docsgpt.parser.document_reader import _effective_engine, _pick_parser, _resolve_ocr_enabled
+    from docsgpt.parser.file.base_parser import TransientParseError
+    from docsgpt.parser.file.ocr_parser import OcrLanguageError, OcrUnavailableError
+
+    ocr_enabled = _resolve_ocr_enabled("auto")
+    if not ocr_enabled:
+        _ocr_skipped.set({"reason": "off", "pages": len(indices)})
+        return {}
+    parser = _pick_parser(".pdf", ocr_enabled=ocr_enabled, engine=_effective_engine("auto"))
+    parser = getattr(parser, "fallback_parser", parser)  # AnyDoc delegates PDF OCR to its fallback.
+    if not (getattr(parser, "ocr_enabled", False) and hasattr(parser, "ocr_pages")):
+        _ocr_skipped.set({"reason": "unavailable", "pages": len(indices)})
+        return {}
+    with tempfile.TemporaryDirectory(prefix="doclines-") as directory:
+        path = Path(directory) / safe_name
+        path.write_bytes(data)
+        try:
+            if not parser.parser_config_set:
+                parser.init_parser()
+            texts = parser.ocr_pages(path, indices, skip_failed=True)
+        except OcrLanguageError as exc:
+            _ocr_skipped.set({"reason": "language_packs", **exc.warning})
+            return {}
+        except (OcrUnavailableError, ImportError):
+            logger.warning("OCR unavailable for %s; keeping text pages", safe_name, exc_info=True)
+            _ocr_skipped.set({"reason": "unavailable", "pages": len(indices)})
+            return {}
+        except TransientParseError:
+            raise  # Keep rate limits and retryable failures on the existing error path.
+        except Exception:  # Match AnyDoc's policy of retaining text pages on OCR failure.
+            logger.warning("OCR failed for %s; keeping text pages", safe_name, exc_info=True)
+            _ocr_skipped.set({"reason": "failed", "pages": len(indices)})
+            return {}
+    refused = getattr(parser, "last_ocr_refused", None)
+    warning = (getattr(parser, "last_ocr_usage", None) or {}).get("ocr_language_warning")
+    if refused:
+        reason, count = refused
+        _ocr_skipped.set({"reason": str(reason), "pages": int(count)})
+    elif warning:
+        _ocr_skipped.set({"reason": "language_packs", **warning})
+    missing = sum(index not in texts for index in indices)
+    failed = max(0, missing - (int(refused[1]) if refused else 0))
+    if failed and not warning:
+        if note := _ocr_skipped.get():
+            _ocr_skipped.set({**note, "failed_pages": failed})
+        else:
+            _ocr_skipped.set({"reason": "failed", "pages": failed})
+    return texts
 
 
 def _parse_with_configured_parser(data: bytes, safe_name: str, suffix: str) -> str:
