@@ -350,7 +350,8 @@ curl -X POST http://localhost:7091/v1/chat/completions \
 
 - **Opt-in** — no header means today's behavior (every request runs).
 - **Non-streaming only** — streaming replay is not supported.
-- A completed key **replays the cached body** (and status) for **24 hours**.
+- A completed key **replays the cached body** and status for **24 hours**. Retry with the same JSON body, conversation and session. JSON object key order can change.
+- A different request using the same key returns **HTTP 409** (`idempotency_conflict`). Cached responses from before request fingerprinting also return 409 until expiry because the server cannot verify the original request. Check whether it succeeded before starting a new turn.
 - A request with a key whose first attempt is **still in flight** returns **HTTP 409**.
 - Keys are scoped per agent and capped at **256 characters** (oversized keys are rejected).
 

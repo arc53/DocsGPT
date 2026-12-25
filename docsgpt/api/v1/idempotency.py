@@ -18,7 +18,7 @@ Storage reuses the existing ``task_dedup`` table via
 semantics:
 
 - **No record** → ``claim_task`` inserts a ``pending`` row (we run + finalize).
-- **``completed`` within 24h TTL** → return the cached body + status code.
+- **``completed`` within 24h TTL** → replay only a matching request, otherwise return HTTP 409.
 - **Fresh ``pending``** (in-flight) → HTTP 409 idempotency conflict.
 - **Stale ``pending``** (older than :data:`STALE_PENDING_SECONDS` — the
   original request likely died) → release and re-claim.
@@ -30,6 +30,8 @@ genuine retry can still succeed (matches OpenAI).
 
 from __future__ import annotations
 
+import hashlib
+import json
 import logging
 import uuid
 from typing import Any, Dict, Optional, Tuple
@@ -120,7 +122,40 @@ def _release_stale_pending(key: str) -> None:
         logger.exception("Failed to release stale v1 idempotency claim for key=%s", key)
 
 
-def claim_or_replay(key: str) -> Tuple[bool, Optional[Response]]:
+def request_fingerprint(
+    data: Dict[str, Any], conversation: Optional[str] = None, session: Optional[str] = None
+) -> str:
+    """Bind a response to the JSON request and caller-specified conversation context.
+
+    Ignore JSON object key order and do not include mutable server-side session
+    mappings. Store only the digest, never a second copy of messages or files.
+    """
+    encoded = json.dumps([data, conversation, session], sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(encoded.encode()).hexdigest()
+
+
+def replay_completed(key: str, fingerprint: str) -> Optional[Response]:
+    """Look up an already completed turn without starting a claim during setup.
+
+    Args:
+        key: The agent-scoped idempotency key.
+        fingerprint: Digest of the incoming request.
+
+    Returns:
+        The cached response or a conflict within its TTL, or None to use the normal claim path.
+        A miss cannot grant permission to run, since another request may finish
+        while this one is setting up.
+    """
+    # The route must distinguish an unavailable lookup from a confirmed miss
+    # before it can decide whether to upload an inline file.
+    with db_readonly() as conn:
+        existing = IdempotencyRepository(conn).get_task(key)
+    if existing and existing["status"] == "completed" and existing["task_name"] == TASK_NAME:
+        return _replay_response(existing, fingerprint)
+    return None
+
+
+def claim_or_replay(key: str, fingerprint: str) -> Tuple[bool, Optional[Response]]:
     """Claim ``key`` for this request, or return the prior outcome.
 
     Claim-before-process: atomically insert a ``pending`` row. The three
@@ -139,6 +174,7 @@ def claim_or_replay(key: str) -> Tuple[bool, Optional[Response]]:
 
     Args:
         key: The tenant-scoped idempotency key.
+        fingerprint: Digest of the incoming request.
 
     Returns:
         ``(claimed, response)``. When ``claimed`` is True the caller owns the
@@ -157,21 +193,14 @@ def claim_or_replay(key: str) -> Tuple[bool, Optional[Response]]:
         existing = IdempotencyRepository(conn).get_task(key)
 
     if existing is not None and existing.get("status") == "completed":
-        return False, _replay_response(existing.get("result_json"))
+        return False, _replay_response(existing, fingerprint)
 
     if existing is not None and existing.get("status") == "pending":
         # In-flight? Re-claim only if the prior claim is stale (dead request).
         _release_stale_pending(key)
-        with db_session() as conn:
-            reclaimed = IdempotencyRepository(conn).claim_task(
-                key=key, task_name=TASK_NAME, task_id=predetermined_id,
-            )
-        if reclaimed is not None:
-            return True, None
-        return False, _conflict_response()
 
-    # Row vanished between claim and read (TTL cleanup / release race) — one
-    # more claim attempt; treat a persistent loss as a conflict.
+    # A row can vanish between claim and read, or finish while we try to
+    # reclaim it. Reread either lost race before reporting a conflict.
     with db_session() as conn:
         reclaimed = IdempotencyRepository(conn).claim_task(
             key=key, task_name=TASK_NAME, task_id=predetermined_id,
@@ -181,20 +210,21 @@ def claim_or_replay(key: str) -> Tuple[bool, Optional[Response]]:
     with db_readonly() as conn:
         existing = IdempotencyRepository(conn).get_task(key)
     if existing is not None and existing.get("status") == "completed":
-        return False, _replay_response(existing.get("result_json"))
+        return False, _replay_response(existing, fingerprint)
     return False, _conflict_response()
 
 
-def finalize(key: str, response: Response) -> None:
+def finalize(key: str, response: Response, fingerprint: str) -> None:
     """Cache a successful (2xx) response under ``key``; release otherwise.
 
-    Stores ``{"status_code", "body"}`` in ``task_dedup.result_json`` so a
+    Stores the request digest and response in ``task_dedup.result_json`` so a
     retry replays byte-for-byte. Non-2xx responses are not cached — the claim
     is released so a genuine retry can still succeed (matches OpenAI).
 
     Args:
         key: The tenant-scoped idempotency key claimed by :func:`claim_or_replay`.
         response: The Flask response produced by running the request.
+        fingerprint: Digest of the request before setup.
     """
     status_code = response.status_code
     if not (200 <= status_code < 300):
@@ -204,7 +234,7 @@ def finalize(key: str, response: Response) -> None:
         body = response.get_json(silent=True)
     except Exception:
         body = None
-    result_json = {"status_code": status_code, "body": body}
+    result_json = {"status_code": status_code, "body": body, "fingerprint": fingerprint}
     try:
         with db_session() as conn:
             IdempotencyRepository(conn).finalize_task(
@@ -233,28 +263,18 @@ def release(key: str) -> None:
         logger.exception("Failed to release v1 idempotency claim for key=%s", key)
 
 
-def _replay_response(result_json: Optional[Dict[str, Any]]) -> Response:
-    """Rebuild a Flask response from a cached ``result_json`` row."""
-    status_code = 200
-    body: Any = None
-    if isinstance(result_json, dict):
-        status_code = int(result_json.get("status_code", 200))
-        body = result_json.get("body")
-    return make_response(jsonify(body), status_code)
+def _replay_response(existing: Dict[str, Any], fingerprint: str) -> Response:
+    """Never serve another request's response, including on the late claim path."""
+    result = existing.get("result_json")
+    if existing.get("task_name") != TASK_NAME or not isinstance(result, dict) or not result.get("fingerprint"):
+        # Pre-upgrade rows cannot be verified. Keep the claim until expiry to
+        # avoid repeating a potentially side-effecting turn.
+        return _conflict_response("The original request for this Idempotency-Key cannot be verified")
+    if result["fingerprint"] != fingerprint:
+        return _conflict_response("This Idempotency-Key was used for a different request")
+    return make_response(jsonify(result["body"]), int(result["status_code"]))
 
 
-def _conflict_response() -> Response:
-    """OpenAI-shaped 409 for a same-key request already in progress."""
-    return make_response(
-        jsonify(
-            {
-                "error": {
-                    "message": (
-                        "A request with this Idempotency-Key is already in progress"
-                    ),
-                    "type": "idempotency_conflict",
-                }
-            }
-        ),
-        409,
-    )
+def _conflict_response(message: str = "A request with this Idempotency-Key is already in progress") -> Response:
+    """OpenAI-shaped 409 for a conflicting idempotency key."""
+    return make_response(jsonify({"error": {"message": message, "type": "idempotency_conflict"}}), 409)

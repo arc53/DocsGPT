@@ -103,22 +103,45 @@ def _lookup_agent(api_key: str) -> Optional[Dict]:
         return None
 
 
-def _owner_paused(agent: Dict) -> Optional[AgentPausedError]:
-    """Why the key's agent refuses outside traffic: its owner or payer is deactivated, or nobody pays.
+def _check_outside_access(agent: Dict) -> tuple[bool, Optional[AgentPausedError]]:
+    """Check whether the key's agent accepts outside traffic.
 
     Args:
         agent: The agent the key resolved to.
 
     Returns:
-        The refusal (``code``, ``message``), or None. A failed read is not a
-        pause: the run's own check repeats it.
+        Whether the check succeeded and any refusal. A normal run repeats
+        the check in the processor. Early replay must repeat it itself.
     """
     try:
         with db_readonly() as conn:
-            return outside_access_refusal(conn, agent)
+            return True, outside_access_refusal(conn, agent)
     except Exception:
         logger.warning("Failed to read the agent owner's account state", exc_info=True)
-        return None
+        return False, None
+
+
+def _paused_response(paused: AgentPausedError) -> Response:
+    """Return the public refusal without disclosing any account details."""
+    return make_response(
+        jsonify({"error": {"message": paused.message, "type": "permission_error", "code": paused.code}}),
+        403,
+    )
+
+
+def _retry_response(message: str) -> Response:
+    """Report a temporary failure without caching an incomplete turn."""
+    return make_response(jsonify({"error": {"message": message, "type": "server_error"}}), 503)
+
+
+def _checked_replay(agent: Dict, access_checked: bool, response: Response) -> Response:
+    """Repeat the policy read a normal processor would make before releasing a cached answer."""
+    checked, refusal = _check_outside_access(agent)
+    if refusal is not None:
+        return _paused_response(refusal)
+    if not access_checked or not checked:
+        return _retry_response("Could not verify agent access. Please retry.")
+    return response
 
 
 def _get_model_name(agent: Optional[Dict], api_key: str) -> str:
@@ -126,6 +149,11 @@ def _get_model_name(agent: Optional[Dict], api_key: str) -> str:
     if agent:
         return agent.get("name", api_key)
     return api_key
+
+
+def _internal_server_error() -> Response:
+    """Keep setup failures in the same JSON envelope as generation failures."""
+    return make_response(jsonify({"error": {"message": "Internal server error", "type": "server_error"}}), 500)
 
 
 def _invalid_request(message: str, code: Optional[str] = None) -> Response:
@@ -193,7 +221,7 @@ def _inline_file_billing(
 
 def _start_inline_files(
     internal_data: Dict[str, Any], user: str, agent_id: Optional[str] = None,
-    billing: Optional[Dict[str, Any]] = None,
+    billing: Optional[Dict[str, Any]] = None, *, require_lookup: bool = False,
 ) -> Optional[InlineIngest]:
     """Reuse, store and queue the request's inline files as ``user``'s attachments.
 
@@ -205,6 +233,7 @@ def _start_inline_files(
         user: The owner of the rows.
         agent_id: The agent the request runs, whose payer any OCR of the files bills.
         billing: The billing the request's stream opens (:func:`_inline_file_billing`).
+        require_lookup: Avoid writing if both replay and attachment reads failed.
 
     Returns:
         The ingest, or None when the request sent no inline files.
@@ -213,7 +242,7 @@ def _start_inline_files(
     if not files:
         return None
     try:
-        return start_inline_files(files, user, agent_id, billing)
+        return start_inline_files(files, user, agent_id, billing, require_lookup=require_lookup)
     except Exception as exc:
         logger.warning("Could not store the request's inline files: %s", bounded_error_text(exc))
         return InlineIngest(files=list(files), skipped={f.content_hash: NOT_STORED for f in files})
@@ -456,12 +485,9 @@ def chat_completions():
             jsonify({"error": {"message": "Invalid API key", "type": "auth_error"}}),
             401,
         )
-    paused = _owner_paused(agent_doc)
+    access_checked, paused = _check_outside_access(agent_doc)
     if paused is not None:
-        return make_response(
-            jsonify({"error": {"message": paused.message, "type": "permission_error", "code": paused.code}}),
-            403,
-        )
+        return _paused_response(paused)
     options_error = _validate_request_options(data, agent_doc)
     if options_error is not None:
         return options_error
@@ -542,20 +568,45 @@ def chat_completions():
     if internal_data.get("tool_actions") and internal_data.get("conversation_id"):
         internal_data["persist"] = True
 
+    # A completed retry should not ingest its files or depend on a second
+    # agent build. Tool continuations still need the pause-specific checks
+    # in _serve. A miss takes the normal atomic claim immediately before use.
+    fingerprint = (
+        v1_idempotency.request_fingerprint(data, explicit_conversation, client_session.key if client_session else None)
+        if idem_key else None
+    )
+    replay = None
+    replay_lookup_failed = False
+    if idem_key and not internal_data.get("tool_actions"):
+        try:
+            replay = v1_idempotency.replay_completed(idem_key, fingerprint)
+        except Exception:
+            # The atomic claim can still return the original response.
+            logger.warning("Failed to check for a completed v1 chat response", exc_info=True)
+            replay_lookup_failed = True
+        if replay is not None and not access_checked:
+            return _retry_response("Could not verify agent access. Please retry.")
+
     # Storing inline files and queueing their parses costs storage and worker
     # time, so an exhausted quota refuses the request before either happens.
     # ``_serve`` checks again once the agent is built. The key holder is
     # outside traffic: a refusal says only that the agent is paused, never
     # the payer's numbers.
-    if internal_data.get("inline_files"):
-        usage_error = _V1AnswerHelper().check_usage(
-            {"user_api_key": api_key, "external_api_caller": True},
-            decoded_token,
-            agent_id=agent_id_value or None,
-        )
+    if replay is not None or internal_data.get("inline_files"):
+        try:
+            usage_error = _V1AnswerHelper().check_usage(
+                {"user_api_key": api_key, "external_api_caller": True},
+                decoded_token,
+                agent_id=agent_id_value or None,
+            )
+        except Exception:
+            logger.exception("Failed to check usage for /v1/chat/completions")
+            return _internal_server_error()
         if usage_error:
             # Nothing is claimed or stored yet: the idempotency claim is taken in ``_serve``.
             return usage_error
+    if replay is not None:
+        return _checked_replay(agent_doc, access_checked, replay)
 
     # Files and images sent inline become the owner's attachment rows, so the
     # attachment planner, manifest and attachments tool handle them. A
@@ -571,7 +622,23 @@ def chat_completions():
     if inline_billing is not None:
         inline_request_id = str(uuid.uuid4())
         inline_billing["request_id"] = inline_request_id
-    ingest = _start_inline_files(internal_data, decoded_token["sub"], agent_id_value or None, inline_billing)
+    ingest = _start_inline_files(
+        internal_data, decoded_token["sub"], agent_id_value or None, inline_billing,
+        require_lookup=replay_lookup_failed,
+    )
+    if replay_lookup_failed and ingest is not None and NOT_STORED in ingest.skipped.values():
+        # Neither lookup could establish whether these bytes were already
+        # ingested. A completed turn can still replay. A new one must retry
+        # with its files before setup sees raw parts or caches a partial answer.
+        try:
+            claimed, replay = v1_idempotency.claim_or_replay(idem_key, fingerprint)
+        except Exception:
+            logger.warning("Failed to resolve a v1 file retry", exc_info=True)
+            return _retry_response("Could not verify file processing. Please retry.")
+        if not claimed:
+            return _checked_replay(agent_doc, access_checked, replay)
+        v1_idempotency.release(idem_key)
+        return _retry_response("Could not verify file processing. Please retry.")
     parse_in_stream = bool(is_stream and ingest is not None and ingest.pending)
     if not parse_in_stream:
         _finish_inline_files(internal_data, ingest)
@@ -743,7 +810,7 @@ def chat_completions():
         if idem_key:
             claimed = False
             try:
-                claimed, replay = v1_idempotency.claim_or_replay(idem_key)
+                claimed, replay = v1_idempotency.claim_or_replay(idem_key, fingerprint)
             finally:
                 # A replay, a conflict or a failed lookup never starts the turn.
                 if not claimed and claimed_conversation_id:
@@ -775,7 +842,7 @@ def chat_completions():
             )
             # Only successful responses are cached. Finalize releases the key on a non-2xx.
             if idem_key:
-                v1_idempotency.finalize(idem_key, response)
+                v1_idempotency.finalize(idem_key, response, fingerprint)
             return response
         except Exception:
             if idem_key:
@@ -841,10 +908,7 @@ def chat_completions():
                 f"/v1/chat/completions error: {e} - {traceback.format_exc()}",
                 extra={"error": str(e)},
             )
-            return make_response(
-                jsonify({"error": {"message": "Internal server error", "type": "server_error"}}),
-                500,
-            )
+            return _internal_server_error()
 
     try:
         # The token is the owner's, so tell the processor the caller is a key

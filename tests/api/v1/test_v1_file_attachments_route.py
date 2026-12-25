@@ -85,7 +85,7 @@ def _post(pg_conn, body, processor, helper, ingest=None, pending=False, consume=
         created["data"] = data
         return processor
 
-    def _start(files, user, agent_id=None, billing=None):
+    def _start(files, user, agent_id=None, billing=None, *, require_lookup=False):
         started.append(_FakeIngest(files, user, ingest or _default_ingest, pending=pending))
         return started[-1]
 
@@ -218,7 +218,7 @@ class TestParsesWaitInsideTheStream:
             assert release.wait(5), "the parse was awaited before the stream started"
             return _default_ingest(files, user, **kwargs)
 
-        def _start(files, user, agent_id=None, billing=None):
+        def _start(files, user, agent_id=None, billing=None, *, require_lookup=False):
             started.append(_FakeIngest(files, user, _slow_ingest, pending=True))
             return started[-1]
 
