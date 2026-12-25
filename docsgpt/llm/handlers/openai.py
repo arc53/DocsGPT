@@ -34,8 +34,9 @@ class OpenAILLMHandler(LLMHandler):
         # on the delta for streaming. DeepSeek thinking mode requires
         # this to be echoed back on the next turn.
         reasoning_content = OpenAILLM._extract_reasoning_text(message)
+        content = getattr(message, "content", "")
         return LLMResponse(
-            content=getattr(message, "content", ""),
+            content=content or OpenAILLM._extract_refusal_text(message) or content,
             tool_calls=tool_calls,
             finish_reason=getattr(response, "finish_reason", ""),
             raw_response=response,
