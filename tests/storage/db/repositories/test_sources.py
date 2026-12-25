@@ -335,6 +335,21 @@ class TestCountForUser:
         assert count == len(listed) == 2
 
 
+class TestSharesFilePath:
+    def test_another_owners_source_of_the_folder_counts(self, pg_conn):
+        repo = _repo(pg_conn)
+        mine = str(repo.create("docs", user_id="u", file_path="inputs/u/docs")["id"])
+        repo.create("docs", user_id="someone-else", file_path="inputs/u/docs")
+        assert repo.shares_file_path(mine, "inputs/u/docs") is True
+
+    def test_a_source_does_not_share_with_itself_or_other_folders(self, pg_conn):
+        repo = _repo(pg_conn)
+        mine = str(repo.create("docs", user_id="u", file_path="inputs/u/docs")["id"])
+        repo.create("docs2", user_id="u", file_path="inputs/u/docs-2")
+        repo.create("site", user_id="u")
+        assert repo.shares_file_path(mine, "inputs/u/docs") is False
+
+
 class TestMarkSyncIndexed:
     def _source(self, pg_conn, generation="g1"):
         repo = _repo(pg_conn)

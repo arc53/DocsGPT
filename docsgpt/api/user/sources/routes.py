@@ -991,8 +991,26 @@ def delete_source(owner: str, doc: dict, *, actor: Optional[str] = None, raise_b
         return False
 
 
+def _shares_files(source_id: str, file_path: str) -> bool:
+    """Whether another source still keeps its files in ``file_path``."""
+    with db_readonly() as conn:
+        return SourcesRepository(conn).shares_file_path(source_id, file_path)
+
+
+def _delete_stored_files(storage, file_path: str) -> None:
+    """Delete a source's stored files: everything in its folder, or its one file."""
+    if storage.is_directory(file_path):
+        for stored in storage.list_files(file_path):
+            storage.delete_file(stored)
+    else:
+        storage.delete_file(file_path)
+
+
 def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = None) -> bool:
     """``delete_source``'s work, run holding the source's index lock.
+
+    Files that another source shares (see ``SourcesRepository.shares_file_path``)
+    are kept, and go with the last source that uses them.
 
     Args:
         owner: The source's owner.
@@ -1006,8 +1024,12 @@ def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = Non
     storage = StorageCreator.get_storage()
     resolved_id = str(doc["id"])
     source_id = resolved_id
+    file_path = doc.get("file_path")
+    files_shared = False
 
     try:
+        # Asked first: when it can't be told, nothing is deleted.
+        files_shared = bool(file_path) and _shares_files(resolved_id, file_path)
         store_class = VectorCreator.store_class(settings.VECTOR_STORE)
         if store_class.builds_index_files():
             # The stored index files that exist (FAISS: older sources have only the legacy index.pkl).
@@ -1021,14 +1043,8 @@ def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = Non
             vectorstore.delete_index()
             # And what a rebuild of it left under its staging id.
             discard_staged_index(resolved_id)
-        if "file_path" in doc and doc["file_path"]:
-            file_path = doc["file_path"]
-            if storage.is_directory(file_path):
-                files = storage.list_files(file_path)
-                for f in files:
-                    storage.delete_file(f)
-            else:
-                storage.delete_file(file_path)
+        if file_path and not files_shared:
+            _delete_stored_files(storage, file_path)
     except FileNotFoundError:
         pass
     except Exception as err:
@@ -1060,8 +1076,30 @@ def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = Non
             f"Error deleting source row: {err}", exc_info=True
         )
         return False
+    if files_shared:
+        _delete_unshared_files(storage, resolved_id, file_path)
     _delete_source_graph(resolved_id)
     return True
+
+
+def _delete_unshared_files(storage, source_id: str, file_path: str) -> None:
+    """Delete the files a deleted source shared, if the other source went meanwhile. Best effort.
+
+    Two sources of one folder deleted at once each see the other and keep the
+    files; asked again once the rows are gone, the later one deletes them.
+
+    Args:
+        storage: The file storage.
+        source_id: The deleted source.
+        file_path: Its folder (or file) in storage.
+    """
+    try:
+        if not _shares_files(source_id, file_path):
+            _delete_stored_files(storage, file_path)
+    except FileNotFoundError:
+        pass
+    except Exception as err:
+        current_app.logger.warning(f"Could not delete the files deleted source {source_id} shared: {err}")
 
 
 def _delete_source_graph(source_id: str) -> None:

@@ -1577,8 +1577,17 @@ class UploadFile(Resource):
 
         # Stored under the owner, like the rest of the owner's sources.
         safe_user = safe_filename(owner)
-        dir_name = safe_filename(job_name)
-        base_path = f"{settings.UPLOAD_FOLDER}/{safe_user}/{dir_name}"
+        safe_name = safe_filename(job_name)
+        # Mint the source UUID up here so the HTTP response and the
+        # worker's SSE envelopes share one id. With an idempotency
+        # key we reuse the deterministic uuid5 (retried task lands on
+        # the same source row); without a key we fall back to uuid4.
+        # The worker is told to use this id verbatim — see
+        # ``ingest_worker(source_id=...)``.
+        source_uuid = _derive_source_id(scoped_key) if scoped_key else uuid.uuid4()
+        # The id keeps two sources of one name apart: in one folder, each
+        # would index, sync away and delete the other's files.
+        base_path = f"{settings.UPLOAD_FOLDER}/{safe_user}/{safe_name}-{source_uuid.hex[:8]}"
         file_name_map = {}
 
         stager: Optional[_UploadStager] = None
@@ -1605,15 +1614,6 @@ class UploadFile(Resource):
                 for local_path, rel_path in stager.pending:
                     with open(local_path, "rb") as staged_file:
                         storage.save_file(staged_file, f"{base_path}/{rel_path}")
-            # Mint the source UUID up here so the HTTP response and the
-            # worker's SSE envelopes share one id. With an idempotency
-            # key we reuse the deterministic uuid5 (retried task lands on
-            # the same source row); without a key we fall back to uuid4.
-            # The worker is told to use this id verbatim — see
-            # ``ingest_worker(source_id=...)``.
-            source_uuid = (
-                _derive_source_id(scoped_key) if scoped_key else uuid.uuid4()
-            )
             ingest_kwargs = dict(
                 args=(
                     settings.UPLOAD_FOLDER,
@@ -1623,7 +1623,7 @@ class UploadFile(Resource):
                 ),
                 kwargs={
                     "file_path": base_path,
-                    "filename": dir_name,
+                    "filename": safe_name,
                     "file_name_map": file_name_map,
                     "sync_manifest": stored_manifest,
                     "config": source_config,

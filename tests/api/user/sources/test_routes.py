@@ -690,6 +690,109 @@ class TestDeleteOldIndexes:
         assert response.status_code == 200
 
 
+class TestDeleteKeepsSharedFiles:
+    """Two sources of one name used to be stored in one folder; deleting one must not take the other's files."""
+
+    FOLDER = "inputs/u/docs"
+
+    def _storage(self):
+        files = [f"{self.FOLDER}/a.md", f"{self.FOLDER}/b.md"]
+        storage = MagicMock(files=files)
+        storage.is_directory.side_effect = lambda path: any(f.startswith(f"{path}/") for f in files)
+        storage.list_files.side_effect = lambda path: [f for f in files if f.startswith(f"{path}/")]
+
+        def delete_file(path):
+            if path not in files:
+                raise FileNotFoundError(path)
+            files.remove(path)
+            return True
+
+        storage.delete_file.side_effect = delete_file
+        return storage
+
+    def _delete(self, app, pg_conn, src, storage, **patches):
+        from docsgpt.api.user.sources import routes
+
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.routes.settings.VECTOR_STORE", "milvus",
+        ), patch(
+            "docsgpt.api.user.sources.routes.StorageCreator.get_storage", return_value=storage,
+        ), patch(
+            "docsgpt.api.user.sources.routes.VectorCreator.create_vectorstore",
+        ) as create_store, app.app_context():
+            if patches:
+                with patch.multiple("docsgpt.api.user.sources.routes", **patches):
+                    return routes.delete_source(src["user_id"], src), create_store
+            return routes.delete_source(src["user_id"], src), create_store
+
+    def _row(self, pg_conn, src):
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        return SourcesRepository(pg_conn).get_any(str(src["id"]), src["user_id"])
+
+    def test_the_files_go_with_the_last_source_of_the_folder(self, app, pg_conn):
+        # A source moved to a team keeps its folder, so the other one can have another owner.
+        mine = _seed_source(pg_conn, "u", name="docs", file_path=self.FOLDER)
+        other = _seed_source(pg_conn, "someone-else", name="docs", file_path=self.FOLDER)
+        storage = self._storage()
+
+        deleted, create_store = self._delete(app, pg_conn, mine, storage)
+
+        assert deleted is True
+        assert self._row(pg_conn, mine) is None
+        create_store.return_value.delete_index.assert_called_once()
+        assert len(storage.files) == 2
+
+        assert self._delete(app, pg_conn, other, storage)[0] is True
+        assert storage.files == []
+
+    def test_a_folder_of_its_own_is_deleted(self, app, pg_conn):
+        src = _seed_source(pg_conn, "u", name="docs", file_path=self.FOLDER)
+        _seed_source(pg_conn, "u", name="docs", file_path=f"{self.FOLDER}-1a2b3c4d")
+        storage = self._storage()
+
+        assert self._delete(app, pg_conn, src, storage)[0] is True
+        assert storage.files == []
+
+    @pytest.mark.parametrize("still_there", [True, False])
+    def test_two_deletes_at_once_leave_no_files_behind(self, app, pg_conn, still_there):
+        # Each saw the other; asked again after its row is gone, the later one deletes the files.
+        src = _seed_source(pg_conn, "u", name="docs", file_path=self.FOLDER)
+        storage = self._storage()
+
+        deleted, _ = self._delete(
+            app, pg_conn, src, storage, _shares_files=MagicMock(side_effect=[True, still_there]),
+        )
+
+        assert deleted is True
+        assert len(storage.files) == (2 if still_there else 0)
+
+    def test_a_failure_after_the_row_is_gone_still_counts_as_deleted(self, app, pg_conn):
+        src = _seed_source(pg_conn, "u", name="docs", file_path=self.FOLDER)
+        storage = self._storage()
+
+        deleted, _ = self._delete(
+            app, pg_conn, src, storage, _shares_files=MagicMock(side_effect=[True, RuntimeError("db down")]),
+        )
+
+        assert deleted is True
+        assert self._row(pg_conn, src) is None
+        assert len(storage.files) == 2
+
+    def test_nothing_is_deleted_when_sharing_cannot_be_told(self, app, pg_conn):
+        src = _seed_source(pg_conn, "u", name="docs", file_path=self.FOLDER)
+        storage = self._storage()
+
+        deleted, create_store = self._delete(
+            app, pg_conn, src, storage, _shares_files=MagicMock(side_effect=RuntimeError("db down")),
+        )
+
+        assert deleted is False
+        assert self._row(pg_conn, src) is not None
+        create_store.assert_not_called()
+        assert len(storage.files) == 2
+
+
 class TestDeleteMovesWaitingAgents:
     """Deleting a source makes the agent moves its wiki copies wait on, before ``ON DELETE SET NULL`` empties them."""
 
