@@ -12,6 +12,7 @@ tests below focus on what the route specifically owns:
   service and repositories.
 """
 
+import json
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
@@ -20,6 +21,33 @@ import pytest
 
 @pytest.mark.unit
 class TestSearchResourceValidation:
+    @pytest.mark.parametrize(
+        ("body", "is_object"),
+        [
+            pytest.param(["unexpected"], False, id="nonempty-array"),
+            pytest.param([], False, id="empty-array"),
+            pytest.param("unexpected", False, id="string"),
+            pytest.param(42, False, id="number"),
+            pytest.param(None, False, id="null"),
+            pytest.param({"question": "q", "api_key": "k"}, True, id="object"),
+        ],
+    )
+    def test_json_body_must_be_an_object(self, flask_app, body, is_object):
+        from docsgpt.api.answer.routes.search import SearchResource
+
+        with flask_app.app_context(), flask_app.test_request_context(
+            data=json.dumps(body), content_type="application/json"
+        ), patch("docsgpt.api.answer.routes.search.search", return_value=[]) as mock_search:
+            result = SearchResource().post()
+            if is_object:
+                assert result.status_code == 200
+                assert result.json == []
+                mock_search.assert_called_once_with("k", "q", 5)
+            else:
+                assert result.status_code == 400
+                assert result.json == {"error": "JSON body must be an object"}
+                mock_search.assert_not_called()
+
     def test_returns_400_when_question_missing(self, flask_app):
         from docsgpt.api.answer.routes.search import SearchResource
 

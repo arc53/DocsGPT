@@ -37,7 +37,9 @@ class SearchResource(Resource):
     @answer_ns.expect(search_model)
     @answer_ns.doc(description="Search for relevant documents based on query")
     def post(self):
-        data = request.get_json() or {}
+        data = request.get_json()
+        if not isinstance(data, dict):
+            return make_response({"error": "JSON body must be an object"}, 400)
 
         question = data.get("question")
         api_key = data.get("api_key")
