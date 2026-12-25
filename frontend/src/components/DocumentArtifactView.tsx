@@ -218,12 +218,15 @@ export default function DocumentArtifactView({
   artifact,
   initialVersion,
   onRefresh,
+  onVersionSelect,
   renderPanel,
 }: {
   artifact: DocumentArtifact;
   /** The version to show first (a card's); the current one when unset or gone. */
   initialVersion?: number;
   onRefresh: () => void;
+  /** The user picked a version; not called for the one shown on open. */
+  onVersionSelect?: (version: number) => void;
   renderPanel?: (
     body: ReactNode,
     picker: ReactNode,
@@ -396,7 +399,10 @@ export default function DocumentArtifactView({
   const picker = (
     <Select
       value={String(selectedVersion)}
-      onValueChange={(v) => setSelectedVersion(Number(v))}
+      onValueChange={(v) => {
+        setSelectedVersion(Number(v));
+        onVersionSelect?.(Number(v));
+      }}
     >
       <SelectTrigger size="sm" className="w-auto">
         <History className="size-3.5" />

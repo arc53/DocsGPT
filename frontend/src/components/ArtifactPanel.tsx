@@ -59,6 +59,13 @@ type ArtifactPanelProps = {
   onBack?: () => void;
   /** The Back arrow's name; "Back to files" by default. */
   backLabel?: string;
+  /** The turn whose tool call produced an artifact version, or null. */
+  promptIndexForVersion?: (
+    artifactId: string,
+    version: number,
+  ) => number | null;
+  /** Scrolls the chat to that turn's prompt. */
+  onScrollToPrompt?: (index: number) => void;
 };
 
 const ARTIFACT_TITLE_KEY_BY_TYPE: Record<
@@ -255,6 +262,8 @@ export default function ArtifactPanel({
   conversationId,
   onBack,
   backLabel,
+  promptIndexForVersion,
+  onScrollToPrompt,
 }: ArtifactPanelProps) {
   const lastSuccessfulTodoArtifactIdRef = React.useRef<string | null>(null);
   const currentFetchIdRef = React.useRef<string | null>(null);
@@ -486,6 +495,10 @@ export default function ArtifactPanel({
         onRefresh={() => {
           setFollowCurrent(true);
           setRefreshNonce((n) => n + 1);
+        }}
+        onVersionSelect={(selected) => {
+          const index = promptIndexForVersion?.(documentArtifact.id, selected);
+          if (index != null) onScrollToPrompt?.(index);
         }}
       />
     );
