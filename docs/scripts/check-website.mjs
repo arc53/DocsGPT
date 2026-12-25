@@ -11,8 +11,8 @@
 // holds a route no page names or one without link text, and when a listed
 // route is missing from the website's sitemap: a page that was renamed or
 // removed there. The internal link check never sees these links, so this is
-// the only place they are checked. When the website cannot be reached it says
-// so and checks the rest.
+// the only place they are checked. When the sitemap cannot be read it says so
+// and checks the rest.
 //
 //   node scripts/check-website.mjs             check the pages, the list and the live sitemap
 //   node scripts/check-website.mjs --offline   leave the website's sitemap out
@@ -57,13 +57,16 @@ export function sitemapLocations(xml) {
 }
 
 /**
- * Reads the routes a sitemap lists.
+ * Reads the website's routes from a sitemap, leaving out a page on another origin: the docs link to `WEBSITE` only.
  *
  * @param {string} xml The sitemap's text.
  * @returns {Set<string>} The paths, "/" for the home page and no trailing slash elsewhere.
  */
 export function sitemapRoutes(xml) {
-  return new Set(sitemapLocations(xml).map((loc) => new URL(loc).pathname.replace(/(.)\/$/, '$1')));
+  const urls = sitemapLocations(xml)
+    .map((loc) => new URL(loc))
+    .filter(({ origin }) => origin === WEBSITE);
+  return new Set(urls.map(({ pathname }) => pathname.replace(/(.)\/$/, '$1')));
 }
 
 /**
@@ -124,13 +127,17 @@ function listPages(dir) {
 }
 
 /**
- * Fetches a URL's text.
+ * Fetches a URL's text. A redirect is not followed, since it could lead to another origin.
  *
  * @param {string} url The URL.
- * @returns {Promise<string>} The body; it throws on a failed request or an error status.
+ * @returns {Promise<string>} The body; it throws on a failed request, a redirect or an error status.
  */
-async function fetchText(url) {
-  const response = await fetch(url, { signal: AbortSignal.timeout(20_000), headers: { 'User-Agent': 'docs-link-check' } });
+export async function fetchText(url) {
+  const response = await fetch(url, {
+    redirect: 'manual',
+    signal: AbortSignal.timeout(20_000),
+    headers: { 'User-Agent': 'docs-link-check' },
+  });
   if (!response.ok) throw new Error(`${url} answered ${response.status}`);
   return response.text();
 }

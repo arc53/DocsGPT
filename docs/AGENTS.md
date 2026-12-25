@@ -148,9 +148,10 @@ sense when quoted alone (name the feature, not "it"):
   install. Name both sides: "on pgvector, Qdrant and FAISS; not on Milvus, Elasticsearch or
   MongoDB".
 - **Caps and defaults**: the number, the setting that changes it in backticks, and what
-  happens at the cap (rejected, cut short, skipped, handed to a fallback). When a feature
-  has several operator settings, use a table with the columns `Setting`, `Default`,
-  `Effect` under the list.
+  happens at the cap (rejected, cut short, skipped, handed to a fallback). The bullet is
+  enough: a settings table is optional. When a page has several operator settings and no
+  table of them in its body, the list may be followed by one (columns `Setting`, `Default`,
+  `Effect`). When the body has the table, link to it instead of repeating its rows.
 
 On a page that covers several features, group the bullets under a bold lead-in or a `###`
 heading named after the feature (never a second "Limits").
@@ -190,7 +191,7 @@ website: /product/agents
 - **`npm run website:check`** fails on such a route, on a listed route no page uses, and on
   a listed route missing from the website's sitemap, which is how a page renamed or removed
   there is noticed (the internal link check never sees these links). It fetches
-  `https://www.docsgpt.cloud/sitemap.xml`; when the website cannot be reached it warns and
+  `https://www.docsgpt.cloud/sitemap.xml`; when that cannot be read it warns and
   checks the rest, and `-- --offline` skips the fetch.
 - The field is frontmatter, so adding or changing it does not move the page's `lastUpdated`.
 

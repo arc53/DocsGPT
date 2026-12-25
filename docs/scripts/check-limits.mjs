@@ -60,39 +60,53 @@ export function needsLimits(page) {
   return FEATURE_FOLDERS.includes(name.split('/')[0]);
 }
 
+// The parts of a page in which a comment marker, a heading or a bullet is not one. The first to start wins:
+// a fence shown in a comment opens no code block, and a comment shown in a code block hides nothing.
+const OPAQUE = new RegExp(
+  [
+    // A fenced code block, up to a bare fence of its own kind; it may open on a list item's own line.
+    // Backticks later on the line make it inline code.
+    /^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(?<ticks>`{3,})[^`\n]*$(?:\n(?![ \t]*\k<ticks>`*[ \t]*$).*)*(?:\n.*)?/,
+    /^[ \t]*(?:(?:[-*+]|\d+[.)])[ \t]+)?(?<tildes>~{3,}).*$(?:\n(?![ \t]*\k<tildes>~*[ \t]*$).*)*(?:\n.*)?/,
+    // Inline code, and a character with a backslash before it.
+    /(?<!`)(?<inline>`+)(?!`).*?(?<!`)\k<inline>(?!`)/,
+    /\\./,
+    /(?<comment>\{\s*(?:\/\*(?:(?!\*\/)[^])*\*\/\s*)+\})/,
+  ]
+    .map((part) => part.source)
+    .join('|'),
+  'gm',
+);
+// What each line of a code block becomes, after its indentation: text that is no heading, bullet or link.
+const CODE = '```';
+
 /**
- * Marks the lines that belong to a fenced code block, its fences included.
+ * Splits a page into lines, with its MDX comments emptied and its code blocks masked.
  *
- * @param {string[]} lines The page's lines.
- * @returns {boolean[]} True for each line inside a code block.
+ * @param {string} text The page's source.
+ * @returns {string[]} The lines, as many as the page has.
  */
-function codeLines(lines) {
-  let fence;
-  return lines.map((line) => {
-    const [, mark, rest] = line.match(/^\s*(`{3,}|~{3,})(.*)/s) ?? [];
-    if (fence) {
-      // Only a bare fence closes the block; one with text after it is part of the code.
-      if (mark?.[0] === fence[0] && mark.length >= fence.length && !rest.trim()) fence = undefined;
-      return true;
-    }
-    // Backticks later on the line make it inline code, not a fence.
-    if (mark && !(mark[0] === '`' && rest.includes('`'))) fence = mark;
-    return Boolean(fence);
-  });
+function pageLines(text) {
+  return text
+    .replace(/\r\n/g, '\n')
+    .replace(OPAQUE, (match, ...args) => {
+      const { ticks, tildes, comment } = args.at(-1);
+      if (ticks || tildes) return match.replace(/\S.*/g, CODE);
+      return comment ? match.replace(/.+/g, '') : match;
+    })
+    .split('\n');
 }
 
 /**
- * Lists a page's headings, leaving out the ones inside code blocks.
+ * Lists a page's headings.
  *
- * @param {string[]} lines The page's lines.
- * @param {boolean[]} code Which lines are inside code blocks.
+ * @param {string[]} lines The page's lines, from `pageLines`.
  * @returns {{ level: number, title: string, anchor: string | undefined, line: number }[]} The headings in order.
  */
-function headings(lines, code) {
+function headings(lines) {
   const found = [];
   lines.forEach((line, index) => {
-    if (code[index]) return;
-    const heading = line.match(/^(#{1,6})\s+(.*?)\s*$/);
+    const heading = line.match(/^\s*(#{1,6})\s+(.*?)\s*$/);
     if (!heading) return;
     const anchor = heading[2].match(/\s*\[#([^\]]+)\]$/);
     found.push({
@@ -105,6 +119,43 @@ function headings(lines, code) {
   return found;
 }
 
+const BULLET = /^\s*[-*]\s+(?=\S)/;
+// What ends a list item without a blank line: a heading, code, a quote, a tag, a rule or another kind of list.
+const NEW_BLOCK = /^\s*(?:#|```|[<>]|[-*_]{3,}\s*$|(?:\+|1[.)])\s)/;
+
+/**
+ * Says whether a section is one list in which every item has a link.
+ *
+ * An item runs over its wrapped lines, its indented paragraphs and the items nested in it.
+ *
+ * @param {string[]} lines The section's lines, from `pageLines`.
+ * @returns {boolean} False for an empty section, an item with no link and any text outside the items.
+ */
+function isLinkList(lines) {
+  const items = [];
+  let indent = 0;
+  let blank = true;
+  for (const line of lines) {
+    if (!line.trim()) {
+      blank = true;
+      continue;
+    }
+    const bullet = line.match(BULLET)?.[0];
+    const nested = items.length > 0 && line.search(/\S/) >= indent;
+    const wrapped = items.length > 0 && !blank && !bullet && !NEW_BLOCK.test(line);
+    if (nested || wrapped) {
+      items[items.length - 1] += `\n${line}`;
+    } else if (bullet) {
+      items.push(line);
+      indent = bullet.length;
+    } else {
+      return false;
+    }
+    blank = false;
+  }
+  return items.length > 0 && items.every((item) => /(?<!!)\[[^\]]+\]\([^)]+\)/.test(item));
+}
+
 /**
  * Says what is wrong with a feature page's Limits section, if anything.
  *
@@ -112,9 +163,8 @@ function headings(lines, code) {
  * @returns {string[]} The problems, empty when the section is in order.
  */
 export function limitsProblems(text) {
-  const lines = text.split('\n');
-  const code = codeLines(lines);
-  const all = headings(lines, code);
+  const lines = pageLines(text);
+  const all = headings(lines);
   const problems = all
     .filter((heading) => OTHER_NAMES.test(heading.title))
     .map((heading) => `calls a section "${heading.title}"; the section is \`## Limits\` on every page`);
@@ -135,15 +185,9 @@ export function limitsProblems(text) {
 
   const section = named.find((heading) => heading.level === 2 && !heading.anchor);
   if (!section) return problems;
-  const after = all.filter((heading) => heading.level === 2 && heading.line > section.line);
-  // The non-blank lines from `start` up to the next level-2 heading, with whether each is code.
-  const body = (start) => {
-    const end = after.find((heading) => heading.line > start)?.line ?? lines.length;
-    return lines
-      .slice(start + 1, end)
-      .map((line, offset) => ({ line, inCode: code[start + 1 + offset] }))
-      .filter(({ line }) => line.trim());
-  };
+  // A level-1 heading ends the section as well; the levels below group its limits.
+  const after = all.filter((heading) => heading.level <= 2 && heading.line > section.line);
+  const body = (start) => lines.slice(start + 1, after.find((heading) => heading.line > start)?.line);
   for (const heading of after) {
     if (!CLOSING.test(heading.title)) {
       problems.push(
@@ -151,13 +195,11 @@ export function limitsProblems(text) {
       );
       continue;
     }
-    const items = body(heading.line);
-    const isLink = ({ line, inCode }) => !inCode && /^\s*[-*]\s+.*\[[^\]]+\]\([^)]+\)/.test(line);
-    if (items.length === 0 || !items.every(isLink)) {
-      problems.push(`"${heading.title}" after Limits is not a list of links; write one \`- [Page](/path)\` per line`);
+    if (!isLinkList(body(heading.line))) {
+      problems.push(`"${heading.title}" after Limits is not a list of links; write one \`- [Page](/path)\` per item`);
     }
   }
-  if (!body(section.line).some(({ line, inCode }) => !inCode && /^\s*[-*]\s+\S/.test(line))) {
+  if (!body(section.line).some((line) => BULLET.test(line))) {
     problems.push('has no list under `## Limits`; write one limit per bullet');
   }
   return problems;

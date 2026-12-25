@@ -1,8 +1,10 @@
 // Run with `npm test` in docs/ (node --test).
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { test } from 'node:test';
 
-import { readWebsite, sitemapLocations, sitemapRoutes, websiteProblems } from './check-website.mjs';
+import { fetchText, readWebsite, sitemapLocations, sitemapRoutes, websiteProblems } from './check-website.mjs';
 
 const page = (fields) => `---\ntitle: Guide\n${fields}lastUpdated: 2026-03-01\n---\n\n# Guide\n\nwebsite: /not/frontmatter\n`;
 const CATALOGUE = { '/product/agents': 'Private AI agents', '/deploy': 'Deployment options' };
@@ -31,6 +33,30 @@ test('reads the routes of a sitemap, the home page as "/"', () => {
     '<url><loc>https://www.docsgpt.cloud/product/agents</loc><lastmod>2026-12-01</lastmod></url>' +
     '<url><loc>https://www.docsgpt.cloud/deploy/</loc></url></urlset>';
   assert.deepEqual([...sitemapRoutes(xml)].sort(), ['/', '/deploy', '/product/agents']);
+});
+
+test('leaves out the pages a sitemap lists on another origin', () => {
+  const xml =
+    '<urlset><url><loc>https://www.docsgpt.cloud/deploy</loc></url>' +
+    '<url><loc>https://staging.docsgpt.cloud/product/agents</loc></url>' +
+    '<url><loc>http://www.docsgpt.cloud/product/search</loc></url></urlset>';
+  assert.deepEqual([...sitemapRoutes(xml)], ['/deploy']);
+});
+
+test('a sitemap request follows no redirect', async (t) => {
+  const asked = [];
+  const server = createServer((request, response) => {
+    asked.push(request.url);
+    if (request.url === '/sitemap.xml') response.writeHead(302, { Location: '/elsewhere' });
+    response.end('<urlset></urlset>');
+  });
+  t.after(() => server.close());
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const origin = `http://127.0.0.1:${server.address().port}`;
+  await assert.rejects(fetchText(`${origin}/sitemap.xml`), /answered 302/);
+  assert.deepEqual(asked, ['/sitemap.xml']);
+  assert.equal(await fetchText(`${origin}/sitemap-0.xml`), '<urlset></urlset>');
 });
 
 test('lists the sitemaps a sitemap index names', () => {

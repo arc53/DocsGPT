@@ -112,3 +112,80 @@ test('headings inside code blocks are ignored', () => {
   const body = `## Setup\n\n\`\`\`md\n## Limitations\n### Limits\n\`\`\`\n\n${LIMITS}`;
   assert.deepEqual(limitsProblems(page(body)), []);
 });
+
+test('a code block may open on the line of a list item', () => {
+  for (const item of ['- ```md\n  ## Limitations\n  ```', '1. ~~~md\n   {/*\n   ~~~']) {
+    assert.deepEqual(limitsProblems(page(`${item}\n\n${LIMITS}`)), [], item);
+    assert.match(limitsProblems(page(`${LIMITS}\n\n${item}\n\n## Setup`))[0] ?? '', /"Setup" comes after/, item);
+  }
+});
+
+test('an MDX comment holds no heading and no list', () => {
+  const all = limitsProblems(page('{/*\n## Limits\n\n- A limit.\n*/}'));
+  assert.match(all[0], /has no `## Limits` section/);
+  assert.match(limitsProblems(page('{/* ## Limits */}\n\nText.'))[0], /has no `## Limits` section/);
+  assert.match(limitsProblems(page('{\n  /*\n## Limits\n\n- A limit.\n  */\n}'))[0], /has no `## Limits` section/);
+  for (const bullet of ['{/* - A limit. */}', '{/*\n- A limit.\n*/}', '- {/* A limit. */}']) {
+    assert.match(limitsProblems(page(`## Limits\n\n${bullet}`))[0], /has no list/, bullet);
+  }
+});
+
+test('an MDX comment does not hide or break what is around it', () => {
+  const old = '{/* before\n## Limitations\n```\nafter */}';
+  assert.deepEqual(limitsProblems(page(`${old}\n\n${LIMITS}`)), []);
+  assert.deepEqual(limitsProblems(page(`${old}\r\n\r\n${LIMITS.replaceAll('\n', '\r\n')}`)), []);
+  const related = '## Related\n\n- [One](/one)\n{/* - Two. */}\n- [Two](/two)';
+  assert.deepEqual(limitsProblems(page(`${LIMITS} {/* checked */}\n\n{/* one\ntwo */}\n\n${related}`)), []);
+});
+
+test('a comment marker shown as code opens no comment', () => {
+  const fenced = `\`\`\`mdx\n{/*\n\`\`\`\n\n${LIMITS}\n\n\`\`\`mdx\n*/}\n\`\`\``;
+  assert.deepEqual(limitsProblems(page(fenced)), []);
+  assert.deepEqual(limitsProblems(page(`Start with \`{/*\`.\n\n${LIMITS}\n- A comment ends with \`*/}\`.`)), []);
+  assert.deepEqual(limitsProblems(page(`Write \\{/* as text.\n\n${LIMITS}\n- A comment ends with */}.`)), []);
+});
+
+test('a level-one or indented section after Limits is reported', () => {
+  for (const heading of ['# Installation', '  ## Installation']) {
+    assert.match(limitsProblems(page(`${LIMITS}\n\n${heading}\n\nRun setup.`))[0], /"Installation" comes after/);
+  }
+  assert.match(limitsProblems(page('## Limits\n\n# Related\n\n- [One](/one)'))[0], /has no list/);
+});
+
+test('feature groups under Limits are part of the section', () => {
+  assert.deepEqual(limitsProblems(page('## Limits\n\n### Search\n\n- One.\n\n### Chat\n\n- Two.')), []);
+});
+
+test('a link in a closing section may be wrapped or hold nested items', () => {
+  for (const list of [
+    '- [Guide](/guide) describes the supported\n  configuration.\n- [Other](/other)',
+    '- [Guide](/guide) describes the supported\nconfiguration.',
+    '- The supported configuration is in the\n  [Guide](/guide).',
+    '- [The guide to\n  agents](/guide)',
+    '- [Guide](/guide)\n\n  It lists every setting.\n\n- [Other](/other)',
+    '- [Guide](/guide)\n  - [Setup](/guide#setup) and\n    the rest.',
+    '- [Guide](/guide)\n\n  ```text\n  Run it.\n  ```',
+    '- Guides\n  - [One](/one)\n  - [Two](/two)',
+  ]) {
+    assert.deepEqual(limitsProblems(page(`${LIMITS}\n\n## Related\n\n${list}`)), [], list);
+  }
+});
+
+test('text outside the items of a closing section is reported', () => {
+  for (const body of [
+    'Read these:\n\n- [Guide](/guide)',
+    '- [Guide](/guide)\n\nRun the installer.',
+    '- [Guide](/guide)\n\nSee [Other](/other).',
+    '- [Guide](/guide)\n- The installer\n  wrapped.',
+    '- The installer.\n- [Guide](/guide)',
+    '- [Guide](/guide)\n### Setup',
+    '- [Guide](/guide)\n```text\nRun it.\n```',
+    '- [Guide](/guide)\n1. Run the installer.',
+    '- [Guide](/guide)\n+ Run the installer.',
+    '- ![Guide](/guide.png)',
+    '- [Guide](/guide)\n<Cards></Cards>',
+  ]) {
+    const problems = limitsProblems(page(`${LIMITS}\n\n## Related\n\n${body}`));
+    assert.match(problems[0] ?? '', /"Related" after Limits is not a list of links/, body);
+  }
+});

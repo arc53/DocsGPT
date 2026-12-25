@@ -92,17 +92,18 @@ jobs:
       - name: Check every feature page has a Limits section
         run: npm run limits:check
 
-      # Reads www.docsgpt.cloud's sitemap. It fails on a link to a page the
-      # website no longer lists; when the website cannot be reached it warns
-      # and checks the links against lib/website-pages.json only.
-      - name: Check the links to the website
-        run: npm run website:check
-
       - name: Build the site
         run: npm run build
 
       - name: Check internal links and anchors
         run: node scripts/check-links.mjs
+
+      # Reads www.docsgpt.cloud's sitemap. It fails on a link to a page the
+      # website no longer lists; when the sitemap cannot be read it warns
+      # and checks the links against lib/website-pages.json only. It comes last,
+      # so a change on the website does not stop the checks above.
+      - name: Check the links to the website
+        run: npm run website:check
 
   external-links:
     name: Check external links
@@ -122,7 +123,9 @@ jobs:
       # Only http(s) links are checked: --root-dir turns the docs' root-relative
       # links into local paths, which --scheme then leaves out (the build job
       # covers those). Code blocks are skipped, so example URLs are not fetched.
+      # It runs when the step above failed too; that step still fails the job.
       - name: Check external links
+        if: ${{ !cancelled() }}
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
           fail: false
