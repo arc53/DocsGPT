@@ -1820,6 +1820,27 @@ class TestOperationServers:
         _, actions = parse_spec(json.dumps(spec))
         assert [action["url"] for action in actions] == ["https://{region}.api.example.com/files"]
 
+    @pytest.mark.parametrize(
+        "url", ["https://uploads.example.com/v1?x=1", "https://uploads.example.com/v1#frag", "https://uploads.example.com/v1?"]
+    )
+    def test_operation_servers_with_a_query_or_fragment_fall_back_to_the_path_item_servers(self, url):
+        urls = _urls_by_action(
+            {
+                "/users": {
+                    "servers": [{"url": "https://uploads.example.com"}],
+                    "get": {"operationId": "listUsers", "servers": [{"url": url}]},
+                }
+            }
+        )
+        assert urls == {"listUsers": "https://uploads.example.com/users"}
+
+    @pytest.mark.parametrize(
+        "url", ["https://uploads.example.com/v1?x=1", "https://uploads.example.com/v1#frag", "https://uploads.example.com/v1?"]
+    )
+    def test_path_item_servers_with_a_query_or_fragment_fall_back_to_the_spec_servers(self, url):
+        urls = _urls_by_action({"/users": {"servers": [{"url": url}], "get": {"operationId": "listUsers"}}})
+        assert urls == {"listUsers": "https://api.example.com/users"}
+
 
 def _authenticated_actions(top_level_server, paths):
     """{action name: (url, header names)} for a bearer-authenticated spec with ``paths``."""
@@ -1870,6 +1891,30 @@ class TestOverrideScheme:
         paths = {"/files": {"servers": [{"url": "https://uploads.example.com"}], "get": {"operationId": "listFiles"}}}
         assert _authenticated_actions("https://api.example.com", paths) == {
             "listFiles": ("https://uploads.example.com/files", {"Authorization"}),
+        }
+
+    def test_http_path_item_server_does_not_replace_a_padded_https_spec_server(self):
+        paths = {"/files": {"servers": [{"url": "http://uploads.example.com"}], "get": {"operationId": "listFiles"}}}
+        assert _authenticated_actions(" https://api.example.com/v1", paths) == {
+            "listFiles": (" https://api.example.com/v1/files", {"Authorization"}),
+        }
+
+    def test_http_operation_server_does_not_replace_a_padded_https_spec_server(self):
+        paths = {"/files": {"post": {"operationId": "uploadFile", "servers": [{"url": "http://uploads.example.com"}]}}}
+        assert _authenticated_actions(" https://api.example.com/v1", paths) == {
+            "uploadFile": (" https://api.example.com/v1/files", {"Authorization"}),
+        }
+
+    def test_padded_spec_server_is_returned_unchanged(self):
+        path_item = {"servers": [{"url": "http://uploads.example.com"}], "get": {"operationId": "listFiles"}}
+        spec = {"openapi": "3.0.0", "servers": [{"url": " https://api.example.com/v1"}], "paths": {"/files": path_item}}
+        metadata, _ = parse_spec(json.dumps(spec))
+        assert metadata["base_url"] == " https://api.example.com/v1"
+
+    def test_http_override_is_used_when_the_padded_spec_server_is_http(self):
+        paths = {"/files": {"servers": [{"url": "http://uploads.example.com"}], "get": {"operationId": "listFiles"}}}
+        assert _authenticated_actions(" http://api.example.com", paths) == {
+            "listFiles": ("http://uploads.example.com/files", {"Authorization"}),
         }
 
 

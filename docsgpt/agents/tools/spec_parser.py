@@ -174,8 +174,9 @@ def _operation_base_url(path_item: Dict[str, Any], operation: Dict[str, Any], ba
     A relative server URL resolves against the document's location, which the parser does not
     know; a URL without a host or with a bad port, or with a variable that has no default or
     would grow past ``MAX_BASE_URL_LENGTH``, cannot be called. A URL that
-    :func:`~docsgpt.security.safe_url.reject_ambiguous_url` refuses is not used either, and
-    neither is an ``http`` override when ``base_url`` is ``https``: the action keeps the spec's
+    :func:`~docsgpt.security.safe_url.reject_ambiguous_url` refuses is not used either, nor one
+    with a query or fragment, which would sit between the server URL and the endpoint path,
+    nor an ``http`` override when ``base_url`` is ``https``: the action keeps the spec's
     authentication entries, which then stay on HTTPS. Such an override falls through to the
     next level. Without a top-level server there is no scheme to keep, so an ``http`` override
     is used.
@@ -204,7 +205,9 @@ def _operation_base_url(path_item: Dict[str, Any], operation: Dict[str, Any], ba
             parts.port  # raises ValueError for a port that is not a number or is out of range
             scheme = parts.scheme.lower()
             usable = scheme in ("http", "https") and bool(parts.hostname)
-            if scheme == "http" and base_url.lower().startswith("https://"):
+            if scheme == "http" and base_url.strip().lower().startswith("https://"):
+                usable = False
+            if "?" in filled or "#" in filled:  # the endpoint path is appended after the server URL
                 usable = False
         except ValueError:
             usable = False
