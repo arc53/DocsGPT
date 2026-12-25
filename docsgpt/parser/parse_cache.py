@@ -489,22 +489,28 @@ class ParseCache:
             return False
         return True
 
-    def drop_pages(self, content_sha256: str) -> None:
+    def drop_pages(self, content_sha256: str) -> bool:
         """Forget the pages kept for this content: its parse finished, and is stored whole.
 
         Args:
             content_sha256: SHA-256 of the file's bytes.
+
+        Returns:
+            Whether the database no longer contains the checkpoint. File cleanup
+            is best effort after the deletion commits.
         """
         if self._broken:
-            return
+            return False
         try:
             from docsgpt.storage.db.repositories.parsed_files import ParsedFilesRepository
 
             with db_session() as conn:
                 _, storage_path = ParsedFilesRepository(conn).delete(self.user_id, content_sha256, pages_key())
-            remove_stored_files([storage_path])
         except Exception as exc:  # noqa: BLE001 - a record nothing reads again expires on its own
             self._fail("page cleanup", exc)
+            return False
+        remove_stored_files([storage_path])
+        return True
 
 
 class KeptPages:
@@ -545,7 +551,8 @@ class KeptPages:
             return False
         elif self._pages is None or self._pages:
             # Nothing was ever stored when ``load`` found nothing: no query for that.
-            self.cache.drop_pages(self.content_sha256)
+            if not self.cache.drop_pages(self.content_sha256):
+                return False
             self._pages = {}
         return True
 

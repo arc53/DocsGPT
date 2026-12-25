@@ -548,6 +548,52 @@ def test_read_only_checkpoint_never_replaces_or_deletes_progress():
     cache.drop_pages.assert_not_called()
 
 
+@pytest.mark.parametrize("outcome", [
+    "success", "absent", "database_failure", "commit_failure", "storage_failure", "storage_false", "broken",
+])
+def test_checkpoint_retirement_reports_database_deletion(outcome, monkeypatch, caplog):
+    from unittest.mock import Mock
+
+    from docsgpt.storage.db.repositories import parsed_files
+
+    repo = Mock()
+    repo.delete.return_value = (outcome != "absent", None if outcome == "absent" else "pages.json")
+    storage = Mock()
+    if outcome == "database_failure":
+        repo.delete.side_effect = RuntimeError("delete failed")
+    if outcome == "storage_failure":
+        storage.delete_file.side_effect = OSError("file cleanup failed")
+    if outcome == "storage_false":
+        storage.delete_file.return_value = False
+
+    @contextmanager
+    def session():
+        yield object()
+        if outcome == "commit_failure":
+            raise RuntimeError("commit failed")
+
+    monkeypatch.setattr(parse_cache, "db_session", session)
+    monkeypatch.setattr(parsed_files, "ParsedFilesRepository", lambda conn: repo)
+    monkeypatch.setattr(parse_cache, "_storage", lambda: storage)
+    cache = parse_cache.ParseCache("alice")
+    cache._broken = outcome == "broken"
+    with parse_cache.keeping_pages(cache, SHA) as kept:
+        kept._pages = {0: "recognized"}
+        saved = kept.save({})
+        if outcome in ("database_failure", "commit_failure", "broken"):
+            assert saved is False and kept.load() == {0: "recognized"}
+        else:
+            assert saved is True and kept.load() == {}
+    if outcome in ("database_failure", "commit_failure", "broken", "absent"):
+        storage.delete_file.assert_not_called()
+    if outcome == "broken":
+        repo.delete.assert_not_called()
+    if outcome in ("storage_failure", "storage_false"):
+        storage.delete_file.assert_called_once_with("pages.json")
+    if outcome == "storage_failure":
+        assert "file cleanup failed" in caplog.text
+
+
 def test_checkpoint_writes_stop_when_lock_ownership_is_lost():
     from unittest.mock import Mock
 
