@@ -189,7 +189,7 @@ The `ToolManager` loads it when DocsGPT starts, so restart the API and the Celer
 - **The module filename is the tool's key.** A tool in `docsgpt/agents/tools/weather.py` is stored as `weather` in each user's tool rows, and renaming the file orphans the tools users already added. Put one `Tool` subclass in each module.
 - **`internal = True` hides a tool from the catalog.** Set it as a class attribute for a tool that DocsGPT attaches itself rather than one users add (the built-in Scheduler, Read Document and Wiki tools do this).
 - **A tool gets the calling user's id when its constructor accepts a `user_id` argument.** `ToolManager` reads the constructor's signature and passes `user_id` as a keyword argument when it has a `user_id` parameter (or `**kwargs`), as `memory`, `notes` and `todo_list` do. If your tool stores data per user, accept `def __init__(self, config, user_id=None)`; a tool whose constructor takes only `config` is built without it.
-- **Mark read-only actions.** Each action is treated as a read or a write. The approval and permission checks use this, and so does the rule that refuses a write on the owner's stored credentials when the caller is an agent API key, a widget or a public link. Set `"access": "read"` or `"access": "write"` on an action's metadata to decide it. Without it, an action is a read only when its name contains a read verb (`get`, `list`, `search`, `query`, `find`, `read`, `fetch`, `lookup`, `describe`, `retrieve`) and no write verb, and otherwise a write. A prompt that prints an action's result doesn't go by the name: see [the next section](#describing-results-and-read-only-actions).
+- **Mark read-only actions.** Each action is treated as a read or a write. The approval and permission checks use this, and so does the rule that refuses a write on the owner's stored credentials when the caller is an agent API key, a widget or a public link. Set `"access": "read"` or `"access": "write"` on an action's metadata to decide it. Without it, an action is a read only when its name contains a read verb (`get`, `list`, `search`, `query`, `find`, `read`, `view`, `fetch`, `lookup`, `describe`, `retrieve`) and no write verb, and otherwise a write. A prompt that prints an action's result doesn't go by the name: see [the next section](#describing-results-and-read-only-actions).
 
 ## Describing results and read-only actions
 
@@ -254,3 +254,13 @@ If you develop a custom tool that you believe could be valuable to the broader D
 3. Consider opening a Pull Request to the [DocsGPT GitHub repository](https://github.com/arc53/DocsGPT) with your new tool, including any necessary documentation updates.
 
 By following this guide, you can create powerful custom tools that extend DocsGPT's capabilities to your specific operational environment.
+
+## Limits
+
+- A custom tool is a Python module in `docsgpt/agents/tools/` that DocsGPT loads when the API and the Celery worker start. It can't be added from the UI or while DocsGPT runs, and a change takes effect only after both restart. See [Tool Registration and Discovery](#tool-registration-and-discovery).
+- A custom tool module holds one tool: DocsGPT loads one `Tool` subclass the module defines (the first by class name, in alphabetical order), under the module's filename as the tool's key.
+- A custom tool's actions are read from an instance built with an empty `config` when a user adds the tool, so the list of actions can't depend on that user's configuration values.
+- A custom tool gets the calling user's id only when its constructor accepts a `user_id` argument (or `**kwargs`). A tool whose constructor takes only `config` is built without it. See [Tool Registration and Discovery](#tool-registration-and-discovery).
+- A custom tool action without an `access` field in its metadata counts as a write unless its name has a read verb and no write verb, so the approval and API-key rules for writes apply to it.
+- A [tool script](/Tools/large-toolsets#tool-scripts) can call a custom tool action only when the tool's code declares it read-only. See [Describing results and read-only actions](#describing-results-and-read-only-actions).
+- A custom tool's result enters the model's context under the same cap as any tool result, `TOOL_RESULT_MAX_TOKENS` (20,000 tokens). See [Large tool results](/Tools/large-toolsets#large-tool-results).

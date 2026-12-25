@@ -2,6 +2,7 @@
 title: Artifacts and Code Execution
 sidebarTitle: 📦 Artifacts and Code Execution
 description: Generate editable documents, run sandboxed code, and read files with the DocsGPT artifact, code executor, and read document tools.
+website: /product/artifacts
 lastUpdated: 2026-10-22
 ---
 
@@ -114,9 +115,9 @@ Key points:
 - What carries over to the next run depends on the backend. On the Jupyter runner, variables, imports, files, and installed packages all do. On Daytona, files and installed packages do, but each run starts a new Python interpreter, so the model re-imports and re-loads what it needs and passes data between runs through files.
 - Each result tells the model whether the session is `new` (nothing from earlier runs is left, for example after it idled out) or `reused`, so it knows when to rebuild its files.
 - Only a compact summary is returned to the model (an output tail plus artifact references), never raw file bytes.
-- Each run is limited to `SANDBOX_EXEC_TIMEOUT` seconds of wall-clock time (60 by default). For a long job, such as a video render, OCR of many pages or converting a large deck, the model can pass a `timeout` of up to `SANDBOX_EXEC_MAX_TIMEOUT` seconds (1000 by default); a larger value is cut to the maximum and the result says so. In a chat, a run that is still going after `BACKGROUND_YIELD_SECONDS` (30 by default) becomes a [background job](/Tools/background-jobs): the turn ends, the run keeps going in the sandbox, and the agent comes back with the result when it finishes (in conversations through the API, a widget or a shared link the result waits for `check_job` or the next message instead). The model can also pass `background=true` to start a run as a job right away; without a `timeout`, such a run may take up to `BACKGROUND_JOB_MAX_SECONDS` (still within `SANDBOX_EXEC_MAX_TIMEOUT`).
+- Each run is limited to `SANDBOX_EXEC_TIMEOUT` seconds of wall-clock time (60 by default). For a long job, such as a video render, OCR of many pages or converting a large deck, the model can pass a `timeout` of up to `SANDBOX_EXEC_MAX_TIMEOUT` seconds (1000 by default, and never below `SANDBOX_EXEC_TIMEOUT`); a larger value is cut to the maximum and the result says so. In a chat, a run that is still going after `BACKGROUND_YIELD_SECONDS` (30 by default) becomes a [background job](/Tools/background-jobs): the turn ends, the run keeps going in the sandbox, and the agent comes back with the result when it finishes (in conversations through the API, a widget or a shared link the result waits for `check_job` or the next message instead). The model can also pass `background=true` to start a run as a job right away; without a `timeout`, such a run may take up to `BACKGROUND_JOB_MAX_SECONDS` (still within `SANDBOX_EXEC_MAX_TIMEOUT`). A longer `timeout` doesn't extend a background job's lifetime, which is always `BACKGROUND_JOB_MAX_SECONDS`.
 - When a run uses more memory than the sandbox allows, the result says it ran out of memory rather than timed out, with a hint to load and process less at once.
-- Every file a run creates or changes in the workspace is saved as an artifact, except files under `scratch/` (or `tmp/`), where the model puts previews and intermediate files. The model can instead name the files or globs to keep. Files written outside the workspace, such as under `/tmp`, are never saved.
+- Every file a run creates or changes in the workspace is saved as an artifact, except files under `scratch/` (or `tmp/`), where the model puts previews and intermediate files. Hidden and temporary files are left out too. The model can instead name the files or globs to keep. Files under `inputs/`, and files written outside the workspace, such as under `/tmp`, are never saved.
 - Saving a file under a name the Code Executor already used in the conversation (or workflow run) adds a new version of that artifact instead of a second artifact, and saving identical bytes again adds nothing. Files from workflow Code nodes are always new artifacts.
 - Install other packages from inside the code itself when you need them.
 
@@ -237,7 +238,8 @@ A snapshot can't change once it's built, so a new version of the contents comes 
 - `SANDBOX_BACKEND`: `jupyter` or `daytona`.
 - `SANDBOX_GATEWAY_URL`, `SANDBOX_GATEWAY_AUTH_TOKEN`, `SANDBOX_KERNEL_NAME`: where the Jupyter runner is, its shared token, and the kernel each session uses (`docsgpt-python`, which strips secrets from the kernel environment).
 - `SANDBOX_EXEC_TIMEOUT`: per-run wall-clock cap in seconds when the model doesn't pass a `timeout`.
-- `SANDBOX_EXEC_MAX_TIMEOUT`: the largest `timeout` the model may pass.
+- `SANDBOX_EXEC_MAX_TIMEOUT`: the largest `timeout` the model may pass. When `SANDBOX_EXEC_TIMEOUT` is higher, that
+  value is the maximum.
 - `SANDBOX_MAX_TTL`: how long an idle session is kept before it is closed.
 - `SANDBOX_MAX_FILE_BYTES` (10 MiB): the largest workspace file saved as an artifact. A bigger one is not saved,
   and the run's result names it (`not_saved`: "race.mp4 (38.9 MB) is over the 10 MB limit and was not saved;
@@ -247,3 +249,60 @@ A snapshot can't change once it's built, so a new version of the contents comes 
   artifact.
 - `DAYTONA_API_KEY`, `DAYTONA_TARGET`, `DAYTONA_SNAPSHOT`: Daytona Cloud settings.
 - Per-user artifact quotas bound how many artifacts and how much storage each user can hold.
+
+## Limits
+
+**Artifact tool and Code Executor**
+
+- The Artifact tool and the Code Executor run through a sandbox runner (the self-hosted Jupyter runner or
+  Daytona). On a deployment without one, every call to them fails, so they are not in the shipped
+  `DEFAULT_CHAT_TOOLS` and an agent has them only once they are enabled in its tool picker.
+- A stored artifact version may be at most `ARTIFACT_MAX_BYTES` (50 MiB), and a user may hold 5,000 artifacts
+  (`ARTIFACT_MAX_COUNT_PER_USER`) and 5 GiB of them (`ARTIFACT_MAX_TOTAL_BYTES_PER_USER`). A save over a cap is
+  refused. The Artifact tool then returns an error, but a Code Executor result doesn't say that a file was left out.
+- In a scheduled or webhook run that has no conversation, the Code Executor saves no files and the Artifact tool
+  refuses to run, since there is nothing to attach the files to. A workflow agent's run is the exception: its files
+  belong to the workflow run.
+
+**Artifact tool**
+
+- The Artifact tool makes five kinds of file: presentation (.pptx), document (.docx), spreadsheet (.xlsx), pdf and
+  html. Its Word documents can't have footnotes.
+- On Daytona without the DocsGPT snapshot, presentation, document, spreadsheet and pdf artifacts fail to render;
+  only html artifacts work (see [Daytona snapshot](#daytona-snapshot)).
+- The Artifact tool has `SANDBOX_EXEC_TIMEOUT` (60 seconds) to render a file, and the file may be at most
+  `SANDBOX_MAX_FILE_BYTES` (10 MiB).
+
+**Code Executor**
+
+- The Code Executor runs Python only.
+- A Code Executor session closes after `SANDBOX_MAX_TTL` (1200 seconds) idle, and the next run starts with no
+  files or variables from earlier runs. On Daytona each run is a new Python interpreter, so only files and
+  installed packages carry over between runs.
+- On the Jupyter runner, a turn that runs in the worker, such as the one that follows a background job, doesn't see
+  the files or variables of Code Executor runs from the chat's own turns (see
+  [the sandbox limits](/Deploying/Sandbox#limits)).
+- A Code Executor run is stopped after `SANDBOX_EXEC_TIMEOUT` (60 seconds) unless the model passes its own
+  `timeout` or starts the run with `background=true`. The longest `timeout` is the larger of
+  `SANDBOX_EXEC_MAX_TIMEOUT` (1000 seconds) and `SANDBOX_EXEC_TIMEOUT`; a longer one is cut to it.
+- A Code Executor run that becomes a [background job](/Tools/background-jobs) is ended once the job passes
+  `BACKGROUND_JOB_MAX_SECONDS` (1000 seconds), even when its `timeout` is longer. A run started with
+  `background=true` and no `timeout` gets that lifetime as its timeout, up to the longest `timeout` allowed.
+- The model gets a summary of each Code Executor run, never file bytes: the last 4,000 characters of its output and
+  of its error output, references to the saved files and at most four displayed charts.
+- The Code Executor saves only files written inside the workspace. Hidden files, temporary files and files under
+  `scratch/` or `tmp/` are saved only when the model names them as outputs, and files under `inputs/` never are,
+  even when the code changed them.
+- The Code Executor saves a file of at most `SANDBOX_MAX_FILE_BYTES` (10 MiB); a larger one is named in the result
+  and not saved. A file passed in as an input may be at most `SANDBOX_MAX_INPUT_BYTES` (25 MiB).
+- One Code Executor run saves at most 64 files, and it looks for new and changed files among the first 256 in the
+  workspace by name. The rest are not saved, and the result doesn't name them.
+- On the self-hosted runner, code runs without root, so it can't install system packages with `apt-get`.
+- Code in the self-hosted runner can reach the public internet. It can also reach the local network unless the
+  operator adds the egress overlay or the Kubernetes NetworkPolicy, which block private addresses only. The
+  operator-side limits are in [Code Execution Sandbox](/Deploying/Sandbox#limits).
+
+**Read Document**
+
+- Read Document is offered only on workflow steps, not on other agents or in chats. It reads a file of at most
+  `SANDBOX_MAX_INPUT_BYTES` (25 MiB), or `DOCUMENT_PARSE_MAX_BYTES` when that is set.
