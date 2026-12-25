@@ -1640,6 +1640,93 @@ class TestServerVariables:
         assert _get_base_url({"openapi": "3.0.0", "servers": [server]}, False) == "https://{region}.api.test"
 
 
+def _urls_by_action(paths):
+    """{action name: url} for an OpenAPI 3 spec served from api.example.com with ``paths``."""
+    spec = {"openapi": "3.0.0", "servers": [{"url": "https://api.example.com"}], "paths": paths}
+    _, actions = parse_spec(json.dumps(spec))
+    return {action["name"]: action["url"] for action in actions}
+
+
+@pytest.mark.unit
+class TestOperationServers:
+    def test_path_item_servers_replace_the_spec_servers(self):
+        urls = _urls_by_action(
+            {
+                "/files": {
+                    "servers": [{"url": "https://uploads.example.com/"}],
+                    "get": {"operationId": "listFiles"},
+                    "post": {"operationId": "uploadFile"},
+                },
+                "/users": {"get": {"operationId": "listUsers"}},
+            }
+        )
+        assert urls == {
+            "listFiles": "https://uploads.example.com/files",
+            "uploadFile": "https://uploads.example.com/files",
+            "listUsers": "https://api.example.com/users",
+        }
+
+    def test_operation_servers_replace_the_path_item_servers(self):
+        urls = _urls_by_action(
+            {
+                "/files": {
+                    "servers": [{"url": "https://uploads.example.com"}],
+                    "get": {"operationId": "listFiles"},
+                    "post": {"operationId": "uploadFile", "servers": [{"url": "https://bulk.example.com"}]},
+                }
+            }
+        )
+        assert urls == {
+            "listFiles": "https://uploads.example.com/files",
+            "uploadFile": "https://bulk.example.com/files",
+        }
+
+    def test_operation_server_variables_are_filled(self):
+        server = {"url": "https://{region}.uploads.example.com", "variables": {"region": {"default": "eu"}}}
+        urls = _urls_by_action({"/files": {"post": {"operationId": "uploadFile", "servers": [server]}}})
+        assert urls == {"uploadFile": "https://eu.uploads.example.com/files"}
+
+    @pytest.mark.parametrize("servers", [[], None, "https://x.example.com", ["https://x.example.com"], [{"url": ""}]])
+    def test_unusable_servers_keep_the_spec_servers(self, servers):
+        urls = _urls_by_action({"/files": {"servers": servers, "get": {"operationId": "listFiles"}}})
+        assert urls == {"listFiles": "https://api.example.com/files"}
+
+    def test_relative_path_item_servers_keep_the_spec_servers(self):
+        urls = _urls_by_action({"/files": {"servers": [{"url": "/v2"}], "get": {"operationId": "listFiles"}}})
+        assert urls == {"listFiles": "https://api.example.com/files"}
+
+    def test_relative_operation_servers_fall_back_to_the_path_item_servers(self):
+        urls = _urls_by_action(
+            {
+                "/files": {
+                    "servers": [{"url": "https://uploads.example.com"}],
+                    "post": {"operationId": "uploadFile", "servers": [{"url": "/v2"}]},
+                }
+            }
+        )
+        assert urls == {"uploadFile": "https://uploads.example.com/files"}
+
+    def test_github_release_asset_upload_uses_the_uploads_host(self):
+        # The shape of repos/upload-release-asset in GitHub's REST API description.
+        spec = {
+            "openapi": "3.0.3",
+            "info": {"title": "GitHub v3 REST API", "version": "1.1.4"},
+            "servers": [{"url": "https://api.github.com"}],
+            "paths": {
+                "/repos/{owner}/{repo}/releases/{release_id}/assets": {
+                    "post": {
+                        "operationId": "repos/upload-release-asset",
+                        "servers": [{"url": "https://uploads.github.com"}],
+                    }
+                }
+            },
+        }
+        _, actions = parse_spec(json.dumps(spec))
+        assert [action["url"] for action in actions] == [
+            "https://uploads.github.com/repos/{owner}/{repo}/releases/{release_id}/assets"
+        ]
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize("version", ["openapi: 3.0", "openapi: 3.1", "swagger: 2.0"])
 def test_unquoted_yaml_version_is_accepted(version):

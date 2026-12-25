@@ -159,6 +159,34 @@ def _fill_server_variables(url: str, variables: Any) -> str:
     return placeholder.sub(lambda match: defaults.get(match[1], match[0]), url)
 
 
+def _operation_base_url(path_item: Dict[str, Any], operation: Dict[str, Any], base_url: str) -> str:
+    """The base URL an OpenAPI 3 operation is sent to.
+
+    An operation's ``servers`` replace its path item's, and a path item's replace the spec's.
+    Only an absolute ``http(s)://`` override is used: a relative server URL resolves against the
+    document's location, which the parser does not know, so it falls through to the next level.
+
+    Args:
+        path_item: The path item the operation belongs to.
+        operation: The operation object.
+        base_url: The spec's base URL, from :func:`_get_base_url`.
+
+    Returns:
+        The first server URL of the operation, else of the path item, that is absolute once its
+        variables are filled, without a trailing slash; otherwise ``base_url``.
+    """
+    for servers in (operation.get("servers"), path_item.get("servers")):
+        if not (servers and isinstance(servers, list) and isinstance(servers[0], dict)):
+            continue
+        url = servers[0].get("url")
+        if not isinstance(url, str) or not url:
+            continue
+        filled = _fill_server_variables(url, servers[0].get("variables")).rstrip("/")
+        if filled.lower().startswith(("http://", "https://")):
+            return filled
+    return base_url
+
+
 def _extract_actions(
     spec: Dict[str, Any], is_swagger: bool, warnings: Optional[List[Dict[str, Any]]] = None
 ) -> List[Dict[str, Any]]:
@@ -193,7 +221,7 @@ def _extract_actions(
                     method=method,
                     operation=operation,
                     path_params=path_params,
-                    base_url=base_url,
+                    base_url=base_url if is_swagger else _operation_base_url(path_item, operation, base_url),
                     spec=spec,
                     is_swagger=is_swagger,
                     anonymous_by_list=anonymous_by_list,
@@ -267,7 +295,7 @@ def _build_action(
         method: The HTTP method, lower-case.
         operation: The operation object.
         path_params: The parameters declared on the path item.
-        base_url: The spec's server URL, without a trailing slash.
+        base_url: The operation's server URL, without a trailing slash.
         spec: The whole specification.
         is_swagger: Whether the spec is Swagger 2.0.
         anonymous_by_list: Anonymous access by security list identity for this parse.
