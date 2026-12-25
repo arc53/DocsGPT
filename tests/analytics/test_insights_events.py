@@ -1,6 +1,7 @@
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy.exc import IntegrityError
 
 from docsgpt.analytics.tasks import INSIGHTS_UPDATED, Sweep
 
@@ -56,6 +57,23 @@ def test_resolve_agent_recipients_guards_lookup_failures():
         assert sweep._resolve_agent_recipients("agent-1") == []
 
 
+def test_resolve_agent_recipients_retries_transient_failure():
+    sweep = Sweep(model_version="test-model")
+    fake_conn = MagicMock()
+    cm = MagicMock()
+    cm.__enter__.return_value = fake_conn
+    cm.__exit__.return_value = False
+    fake_repo = MagicMock()
+    fake_repo.get_by_id.return_value = {"id": "agent-1", "user_id": "__team__t1"}
+
+    with (
+        patch("docsgpt.analytics.tasks.db_readonly", side_effect=[RuntimeError("transient"), cm]),
+        patch("docsgpt.analytics.tasks.AgentsRepository", return_value=fake_repo),
+        patch("docsgpt.analytics.digest.editor_ids", return_value=["owner-1", "editor-1"]),
+    ):
+        assert sweep._resolve_agent_recipients("agent-1") == ["owner-1", "editor-1"]
+
+
 def test_pending_pass_touches_outcome_deletion():
     sweep = Sweep(model_version="test-model")
     fake_conn = MagicMock()
@@ -81,3 +99,27 @@ def test_pending_pass_touches_outcome_deletion():
     fake_repo.delete_outcome.assert_called_once_with("c-1")
     assert sweep._touched == {("user-a", "agent-team")}
     assert sweep._touched_agents == {"agent-team"}
+
+
+def test_write_does_not_touch_rolled_back_group():
+    sweep = Sweep(model_version="test-model")
+    fake_conn = MagicMock()
+    cm = MagicMock()
+    cm.__enter__.return_value = fake_conn
+    cm.__exit__.return_value = False
+    rows = [{"conversation_id": "c-1", "user_id": "user-a", "agent_id": "agent-1", "label": "topic", "message_id": "m-1"}]
+
+    with (
+        patch("docsgpt.analytics.tasks.db_session", return_value=cm),
+        patch.object(
+            sweep,
+            "_write_group",
+            side_effect=[("user-a", "agent-1"), IntegrityError("stmt", {}, Exception("dup"))],
+        ),
+    ):
+        # First (batch) commit raises IntegrityError on exit -> retry singly also fails.
+        with patch.object(sweep, "_write_group", side_effect=IntegrityError("stmt", {}, Exception("dup"))):
+            sweep._write(rows, conversation_level=False)
+
+    assert sweep._touched == set()
+    assert sweep._touched_agents == set()

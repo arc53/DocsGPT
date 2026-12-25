@@ -406,6 +406,7 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
   // throw), true otherwise: read, or left to a newer refresh or filter.
   const refreshLoadedPages = async (): Promise<boolean> => {
     const issuedKey = filterKey;
+    const issuedGeneration = generationRef.current;
     const seq = ++refreshSeqRef.current;
     const loaded = logsByPageRef.current;
     const pages = Math.max(
@@ -446,6 +447,7 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
         has_more: last.has_more || last.logs.length > keep,
       };
       if (issuedKey !== filterKeyRef.current) return true;
+      if (issuedGeneration !== generationRef.current) return true;
       parts.forEach((part) => addTagNames(part.tag_names));
       if (seq !== refreshSeqRef.current) return true;
       const previous = logsByPageRef.current;

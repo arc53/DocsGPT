@@ -796,9 +796,14 @@ class Sweep:
         if not groups:
             return
         try:
+            touched: list[tuple[Optional[str], Optional[str]]] = []
             with db_session() as conn:
                 for cid, group in groups.items():
-                    self._write_group(conn, cid, group, conversation_level)
+                    pair = self._write_group(conn, cid, group, conversation_level)
+                    if pair is not None:
+                        touched.append(pair)
+            for user_id, agent_id in touched:
+                self._touch(user_id, agent_id)
             self._written(rows, conversation_level)
             return
         except IntegrityError:
@@ -806,7 +811,9 @@ class Sweep:
         for cid, group in groups.items():
             try:
                 with db_session() as conn:
-                    self._write_group(conn, cid, group, conversation_level)
+                    pair = self._write_group(conn, cid, group, conversation_level)
+                if pair is not None:
+                    self._touch(*pair)
                 self._written(group, conversation_level)
             except IntegrityError:
                 logger.debug("Analytics: conversation %s changed while it was labelled; skipped", cid)
@@ -818,7 +825,9 @@ class Sweep:
             if row["label"] in markers:
                 seen.written(row["conversation_id"], row["message_id"])
 
-    def _write_group(self, conn, cid: str, rows: list[dict], conversation_level: bool) -> None:
+    def _write_group(
+        self, conn, cid: str, rows: list[dict], conversation_level: bool
+    ) -> Optional[tuple[Optional[str], Optional[str]]]:
         repo = ConversationLabelsRepository(conn)
         self.stats["rows"] += repo.upsert_many(rows)
         if conversation_level and any(row["label"] == "goal_met" for row in rows):
@@ -839,7 +848,8 @@ class Sweep:
         if derived:
             self.stats["rows"] += repo.upsert_many(derived)
         if rows or derived:
-            self._touch(rows[0].get("user_id"), rows[0].get("agent_id"))
+            return (rows[0].get("user_id"), rows[0].get("agent_id"))
+        return None
 
     def _touch(self, user_id: Optional[str], agent_id: Optional[str]) -> None:
         """Record a ``(user_id, agent_id)`` (and agent) whose Insights changed so ``run`` emits one event each."""
@@ -848,19 +858,34 @@ class Sweep:
         if agent_id:
             self._touched_agents.add(str(agent_id))
 
-    def _resolve_agent_recipients(self, agent_id: str) -> list[str]:
-        """Resolve current authorized Insights readers for ``agent_id`` (team-aware); never raises."""
+    def _resolve_agent_recipients(self, agent_id: str, *, retries: int = 3) -> list[str]:
+        """Resolve current authorized Insights readers for ``agent_id`` (team-aware); retries and never raises."""
         from docsgpt.analytics.digest import editor_ids
 
-        try:
-            with db_readonly() as conn:
-                agent = AgentsRepository(conn).get_by_id(agent_id)
-                if agent is None:
-                    return []
-                return editor_ids(conn, agent)
-        except Exception:  # noqa: BLE001 - lookup failure must not abort the sweep or other notifications
-            logger.warning("Analytics: failed to resolve Insights recipients for agent %s", agent_id, exc_info=True)
-            return []
+        for attempt in range(retries):
+            try:
+                with db_readonly() as conn:
+                    agent = AgentsRepository(conn).get_by_id(agent_id)
+                    if agent is None:
+                        return []
+                    return editor_ids(conn, agent)
+            except Exception:  # noqa: BLE001 - lookup failure must not abort the sweep or other notifications
+                if attempt + 1 < retries:
+                    logger.debug(
+                        "Analytics: retrying Insights recipient lookup for agent %s (%d/%d)",
+                        agent_id,
+                        attempt + 1,
+                        retries,
+                        exc_info=True,
+                    )
+                else:
+                    logger.warning(
+                        "Analytics: failed to resolve Insights recipients for agent %s after %d attempts",
+                        agent_id,
+                        retries,
+                        exc_info=True,
+                    )
+        return []
 
     def _publish_insights_updated(self) -> None:
         """Emit ``insights.updated`` once per touched ``(user_id, agent_id)`` and authorized agent reader."""

@@ -105,7 +105,10 @@ export function useConversationInsights(
     (background: boolean) => {
       const id = ++requestId.current;
       window.clearTimeout(backgroundRetryTimer.current);
-      if (!background) setState({ status: 'loading', data: null });
+      if (!background) {
+        statusRef.current = 'loading';
+        setState({ status: 'loading', data: null });
+      }
       fetchInsights(agentId, filter, token)
         .then((body) => {
           if (id !== requestId.current) return;
