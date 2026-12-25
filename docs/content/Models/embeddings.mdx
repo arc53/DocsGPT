@@ -128,9 +128,9 @@ EMBEDDINGS_MAX_INPUT_TOKENS=512
 
 When set, each input string is truncated to that many tokens and the overflow is dropped (lossy by design).
 
-You usually do not need to set it. When `EMBEDDINGS_NAME` names a model DocsGPT knows, its context window is used automatically, and counting uses that model's own tokenizer, so the limit and the count are in the same unit. Set `EMBEDDINGS_MAX_INPUT_TOKENS` when your server serves a model DocsGPT does not know, or when you deliberately want a limit below the model's own.
+You usually do not need to set it. When `EMBEDDINGS_NAME` names a model DocsGPT knows, its context window is used automatically, and counting uses that model's own tokenizer, so the limit and the count are in the same unit. The exception is `huggingface_sentence-transformers/all-mpnet-base-v2`, the setting's built-in default: document inputs sent under that name are not clipped, even when you set it yourself. Set `EMBEDDINGS_MAX_INPUT_TOKENS` when your server serves that model or one DocsGPT does not know, or when you deliberately want a limit below the model's own.
 
-Leaving `EMBEDDINGS_NAME` unset imposes no limit: the name is only forwarded as the `model` field in each request, so a default nobody chose is not taken as a description of your server. When no model tokenizer is available, counting falls back to tiktoken — pick a limit with headroom below the server's true limit to absorb the skew between the two tokenizers.
+With `EMBEDDINGS_NAME` unset, the name [pinned at first boot](#limits) decides: a new install is pinned to granite and clips at its 32,768 tokens, and an install that already had sources is pinned to `all-mpnet-base-v2` and has no limit. When no model tokenizer is available, counting falls back to tiktoken — pick a limit with headroom below the server's true limit to absorb the skew between the two tokenizers.
 
 ## Search query length
 
@@ -231,4 +231,4 @@ To plug in a different embedding library, look at these classes:
 | `EMBEDDINGS_QUEUE` | `embeddings` | Celery queue the delegated embed runs on. |
 | `EMBEDDINGS_MAX_QUERY_TOKENS` | `512` | Tokens a search query is clipped to; `0` turns clipping off. |
 | `EMBEDDINGS_LOCAL_MAX_TOKENS` | unset (the model's own maximum) | Tokens past which a local model drops the rest of any input, documents included. |
-| `EMBEDDINGS_MAX_INPUT_TOKENS` | unset (the model's context window when DocsGPT knows the model) | Tokens past which each input to a remote server is cut. |
+| `EMBEDDINGS_MAX_INPUT_TOKENS` | unset (the model's context window when DocsGPT knows the model; no limit for `huggingface_sentence-transformers/all-mpnet-base-v2`) | Tokens past which each input to a remote server is cut. |

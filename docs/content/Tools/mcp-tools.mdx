@@ -172,6 +172,8 @@ The view runs on a sandbox origin, which must differ from the app's. On a local 
 
 ## Limits
 
+**MCP servers and tools**
+
 - DocsGPT connects to remote MCP servers over Streamable HTTP or legacy SSE. It doesn't run local servers over stdio.
 - With **Transport** on **Auto**, DocsGPT tries Streamable HTTP first and tries SSE only after the server answers the HTTP `initialize` request with `400`, `404` or `405`. An older server that fails another way needs **SSE (legacy)**. See [Choosing a transport](#choosing-a-transport).
 - DocsGPT authenticates to an MCP server with a bearer token, an API key in one header, basic authentication or OAuth, or with none. See [Authentication Types](#authentication-types).
@@ -182,6 +184,9 @@ The view runs on a sandbox origin, which must differ from the app's. On a local 
 - DocsGPT uses an MCP server's tools only. It reads the server's resources only to show an [MCP App](#mcp-apps), and it doesn't use the server's prompts or answer its sampling or elicitation requests.
 - When an MCP tool returns audio, or a binary resource that isn't an image, the model gets a note that it is there, not the content. Images past `ATTACHMENT_MAX_NATIVE_PARTS` (40) in one turn are left out with a note.
 - MCP tool-description warnings only mark an action; DocsGPT never turns a flagged action off. Descriptions are scored only when the server is saved or refreshed, and only while the admin switch and the decision model are both on. See [MCP tool descriptions](/Agents/guardrails#mcp-tool-descriptions).
+
+**MCP Apps**
+
 - MCP Apps render only with a sandbox origin other than the app's (`MCP_APPS_SANDBOX_URL`, automatic when `API_URL` is on `localhost` or `127.0.0.1`) and `MCP_APPS_ENABLED` on; otherwise their tools show as ordinary steps. See [MCP Apps](#mcp-apps).
 - MCP App views render in the DocsGPT web app's chat. The chat widget doesn't render them, and neither do the shared messages on the page of a [shared conversation](/Using/sharing).
 - An MCP App view's HTML can be up to 5 MB; a larger view isn't shown. The tool result handed to a view is limited to 200,000 characters: past that, its content blocks are dropped, then its structured content.

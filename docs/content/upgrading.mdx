@@ -616,8 +616,9 @@ apply to older files and direct API requests. No database migration is needed fo
 A [webhook](/API/webhooks#step-2-poll-for-the-result) run in which a workflow step failed, a guardrail blocked the
 run, or a tool was refused and the agent gave no answer, used to end with `"status": "success"` and an empty or
 partial answer. Its task result now has `"status": "failed"`, with `error_type` and `error`, and keeps what the run
-produced under `result`. The task itself still ends `SUCCESS`. A caller that reads `result.status` sees these runs as
-failed now; one that read only `result.result.answer` gets the same answer as before.
+produced under `result`; when a guardrail blocked the run, its `answer` is empty. The task itself still ends
+`SUCCESS`. A caller that reads `result.status` sees these runs as failed now; one that read only
+`result.result.answer` gets the same answer as before.
 
 #### A Code node's Timeout above 60 seconds now takes effect
 

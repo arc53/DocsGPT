@@ -130,7 +130,7 @@ curl -i http://localhost:7091/mcp \
 - The MCP server offers one tool, `search_docs`, and no resources or prompts. It doesn't run the agent: no model writes an answer, and the agent's prompt and tools are not used.
 - `search_docs` runs a vector search over each of the agent's sources; on pgvector, Qdrant and FAISS, a query that names a document by a code also searches that document and puts its best passages first (the [automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup)). A source's **Retriever** (**Hybrid** or **GraphRAG**), **Similarity threshold**, **Rephrase query before search** and **Relevance** settings apply to the agent's answers, not to `search_docs`.
 - `search_docs` returns 5 passages unless the client passes `chunks`, and never more than 50: a larger number is read as 50. The agent's own chunk count is not used.
-- `search_docs` returns an empty list for a workflow agent: its sources are set on its steps, not on the agent.
+- `search_docs` doesn't search the sources on a workflow agent's steps, only sources set on the agent itself, so for a workflow agent it normally returns an empty list.
 - `search_docs` doesn't rank results across an agent's sources: it fills its list source by source, in the order the agent lists them, so with several sources the last ones can get few places or none.
 - The MCP server speaks streamable HTTP only, not the older HTTP with SSE transport or stdio. Claude Desktop reaches it through `mcp-remote`; see [Claude Desktop](#claude-desktop).
 - The MCP server accepts only an agent API key as its bearer token, not a personal access token or a session token, and checks it only when the tool runs. See [Before you start](#before-you-start).

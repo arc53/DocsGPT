@@ -830,12 +830,12 @@ Each result includes a `match_field` (`name`, `prompt`, or `response`) and a `ma
 - A caller with an agent's API key can't approve a write action on the owner's connected accounts or saved credentials: the action is refused unless the owner allows it, and the allowlist holds at most 200 actions. See [Letting API callers make changes](#letting-api-callers-make-changes).
 - A turn paused through an agent's API key, for a tool approval, a client-side result or clarifying questions, waits 30 minutes for its answer, not the 3 days an approval or question gets in the web app; a team agent called with its key never pauses for an approval in the conversation. See [When a pause ends](#when-a-pause-ends).
 - The Agent API asks clarifying questions only when the request sends `"capabilities": ["forms"]`; without it the assistant answers without asking. See [Clarifying questions](#clarifying-questions).
-- Requests through an agent are refused with `429` once the agent's own **Token limiting** or **Request limiting** budget for the last 24 hours is used up (the run that crosses it completes), or once the payer's quota is used up, which an API caller sees only as `agent_paused`. A turn that reaches the token limit or the payer's quota part way stops before its next model call. See [Outside callers](/Deploying/Usage-Quotas#outside-callers).
+- Requests through an agent are refused with `429` once the agent's own **Token limiting** or **Request limiting** budget for the last 24 hours is used up, or once the payer's quota is used up, which an API caller sees only as `agent_paused`. A turn that reaches the token limit or the payer's quota part way stops before its next model call. See [Outside callers](/Deploying/Usage-Quotas#outside-callers).
 - The `passthrough` values kept with a conversation and its Logs rows are at most 32 keys of up to 64 characters, with text values cut to 1,000 characters. The prompt still reads the values as sent.
 
 **Search API**
 
-- `/api/search` returns at most 50 passages (5 unless the request sets `chunks`) and has the same limits as the MCP server's `search_docs`: no results for a workflow agent, no ranking across the agent's sources, no **Hybrid** or **GraphRAG** retriever, and no usage limit without a `policy` guardrail at `retrieval`. See the [MCP server's limits](/API/mcp-server#limits).
+- `/api/search` returns at most 50 passages (5 unless the request sets `chunks`) and has the same limits as the MCP server's `search_docs`: no search of the sources on a workflow agent's steps, no ranking across the agent's sources, no **Hybrid** or **GraphRAG** retriever, and no usage limit without a `policy` guardrail at `retrieval`. See the [MCP server's limits](/API/mcp-server#limits).
 
 **Attachments**
 

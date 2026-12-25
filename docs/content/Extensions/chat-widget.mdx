@@ -394,7 +394,7 @@ The defaults of `title`, `description`, `heroTitle`, `heroDescription`, `suggest
 
 The keys, each with a note on where its text appears, are listed in [`src/locale/en.ts`](https://github.com/arc53/DocsGPT/blob/main/extensions/react-widget/src/locale/en.ts). In TypeScript, the `Messages` type and the `SUPPORTED_LOCALES` list are exported from the package. The search bar takes the same two props, and the chat it opens uses its language.
 
-The widget marks its own markup with the chosen language (`lang`), so screen readers pronounce it correctly, and voice input listens in that language. Answers come from your agent, so their language follows the question and the agent's prompt, not `locale`.
+The widget marks its own markup with the chosen language (`lang`), so screen readers pronounce it correctly, and voice input listens in that language, or in the browser's own when `"auto"` finds no supported one. Answers come from your agent, so their language follows the question and the agent's prompt, not `locale`.
 
 ---
 
@@ -499,7 +499,7 @@ The complete source code for the React-based widget is available in the `extensi
 - The chat widget shows only what arrives while an answer streams. A turn added to the conversation later, such as a background job's result, or the rest of a run once someone answers its Ask a Person step or its tool approval in Activity, doesn't appear in the widget.
 - The chat widget's History is kept only in the visitor's browser, up to 30 conversations or about 1 MB per agent, oldest dropped first. Another browser or device doesn't see them. See [Conversation history](#conversation-history).
 - The server keeps every chat widget conversation, whatever `persistConversations` is set to: it is not listed in the agent owner's sidebar, but its questions and answers show in the agent's [Logs](/Using/analytics-and-logs), and DocsGPT sets no time limit on keeping them. The owner's **Delete all conversations** doesn't remove them.
-- The chat widget's own text comes in eight languages (`en`, `es`, `fr`, `ja`, `zh`, `zh-TW`, `ru`, `de`); any other browser language gets English unless you pass `translations`. See [Languages](#languages).
+- The chat widget's own text comes in eight languages (`en`, `es`, `fr`, `ja`, `zh`, `zh-TW`, `ru`, `de`). It shows English, or the text you pass in `translations`, when `locale` names another language or, on `"auto"`, when none of the browser's preferred languages is supported. See [Languages](#languages).
 - Chat widget attachments are off until you set `allowedFileExtensions`. Each file is capped at `UPLOAD_MAX_FILE_BYTES` (100 MB by default), and an audio file also at `STT_MAX_FILE_SIZE_MB` (50 MB by default); a larger one is refused with the reason under its chip. The widget gives up on an upload after 2 minutes and on a file still processing after 5 minutes.
 - Chat widget voice input uses the browser's Web Speech API: it needs HTTPS or localhost and doesn't work in Firefox, where the microphone is hidden. See [Attachments and Voice Input](#attachments-and-voice-input).
 - When a question is refused before the answer starts because the agent's usage limits, or the allowance of whoever pays for its use, are used up, the chat widget shows only its general "Something went wrong" error, not the reason.

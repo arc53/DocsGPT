@@ -683,13 +683,15 @@ the loop goes on (**Leave the item out** or **Keep the error in its place**), a
 line such as *Item 2 of 3 failed: The request timed out. Please try again.*
 follows it in the answer. An item that failed before writing anything adds no
 line. With **Stop and fail the loop**, the run's error follows the text instead.
-The exception is an item a [guardrail](/Agents/guardrails#guardrails-in-a-workflow)
-blocked in such a loop: the run ends with the block message, and all the text it
-already sent is taken back.
 
-For a node with a JSON schema, the paragraph breaks and this line are plain text
-beside the JSON. An answer with more than one JSON reply, or with this line, is
-sent as text and is not marked as [structured output](/API/agent-api#sse-event-types).
+When a [guardrail](/Agents/guardrails#guardrails-in-a-workflow) blocks an item,
+**Stop and fail the loop** ends the run with the block message and retracts all
+the text the run already sent. In a loop that goes on, the item's text stays. To
+keep blocked text out of such a loop, turn off **Stream output to user**.
+
+For a node with a JSON schema, the paragraph breaks and a failed item's line are
+plain text beside the JSON. An answer with more than one JSON reply, or with such
+a line, is sent as text and is not marked as [structured output](/API/agent-api#sse-event-types).
 
 An End node's `output_template` is still added after the streamed text, so a
 template that prints the loop's results shows them twice. Turn off **Stream output
