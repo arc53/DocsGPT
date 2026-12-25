@@ -1014,6 +1014,50 @@ class TestRawGenStream:
         assert llm._stream_reached_finish is True
         fallback._raw_gen_stream.assert_not_called()
 
+    @pytest.mark.parametrize("consumer", ["handle_streaming", "collect_stream"])
+    @pytest.mark.parametrize(
+        "events, shown",
+        [
+            ([ev_text_delta(0, "Partial ")], ["Partial "]),
+            ([ev_block_start(0, tool_use_block("t1", "search", {})), ev_block_stop(0)], []),
+        ],
+        ids=["text", "tool_call"],
+    )
+    def test_stream_refusal_after_output_reaches_the_caller(self, llm, consumer, events, shown):
+        from unittest.mock import MagicMock
+
+        from docsgpt.llm.anthropic import ContentBlockedError
+        from docsgpt.llm.handlers.anthropic import AnthropicLLMHandler
+        from docsgpt.llm.handlers.base import collect_stream
+
+        fallback = MagicMock(provider_name="fallback", _stream_reached_finish=False)
+        fallback._raw_gen_stream.return_value = iter(["FULL ANSWER"])
+        llm._fallback_llm = fallback
+        llm.anthropic.messages.stream_events = [*events, ev_message_delta("refusal")]
+        messages = [{"role": "user", "content": "hi"}]
+        stream = llm._stream_with_fallback(
+            lambda: llm._raw_gen_stream(llm, model="m", messages=messages),
+            "_raw_gen_stream",
+            [],
+            model="m",
+            messages=messages,
+        )
+        handler = AnthropicLLMHandler()
+        agent = MagicMock(llm=llm)
+        received = []
+
+        with pytest.raises(ContentBlockedError):
+            if consumer == "handle_streaming":
+                for chunk in handler.handle_streaming(agent, stream, {}, messages):
+                    received.append(chunk)
+            else:
+                collect_stream(stream, handler.parse_response, finished=lambda: llm._stream_reached_finish)
+
+        if consumer == "handle_streaming":
+            assert received == shown
+        agent._execute_tool_action.assert_not_called()
+        fallback._raw_gen_stream.assert_not_called()
+
 
 # ---------------------------------------------------------------------------
 # Token usage

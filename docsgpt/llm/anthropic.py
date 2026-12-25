@@ -766,7 +766,8 @@ class AnthropicLLM(BaseLLM):
 
         # Partial ``tool_use`` blocks, keyed by content-block index.
         tool_blocks: Dict[Any, Dict[str, str]] = {}
-        emitted_text = False
+        # Text or a tool call reached the caller: a fallback would repeat it.
+        emitted_answer = False
         try:
             for event in response:
                 provider_event()
@@ -792,7 +793,7 @@ class AnthropicLLM(BaseLLM):
                     if delta_type == "text_delta":
                         text = getattr(delta, "text", None)
                         if text:
-                            emitted_text = True
+                            emitted_answer = True
                             yield text
                     elif delta_type == "thinking_delta":
                         thinking = getattr(delta, "thinking", None)
@@ -806,6 +807,7 @@ class AnthropicLLM(BaseLLM):
                 elif event_type == "content_block_stop":
                     pending = tool_blocks.pop(getattr(event, "index", None), None)
                     if pending is not None:
+                        emitted_answer = True
                         yield {
                             "type": "tool_use",
                             "id": pending["id"],
@@ -824,7 +826,7 @@ class AnthropicLLM(BaseLLM):
                     if stop_reason:
                         self._set_finish_reason(stop_reason)
                         if stop_reason == "refusal":
-                            if emitted_text:
+                            if emitted_answer:
                                 self._stream_reached_finish = True
                             raise ContentBlockedError(stop_reason)
                         # The answer is complete; only trailing frames remain.

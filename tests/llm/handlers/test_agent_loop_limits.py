@@ -612,6 +612,26 @@ def test_refusal_after_shown_output_fails_as_before():
 
 
 @pytest.mark.unit
+def test_trailing_failure_of_a_fallback_used_after_a_refusal_keeps_the_answer():
+    """The fallback's error is chained to the primary's refusal, but is not one."""
+    error = ConnectionError("trailing frame")
+    error.__context__ = _Refused("primary blocked")
+    llm = _SeqLLM([])
+    llm._fallback_llm = SimpleNamespace(_stream_reached_finish=True)
+    agent, _ = _agent(llm)
+
+    def finished_then_failed():
+        yield "whole answer"
+        raise error
+
+    events, _ = _drain(
+        _ScriptHandler().handle_streaming(agent, finished_then_failed(), {}, [{"role": "user", "content": "q"}])
+    )
+
+    assert events == ["whole answer"]
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize(
     "note",
     [

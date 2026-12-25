@@ -103,6 +103,35 @@ def test_a_failure_after_the_provider_finished_keeps_the_answer():
     assert answer.content == "Done."
 
 
+class _Refused(RuntimeError):
+    """A provider's content refusal (``code: content_filter``)."""
+
+    code = "content_filter"
+
+
+@pytest.mark.parametrize(
+    "chunks, finished",
+    [
+        (["Partial "], True),
+        ([_parsed([ToolCall(id="c", name="ask_user", arguments="{}")], finish_reason="tool_calls")], False),
+    ],
+    ids=["text", "tool_call"],
+)
+def test_a_refusal_after_the_finish_is_raised(chunks, finished):
+    with pytest.raises(_Refused):
+        collect_stream(_failing(chunks, _Refused("blocked")), _parse, finished=lambda: finished)
+
+
+def test_a_trailing_failure_of_a_fallback_used_after_a_refusal_keeps_the_answer():
+    """The fallback's error is chained to the primary's refusal, but is not one."""
+    error = ConnectionError("trailing frame")
+    error.__context__ = _Refused("primary blocked")
+
+    answer = collect_stream(_failing(["Done."], error), _parse, finished=lambda: True)
+
+    assert answer.content == "Done."
+
+
 def test_the_stream_is_closed_when_reading_stops_early():
     closed = SimpleNamespace(value=False)
 
