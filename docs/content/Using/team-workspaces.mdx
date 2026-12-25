@@ -24,7 +24,7 @@ DocsGPT has three kinds of user role and permission level. Each one covers somet
 | **Access to a shared item** | **Viewer**, **Editor** | One personal item that someone shared with you. See [Share with a team or a teammate](/Using/teams-and-sharing#share-with-a-team-or-a-teammate). |
 | **Instance role** | **user**, **admin** | The whole DocsGPT instance. Everyone is a user; an instance admin also manages users, roles and usage in the admin dashboard. See [Global roles](/Deploying/Access-Control#global-roles-rbac). |
 
-A team Admin is not an instance admin. An instance admin can manage any team's members and settings, but sees a team's items and chats only as a member of that team.
+A team Admin is not an instance admin. An instance admin can manage any team's members, name and description, but sees a team's items only as a member of that team, and can't open other people's chats there.
 
 ## Personal and team workspaces
 
@@ -468,7 +468,7 @@ Requests work in Personal unless they name a team. Send the `X-DocsGPT-Workspace
 
 - A team role covers the whole team workspace: a member has one role on every team item, and a team item has no per-person access of its own.
 - A new member joins a team as a Viewer unless whoever adds them picks Editor or Admin. The team's Owner can't be demoted or removed, and a team always keeps at least one Admin (see [Team roles](#team-roles)).
-- An instance admin manages any team's members and settings but can't open the team's chats, and gets no access to its connected accounts or custom models.
+- An instance admin who isn't in a team can manage its members, name and description, but can't change who may take its items outside, can't open its chats, and gets no access to its connected accounts or custom models.
 
 **Moving items**
 
@@ -480,7 +480,7 @@ Requests work in Personal unless they name a team. Send the `X-DocsGPT-Workspace
 **Who pays and Usage**
 
 - A team has no budget of its own: every run is paid from one person's allowance (see [Who pays](#who-pays)).
-- The team **Usage** tab is a report, not a limit (see [Usage](#usage)), and lists at most 200 people and 200 agents.
+- The team **Usage** tab is a report, not a limit: nothing in it can cap what a person or an agent uses, and it covers only this period and the previous one (see [Usage](#usage)).
 - **Take over** works only in a signed-in session; a [personal access token](/API/personal-access-tokens) can't take over a schedule or outside access.
 
 **Chats**

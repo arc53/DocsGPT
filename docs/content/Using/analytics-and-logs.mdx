@@ -374,11 +374,13 @@ The tool calls the API at the address this web app uses. Agent tools can't call 
 
 **Analytics**
 
-- Analytics charts and Insights cover the last 30 days at most: the periods are the last hour, 24 hours, 7, 15 or 30 days, in UTC.
+- Analytics charts and Insights look back 90 days at most, over fixed periods in UTC: the last hour, 24 hours, or 7, 15, 30 or 90 days. There is no custom date range.
+- Insights leaves out the periods longer than its results are kept (`ANALYTICS_RETENTION_DAYS`, 90 days by default), except the one already picked (see [Analytics](#analytics)).
+- Insights compares a period with the one before it only while results for both are kept, so at the default of 90 days the **90 days** period never shows a change (see [The figures](#the-figures)).
 
 **Insights**
 
-- Insights are off until the operator sets `DECISION_ANALYTICS_ENABLED=true`; it is off by default.
+- Insights are off until the operator sets `DECISION_ANALYTICS_ENABLED=true`.
 - Insights cover one agent or one account's own traffic. There is no Insights view across a team or the whole instance, and the admin dashboard has none.
 - Every Insights figure is an estimate summed from the decision model's probabilities, not a count, and a figure from fewer than 10 items is not shown (see [How to read the figures](#how-to-read-the-figures)).
 - The Insights sweep analyzes only the last 7 days of messages (`ANALYTICS_BACKFILL_DAYS`); older conversations are analyzed only when an operator runs [`docsgpt analytics backfill`](/Deploying/Background-Jobs#labelling-past-conversations).
@@ -397,6 +399,8 @@ The tool calls the API at the address this web app uses. Agent tools can't call 
 
 - Label chips and the label filter in Logs show a label at even odds or better (`ANALYTICS_FILTER_MIN_PROBABILITY`, 0.5), so they miss some conversations and mark others wrongly (see [Labels in Logs](#labels-in-logs)).
 - Insights labels and discovered-topic question vectors are deleted after 90 days (`ANALYTICS_RETENTION_DAYS`), and execution traces after 30 days (`TRACES_RETENTION_DAYS`).
+- Search and graph-build entries in Logs are deleted with the execution traces, and scheduled runs after 90 days (`SCHEDULE_RUN_OUTPUT_RETENTION_DAYS`), except each schedule's 50 most recent.
+- Chat, webhook and system entries in Logs are not deleted by age unless the operator sets `REQUEST_LOGS_RETENTION_DAYS`; workflow run entries never are.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
@@ -409,3 +413,4 @@ The tool calls the API at the address this web app uses. Agent tools can't call 
 | `ANALYTICS_DISCOVERY_ENABLED` | `true` | Turns topic discovery off when `false`; it also needs analytics and pgvector. |
 | `ANALYTICS_DISCOVERY_MIN_CONVERSATIONS` | `10` | Distinct conversations a group of questions needs to be a discovered topic. |
 | `TRACES_RETENTION_DAYS` | `30` | Days execution traces are kept. |
+| `REQUEST_LOGS_RETENTION_DAYS` | `0` | Days chat, webhook and system entries in Logs are kept; `0` keeps them all. |

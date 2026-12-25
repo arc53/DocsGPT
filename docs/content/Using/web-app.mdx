@@ -107,9 +107,9 @@ Theme and language are saved in your browser, so set them again on another brows
 
 ### Task model
 
-The task model runs the work DocsGPT does for you outside a chat: drafting an agent, a prompt or Insights topics with [Draft with DocsGPT](/Agents/draft-with-docsgpt), extracting the knowledge graph of a [GraphRAG](/Sources/GraphRAG) source, and judging whether a [monitor](/Tools/monitors)'s condition is met. Chats keep the agent's model.
+The task model runs the work DocsGPT does for you outside a chat: drafting an agent, a prompt or Insights topics with [Draft with DocsGPT](/Agents/draft-with-docsgpt), extracting the knowledge graph of a [GraphRAG](/Sources/GraphRAG) source, judging whether a [monitor](/Tools/monitors)'s condition is met, and naming the [topics Insights discovers](/Using/analytics-and-logs#discovered-topics) in your agents' conversations. Chats keep the agent's model.
 
-The list holds the built-in models and your own [custom models](/Models/custom-models), like the model list of a chat. Until you choose one, the picked model is the one the instance runs for you (the order is below), and it follows the instance: when an admin changes the task model, the picked model and your tasks move with it. Choosing another model makes it your choice, and later admin changes no longer reach you; choose the instance's model to follow the instance again. A choice you already have stays yours if the instance later moves to the same model. When no model can run, none is picked. A custom model runs with your own key and endpoint. Your choice applies to your own drafts, to graph builds of the sources you own and to your monitors. It is saved as you pick; if you pick several models quickly, the last one is the one saved.
+The list holds the built-in models and your own [custom models](/Models/custom-models), like the model list of a chat. Until you choose one, the picked model is the one the instance runs for you (the order is below), and it follows the instance: when an admin changes the task model, the picked model and your tasks move with it. Choosing another model makes it your choice, and later admin changes no longer reach you; choose the instance's model to follow the instance again. A choice you already have stays yours if the instance later moves to the same model. When no model can run, none is picked. A custom model runs with your own key and endpoint. Your choice applies to your own drafts, to graph builds of the sources you own, to your monitors and to naming the discovered topics of the agents you own. It is saved as you pick; if you pick several models quickly, the last one is the one saved.
 
 Without a choice of yours, DocsGPT uses, in order: the model an admin set under **Admin → Defaults**, **Models**; the `TASK_MODEL_ID` setting; the instance's default model, unless it is disabled. A choice that stops working (the model leaves the catalog, or you delete or turn off your custom model) is skipped the same way, with no error. Settings then shows **Unavailable model** and a note that the instance default runs; your choice is kept and runs again if the model comes back, until you pick a model: the instance's to follow the instance again, or another to make it your choice. A source's own extraction model and the `GRAPHRAG_EXTRACTION_MODEL` and `MONITOR_JUDGE_MODEL` settings still come first for their task.
 
@@ -141,7 +141,7 @@ Once answered, the questions fold into a short record of what you picked, which 
 
 To answer later, open [Activity → Now → Needs you](/Using/activity#chat-approvals-and-questions) and choose **Answer**, or **Review** if the same turn also needs a tool approval. You have 72 hours from when the assistant asks. Dismissing [Waiting for you](/Using/activity#notifications-for-requests) leaves the questions in Activity until you respond, start a new turn or reach the deadline.
 
-There's nothing to turn on: every chat and every agent with tools or sources can ask in the web app. An agent with neither answers straight away. The [chat widget](/Extensions/chat-widget), chat bots and API calls don't ask: there the agent answers as before. An API client that can show the questions opts in; see [Clarifying questions](/API/agent-api#clarifying-questions) in the Agent API.
+There's nothing to turn on: in the web app, a chat without an agent and a Classic or Agentic agent can ask whenever they have a tool to use. Searching a source counts as one, so an Agentic agent with sources can ask, while a Classic agent with no tools whose sources are only [pre-fetched](/Sources/Per-source-configuration#exposure-prefetch-vs-agentic-tool), the default, answers straight away. A [Research agent](/Agents/basics#3-research-agent) that needs clarification asks in its answer's text instead, and a workflow asks through an [Ask a Person](/Agents/nodes#ask-a-person-node) step. The [chat widget](/Extensions/chat-widget), chat bots and API calls don't ask: there the agent answers as before. An API client that can show the questions opts in; see [Clarifying questions](/API/agent-api#clarifying-questions) in the Agent API.
 
 ## Default tools in chats without an agent
 
@@ -153,8 +153,8 @@ Chats without an agent get a few built-in tools by default, such as memory, read
 
 - Clarifying questions are asked only in the web app. The [chat widget](/Extensions/chat-widget), chat bots and API calls don't get them, unless an API client sends `capabilities: ["forms"]` (see [Clarifying questions](/API/agent-api#clarifying-questions) in the Agent API).
 - An assistant asks at most three clarifying questions, in one round per message; a second round in the same message is refused and the assistant answers with its best guess.
-- Clarifying questions need a turn with tools: a chat or agent with neither tools nor sources, a model that doesn't take tools, and an answer that must be structured output never ask.
-- Scheduled and webhook runs and a workflow's AI Agent steps never ask clarifying questions.
+- Clarifying questions need a turn with tools: a chat or agent with no tool to use (searching a source counts as one), a model that doesn't take tools, and an answer that must be structured output never ask. A Classic agent whose sources are only pre-fetched, the default, has no search tool, so it asks only when it has other tools.
+- Research agents, workflow agents, and scheduled and webhook runs never show clarifying questions (see [Clarifying questions](#clarifying-questions)).
 - Clarifying questions in the web app wait 3 days (72 hours) for an answer, as a tool approval in a chat does, and are then kept as not answered.
 
 **Task model**
@@ -166,4 +166,6 @@ Chats without an agent get a few built-in tools by default, such as memory, read
 **Agent library and settings**
 
 - Agent folders nest at most three levels deep.
+- **Export as YAML** needs Editor access on the agent and on every item it uses, none of them in a locked team; otherwise no file is downloaded. The file never holds credentials or named approvers (see [Import an agent from YAML](#import-an-agent-from-yaml)).
+- An exported or imported agent file holds at most 50 workflow nodes by default (`AGENT_IMPORT_MAX_WORKFLOW_NODES`); its size and the number of sources, tools and models in it are capped too (see [Agent portability](/API/agent-api#agent-portability-export--import)).
 - **Delete all conversations** deletes only the chats in your chat list in the current workspace, not the conversations in your agents' **Logs** (see [General settings](#general-settings)).

@@ -197,15 +197,17 @@ All of these take a session token only; [personal access tokens](/API/personal-a
 
 - Requests are answered in the app, signed in. A [personal access token](/API/personal-access-tokens) can't read, answer or cancel one, and an agent's API key, widget or public link can't reach them.
 - An agent's **Ask in Activity and wait** setting works on Classic and Agentic agents only. A [Research agent's](/Agents/basics#3-research-agent) steps can't pause for a tool approval in any run: the call is refused, as with **Deny the action**, and the research goes on.
-- A workflow's [AI Agent step](/Agents/nodes#ai-agent-node) can't wait for a tool approval. In a chat, the run stops at the step with a message to set the action to **Allow** or take the tool off the step; in a scheduled or webhook run, the call is refused, as with **Deny the action**, and the step goes on. To ask someone in a workflow, add an [Ask a Person](/Agents/nodes#ask-a-person-node) step.
+- A workflow's [AI Agent step](/Agents/nodes#ai-agent-node) can't wait for a tool approval. In a chat, a **Classic** step fails and stops the run, while a **Research** step refuses the call and goes on. In a scheduled or webhook run, both refuse the call and go on, unless the schedule allows the tool (see the step's [settings](/Agents/nodes#settings)). To ask someone in a workflow, add an [Ask a Person](/Agents/nodes#ask-a-person-node) step.
 - At most 10 of an agent's unattended tool approval requests wait in Activity at once. Further calls that need approval are refused, as with **Deny the action**, until a place opens up.
 - A workflow's or an unattended run's request waits 30 days at most, the longest answer-by time a step or the agent setting offers.
-- A tool approval or clarifying question in a web app chat waits 3 days (see [Chat approvals and questions](#chat-approvals-and-questions)). A chat waiting only for a connection or a [client-side tool result](/API/agent-api#when-a-pause-ends) expires after 30 minutes, and a client result alone creates no **Needs you** row.
+- A tool approval or clarifying question in a web app chat waits 3 days (see [Chat approvals and questions](#chat-approvals-and-questions)). A chat waiting only for a connection or a [client-side tool result](/API/agent-api#when-a-pause-ends) expires after 30 minutes, and so does a pause that an API caller or the widget has to answer. A client result alone creates no **Needs you** row.
 - An overdue request is closed only while the worker's scheduler (beat) runs; without beat, the run keeps waiting (see [When nobody answers in time](#when-nobody-answers-in-time)).
 - The **Waiting for you** toast lists the newest 50 requests and 50 paused chats, and counts the rest (see [Notifications for requests](#notifications-for-requests)).
 
 **Now**
 
+- The Now page lists at most 50 each of running chat answers, background jobs, scheduled runs and workflow runs, and at most 50 each of the requests, chat approvals, chat questions and paused schedules that need you. The counts on its cards leave out the rest.
+- **Up next** and **Watching** on the Now page show 6 rows each; the [Calendar](#calendar) and the **Monitors** page list the rest.
 - **Stop** on a chat answer from the Now page needs Redis; without it, the answer can only be stopped in its chat (see [Stop a running answer](#stop-a-running-answer)).
 - **Stop** works only on an answer that is being written: an answer paused for a tool approval is approved or denied in its chat instead.
 

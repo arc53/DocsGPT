@@ -34,7 +34,7 @@ A promptable link doesn't reuse the agent you chatted with. DocsGPT creates a pu
 
 If you already own an agent with an API key, exactly the same prompt, source and chunk settings, and no retriever set, DocsGPT uses that agent's key instead of creating a new one. Later links with the same settings share that agent too.
 
-While a promptable link uses an agent's key, that key can continue only hidden conversations. If an integration uses the key and continues conversations it created with [`visibility: "listed"`](/API/agent-api), don't share a promptable link that uses the same agent: give the integration an agent of its own. Otherwise it can no longer continue those conversations, or answer a turn in them that is waiting on a tool decision.
+While a promptable link uses an agent's key, that key can continue only hidden conversations. If an integration uses the key and continues conversations it created with [`visibility: "listed"`](/API/agent-api), don't share a promptable link that uses the same agent: give the integration an agent of its own. Otherwise it can no longer continue those conversations, or answer a turn in them that is waiting on a tool decision. The key also can't read those conversations' artifacts or rate their answers, and it can't use a file that was sent in any conversation other than that agent's hidden ones: the answer is written without it, and the model is told that the file is still being processed or wasn't found.
 
 Each visit to the page is its own conversation. The model knows the shared messages and what was asked earlier in that visit, so follow-up questions work. Reloading the page, opening it in another tab or opening it as someone else starts a new visit, which shows only the shared messages.
 
@@ -81,12 +81,14 @@ The page for an identifier is `/share/<id>` on the web app.
 - Anyone who has a shared conversation link can open it without signing in; a link can't be limited to certain people.
 - A shared conversation link has no expiry: it works until you revoke it or delete the conversation (see [Stop a link](#stop-a-link)).
 - Revoking a promptable link takes down its page only. The `(shared)` agent and its API key keep working for anyone who copied the key, until you reset the key or delete the agent.
-- A shared conversation page shows file names but not the files, leaves out interactive MCP App views, and shows of a run waiting for a person's answer only that it waits, never who was asked or the answer.
+- A shared conversation page shows the names of attached files but not the files, leaves out interactive MCP App views, and shows of a run waiting for a person's answer only that it waits, never who was asked or the answer.
 - A chat in a team workspace can be shared only as a read-only link, only by the people the team's [setting for taking items outside](/Using/team-workspaces#who-can-take-items-outside) allows, and its links stop opening while the team is locked. The same lock stops links to chats with the locked team's agents.
 - A promptable link can't use a source someone else shared with you, because anyone who opens the link can search it.
-- A promptable link doesn't reuse the agent you chatted with: it runs on a `(shared)` agent with your chat prompt, the source you picked and 1 to 500 chunks per query, 6 by default (see [What a promptable link runs on](#what-a-promptable-link-runs-on)).
+- A promptable link doesn't reuse the agent you chatted with: it runs on a `(shared)` agent, or on one you already own with exactly the same settings, with your chat prompt, the source you picked and 1 to 500 chunks per query, 6 by default (see [What a promptable link runs on](#what-a-promptable-link-runs-on)).
 - Questions asked on a promptable page are saved in the agent's **Logs**, not in your chat list, and reloading the page starts a new conversation.
+- While a promptable link uses an agent's API key, an integration can't use that key to continue conversations created with `visibility: "listed"`, read their artifacts or rate their answers, or to use a file sent outside that agent's hidden conversations (see [What a promptable link runs on](#what-a-promptable-link-runs-on)).
 - A promptable page never asks [clarifying questions](/Using/web-app#clarifying-questions).
+- Only the conversation's owner can revoke its links. After leaving a team, you can't list or revoke the links of your chats there, and nobody else can revoke them for you (see [Stop a link](#stop-a-link)).
 - A share link is created, listed and revoked only in a signed-in session; a [personal access token](/API/personal-access-tokens) can't do any of these.
 
 ## Related
