@@ -129,7 +129,7 @@ class TestPlan:
 
     def test_the_worker_restarts_on_save_when_watchfiles_is_there(self, tmp_path):
         """Celery has no reloader of its own, so it is wrapped in one."""
-        worker = dev.plan(_args(), tmp_path, watching=True)[1]
+        worker = dev.plan(_args(), tmp_path, watching=True, platform="linux")[1]
         assert "watchfiles" in worker.command
         assert str(tmp_path / "docsgpt") in worker.command, "it watches the package, not the whole checkout"
         assert "docsgpt worker" in " ".join(worker.command)
