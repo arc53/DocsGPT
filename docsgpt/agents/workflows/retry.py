@@ -224,14 +224,15 @@ def _provider_codes(error: BaseException) -> set:
 
 
 def _never_retried(error: BaseException) -> bool:
-    """Errors another attempt cannot fix: the run or account is out of time or quota, or the request is too big."""
+    """Stop on a missing model, an oversized request or an exhausted time or usage budget."""
     from docsgpt.agents.context_overflow import is_context_length_error
     from docsgpt.core.run_budget import is_budget_exhausted
+    from docsgpt.llm.llm_creator import ModelNotAvailableError
     from docsgpt.quotas.service import QuotaExceededError
 
     return any(
         is_budget_exhausted(current)
-        or isinstance(current, QuotaExceededError)
+        or isinstance(current, (ModelNotAvailableError, QuotaExceededError))
         or is_context_length_error(current)
         or bool(_provider_codes(current) & _EXHAUSTED_QUOTA_CODES)
         for current in cause_chain(error)

@@ -299,6 +299,8 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/agents/folders/bulk_move", "POST"): _rule("agents:write", (JSON, "agent_ids")),
     ("/api/regenerate_agent_key/<string:agent_id>", "POST"): _rule("agents:keys", (VIEW, "agent_id")),
     ("/api/agent_webhook", "GET"): _rule("agents:keys", (QUERY, "id")),
+    ("/api/agent_webhook", "DELETE"): _rule("agents:keys", (QUERY, "id")),
+    ("/api/agent_webhook/regenerate", "POST"): _rule("agents:keys", (QUERY, "id")),
     # Schedules hang off an agent, and a schedule runs that agent with a free-form
     # instruction and stores the output. The agent id proves the agent and nothing
     # else, so tokens restricted on any other family are kept out; routes that
@@ -336,6 +338,7 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/sources/<string:source_id>/workspace", "GET"): _rule("sources:read", (VIEW, "source_id")),
     # One document's catalog row, by its tree path; scoped to its source like directory_structure.
     ("/api/sources/<string:source_id>/documents", "GET"): _rule("sources:read", (VIEW, "source_id")),
+    ("/api/sources/<string:source_id>/s3-skipped", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/pages", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/page", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/settings", "GET"): _rule("sources:read", (VIEW, "source_id")),
@@ -373,6 +376,7 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/manage_source_files", "POST"): _rule("sources:write", (FORM, "source_id")),
     ("/api/sources/<string:source_id>", "PATCH"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/config", "PATCH"): _rule("sources:write", (VIEW, "source_id")),
+    ("/api/sources/<string:source_id>/s3-skipped", "DELETE"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/injection_review", "POST"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/page", "PUT"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/revisions/<string:revision_id>/restore", "POST"): _rule(
@@ -474,7 +478,7 @@ RULES: dict[tuple[str, str], Rule] = {
         any_of=MESSAGE_REPLAY_SCOPES, family=None, blocked_by=_ALL_FAMILIES
     ),
     ("/api/delete_conversation", "POST"): _rule("conversations:write", blocked_by=_ALL_FAMILIES),
-    ("/api/delete_all_conversations", "GET"): _rule("conversations:write", blocked_by=_ALL_FAMILIES),
+    ("/api/delete_all_conversations", "DELETE"): _rule("conversations:write", blocked_by=_ALL_FAMILIES),
     ("/api/update_conversation_name", "POST"): _rule("conversations:write", blocked_by=_ALL_FAMILIES),
     ("/api/feedback", "POST"): _rule("conversations:write", blocked_by=_ALL_FAMILIES),
     # Background jobs of the caller's conversations (the chat's job card).
@@ -533,6 +537,7 @@ DENIED: dict[str, tuple[str, ...]] = {
     "/api/download": ("*",),
     "/api/upload_index": ("*",),
     "/api/share": ("*",),
+    "/api/share/<string:identifier>": ("*",),
     "/api/shared_agent": ("*",),
     "/api/shared_conversation/<string:identifier>": ("*",),
     "/api/webhooks/agents/<string:webhook_token>": ("*",),

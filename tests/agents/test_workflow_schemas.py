@@ -10,6 +10,7 @@ from docsgpt.agents.workflows.schemas import (
     ConditionCase,
     ConditionNodeConfig,
     ExecutionStatus,
+    LoopItemLog,
     NodeExecutionLog,
     NodeType,
     Position,
@@ -410,6 +411,15 @@ class TestWorkflowGraph:
         return WorkflowGraph(workflow=workflow, nodes=nodes, edges=edges)
 
     @pytest.mark.unit
+    @pytest.mark.parametrize("kind", ["node", "edge"])
+    def test_graph_rejects_duplicate_ids(self, graph: WorkflowGraph, kind: str) -> None:
+        data = graph.model_dump()
+        items = data[f"{kind}s"]
+        items[-1]["id"] = items[0]["id"]
+        with pytest.raises(ValidationError, match=f"Duplicate {kind} id"):
+            WorkflowGraph.model_validate(data)
+
+    @pytest.mark.unit
     def test_get_node_by_id_found(self, graph):
         node = graph.get_node_by_id("agent1")
         assert node is not None
@@ -460,6 +470,26 @@ class TestWorkflowGraph:
 
 
 class TestNodeExecutionLog:
+    @pytest.mark.unit
+    @pytest.mark.parametrize("model", [NodeExecutionLog, LoopItemLog])
+    def test_error_detail_fields_are_left_out_when_empty_and_kept_in_the_schema(self, model):
+        base = (
+            {"node_id": "n", "node_type": "agent", "status": ExecutionStatus.FAILED, "started_at": datetime.now(timezone.utc)}
+            if model is NodeExecutionLog
+            else {"item_index": 0, "status": ExecutionStatus.FAILED}
+        )
+        empty = model(**base, error="Failed.").model_dump(mode="json")
+        assert "error_detail" not in empty and "error_prompt_id" not in empty
+        assert empty["error"] == "Failed."
+        full = model(**base, error="Failed.", error_detail="Step, prompt line 1.", error_prompt_id="p1")
+        assert full.model_dump(mode="json")["error_detail"] == "Step, prompt line 1."
+        assert full.model_dump(mode="json")["error_prompt_id"] == "p1"
+        # The serialization schema still lists every field (the two models refer to each other, so
+        # the top level can be a reference into ``$defs``).
+        schema = model.model_json_schema(mode="serialization")
+        properties = schema.get("properties") or schema["$defs"][model.__name__]["properties"]
+        assert {"error", "error_detail", "error_prompt_id", "status"} <= set(properties)
+
     @pytest.mark.unit
     def test_required_fields(self):
         now = datetime.now(timezone.utc)

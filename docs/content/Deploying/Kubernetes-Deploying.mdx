@@ -233,10 +233,21 @@ To serve the model from vLLM on a GPU node instead, add `DECISION_BASE_URL` (the
 
 ## Upgrading
 
-1. Back up the database. Migrations can't be undone without a backup:
+When crossing 1.4.0, [stop the old API and worker pods together](/upgrading#upgrade-chat-apis-and-workers-together)
+before step 3. The new chat pause format requires both components to understand saved approvals.
+
+1. Back up the bundled Postgres database. Use a fresh directory for each upgrade. The commands
+   below give the archive its final name only after `pg_dump` succeeds. If any command fails,
+   stop and take a new backup before upgrading. Keep the archive and its checksum together.
+   If your machine lacks `sha256sum`, use `shasum -a 256` here and during rollback.
 
    ```sh
-   kubectl exec deploy/postgres -- pg_dump -U docsgpt docsgpt > docsgpt-backup.sql
+   mkdir -m 700 docsgpt-backup && (
+     cd docsgpt-backup &&
+     kubectl exec deploy/postgres -- pg_dump -U docsgpt -Fc docsgpt > database.dump.partial &&
+     mv database.dump.partial database.dump &&
+     sha256sum database.dump > SHA256SUMS
+   )
    ```
 
 2. Change every `arc53/docsgpt:<version>` image in `deployments/docsgpt-deploy.yaml`, `jobs/postgres-init-job.yaml` and, with the decider on, `optional-decider/decider-deploy.yaml` to the new release, and read its notes in [Upgrading](/upgrading).
@@ -254,23 +265,94 @@ A finished Job can't be changed, so `kubectl apply` alone leaves the old one in 
 
 ### Rolling back
 
-`wait-for-migrations` waits until the schema is at exactly the revision its image ships. Pods of an older release therefore wait forever on a database the newer release has migrated, logging `Waiting for job/postgres-init: schema at <newer>, this image needs <older>`. To roll back, first bring the database back to the older revision, then set the older image tags and apply:
+When rolling back across 1.4.0, let users resolve outstanding chat pauses on the newer version first.
+Stop new traffic and let active requests finish. Scale the API and workers to zero and wait for their
+pods to exit. Add any extra workers to the scale command and pod selector. Resolve any errors before
+moving to the next step.
 
-- Restore the backup taken before the upgrade. Anything written since the upgrade is lost:
+```sh
+kubectl scale deployment/docsgpt-api deployment/docsgpt-worker --replicas=0 &&
+kubectl wait --for=delete pod -l 'app in (docsgpt-api,docsgpt-worker)' --timeout=180s &&
+kubectl delete job postgres-init --ignore-not-found --cascade=foreground
+```
 
-  ```sh
-  kubectl scale deployment/docsgpt-api deployment/docsgpt-worker --replicas=0
-  kubectl exec deploy/postgres -- dropdb -U docsgpt docsgpt
-  kubectl exec deploy/postgres -- createdb -U docsgpt docsgpt
-  kubectl exec -i deploy/postgres -- psql -q -U docsgpt -d docsgpt < docsgpt-backup.sql
-  ```
+If crossing 1.4.0, [check the saved chat pauses](/upgrading#upgrade-chat-apis-and-workers-together)
+now, even if the schema revision matches. If the count is nonzero, restart the newer version to finish
+those turns, then stop the pods and check again.
 
-  Then set the older image tags, delete the Job and apply as in step 3; `apply` scales the Deployments back up.
-- Or, while the newer pods still run, downgrade the schema to the revision the older image needs (from the log line above). Downgrades can drop data that only the newer release stores:
+Keep the API and workers stopped. `wait-for-migrations` requires the exact revision the older image ships.
+If it already matches, skip to **Restart**. Otherwise choose one of these options.
 
-  ```sh
-  kubectl exec deploy/docsgpt-api -- alembic -c docsgpt/alembic.ini downgrade <older-revision>
-  ```
+**Restore the pre-upgrade backup.** The restored copy excludes writes made after the backup.
+Make sure the Postgres volume has space for both databases. Choose unused names for
+`docsgpt_restore` and `docsgpt_before_restore`, including on retries. From the directory
+containing `docsgpt-backup`, verify the checksum and restore into a new database.
+
+```sh
+(cd docsgpt-backup && sha256sum -c SHA256SUMS) &&
+kubectl exec deploy/postgres -- createdb -U docsgpt docsgpt_restore &&
+kubectl exec -i deploy/postgres -- pg_restore -U docsgpt --exit-on-error \
+  -d docsgpt_restore < docsgpt-backup/database.dump &&
+kubectl exec deploy/postgres -- psql -X -v ON_ERROR_STOP=1 -U docsgpt \
+  -d docsgpt_restore -c 'TABLE alembic_version'
+```
+
+Stop if any command fails. Check that the restored revision matches the older release and verify
+the data you expect in `docsgpt_restore`. Only then switch the names in one transaction. If either
+rename fails, both databases keep their original names.
+
+```sh
+kubectl exec deploy/postgres -- psql -X -v ON_ERROR_STOP=1 -U docsgpt -d postgres -1 \
+  -c 'ALTER DATABASE docsgpt RENAME TO docsgpt_before_restore' \
+  -c 'ALTER DATABASE docsgpt_restore RENAME TO docsgpt'
+```
+
+Keep `docsgpt_before_restore` until you have verified the rollback.
+
+**Or downgrade with Alembic.** Downgrades can drop data. Save the Job below as `docsgpt-downgrade.yaml`.
+Use the **newer** image tag for `<newer-version>` so Alembic knows which migrations to undo. For
+`<older-revision>`, use the head revision ID from `docsgpt/alembic/versions/` at the older release's tag.
+The Job reads `POSTGRES_URI` from `docsgpt-secrets`.
+
+```yaml title="docsgpt-downgrade.yaml"
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: docsgpt-downgrade
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      containers:
+        - name: downgrade
+          image: arc53/docsgpt:<newer-version>
+          command: ["python", "-m", "alembic", "-c", "docsgpt/alembic.ini", "downgrade", "<older-revision>"]
+          envFrom:
+            - secretRef:
+                name: docsgpt-secrets
+```
+
+```sh
+kubectl create -f docsgpt-downgrade.yaml &&
+kubectl wait --for=condition=complete job/docsgpt-downgrade --timeout=600s &&
+kubectl delete job docsgpt-downgrade
+```
+
+If the Job fails or times out, keep the pods stopped and check `kubectl logs job/docsgpt-downgrade`.
+
+**Restart** only once the database is at the older revision. Set the older image tags in all the files
+from step 2 above. Wait for the older release's migration Job before bringing the pods back up.
+
+```sh
+kubectl apply -f deployment/k8s/jobs/postgres-init-job.yaml &&
+kubectl wait --for=condition=complete job/postgres-init --timeout=600s &&
+kubectl apply -k deployment/k8s/ &&
+kubectl rollout status deployment/docsgpt-api &&
+kubectl rollout status deployment/docsgpt-worker
+```
+
+Bring any extra workers back up on the older image too.
 
 ## Optional: code-execution sandbox
 

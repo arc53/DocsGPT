@@ -8,7 +8,7 @@ import {
   PERSONAL_WORKSPACE,
   requestWorkspace,
 } from '../workspace/requestWorkspace';
-import { getPrompts } from './preferenceApi';
+import { getPrompts, latestPromptList } from './preferenceApi';
 import { setPrompt, setPrompts } from './preferenceSlice';
 
 type GetState = () => Pick<RootState, 'preference'>;
@@ -424,7 +424,7 @@ const initTeamChatPrompt =
     const shown = kept ? asChatPrompt(kept) : DEFAULT_CHAT_PROMPT;
     if (getState().preference.prompt.id !== shown.id)
       dispatch(setPrompt(shown));
-    const prompts = await getPrompts(token);
+    const prompts = latestPromptList(await getPrompts(token));
     if (cancelled()) return;
     dispatch(setPrompts(prompts));
     // Without the list there is no telling; the kept one stays.
@@ -471,7 +471,8 @@ export const initChatPrompt =
       )(dispatch as Dispatch, getState);
       return;
     }
-    const list = getPrompts(token).then((prompts) => {
+    const list = getPrompts(token).then((fetched) => {
+      const prompts = latestPromptList(fetched);
       if (!cancelled()) dispatch(setPrompts(prompts));
       return prompts;
     });

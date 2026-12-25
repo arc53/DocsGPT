@@ -312,6 +312,7 @@ class TestRemoteWorkerDeterministicSourceId:
 
     def test_uses_uuid5_when_idempotency_key_present(
         self,
+        patch_worker_db,
         tmp_path,
         task_self,
         monkeypatch,

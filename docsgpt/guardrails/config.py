@@ -186,14 +186,15 @@ class GuardrailsConfig(BaseModel):
         Args:
             stage: The stage.
             item_level: ``True`` for only the checks that score items one by
-                one (``GuardrailCheck.item_level``), ``False`` for only the
-                others, ``None`` for both.
+                one (``GuardrailCheck.item_level``, and every check on
+                attached files), ``False`` for only the others, ``None`` for
+                both.
         """
         if not self.enabled:
             return []
         selected = [c for c in self.controls if c.enabled and c.stage == stage]
         if item_level is not None:
-            selected = [c for c in selected if _item_level(c.check) is item_level]
+            selected = [c for c in selected if (stage is Stage.ATTACHMENT or _item_level(c.check)) is item_level]
         if self.mode != "scan_all":
             return [c.model_copy(update={"action": Action.FLAG}) for c in selected]
         return selected
@@ -386,14 +387,16 @@ class AgentConfig(BaseModel):
     # the instance's TOOL_SCRIPT_ENABLED. No UI.
     tool_script: Optional[ToolScriptConfig] = None
     # Tool-call rounds one turn of this agent may run before it answers
-    # without tools; None keeps the instance's MAX_TOOL_ITERATIONS. No UI.
+    # without tools; None keeps the instance's MAX_TOOL_ITERATIONS. Set in the
+    # agent form's advanced settings.
     max_tool_rounds: Optional[StrictInt] = None
     # Wall-clock seconds one turn's tool loop may run before it answers
     # without tools; 0 sets no deadline, None keeps the instance's
-    # AGENT_TURN_DEADLINE_SECONDS. No UI.
+    # AGENT_TURN_DEADLINE_SECONDS. Set in the agent form's advanced settings.
     turn_deadline_seconds: Optional[StrictInt] = None
     # internal_search calls one turn of this agent may run; 0 sets no limit,
-    # None keeps the instance's INTERNAL_SEARCH_MAX_CALLS. No UI.
+    # None keeps the instance's INTERNAL_SEARCH_MAX_CALLS. Set in the agent
+    # form's advanced settings.
     max_search_calls: Optional[StrictInt] = None
 
     @field_validator("max_search_calls")

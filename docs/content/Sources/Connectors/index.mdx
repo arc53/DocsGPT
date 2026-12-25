@@ -116,7 +116,7 @@ The same list covers people who open the agent from its public link without bein
 
 Schedules that an API or widget chat set up before this version still run as the owner's own, without this list, until they fire or expire. Schedules set from a public link follow the list from their next run.
 
-Wikis have their own switch rather than an entry in this list: API and widget users can read a wiki the agent uses but edit it only when the wiki's owner turns on **Let API and widget users edit this wiki** in its **Settings** (the wiki's menu on the Knowledge page). Public-link visitors edit only wikis they can edit themselves, and approve each edit (see [Wiki sources](/Sources/Wiki-sources#edits-from-the-api-widget-and-public-links)).
+Wikis have their own switch rather than an entry in this list: API and widget users can read a wiki the agent uses but edit it only when the wiki's owner turns on **Let API and widget users edit this wiki** in its **Settings** (the wiki's menu on the Knowledge page). Public-link visitors edit only wikis they can edit themselves, and approve each edit; in a workflow, which can't ask them, the switch decides for them too (see [Wiki sources](/Sources/Wiki-sources#edits-from-the-api-widget-and-public-links)).
 
 A webhook is the owner's own automation (its URL is a secret), so its runs are not limited by this list. Nobody can approve during a webhook run, so it still skips every action that needs approval.
 
@@ -309,7 +309,9 @@ Earlier versions read any repository `GITHUB_ACCESS_TOKEN` could see, private on
 
 ### Amazon S3
 
-S3 needs no server settings. Each member connects with an access key that can list and read the bucket (`s3:ListBucket`, `s3:GetObject`), then picks a bucket and optional path prefix. A custom endpoint URL connects S3-compatible storage such as MinIO or Cloudflare R2.
+Each member connects with an access key that can list and read the bucket (`s3:ListBucket`, `s3:GetObject`), then picks a bucket and optional path prefix. A custom endpoint URL connects S3-compatible storage such as MinIO or Cloudflare R2.
+
+If a replacement exceeds the size limit (50 MiB by default) or its type is excluded, the previous copy stays searchable. Open the source in **Knowledge** to review [skipped files and older copies](/Sources/Connectors/s3#skipped-files-and-older-copies).
 
 ### Reddit
 
@@ -385,7 +387,11 @@ Each issue becomes one document: its identifier and title, state, assignee, prio
 
 Linear's MCP server issues its own sign-in tokens, which work only with that server, so DocsGPT reads Linear through the same MCP tools the agents use. Nobody registers a Linear OAuth app. Tokens are renewed automatically. If renewing fails, the connection is marked **Needs reconnecting** and its sources pause until you sign in again.
 
-Each sync reads the source again in full, up to 500 issues and 100 documents, most recently updated first. For a large workspace, pick teams or projects rather than everything, and sync daily or weekly.
+By default each source indexes the 500 most recently updated issues across all selected teams and projects,
+the 100 most recently updated readable documents across selected projects and up to 100 comments per issue.
+Newer items can displace older ones. If DocsGPT can't verify which items belong in the index, the sync
+fails and the previous index stays searchable. See [Linear sync limits](/Sources/Connectors/linear#limits)
+for the settings and what to do if a listing is too large.
 
 <Callout type="info">
 Background sync runs on the Celery worker and beat. Keep both running, as in the bundled Compose and Kubernetes files.

@@ -480,14 +480,15 @@ class TestNoResurrectedSponsor:
         assert _row(pg_conn, agent_id)["resource_sponsors"] == {sponsor_key("tool", tool): OTHER}
 
     def test_reimport_prunes_dropped_sponsors(self, app, pg_conn):
-        from docsgpt.api.user.agents.portability import API_VERSION, apply_import, ensure_agent_slug
+        from docsgpt.api.user.agents.portability import API_VERSION, ensure_agent_slug
+        from tests.api.test_agent_portability import _apply_confirmed
 
         agent_id, _, tool = self._setup(app, pg_conn)
         agent = AgentsRepository(pg_conn).get(agent_id, OWNER)
         slug = ensure_agent_slug(pg_conn, agent, OWNER)
         doc = {"apiVersion": API_VERSION, "kind": "Agent", "metadata": {"id": agent_id, "slug": slug},
                "spec": {"name": "Shared", "description": "d", "retriever": "classic"}}
-        assert apply_import(pg_conn, OWNER, doc)["action"] == "updated"
+        assert _apply_confirmed(pg_conn, OWNER, doc)["action"] == "updated"
         row = _row(pg_conn, agent_id)
         assert not row["tools"]
         assert row["resource_sponsors"] == {}
@@ -499,11 +500,11 @@ class TestNoResurrectedSponsor:
     def test_workflow_reimport_prunes_dropped_sponsors(self, app, pg_conn):
         from docsgpt.api.user.agents.portability import (
             agent_to_yaml,
-            apply_import,
             parse_agent_yaml,
             serialize_agent,
         )
         from docsgpt.api.user.workflows.routes import WorkflowDetail
+        from tests.api.test_agent_portability import _apply_confirmed
 
         wf = WorkflowsRepository(pg_conn).create(OWNER, "wf")
         wid = str(wf["id"])
@@ -515,11 +516,12 @@ class TestNoResurrectedSponsor:
         assert WorkflowsRepository(pg_conn).get_by_id(wid)["resource_sponsors"]
 
         agent = AgentsRepository(pg_conn).get(agent_id, OWNER)
-        doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, agent, OWNER)))
+        doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, agent, OWNER, exporter=EDITOR)))
+        doc["spec"]["tools"] = []
         for node in doc["spec"]["workflow"]["nodes"]:
             if node.get("type") == "agent":
-                node["config"]["tools"] = []
-        apply_import(pg_conn, OWNER, doc)
+                node["config"]["config"]["tools"] = []
+        _apply_confirmed(pg_conn, OWNER, doc)
         assert WorkflowsRepository(pg_conn).get_by_id(wid)["resource_sponsors"] == {}
 
 

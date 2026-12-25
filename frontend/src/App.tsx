@@ -17,6 +17,7 @@ import DocsGPTMarkWhite from './assets/logo-w.svg';
 import ActionButtons from './components/ActionButtons';
 import AdminRoute from './components/AdminRoute';
 import ErrorBoundary from './components/ErrorBoundary';
+import { EmptyState } from '@/components/ui/empty-state';
 import { LoadingState } from '@/components/ui/loading-state';
 import { Button } from './components/ui/button';
 import { ToastViewport } from './components/ui/toast';
@@ -61,22 +62,39 @@ function AuthWrapper({ children }: { children: React.ReactNode }) {
   const { t } = useTranslation();
   const {
     authType,
+    authConfigFailed,
     isAuthLoading,
     oidcFailed,
     oidcErrorCode,
     oidcProviderName,
     retryOidcLogin,
   } = useTokenAuth();
-  useDataInitializer(isAuthLoading, authType);
+  useDataInitializer(isAuthLoading || oidcFailed, authType);
   const [isDarkTheme] = useDarkTheme();
 
+  if (authConfigFailed) {
+    // Retry both startup config reads on this page without assuming SSO.
+    return (
+      <main className="bg-background flex min-h-dvh flex-col justify-center p-4">
+        <EmptyState
+          illustration="none"
+          tone="destructive"
+          titleAs="h1"
+          title={t('auth.configLoadError')}
+          onRetry={() => window.location.reload()}
+        />
+      </main>
+    );
+  }
   if (oidcFailed) {
     const message =
       oidcErrorCode === 'not_authorized'
         ? t('auth.notAuthorized')
         : oidcErrorCode === 'account_disabled'
           ? t('auth.accountDisabled')
-          : t('auth.signInToContinue');
+          : oidcErrorCode === 'auth_unavailable'
+            ? t('auth.unavailable')
+            : t('auth.signInToContinue');
     return (
       <div className="flex h-dvh flex-col items-center justify-center gap-6">
         <img
@@ -93,7 +111,9 @@ function AuthWrapper({ children }: { children: React.ReactNode }) {
           onClick={retryOidcLogin}
           data-testid="oidc-signin"
         >
-          {t('auth.signInWith', { provider: oidcProviderName || 'SSO' })}
+          {oidcProviderName
+            ? t('auth.signInWith', { provider: oidcProviderName })
+            : t('auth.signInWithSSO')}
         </Button>
       </div>
     );

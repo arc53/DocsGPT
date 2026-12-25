@@ -41,6 +41,7 @@ import RunDetailDrawer from '../agents/schedules/RunDetailDrawer';
 import type { ScheduleRun } from '../agents/types/schedule';
 import activityService from '../api/services/activityService';
 import schedulesService from '../api/services/schedulesService';
+import JobResultPanel from '../backgroundJobs/JobResultPanel';
 import { showActionToast } from '../notifications/actionToastSlice';
 import { isFirstAnswer, NO_ESCAPE } from '../personRequests/format';
 import RequestPanel from '../personRequests/RequestPanel';
@@ -165,7 +166,7 @@ function mergeHead(listed: HistoryRun[], page: HistoryRun[]): HistoryRun[] {
 /**
  * Activity › History: finished runs of every kind, newest first, grouped by
  * day. A scheduled run opens its details, a webhook or workflow run its
- * trace, and a background job or monitor wake its chat. Settings › Logs
+ * trace, a background job its result, and a monitor wake its chat. Settings › Logs
  * stays the raw, technical log.
  */
 export default function History() {
@@ -197,6 +198,7 @@ export default function History() {
   const [loading, setLoading] = useState(false);
   const [failed, setFailed] = useState(false);
   const [activeRun, setActiveRun] = useState<ScheduleRun | null>(null);
+  const [activeJob, setActiveJob] = useState<HistoryRun | null>(null);
   const [trace, setTrace] = useState<{
     ref: TraceRef;
     agentId?: string;
@@ -312,9 +314,21 @@ export default function History() {
     else void load(0);
   }, [revision, loaded, load, refreshHead]);
 
+  // A schedule lookup can outlive the selection, including a request opened
+  // via the URL. Only the latest selection may open a drawer or show an error.
+  const detailSeq = useRef(0);
+  useEffect(() => {
+    return () => {
+      detailSeq.current += 1;
+    };
+  }, [filterKey, requestId, token]);
+
   const open = async (run: HistoryRun) => {
+    const seq = ++detailSeq.current;
     if (run.kind === 'request') {
       openRequest(run.request?.id ?? run.id);
+    } else if (run.kind === 'job') {
+      setActiveJob(run);
     } else if (run.kind === 'schedule' && run.schedule_id) {
       try {
         const { run: detail } = await schedulesService.getRun(
@@ -322,8 +336,9 @@ export default function History() {
           run.id,
           token,
         );
-        setActiveRun(detail);
+        if (seq === detailSeq.current) setActiveRun(detail);
       } catch {
+        if (seq !== detailSeq.current) return;
         dispatch(
           showActionToast({
             variant: 'destructive',
@@ -347,6 +362,7 @@ export default function History() {
 
   const canOpen = (run: HistoryRun) =>
     run.kind === 'request' ||
+    run.kind === 'job' ||
     (run.kind === 'schedule' && Boolean(run.schedule_id)) ||
     (run.kind === 'webhook' && Boolean(run.trace_id)) ||
     (run.kind === 'workflow' && Boolean(run.workflow_run_id)) ||
@@ -436,7 +452,10 @@ export default function History() {
         key={`${run.kind}:${run.id}`}
         data-kind={run.kind}
         data-request-id={run.kind === 'request' ? run.id : undefined}
-        selected={run.kind === 'request' && requestId === run.id}
+        selected={
+          (run.kind === 'request' && requestId === run.id) ||
+          (run.kind === 'job' && activeJob?.id === run.id)
+        }
         onClick={clickable ? () => void open(run) : undefined}
       >
         <TableCell className="text-muted-foreground tabular-nums">
@@ -656,6 +675,13 @@ export default function History() {
         </>
       )}
       <RunDetailDrawer run={activeRun} onClose={() => setActiveRun(null)} />
+      {activeJob && (
+        <JobResultPanel
+          key={activeJob.id}
+          run={activeJob}
+          onClose={() => setActiveJob(null)}
+        />
+      )}
       <TraceSheet
         traceRef={trace?.ref ?? null}
         agentId={trace?.agentId}

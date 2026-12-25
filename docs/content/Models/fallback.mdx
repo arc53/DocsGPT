@@ -10,6 +10,10 @@ lastUpdated: 2026-10-06
 
 DocsGPT can switch to a fallback model when the primary model fails, including after an answer has started streaming. This works for streaming and non-streaming requests.
 
+Choose a working primary model first. A missing default or an unavailable saved primary stops the
+request before it reaches a provider. A fallback can take over when a configured primary fails during
+a call. Review which services may receive the prompt, tool results and documents before adding backups.
+
 ## Fallback order
 
 1. **The agent's other models.** An agent can have several models selected; when the one answering fails, the first of the others that DocsGPT can set up takes over.
@@ -23,14 +27,19 @@ A fallback is skipped when the request is clearly too large for the fallback mod
 | Setting | Description | Default |
 | --- | --- | --- |
 | `FALLBACK_LLM_PROVIDER` | Provider name, as in `LLM_PROVIDER` (for example `openai`, `anthropic`, `google`) | unset (no global fallback) |
-| `FALLBACK_LLM_NAME` | Model name sent to that provider. A [catalog](https://github.com/arc53/DocsGPT/tree/main/docsgpt/core/models) id works, and so does any other model name the provider serves. | unset |
+| `FALLBACK_LLM_NAME` | An enabled [catalog](https://github.com/arc53/DocsGPT/tree/main/docsgpt/core/models) ID, or an unlisted model name served by a provider with a fixed endpoint. Compatible endpoints need a registered model. | unset |
 | `FALLBACK_LLM_API_KEY` | API key for the fallback provider | The fallback provider's own key, such as `ANTHROPIC_API_KEY`; `API_KEY` only when the fallback provider is `LLM_PROVIDER` |
 
-Set all three. Without `FALLBACK_LLM_NAME` the fallback has no model to call.
+Set `FALLBACK_LLM_PROVIDER` and `FALLBACK_LLM_NAME`. Provide a key if the provider requires one. To use `docsgpt-local` as a backup on an installation configured for another provider, [enable hosted DocsGPT](/Models/cloud-providers#hosted-docsgpt) first. The same rule applies to saved agent backups.
 
 When `FALLBACK_LLM_API_KEY` is unset, the fallback uses its provider's own key, for example `ANTHROPIC_API_KEY` for `FALLBACK_LLM_PROVIDER=anthropic`. `API_KEY` is used only when the fallback provider is also `LLM_PROVIDER`: it is your primary provider's key, and DocsGPT never sends it to another vendor. If the fallback provider has no key at all, the fallback fails to start and the error is logged.
 
 If `FALLBACK_LLM_NAME` is a catalog model that carries its own key and endpoint, such as a DeepSeek model enabled with `DEEPSEEK_API_KEY`, that key and endpoint are used instead.
+
+You can use `FALLBACK_LLM_API_KEY` as the only key for a backup provider such as OpenAI or Anthropic.
+The named backup keeps its catalog endpoint, upstream model ID and limits without adding the provider
+to the picker. If the last catalog definition of that ID is disabled or unusable, DocsGPT skips the
+backup. It never retries that ID at the provider's default endpoint.
 
 ## Example
 

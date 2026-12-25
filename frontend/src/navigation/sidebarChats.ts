@@ -75,11 +75,12 @@ export const deleteAllChats =
   (token: string | null, workspaceId: string) =>
   async (dispatch: Dispatch): Promise<void> => {
     const workspace = captureWorkspace();
-    // A GET that deletes: named explicitly, so it clears the workspace the
+    // The workspace is named explicitly, so it clears the workspace the
     // dialog named and no other.
-    const response: Response = await apiClient.get(
+    const response: Response = await apiClient.delete(
       endpoints.CONVERSATION.DELETE_ALL,
       token,
+      undefined,
       workspaceHeader(workspaceId),
     );
     if (!response.ok) throw new Error('Failed to delete conversations');

@@ -53,10 +53,10 @@ The [Settings Reference](/Deploying/Settings-Reference) lists every setting with
 
 Here are some of the most fundamental settings you'll likely want to configure:
 
-- **`LLM_PROVIDER`**: This setting determines which Large Language Model (LLM) provider DocsGPT will use. It tells DocsGPT which API to interact with.
+- **`LLM_PROVIDER`** selects the provider to use by default when you omit `LLM_NAME`. A request can still choose another enabled model.
 
   - **Common values:**
-    - `docsgpt`: Use the DocsGPT Public API Endpoint (simple and free, as offered in `setup.sh` option 1).
+    - `docsgpt` uses [hosted DocsGPT](/Models/cloud-providers#hosted-docsgpt), the standard installation's default.
     - `openai`: Use OpenAI's API (requires an API key).
     - `google`: Use Google Gemini models with an AI Studio API key (Vertex AI is not supported).
     - `anthropic`: Use Anthropic's Claude models.
@@ -64,7 +64,9 @@ Here are some of the most fundamental settings you'll likely want to configure:
     - `openrouter`, `novita`: Use OpenRouter or Novita.
     - `openai` (when using local inference engines like Ollama, Llama.cpp, TGI, etc.): This signals DocsGPT to use an OpenAI-compatible API format, even if the actual LLM is running locally.
 
-- **`LLM_NAME`**: The default model. For a cloud provider it must be a model id from the [model catalog](https://github.com/arc53/DocsGPT/tree/main/docsgpt/core/models) or from a [custom model YAML](#adding-custom-models-models_config_dir); any other name is ignored, with a warning in the log, and the provider's first model is used. With `OPENAI_BASE_URL` it is required and names the model(s) your server serves, comma-separated. See [Default Model Selection](/Models/local-inference#default-model-selection).
+- **`ENABLE_HOSTED_DOCSGPT`** defaults to `false`. Set it to `true` to allow hosted DocsGPT alongside another provider or inference server. [Review saved choices](/upgrading#review-hosted-model-choices) first. The stock `docsgpt` provider works without this extra opt-in.
+
+- **`LLM_NAME`** selects the default from the [model catalog](https://github.com/arc53/DocsGPT/tree/main/docsgpt/core/models) or a [custom model YAML](#adding-custom-models-models_config_dir). With `OPENAI_BASE_URL` it is required and names the models your server serves, separated by commas. If no listed ID is enabled, the default stays unset. See [Default Model Selection](/Models/local-inference#default-model-selection).
 
   - **Examples:**
     - For `LLM_PROVIDER=openai`: `gpt-5.5`
@@ -163,12 +165,22 @@ request that sends a stored thought back as `reasoning_content`. A working templ
 
 - Add new `openai_compatible` providers (Mistral, Together, Fireworks,
   Ollama, vLLM, ...) — one YAML per provider, each with its own
-  `api_key_env` and `base_url`.
+  `api_key_env` and `base_url`. Leave `api_key_env` out for a server
+  that takes no key: its models are then sent no key.
 - Extend an existing provider's catalog by dropping a YAML with the
   same `provider:` value as the built-in (e.g. `provider: anthropic`
   with extra models).
-- Override a built-in model's capabilities by re-declaring the same
-  `id` — later wins, override is logged at `WARNING`.
+- Replace a built-in model by reusing its `id`, even when you change providers.
+  DocsGPT reads operator files in filename order and logs a warning for each override.
+  The last definition wins. If it is disabled, lacks a required key or has an
+  invalid endpoint, that ID stays unavailable.
+- Retire a model. `hidden: true` on a model stops offering it for new choices, while
+  agents, workflows and requests that already name it keep running. `enabled: false`
+  refuses it everywhere and wins over `hidden`. The model `LLM_NAME` makes the default is
+  always offered, so name another default before you hide it.
+
+Names you register with `OPENAI_BASE_URL` and `LLM_NAME` take precedence over built-in
+chat models. An operator YAML for the same ID takes precedence over both.
 
 **What you cannot do via `MODELS_CONFIG_DIR`:** add a brand-new
 non-OpenAI provider. That requires a Python plugin under
@@ -262,8 +274,8 @@ for the engines and flows.
 | `MARKUP_MAX_BYTES` | `8000000` | anydoc engine: HTML/XHTML larger than this are head-truncated before the `markdownify` parser runs (its tree costs ~50x the input). `0` disables the gate. |
 | `PDF_TRUST_CHECK` | `true` | Trust-check anydoc's PDF output for the two silent-loss classes (Type0 fonts without ToUnicode, CJK-declaring PDFs with CJK-less text). Flagged files re-parse on Docling when installed, else the findings go to the document's parse record (`warnings`). |
 | `ANYDOC_TABLEIZE` | `false` | Rewrite dot-leader / whitespace-aligned table runs in anydoc's PDF markdown into GFM tables. |
-| `OCR_ENGINE` | `tesseract` | OCR engine when OCR is on: `tesseract` (recommended, both backends; optional system package — build with `INSTALL_TESSERACT=true` or `apt`/`brew` install it), `deepseek` (DeepSeek-OCR on a local or hosted endpoint; always the native backend), or the Docling-only `auto`, `ocrmac`, `rapidocr`. Unavailable engines degrade with a warning. See the [OCR guide](/Sources/ocr). |
-| `OCR_LANGS` | `eng` | Tesseract language packs, `+`-separated (e.g. `eng+chi_sim+deu`). |
+| `OCR_ENGINE` | `tesseract` | Choose `tesseract` (recommended on both backends, install with `apt` or `brew` or build with `INSTALL_TESSERACT=true`), `deepseek` (local or hosted, always native), or Docling's `auto`, `ocrmac` or `rapidocr`. A Tesseract failure never changes engines. See the [OCR guide](/Sources/ocr). |
+| `OCR_LANGS` | `eng` | Tesseract languages to use at runtime, separated by `+` (e.g. `eng+chi_sim+deu`). Local Docker builds install the packs in `TESSERACT_LANGS`. DocsGPT uses the requested packs that load and [warns about incomplete reads](/Sources/ocr#missing-or-damaged-language-packs). |
 | `OCR_DEEPSEEK_PROVIDER` | `ollama` | Where DeepSeek-OCR runs: `ollama`, `vllm`, `novita`, `deepinfra` or `custom`. Each preset supplies the URL, model and concurrency. See [DeepSeek-OCR](/Sources/ocr#deepseek-ocr). |
 | `OCR_DEEPSEEK_URL` | preset | Chat-completions URL; overrides the preset's. |
 | `OCR_DEEPSEEK_MODEL` | preset | Model name at that endpoint; overrides the preset's. |

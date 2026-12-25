@@ -246,8 +246,10 @@ Only strings, numbers, booleans and `null` are kept. The page that embeds the wi
 
 Each answer that used your documents shows a **Sources** row with the number of sources. It starts collapsed, so the answer comes first; selecting it opens the list.
 
-- A source that is a web page, such as a page from a Website source, is a link that opens the page in a new tab. So is a file synced from a service such as Google Drive, SharePoint or Confluence, which opens the file there (the visitor may still need access to it). When the source's **Link to the original files** is off, either shows like an uploaded file instead.
+- A web page opens in a new tab. A file synced from Google Drive, SharePoint or Confluence opens in that service, where the visitor may still need permission. When [Link to the original files](/Sources/Per-source-configuration#link-to-the-original-files) is off, new answers show these sources like uploaded files.
 - A source that is an uploaded file shows its title and the passage that was used. It is not a link, because a visitor has no way to open a file from your library.
+
+When visitors reopen a conversation saved in their browser, each answer keeps its original citations. Turning links off leaves older links clickable. Turning them on adds no links to answers saved without them.
 
 When the agent cites its sources with `[1]`, `[2]` and so on, each number becomes a small button in the answer. Selecting it opens the Sources list, scrolls to that source and highlights it. A grouped citation such as `[1, 3]` becomes one button per number. To get numbered citations, ask for them in the agent's prompt; see [Citations](/Agents/prompts#citations) in Customizing Prompts.
 

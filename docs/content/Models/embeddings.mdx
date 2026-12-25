@@ -28,7 +28,7 @@ In essence, embedding models are the bridge that allows DocsGPT to understand th
 DocsGPT is designed to be flexible and supports a wide range of embedding models right out of the box:
 
 *   **Local models (FastEmbed / ONNX Runtime):** DocsGPT runs local embeddings through [FastEmbed](https://github.com/qdrant/fastembed). Any of FastEmbed's built-in models works, as does any Hugging Face repository that ships an ONNX export at `onnx/model.onnx` — which covers most popular sentence-transformers repos. A repository with PyTorch weights only will not load; serve those over `EMBEDDINGS_BASE_URL` instead. New installs default to `ibm-granite/granite-embedding-311m-multilingual-r2`; existing ones stay on `huggingface_sentence-transformers/all-mpnet-base-v2` until re-embedded.
-*   **OpenAI Embeddings:** `text-embedding-ada-002` is built in (`EMBEDDINGS_NAME=openai_text-embedding-ada-002`). Other OpenAI models such as `text-embedding-3-small` and `text-embedding-3-large` work through the remote-embeddings mode; see [Using OpenAI Embeddings](#using-openai-embeddings).
+*   **OpenAI Embeddings:** `text-embedding-3-small` and `text-embedding-ada-002` are built in (`EMBEDDINGS_NAME=openai_text-embedding-3-small` or `openai_text-embedding-ada-002`). Other OpenAI models such as `text-embedding-3-large` work through the remote-embeddings mode; see [Using OpenAI Embeddings](#using-openai-embeddings).
 *   **Azure OpenAI Embeddings:** Azure OpenAI is supported for embeddings only, not for chat. See [Azure OpenAI Embeddings](#azure-openai-embeddings).
 *   **Remote OpenAI-compatible Embeddings:** Any server that exposes an OpenAI-compatible `/v1/embeddings` endpoint (for example llama.cpp, vLLM, TEI, or a hosted provider) by setting `EMBEDDINGS_BASE_URL`. See [Remote Embeddings](#remote-openai-compatible-embeddings) below.
 
@@ -54,7 +54,7 @@ python -m docsgpt.scripts.prefetch_models
 
 ## Using OpenAI Embeddings
 
-To use OpenAI's `text-embedding-ada-002` embedding model, set `EMBEDDINGS_NAME` to `openai_text-embedding-ada-002` and give DocsGPT an OpenAI key. The embeddings client uses the first of these that is set:
+To use one of OpenAI's built-in embedding models, set `EMBEDDINGS_NAME` to `openai_text-embedding-3-small` or `openai_text-embedding-ada-002` (both make 1536-dimension vectors) and give DocsGPT an OpenAI key. The embeddings client uses the first of these that is set:
 
 1. `EMBEDDINGS_KEY`
 2. `OPENAI_API_KEY`
@@ -77,7 +77,7 @@ EMBEDDINGS_NAME=openai_text-embedding-ada-002
 EMBEDDINGS_KEY=YOUR_OPENAI_API_KEY
 ```
 
-Only `text-embedding-ada-002` is built in. Any other name that DocsGPT does not know, such as `text-embedding-3-small`, is treated as a Hugging Face repository and fails to load. Use OpenAI's newer models through the [remote-embeddings mode](#remote-openai-compatible-embeddings) instead:
+Only these two are built in, and `text-embedding-3-small` only under its `openai_` name. Any other name that DocsGPT does not know, such as `text-embedding-3-large` or a bare `text-embedding-3-small`, is treated as a Hugging Face repository and fails to load. Use those through the [remote-embeddings mode](#remote-openai-compatible-embeddings) instead:
 
 ```
 EMBEDDINGS_BASE_URL=https://api.openai.com
@@ -89,7 +89,7 @@ DocsGPT learns the vector width from the first response. Changing models on an e
 
 ### Azure OpenAI Embeddings
 
-DocsGPT switches the OpenAI embeddings client to Azure when `OPENAI_API_BASE`, `OPENAI_API_VERSION` and `AZURE_DEPLOYMENT_NAME` are all set. `EMBEDDINGS_NAME` must still name the built-in ada-002 entry, and the Azure deployment that serves it goes in `AZURE_EMBEDDINGS_DEPLOYMENT_NAME`:
+DocsGPT switches the OpenAI embeddings client to Azure when `OPENAI_API_BASE`, `OPENAI_API_VERSION` and `AZURE_DEPLOYMENT_NAME` are all set. `EMBEDDINGS_NAME` must still name one of the built-in OpenAI entries, and the Azure deployment that serves it goes in `AZURE_EMBEDDINGS_DEPLOYMENT_NAME`. The deployment decides which model embeds, so an install that serves `text-embedding-3-small` under the ada-002 entry keeps working:
 
 ```
 EMBEDDINGS_NAME=openai_text-embedding-ada-002

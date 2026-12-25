@@ -109,7 +109,7 @@ LLM_NAME=your-model-name
 API_KEY=None
 ```
 
-Setting `OPENAI_BASE_URL` also removes DocsGPT's hosted model from the model list. See [Local inference engines](/Models/local-inference) for the base URL of each server.
+Leave `ENABLE_HOSTED_DOCSGPT` off. With this local server configured, the hosted DocsGPT model is unavailable even to saved selections. [Review existing models and backups](/upgrading#review-hosted-model-choices) for other external destinations. Run `docsgpt doctor` to check your default. See [Local inference engines](/Models/local-inference) for the base URL of each server.
 
 ## 3. Switch off the features that call out
 

@@ -117,13 +117,15 @@ describe('websiteConfig', () => {
       urls: ['docs.x.io/a', '', 'https://docs.x.io/b'],
     };
 
-    expect(websiteConfig(draft, false)).toEqual({
+    expect(websiteConfig(draft, false, true)).toEqual({
       entries: [
         { url: 'https://docs.x.io/a', mode: 'page' },
         { url: 'https://docs.x.io/b', mode: 'page' },
       ],
       skip: [],
       keep_links: false,
+      // Pages are fetched whatever robots.txt says.
+      respect_robots: false,
     });
   });
 
@@ -139,7 +141,7 @@ describe('websiteConfig', () => {
       sitemapUrl: 'https://docs.x.io/sitemap.xml',
     };
 
-    expect(websiteConfig(draft, true)).toEqual({
+    expect(websiteConfig(draft, true, true)).toEqual({
       entries: [
         {
           url: 'https://docs.x.io/Deploying/',
@@ -153,13 +155,17 @@ describe('websiteConfig', () => {
       ],
       skip: [],
       keep_links: true,
+      respect_robots: true,
     });
+    expect(websiteConfig(draft, true, false).respect_robots).toBe(false);
   });
 
   const pageUrls = (urls: string[]) =>
-    websiteConfig({ ...defaultWebsiteDraft(100), urls }, false).entries.map(
-      (entry) => entry.url,
-    );
+    websiteConfig(
+      { ...defaultWebsiteDraft(100), urls },
+      false,
+      false,
+    ).entries.map((entry) => entry.url);
 
   // Folds the server's page_key surely makes too.
   it.each([

@@ -56,6 +56,22 @@ def _loader(monkeypatch, **kwargs):
 
 @pytest.mark.unit
 class TestArchiveIngest:
+    @pytest.mark.parametrize("address", [
+        "https://github.com/owner/repo.git?tab=readme-ov-file#readme",
+        "https://github.com/%6Fwner/r%65po%2Egit",
+        "https://github.com/owner/repo.git.git",
+        "https://github.com/owner/repo/tree/dev/docs",
+    ])
+    def test_root_and_legacy_path_fetch_the_same_archive(self, monkeypatch: pytest.MonkeyPatch, address: str) -> None:
+        """A saved path still loads, and a query or fragment never reaches the archive URL."""
+        loader = _loader(monkeypatch)
+        with patch("docsgpt.parser.remote.github_loader.requests.get",
+                   return_value=_archive_response(_tarball({"README.md": b"# Repo"}))) as get:
+            docs = loader.load_data(address)
+
+        assert get.call_args.args[0] == "https://api.github.com/repos/owner/repo/tarball/main"
+        assert [d.doc_id for d in docs] == ["README.md"]
+
     def test_one_request_reads_every_text_file(self, monkeypatch):
         body = _tarball({
             "README.md": b"# Repo",

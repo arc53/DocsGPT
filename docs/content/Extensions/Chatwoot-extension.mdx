@@ -64,15 +64,24 @@ flask --app app run --host 0.0.0.0 --port 5000
 
 The webhook URL from Step 3 is then `http://<extension-host>:5000/docsgpt`. For production, put the extension behind HTTPS.
 
-If DocsGPT or Chatwoot returns an error, the extension logs it and answers the webhook with `502` instead of posting a reply.
+If DocsGPT or Chatwoot returns an error, the extension logs it and answers the webhook with `502`. By default it posts nothing to the conversation when DocsGPT fails; to post a message instead, see Step 7.
 
 ## Step 6 (optional): Limit which conversations get answers
 
-Add these lines to `.env` to answer only in one Chatwoot account, or only conversations assigned to one Chatwoot agent. Leave them out to answer every incoming message.
+Add these lines to `.env` to answer only in one Chatwoot account, only conversations assigned to one Chatwoot agent, or only in some inboxes (a comma-separated list of inbox ids). Leave them out to answer every incoming message. Messages that don't match are ignored.
 
 ```dotenv
 account_id=1
 assignee_id=1
+inbox_ids=4,7
+```
+
+## Step 7 (optional): Post a message when DocsGPT gives no answer
+
+To post a message to the customer when DocsGPT gives no answer (DocsGPT can't be reached, returns an error or returns an empty answer), add `fallback_message` to `.env`. Without it, the extension posts nothing in that case. The customer sees only this text, never the error.
+
+```dotenv
+fallback_message=Sorry, I can't answer right now. A member of our team will reply soon.
 ```
 
 ## Stopping Bot Responses for Specific User or Session

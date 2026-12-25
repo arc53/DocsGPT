@@ -188,6 +188,22 @@ class TestExtractToolUsages:
         assert "search" in result
         assert "results" in result["search"]
 
+    # None means every action of the tool, so an action the template names must not come with it.
+    @pytest.mark.parametrize("lookup, expected", [
+        ("tools['t1'].web_search", {"t1": {"web_search"}}),
+        ("tools.search['web_search']", {"search": {"web_search"}}),
+        ("tools['t1'].web_search[0].title", {"t1": {"web_search"}}),
+        ("tools.search.web_search[key]", {"search": {"web_search"}}),
+        ("tools.search[key]", {"search": {None}}),
+        ("tools['t1']", {"t1": {None}}),
+        ("tools[key].web_search", {}),
+        # A method of the results, not an action.
+        ("tools['t1'].items()", {"t1": {None}}),
+        ("tools.search.get('web_search')", {"search": {None}}),
+    ])
+    def test_dots_and_brackets_mix(self, engine, lookup, expected):
+        assert engine.extract_tool_usages("{{ " + lookup + " }}") == expected
+
     def test_full_chain_does_not_record_bare_tool(self, engine):
         # The intermediate ``tools.memory`` node must not register as a
         # bare-tool usage (None = "run all actions") when the template

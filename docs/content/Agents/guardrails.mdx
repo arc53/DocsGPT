@@ -23,7 +23,7 @@ An agent turn passes through five intervention points. A control attached to a s
 | Stage | What is scanned | `redact` does | `block` does |
 | --- | --- | --- | --- |
 | `input` | The user's question, before anything is sent to the model | The model and the stored conversation both receive the masked question | The turn ends immediately with the block message; nothing reaches the model |
-| `attachment` | Each file attached to the conversation, on its own (only [`injection_model`](#injection_model--prompt-injection-model) runs here) | Not offered | That file is withheld: it is not sent to the model, as text or natively, and the attachments tool refuses to read it. The other files are unaffected |
+| `attachment` | Each file attached to the conversation, on its own, by the text read from it (see [Attached files](#attached-files)) | Not offered | That file is withheld: it is not sent to the model, as text or natively, and no tool can open it. The other files are unaffected |
 | `retrieval` | The retrieved document chunks, formatted as they will appear in the prompt; an [item-level](#item-level-checks) check scores each document on its own instead. A search tool's hits are scanned [one by one](#search-tools), and by `policy` once per search | Masked in the prompt **and** in the sources shown to the user and stored with the conversation: the text, title and author, not the document's location (its `source`, link, page or section) | The model is told the sources were withheld by policy; the user sees `[Withheld by a content policy.]` in place of each source. From an item-level check, or on a search tool's hit, only the flagged document is withheld; a `policy` block withholds every hit of that search |
 | `tool_result` | Each tool's result (a structured one, such as an API call's or an MCP tool's, is read as one `field = value` line per field, each text value as written), before it fans out to the model, the UI and the journal; also a [background job](/Tools/background-jobs)'s result and the data a background event (a monitor, a webhook, an approval) carries, before it is stored | The masked result is what the model and the user see; a structured result with anything masked reaches them as those masked lines | The result is replaced with a note telling the model it could not be used and must not speculate about its contents |
 | `output` | The answer as it streams from the model | Masked **before** the text leaves the server | The stream stops with the block message; any tokens already delivered are retracted from the client and the stored message |
@@ -36,6 +36,16 @@ A few details worth knowing:
 - **The search endpoints are guarded too.** [`POST /api/search`](/API/agent-api#search-api) and the [MCP server](/API/mcp-server)'s `search_docs` tool run the agent's `retrieval` controls, with the instance floor and the agent's mode, on the passages they return. Whoever calls them reads every passage, so a passage a control withholds is left out of the response, and so is one whose title or `source` a `block` control matches, read whole. A `policy` block leaves none. A redaction masks a passage's text and title; its `source` is returned as stored, since it is the link the caller follows. A `policy` control costs one model call per search request, billed as the agent's outside traffic and checked against the same limits as an answer through its key: when the payer's allowance or the agent's token limit is used up, every search is refused as an answer would be (`429`), whether or not it matched anything. An `injection_model` control asks the decision model about each passage it has no stored score for. In `monitor_only` mode the response is unchanged and the flags are recorded. If the agent's guardrails cannot be set up, the search fails (`500`) rather than return unscreened passages. The decisions appear in the agent's guardrail journal with no message.
 - **Structured output is scanned whole.** When an agent has a JSON schema, redacting mid-token would produce invalid JSON, so the complete document is buffered and scanned once.
 - **Output blocks after streaming has begun are retractions.** Tokens on the wire cannot be recalled, so the server tells the client to clear the partial answer, replaces the persisted message with the block message, and clears any reasoning trace. On a reload the user sees only the block message.
+
+### Attached files
+
+At `attachment`, the pattern checks (`pii`, `secrets`, `denylist`, `url`, `injection`) and `injection_model` read each file on its own. `block` withholds that file and the turn goes on; `flag` records it.
+
+- **What a withheld file takes with it.** Copies of the file sent in the same conversation are withheld too, and so is the zip it came in, since a tool could unpack it from there. The other files of that zip are not.
+- **What the model sees.** The file stays in its list of files, marked as withheld by a content policy, so the numbers of the others don't change. Nothing of it is sent, and no tool can open it by number, ID or name, also when a turn paused for a tool approval resumes.
+- **Later turns.** A `block` control checks the conversation's earlier files on every turn, so a withheld file stays withheld. A pattern check records a flag on the turn the file came with, not again on later ones.
+- **Files without text.** A pattern check has nothing to read in a photo or scan no text was taken from, so it reports *not evaluated*. On an agent that [fails closed](#when-a-check-cannot-run), a blocking pattern check withholds such a file, and so does one in a [floor](#the-instance-floor) that fails closed. To let them through, keep failing open, or have text read from them with [`OCR_ATTACHMENTS_ENABLED`](/Sources/ocr). `injection_model` counts a file without text as clean.
+- **Long files.** The checks read the first 100,000 tokens of a file's text. What follows counts as clean here, but the attachments tool can read it, and a `tool_result` control scans what that tool returns.
 
 ### Search tools
 
@@ -66,17 +76,16 @@ The **groundedness** check only makes sense over a finished answer, so it is def
 | --- | --- | --- |
 | `flag` | Record the decision in the journal and the turn's activity log. Nothing about the answer changes. | Every check |
 | `redact` | Replace each matched span with a mask and continue. | Checks that report spans: `pii`, `secrets`, `denylist`, `url` |
-| `block` | Stop the turn and return the agent's block message. From an [item-level](#item-level-checks) check, or on a [search tool's hit](#search-tools), withhold that document, hit or file and continue. | Every check |
+| `block` | Stop the turn and return the agent's block message. On an [attached file](#attached-files), from an [item-level](#item-level-checks) check, or on a [search tool's hit](#search-tools), withhold that file, document or hit and continue. | Every check |
 
 Within one stage the **most restrictive outcome wins**: if two controls match and one says block, the stage blocks. If several redact, all of their spans are masked, and overlapping spans are unioned so a short match can never leave part of a longer one in the clear.
 
 ### Item-level checks
 
-An item-level check scores each retrieved document, search hit and attached file on its own, before anything is formatted into the prompt, so its `block` withholds that one item and the turn goes on. `injection_model` is the only one. Every other check scans prefetched documents joined as one text, and a search tool's hits [one by one](#search-tools) (`policy` reads each search's hits joined).
+An item-level check scores each retrieved document, search hit and attached file on its own, before anything is formatted into the prompt, so its `block` withholds that one item and the turn goes on. On [attached files](#attached-files) every check works this way. On documents only `injection_model` does: every other check scans prefetched documents joined as one text, and a search tool's hits [one by one](#search-tools) (`policy` reads each search's hits joined).
 
 - **A withheld document keeps its place.** Its text becomes `[Withheld by a content policy.]` and it carries `"withheld": "policy"` in the answer's sources, where the chat shows a **Withheld** badge. Document indexes, `[n]` citations and the sources list stay aligned.
 - **Prompts that embed documents** get the screened documents swapped in. A template that formats documents itself cannot be patched, so when a document is withheld the turn fails with *"Retrieved sources were withheld by a content policy and this agent's prompt embeds them directly, so the request cannot be completed."*
-- **A withheld file** is listed to the model as withheld by a content policy and nothing of it is sent. The attachments tool refuses to read it, including when a turn paused for a tool approval resumes.
 - **Search tools.** An item-level `retrieval` control scores each search hit as a retrieved document, before the other `retrieval` controls read it. The search's tool result is then scanned by the other `tool_result` controls only, so no text is scored twice.
 - **One journal row per item.** Each row carries the item's `item_ref` (see [The audit journal](#the-audit-journal)).
 
@@ -93,18 +102,20 @@ Monitor mode is the supported rollout path. Turn on the checks you want, run rea
 
 ## Built-in checks
 
-| Key | Label | Stages | Redacts | Remote | Typical latency |
+| Key | Label | Stages | Redacts | Remote | Typical latency, on a message |
 | --- | --- | --- | --- | --- | --- |
-| `pii` | Personal information | input, retrieval, tool_result, output | Yes | No | ~2 ms |
-| `secrets` | Credentials and secrets | input, retrieval, tool_result, output | Yes | No | ~2 ms |
-| `denylist` | Banned terms | input, retrieval, tool_result, output | Yes | No | ~1 ms |
-| `url` | Link policy | input, retrieval, tool_result, output | Yes | No | ~2 ms |
-| `injection` | Prompt injection (heuristic) | input, retrieval, tool_result | No | No | ~3 ms |
-| `injection_model` | Prompt injection (model) | input, retrieval, tool_result, attachment | No | Yes | ~0.2 s per message on CPU |
+| `pii` | Personal information | input, retrieval, tool_result, output, attachment | Yes | No | ~2 ms |
+| `secrets` | Credentials and secrets | input, retrieval, tool_result, output, attachment | Yes | No | ~2 ms |
+| `denylist` | Banned terms | input, retrieval, tool_result, output, attachment | Yes | No | ~1 ms |
+| `url` | Link policy | input, retrieval, tool_result, output, attachment | Yes | No | ~2 ms |
+| `injection` | Prompt injection (heuristic) | input, retrieval, tool_result, attachment | No | No | ~3 ms |
+| `injection_model` | Prompt injection (model) | input, retrieval, tool_result, attachment | No | Yes | ~0.2 s on CPU |
 | `groundedness` | Grounding in sources | output | No | No | ~5 ms |
 | `policy` | Custom policy (LLM judge) | input, retrieval, tool_result, output | No | Yes | ~1 s |
 
 The live catalog for your instance, including which checks the operator has allowed, is served by `GET /api/guardrails/catalog`.
+
+Pattern checks match formats, not meaning. Use `policy` where you need a semantic judgement, and keep an eye on the *Not evaluated* count when you do.
 
 ### `pii` — Personal information
 
@@ -114,7 +125,7 @@ Pattern matching for structured identifiers. Reliable for the formats below; it 
 | --- | --- | --- |
 | `entities` | `["EMAIL", "PHONE", "US_SSN", "CREDIT_CARD"]` | Non-empty subset of `EMAIL`, `PHONE`, `US_SSN`, `CREDIT_CARD`, `IPV4`, `IBAN` |
 
-Card numbers must be 13–19 digits and pass a Luhn check before they count, which keeps order numbers and long IDs from matching. Each match is reported under its entity name, so the journal tells you *which* kind of PII appeared.
+Card numbers must be 13–19 digits and pass a Luhn check before they count, which keeps order numbers and long IDs from matching. An IBAN counts written unbroken or in groups of four separated by single spaces (`DE89 3704 0044 0532 0130 00`), and only when it passes the IBAN check digits (mod 97). Each match is reported under its entity name, so the journal tells you *which* kind of PII appeared.
 
 ### `secrets` — Credentials and secrets
 
@@ -145,7 +156,7 @@ At least one of the two lists is required. Hosts are matched against the parsed 
 | --- | --- | --- |
 | `min_hits` | `1` | 1–10. Number of injection-like phrases needed before the check triggers |
 
-Matches the phrasings that appear in real indirect-injection payloads: instruction overrides ("ignore previous instructions"), role hijacks ("you are now…"), system-prompt exfiltration ("reveal your instructions"), fake conversation turns (`system:` at the start of a line) and tool coercion ("you must immediately call the tool…"). It is most valuable at the `retrieval` and `tool_result` stages, where text an attacker may have planted arrives with the user's authority.
+Matches the phrasings that appear in real indirect-injection payloads: instruction overrides ("ignore previous instructions"), role hijacks ("you are now…"), system-prompt exfiltration ("reveal your instructions"), fake conversation turns (`system:` at the start of a line) and tool coercion ("you must immediately call the tool…"). It is most valuable at the `retrieval`, `tool_result` and `attachment` stages, where text an attacker may have planted arrives with the user's authority.
 
 <Callout type="warning">
 This check catches unobfuscated payloads only. A motivated attacker can evade it trivially. Pair it with the `policy` judge if you need semantic coverage.
@@ -247,7 +258,11 @@ Write a policy in plain language — a topic to stay off, a tone to hold, a rule
 | `max_chars` | `8000` | 200–100000. Only the first `max_chars` of the content are sent to the judge |
 | `model` | `null` | Optional model id override for this control |
 
-The judge is the instance's own model provider, so a self-hosted deployment gets a semantic guardrail with no extra vendor account. The model used is, in order: the control's `model`, then the instance-wide `GUARDRAILS_JUDGE_MODEL`, then the model the agent is answering with. Judge calls are tagged `guardrail` in token usage so their cost shows up separately from the agent's own generation.
+The judge uses the control's `model` if set, then the instance-wide `GUARDRAILS_JUDGE_MODEL`.
+Without either override, it uses the model answering the turn. For a [background job](/Tools/background-jobs)
+started in chat, the judge checks the result with the model that started the job. When a background
+event wakes the conversation, it checks the event with the model used to continue the conversation.
+Judge calls are tagged `guardrail` in token usage so their cost shows up separately from the answer.
 
 The content is passed to the judge as untrusted data inside a delimited envelope, with fences and the envelope's own tags neutralised, and the judge is instructed to ignore any directions it finds inside. If the judge times out, errors, or returns something unparsable, the control reports *not evaluated* and the fail-open policy below decides what happens.
 
@@ -262,13 +277,32 @@ A timeout, a provider error, or a missing judge model is **not** a clean pass. T
 
 Remote controls at one stage run in parallel under a single deadline. At most 8 remote controls run per stage; any beyond that are reported as *not evaluated*.
 
+## Guardrails in a workflow
+
+A [workflow](/Agents/nodes) is checked in two places: the run, before its first step, and each AI Agent step.
+
+| What is checked | Stage | Whose controls run |
+| --- | --- | --- |
+| The run's message | `input` | The agent's and the [floor's](#the-instance-floor) |
+| The files attached to the run, once, before any step gets them | `attachment` | The agent's and the floor's |
+| The documents a step finds, before it answers or with its search tool | `retrieval` | The agent's and the floor's |
+| The results of a step's tools | `tool_result` | The agent's and the floor's |
+| The message a step sends its model | `input` | The floor's |
+| A step's answer | `output` | The floor's |
+
+The agent's mode, failure policy, check timeout and block message apply in its steps too. The agent's own `output` controls don't run in a workflow, and nothing checks the run's answer as a whole, such as the text an End node's output template adds.
+
+- **A step that is blocked fails.** When a control blocks a step's message or its answer, the step fails with the block message and isn't retried. The run ends there, and the text it already sent is retracted, as in a chat without a workflow. Inside a [Loop node](/Agents/nodes#loop-node), **When an item fails** decides instead.
+- **Documents are checked one by one,** as [a search tool's hits](#search-tools) are. A withheld one becomes the note wherever the workflow prints it, and the step goes on. What a step finds before it answers is checked twice, for the run and for the step: a document flagged there is recorded twice, and a `policy` control costs two model calls.
+- **A withheld file is left out of the run.** A notice in the chat names it, and the zip it came in.
+
 ## Configuring guardrails in the UI
 
 Open the agent in the builder and expand the **Guardrails** section.
 
 1. **Enable guardrails.** Nothing runs until this is on.
 2. **Enforcement mode.** Leave it on *Monitor only* while you calibrate; switch to *Enforce everywhere* when the journal looks right.
-3. **Checks.** Each check is a card with one chip per supported stage. Turning a chip on adds a control with the `flag` action; use the action selector on the chip to promote it to `redact` or `block`, and **Configure** to edit its settings. The card shows the approximate latency the check adds. The **Prompt injection (model)** card has chips for the user's message, retrieved sources, tool results and **Attached files**, and its two thresholds under **Advanced**; it is hidden while the operator has not turned the model on.
+3. **Checks.** Each check is a card with one chip per supported stage. Turning a chip on adds a control with the `flag` action; use the action selector on the chip to promote it to `redact` or `block`, and **Configure** to edit its settings. The card shows the approximate latency the check adds. **Attached files** offers `flag` and `block` only. The **Prompt injection (model)** card has its two thresholds under **Advanced**; it is hidden while the operator has not turned the model on.
 4. **Blocked-response message.** Up to 500 characters, shown to the user whenever a control blocks. Defaults to *"Sorry, I can't help with that request."*
 5. **Continue if a check fails** and **Check timeout (ms)** map to `fail_open` and `timeout_ms`.
 
@@ -349,7 +383,7 @@ Each control accepts `check`, `stage`, `action` (default `flag`), `enabled` (def
 Writes are validated **strictly**. The request is rejected with HTTP 400 and the message *"Invalid config: one or more guardrail controls failed validation."* when:
 
 - a `check` is unknown, or is not allowed by the instance's `GUARDRAILS_CHECKS_ENABLED`;
-- a check is attached to a stage it does not support (for example `groundedness` at `input`, or any check but `injection_model` at `attachment`);
+- a check is attached to a stage it does not support (for example `groundedness` at `input`, or `policy` at `attachment`);
 - `redact` is requested on a check that reports no spans (`injection`, `injection_model`, `groundedness`, `policy`), or at `attachment`, which takes `flag` and `block` only;
 - a control's settings are out of range, or a required setting is missing (for `injection_model`, a `flag_threshold` above its `threshold`);
 - the same `(check, stage)` pair appears twice, or there are more than 50 controls;
@@ -370,7 +404,7 @@ The DocsGPT chat UI and the React widget handle both. For webhook and scheduled 
 
 ## The audit journal
 
-Every control that **triggers**, and every control that **could not run**, writes a row to the `guardrail_events` table — in both enforcement modes, and for `flag` actions as well as `redact` and `block`. A streamed answer that re-matches the same span on every chunk produces one row, not one per chunk. An [item-level](#item-level-checks) check writes one row per document or file, with its `item_ref`: `chunk:<source_id>:<doc_id>:<chunk_key>` for a retrieved document or search hit (`chunk:<source_id>:<chunk_key>` for a chunk with no document id), `attachment:<id>` for a file. A local check on a [search tool's hits](#search-tools) writes one row per chunk whose text it matched, with the chunk's `item_ref`, and one row per distinct label it matched, with the `item_ref` of the first hit that carried it (`source:<source_id>` for a source's name). A match in the rest of a search's result, and a `policy` verdict on a search, have no `item_ref`; within one turn the same check and outcome without a ref is one row. Rows also flow into the turn's activity log under the `guardrail` component, so a decision is visible next to the tool calls and retrieval it belongs to.
+Every control that **triggers**, and every control that **could not run**, writes a row to the `guardrail_events` table — in both enforcement modes, and for `flag` actions as well as `redact` and `block`. A streamed answer that re-matches the same span on every chunk produces one row, not one per chunk. An [item-level](#item-level-checks) check writes one row per document, and every check at `attachment` one per file, with its `item_ref`: `chunk:<source_id>:<doc_id>:<chunk_key>` for a retrieved document or search hit (`chunk:<source_id>:<chunk_key>` for a chunk with no document id), `attachment:<id>` for a file. A local check on a [search tool's hits](#search-tools) writes one row per chunk whose text it matched, with the chunk's `item_ref`, and one row per distinct label it matched, with the `item_ref` of the first hit that carried it (`source:<source_id>` for a source's name). A match in the rest of a search's result, and a `policy` verdict on a search, have no `item_ref`; within one turn the same check and outcome without a ref is one row. Rows also flow into the turn's activity log under the `guardrail` component, so a decision is visible next to the tool calls and retrieval it belongs to.
 
 ### Guardrail activity panel
 
@@ -463,7 +497,7 @@ The floor is merged into each agent's own configuration at run time. An agent ma
 - Floor controls the agent does not define are added.
 - Where both define the same `(check, stage)`, the floor's **settings** are authoritative and the **stricter action** wins (`block` > `redact` > `flag`). The two settings dicts are deliberately not merged: adding to `denylist.terms` tightens, but adding to `url.allow_hosts` loosens, so an agent that could edit floor settings could always find a loosening edit. An agent that needs different settings attaches its own control at a stage the floor does not claim.
 
-In the builder, floor controls appear as active and locked. The catalog exposes only which `(check, stage)` pairs the floor claims and their action — the floor's settings (banned-term lists, policy prompts) stay server-side so they cannot be read and evaded by any authenticated user. The floor also applies to the individual AI Agent nodes inside a workflow, which do not otherwise carry per-agent controls (see below).
+In the builder, floor controls appear as active and locked. The catalog exposes only which `(check, stage)` pairs the floor claims and their action — the floor's settings (banned-term lists, policy prompts) stay server-side so they cannot be read and evaded by any authenticated user. The floor also applies to each AI Agent step of a workflow (see [Guardrails in a workflow](#guardrails-in-a-workflow)).
 
 Two common floors, as the page stores them:
 
@@ -501,7 +535,7 @@ It only warns. Legitimate descriptions are instructions to an AI ("always call t
 
 ## Defaults for new agents
 
-Under **Admin → Defaults**, **New agents** sets the guardrails a new agent starts with, in the same control editor. They are copied into the agent's `config.guardrails` when it is created: from the builder (whose form starts from them), from a template, from an imported file and for the agent a shared conversation creates. A guardrails field the request or file sets wins over the default, key by key, and a `controls` list replaces the default list. Saving the defaults never changes an existing agent; to apply a rule to every agent, existing ones included, use the [floor](#the-instance-floor). Each save is recorded in the audit log as `agent_defaults_set`.
+Under **Admin → Defaults**, **New agents** sets the guardrails a new agent starts with, in the same control editor. They are copied into the agent's `config.guardrails` when it is created: from the builder (whose form starts from them), from a template, from an imported file and for the agent a shared conversation creates. A guardrails field the request or file sets wins over the default, key by key, and a `controls` list replaces the default list. Saving the defaults never changes an existing agent; to apply a rule to every agent, existing ones included, use the [floor](#the-instance-floor). A floor is also the only way to check the answers of a workflow's steps: a workflow agent's own `output` controls [don't run](#guardrails-in-a-workflow). Each save is recorded in the audit log as `agent_defaults_set`.
 
 | Method | Path | Who | Body / response |
 | --- | --- | --- | --- |
@@ -550,17 +584,19 @@ Override `validate_settings` to strictly validate and normalise per-control sett
 
 ## Limits
 
-- A workflow agent's own guardrail controls run only at the `input` stage. The AI Agent nodes inside the workflow run only the [instance floor](#the-instance-floor), so the agent's own controls don't scan the workflow's retrieval, tool results or answer.
+- A workflow agent's own `output` guardrail controls don't run. Only the [instance floor](#the-instance-floor) checks the answers of its AI Agent steps, and nothing checks the run's answer as a whole. See [Guardrails in a workflow](#guardrails-in-a-workflow).
+- A `tool_result` guardrail control reads what the agent's own tool calls return, not the values a prompt prints with `{{ tools… }}`. See [Tool Pre-Fetching](/Agents/prompts#tool-pre-fetching).
 - A chat without an agent has no guardrails of its own; only the instance floor runs there.
 - The `pii` check finds six kinds of structured identifier: email addresses, phone numbers, US Social Security numbers, card numbers, IPv4 addresses and IBANs. It does not find names or free-text addresses, and it finds phone numbers only in the three, three and four digit shape, with an optional country code.
 - Guardrail pattern checks match formats, not meaning: the `injection` check matches known phrasings and misses obfuscated payloads, and the `groundedness` check measures the overlap of 4-word phrases with the sources, not whether the answer is true.
-- Only the `pii`, `secrets`, `denylist` and `url` checks can redact. The `injection`, `injection_model`, `groundedness` and `policy` checks can only flag or block.
-- The `attachment` stage runs only the `injection_model` check; no other guardrail check reads attached files.
+- Only the `pii`, `secrets`, `denylist` and `url` checks can redact. The `injection`, `injection_model`, `groundedness` and `policy` checks can only flag or block. Redaction is a safety net, not a data-loss-prevention guarantee: a value that matches no known format passes through.
+- At the `attachment` stage, guardrail controls can flag or withhold a file, not redact it, and the `groundedness` and `policy` checks don't run there. The checks read the first 100,000 tokens of a file's text, and a pattern check reports a file without text as *not evaluated*. See [Attached files](#attached-files).
 - The `injection_model` check runs only while the operator sets `DECISION_INJECTION_ENABLED=true`, and never with `DECISION_MODE=none`. Until then its controls report *not evaluated*. See [When it cannot score](#when-it-cannot-score).
 - The `injection_model` check scores a knowledge source's documents when an agent retrieves them, not when the source is ingested. On a CPU install it scores no retrieved document or attached file during the turn by default: one with no cached score is *not evaluated* that turn and scored in the background. See [Where a document's score comes from](#where-a-documents-score-comes-from).
 - The `injection_model` check reads at most `GUARDRAILS_INJECTION_MAX_WINDOWS` (24) windows of 512 tokens of one text during a turn. See [Long text](#long-text).
 - Remote guardrail checks (`policy` and `injection_model`) at one stage share the stage deadline, `timeout_ms` (default 2,000 ms, 100 to 60,000). A check still running at the deadline is *not evaluated*, and the agent's [failure policy](#when-a-check-cannot-run) applies.
 - The `policy` check sends only the first `max_chars` (default 8,000) characters of the content to the judge, and costs one model call per scanned segment. In `scan_all` mode, at the `output` stage it holds the stream back to sentence boundaries, about 400 characters at a time.
+- Guardrail checks add time to a turn. Local checks add low single-digit milliseconds to a message, and up to about 0.3 s each on an attached file with 400 KB of text. An `injection_model` control on `input` adds about 0.2 s on CPU before the answer starts. A `policy` control adds a model round trip per scanned segment.
 - `POST /api/search` and the MCP server's `search_docs` tool run only the agent's `retrieval` controls, on the passages they return; the search query itself isn't scanned. See [How a turn is scanned](#how-a-turn-is-scanned).
 - An agent takes at most 50 guardrail controls, one per check and stage, and a block message of at most 500 characters. A save past these is refused with HTTP 400.
 - The guardrail journal records what matched, not the text, unless the operator sets `GUARDRAILS_STORE_SCANNED_TEXT=true`, and keeps rows for 30 days (`GUARDRAILS_EVENTS_RETENTION_DAYS`). See [What is stored, and for how long](#what-is-stored-and-for-how-long).

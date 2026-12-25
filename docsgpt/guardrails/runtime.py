@@ -14,7 +14,7 @@ from docsgpt.guardrails import floor as floor_store
 from docsgpt.guardrails.base import ScanContext
 from docsgpt.guardrails.config import AgentConfig, GuardrailsConfig
 from docsgpt.guardrails.engine import GuardrailEngine
-from docsgpt.guardrails.types import ACTION_RANK, StageDecision
+from docsgpt.guardrails.types import ACTION_RANK, Stage, StageDecision
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +69,24 @@ def merge_floor(agent: GuardrailsConfig, floor: Optional[GuardrailsConfig]) -> G
             existing.action = control.action
     merged.controls = list(by_key.values())
     return merged
+
+
+def step_config(run: GuardrailsConfig) -> GuardrailsConfig:
+    """What an AI Agent step of a workflow is checked by.
+
+    A step finds documents and gets tool results of its own, so the agent's
+    controls for those apply in it. The run's message and files are checked
+    before the steps, and the agent's output controls don't run in a workflow.
+    The agent's mode, failure policy, timeout and block message come along.
+
+    Args:
+        run: The workflow agent's config, with the instance floor applied.
+
+    Returns:
+        The agent's retrieval and tool-result controls with the whole floor.
+    """
+    own = [c for c in run.controls if c.stage in (Stage.RETRIEVAL, Stage.TOOL_RESULT)]
+    return merge_floor(run.model_copy(update={"controls": own}), instance_floor())
 
 
 def floor_keys() -> set:

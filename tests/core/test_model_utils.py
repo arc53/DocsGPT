@@ -119,13 +119,13 @@ class TestGetApiKeyForProvider:
             assert get_api_key_for_provider("novita") == "sk-novita"
 
     @pytest.mark.unit
-    def test_docsgpt_returns_fallback(self):
+    def test_docsgpt_never_borrows_the_deployment_key(self):
         with patch("docsgpt.core.settings.settings") as mock_settings:
             mock_settings.API_KEY = "sk-fallback"
 
             from docsgpt.core.model_utils import get_api_key_for_provider
 
-            assert get_api_key_for_provider("docsgpt") == "sk-fallback"
+            assert get_api_key_for_provider("docsgpt") is None
 
     @pytest.mark.unit
     def test_unknown_provider_gets_no_key(self):

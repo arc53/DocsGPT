@@ -71,7 +71,9 @@ The upload dialog accepts these types:
 - **Archives:** `.zip`
 
 <Callout type="info">
-The upload dialog takes files **up to 25 MB each**. It lists larger files, and files of other types, as not added. Uploads through the API are capped by the server instead: `UPLOAD_MAX_FILE_BYTES` (100 MB per file by default), `UPLOAD_MAX_REQUEST_BYTES` (256 MB per request) and, for audio, `STT_MAX_FILE_SIZE_MB` (50 MB).
+The server limits each file to `UPLOAD_MAX_FILE_BYTES` (**100 MB by default**) and each upload request to `UPLOAD_MAX_REQUEST_BYTES` (256 MB by default). The upload dialog reserves **64 KiB** of the request limit for the form. It uses the lower of the file limit and the remaining space in the request. Audio files also have a separate limit, `STT_MAX_FILE_SIZE_MB` (50 MB by default).
+
+The dialog rounds limits down to whole megabytes from 1 MB up and to tenths below 1 MB. It checks file sizes in bytes and lists files it rejected because of their size or type. The server can still refuse several large files sent together or an entire upload if a zip archive contains an audio file over its limit. Uploads through the API meet the same server limits.
 </Callout>
 
 **Zip archives** are extracted on the server, and every supported file inside is indexed, including archives nested up to three levels deep. Files of other types are skipped. This is also how to upload `.mdx` files, which the dialog doesn't list. The server rejects an upload whose archives expand past `UPLOAD_MAX_ARCHIVE_BYTES` (250 MB), hold more than `UPLOAD_MAX_ARCHIVE_FILES` (10,000) files, or nest deeper than `UPLOAD_MAX_ARCHIVE_DEPTH` (3). The size and file-count limits apply to all the archives in one upload combined. Office and e-book files (`.docx`, `.xlsx`, `.pptx`, `.odt`, `.epub` and similar) are zip containers internally, but DocsGPT parses them as documents and does not unpack them.
@@ -107,6 +109,18 @@ If an admin lowers `WEB_MAX_PAGES` below what a source already holds, its syncs 
 
 A source also lists at most 20 whole sites, and up to 1,000 skipped addresses. A change that would go past either, such as removing one more page from a source whose skipped list is full, is refused with a message that says which limit it hit.
 
+### Respect robots.txt
+
+A site's `robots.txt` can ask crawlers to stay away from some of its pages. By default DocsGPT reads the file only to find the site's sitemap. Turn on **Respect robots.txt** in the website form, or later in the source's **Settings**, to leave out the pages it disallows. The form offers it for **Whole site** only; the setting applies to every whole site in the source.
+
+- It covers every address the site's sitemap lists or a crawl finds, the start page included. A disallowed page isn't fetched, and doesn't count toward the page limit. A page that redirects to a disallowed address, or through one, is left out too, and DocsGPT doesn't request that address.
+- A page you add by its address, with **This page** or **Add pages**, is always fetched, and so is a page you refresh with **Refresh page**. Sitemap files are always read.
+- DocsGPT follows the group for the user agent `DocsGPT`, or the `*` group if the file has none for it. The longest rule that matches an address decides, `Allow` wins over a `Disallow` of the same length, and `*` and `$` work in paths. Requests are still sent with a browser's user agent (`Mozilla/5.0`).
+- Each host has its own `robots.txt`, subdomains included. A site without one, or one that answers `401` or `403` for it, disallows nothing. DocsGPT reads the first 512 KB of the file.
+- If a site's `robots.txt` can't be read for now (a timeout, a `429` or a server error), the sync fetches nothing from that site and keeps the pages it has, and the next sync tries again. If only a subdomain's file can't be read, only that subdomain's pages wait.
+
+When you turn it on for a source that already has pages, the next sync removes the ones the site disallows, which can be all of them. It also removes a page that is no longer in the sitemap, or that DocsGPT could reach only through a disallowed page. If the site has no sitemap, or **Find pages** is **Follow links**, and the start page itself is disallowed, DocsGPT can't find any pages: it keeps the allowed pages it already has without updating them. Remove those by hand when you don't need them. **Settings** then shows how many addresses were skipped on the site's line, such as **14 skipped by robots.txt**.
+
 ### What DocsGPT keeps from a page
 
 DocsGPT keeps a page's main content as Markdown: headings, lists, tables and code. It leaves out the navigation, headers, footers, forms and sidebars of links. Images are kept as their alt text.
@@ -137,9 +151,9 @@ On a [GraphRAG](/Sources/GraphRAG#when-pages-change) source, the knowledge graph
 
 **Refresh page** and **Remove from source** change only that page's chunks, on every vector store (see [Vector Stores](/Deploying/Vector-Stores#capabilities)).
 
-**Settings**, in the source's menu, shows what a website source fetches and what it skips, above its retrieval and chunking settings. There you can remove an address or a site from the list, **Restore** a skipped address, switch **Keep links in page text**, change **Keep up to date**, or click **Sync now**. Changes to the list apply at the next sync.
+**Settings**, in the source's menu, shows what a website source fetches and what it skips, above its retrieval and chunking settings. There you can remove an address or a site from the list, **Restore** a skipped address, switch **Keep links in page text** and **Respect robots.txt**, change **Keep up to date**, or click **Sync now**. Changes to the list apply at the next sync.
 
-Through the API, these actions are the `/api/website` routes in the [API reference](/API/reference). `POST /api/website` keeps the stored skipped addresses and link setting when `skip` or `keep_links` is left out. A refused request carries a `code`, such as `page_limit`, `site_limit`, `skip_limit`, `invalid_address` (an address that isn't a web address, has a user name and password in it, or is more than 64 folders deep), `invalid_config` (a path or skipped address with a control character in it) or `already_listed`, and a chunk change on a busy source answers `409` with `source_busy`. A change that was saved but couldn't be queued answers `500` with `queue_failed`; the next sync applies it.
+Through the API, these actions are the `/api/website` routes in the [API reference](/API/reference). `POST /api/website` keeps the stored skipped addresses, link setting and robots.txt setting when `skip`, `keep_links` or `respect_robots` is left out. A refused request carries a `code`, such as `page_limit`, `site_limit`, `skip_limit`, `invalid_address` (an address that isn't a web address, has a user name and password in it, or is more than 64 folders deep), `invalid_config` (a path or skipped address with a control character in it) or `already_listed`, and a chunk change on a busy source answers `409` with `source_busy`. A change that was saved but couldn't be queued answers `500` with `queue_failed`; the next sync applies it.
 
 <Callout type="warning">
 A sync replaces the chunks a website source fetched. On a source that is kept up to date, chunks you edit by hand are replaced at the next sync. Chunks you add by hand stay, also when the page they were added under is refreshed or removed.
@@ -149,7 +163,9 @@ Sources added with the earlier **Link**, **Crawler** and sitemap options open an
 
 ## Add a GitHub repository
 
-Paste a public repository URL, such as `https://github.com/arc53/DocsGPT`. An operator can set `GITHUB_ACCESS_TOKEN` to raise GitHub's rate limit for these public reads. That token is never used for private repositories.
+Paste the root URL of a public repository, such as `https://github.com/arc53/DocsGPT`. You can also use `owner/repo` or an SSH clone address. DocsGPT reads the whole repository at its default branch and ignores any query string or fragment. If the address includes a path after `owner/repo`, such as a branch, folder, file, wiki page or pull request, DocsGPT shows the root URL to paste instead.
+
+An operator can set `GITHUB_ACCESS_TOKEN` to raise GitHub's rate limit for these public reads. That token is never used for private repositories.
 
 For a private repository, use **Connect GitHub** in the form, or **Pick a repository** if you are already connected. These buttons appear when the GitHub connector is set up on the instance. They hand over to the GitHub connection, which lists your account's repositories. See [GitHub](/Sources/Connectors/github).
 
@@ -204,6 +220,8 @@ Each file in an open source has its own ⋯ menu, on its row and on the bar abov
 
 Adding, removing or replacing files in an uploaded source, or choosing **Reingest**, re-embeds only what changed. Each file's content hash is stored when it is ingested, so a file is re-embedded when it was added or its content changed, and its chunks are deleted when it was removed. Files with unchanged content keep their chunks, including chunks you edited. When nothing changed, nothing is embedded.
 
+An **OCR incomplete** warning names the affected files and Tesseract languages. DocsGPT keeps the text it could read and retries those files even if their contents have stayed the same. After an administrator [repairs the packs](/Sources/ocr#missing-or-damaged-language-packs), choose **Reingest** for an upload or **Sync now** for a synced source.
+
 Chunks you added by hand (**Add chunk** in **View**) are kept by every reingest and sync, also when the file they were added under is removed. When the source's **Settings** ask you to reingest, after a chunking change for example, tick **Also remove chunks added by hand** to delete them as well. If some can't be removed, a warning says so, and those left stay in the source.
 
 Two cases re-embed every file once:
@@ -217,11 +235,17 @@ After the embedding model changes (`EMBEDDINGS_NAME`), a reingest also re-embeds
 
 A sync of a connector source (Google Drive, SharePoint and OneDrive, Confluence) lists the selection without downloading it and compares each file's version with what the last sync indexed. Only new and edited files are downloaded and embedded; a renamed or moved file, or one whose link changed, keeps its chunks with its new path or link, and a file that left the selection loses them. A file that could not be read is retried on its own by the next syncs; see [Google Drive sync](/Sources/Connectors/google-drive#sync).
 
-A sync of a GitHub repository, a website, an S3 bucket or another remote source embeds only the files whose text changed and deletes the chunks of removed ones. It reads the files again first, except an S3 object whose ETag and modified time are unchanged, a page added by its address or listed in a sitemap that answers `304 Not Modified` (a crawl fetches every page, since it needs their links), and, when a repository is read file by file rather than as one archive, a GitHub file whose content is unchanged. A file whose text is the same but whose title, address or upstream date changed keeps its chunks, and nothing is embedded. On pgvector, FAISS and Qdrant the chunks' metadata is rewritten in place. On Milvus, Elasticsearch and MongoDB the file's record takes the change, and its chunks keep their old metadata until the file's text changes or the source is rebuilt (see [Vector Stores](/Deploying/Vector-Stores#capabilities)). A change to a value that moves on its own, such as a Reddit post's score, changes nothing.
+An [S3 sync](/Sources/Connectors/s3#skipped-files-and-older-copies) checks the bucket listing and skips the download of an object whose ETag and modified time are unchanged. If a replacement exceeds the size limit or has an excluded type, the previous version stays searchable through sync and reingest. Open the source in **Knowledge** to see the skipped files and use **Remove copy** to remove an older version from DocsGPT. A confirmed deletion in S3 also removes the indexed copy.
 
-Both rebuild the whole index once after a chunking change. A change to retrieval settings applies on the next question and doesn't make a sync rebuild anything.
+A sync of a GitHub repository, a website or another remote source embeds only the files whose text changed and deletes the chunks of removed ones. It reads the files again first, except a page added by its address or listed in a sitemap that answers `304 Not Modified` (a crawl fetches every page, since it needs their links). A GitHub repository with no new commit on its default branch is usually not downloaded again; one with new commits is downloaded as one archive, or only its changed files when it has to be read file by file. A file whose text is the same but whose title, address or upstream date changed keeps its chunks, and nothing is embedded. On pgvector, FAISS and Qdrant the chunks' metadata is rewritten in place. On Milvus, Elasticsearch and MongoDB the file's record takes the change, and its chunks keep their old metadata until the file's text changes or the source is rebuilt (see [Vector Stores](/Deploying/Vector-Stores#capabilities)). A change to a value that moves on its own, such as a Reddit post's score, changes nothing.
 
-While a sync rebuilds the whole index, the source keeps answering from its previous index until the new one is complete, and a rebuild that fails leaves the previous index in place. This holds on pgvector, which builds the new index beside the old one and swaps it in, on FAISS, and on Qdrant, which embeds beside the live points and then moves them in. On Qdrant, for the moment between moving the new points in and deleting the old ones, a search can find both the old and the new chunks, and if deleting the old points fails, both sets stay until the next rebuild. On MongoDB, Milvus and Elasticsearch a rebuild still clears the source's chunks first, so searches return part of the source until the rebuild finishes; see [Vector Stores](/Deploying/Vector-Stores#capabilities).
+The next sync rebuilds the whole index after a chunking change. A change to retrieval settings applies on the next question and doesn't make a sync rebuild anything.
+
+A change of vector store pauses syncs. Check the old and new stores and follow the
+[manual rebuild instructions](/Deploying/Vector-Stores#rebuild-a-source-after-changing-stores) before
+confirming a reingest. The old index can't answer searches on a new store.
+
+When a sync rebuilds the whole index on the same store, the source keeps answering from its previous index until the new one is complete, and a rebuild that fails leaves the previous index in place. This holds on pgvector, which builds the new index beside the old one and swaps it in, on FAISS, and on Qdrant, which embeds beside the live points and then moves them in. On Qdrant, for the moment between moving the new points in and deleting the old ones, a search can find both the old and the new chunks, and if deleting the old points fails, both sets stay until the next rebuild. On MongoDB, Milvus and Elasticsearch a rebuild still clears the source's chunks first, so searches return part of the source until the rebuild finishes; see [Vector Stores](/Deploying/Vector-Stores#capabilities).
 
 A scheduled sync of a source that another change is still running on is skipped, and the next scheduled sync picks the source up. A sync you start with **Sync now** waits for that change instead, as described in [Manage the pages of a website source](#manage-the-pages-of-a-website-source).
 
@@ -342,7 +366,7 @@ Through the API, an agent's folders are its `folders` field, a list of folder id
 
 **Uploads**
 
-- The upload dialog takes files up to 25 MB each; uploads through the API are held to the server's caps instead (100 MB per file by default, `UPLOAD_MAX_FILE_BYTES`). See [Upload files](#upload-files).
+- An upload, from the dialog or through the API, takes files up to 100 MB each (`UPLOAD_MAX_FILE_BYTES`), 256 MB per request (`UPLOAD_MAX_REQUEST_BYTES`) and 50 MB per audio file (`STT_MAX_FILE_SIZE_MB`); larger ones are refused. See [Upload files](#upload-files).
 - A zip upload is refused when its archives expand past 250 MB (`UPLOAD_MAX_ARCHIVE_BYTES`), hold more than 10,000 files (`UPLOAD_MAX_ARCHIVE_FILES`), nest more than three levels deep (`UPLOAD_MAX_ARCHIVE_DEPTH`) or expand to more than 1,000 times their compressed size (`UPLOAD_MAX_ARCHIVE_RATIO`).
 - An image uploaded to Knowledge adds no text unless OCR is on (`OCR_ENABLED`, off by default) or `PARSE_IMAGE_REMOTE` sends it to the hosted parser. See [Document Parsing and OCR](/Sources/ocr#limits).
 - A folder upload leaves out hidden files and folders, such as `.git`.
@@ -358,11 +382,12 @@ Through the API, an agent's folders are its `folders` field, a list of folder id
 - The Website source doesn't fetch an address longer than 2,048 characters or more than 64 folders deep, and it follows at most five redirects per page.
 - The Website source cuts a page larger than `MARKUP_MAX_BYTES` (8 MB) to its first 8 MB.
 - A Website ingest or sync stops starting fetches after 10 seconds per page of `WEB_MAX_PAGES` plus 5 minutes (about 22 minutes at 100 pages). The pages it didn't reach are reported like pages past the limit.
-- The Website source reads a site's `robots.txt` only to find its sitemap. It doesn't apply the file's `Disallow` rules.
+- The Website source applies a site's `robots.txt` rules only while **Respect robots.txt** is on, and only to whole sites; a page added by its address is always fetched. By default the file is read only to find the sitemap. See [Respect robots.txt](#respect-robotstxt).
 
 **GitHub**
 
 - A GitHub repository added by its URL must be public; a private one goes through the GitHub connector, whose limits are in [GitHub](/Sources/Connectors/github#limits).
+- A GitHub source reads the whole repository at its default branch. An address that names a branch, folder or file is refused.
 
 **Syncing**
 

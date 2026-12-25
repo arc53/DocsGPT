@@ -73,6 +73,8 @@ def beat_schedule() -> dict[str, dict[str, Any]]:
         "cleanup-decision-usage": _entry(_TASKS + "cleanup_decision_usage", timedelta(hours=24)),
         "cleanup-content-scores": _entry(_TASKS + "cleanup_content_scores", timedelta(hours=24)),
         "cleanup-traces": _entry(_TASKS + "cleanup_traces", timedelta(hours=24)),
+        # Request logs (user_logs, stack_logs) past REQUEST_LOGS_RETENTION_DAYS; does nothing at 0, the default.
+        "cleanup-request-logs": _entry(_TASKS + "cleanup_request_logs", timedelta(hours=24)),
         "cleanup-orphan-memories": _entry(_TASKS + "cleanup_orphan_memories", timedelta(hours=24)),
         # Scheduler dispatcher and run-log trim.
         "dispatch-scheduled-runs": _entry(

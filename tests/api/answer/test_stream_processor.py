@@ -3,7 +3,6 @@
 Extended coverage for StreamProcessor including:
   - get_prompt: all presets and DB fallback
   - StreamProcessor init, _resolve_agent_id, _get_prompt_content
-  - _get_required_tool_actions
   - _get_attachments_content: valid, invalid, empty
   - _configure_retriever
   - _validate_and_set_model
@@ -17,7 +16,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from docsgpt.api.answer.services.stream_processor import get_prompt
+from docsgpt.api.answer.services.stream_processor import AgentUnavailableError, get_prompt
 
 pytestmark = pytest.mark.skip(
     reason="Uses legacy Mongo ObjectId placeholder prompt IDs; get_prompt raises "
@@ -150,7 +149,6 @@ class TestStreamProcessorInit:
             sp = StreamProcessor(request_data={}, decoded_token={"sub": "u"})
         assert sp.model_id is None
         assert sp.is_shared_usage is False
-        assert sp.shared_token is None
         assert sp.compressed_summary is None
         assert sp.compressed_summary_tokens == 0
 
@@ -378,53 +376,6 @@ class TestGetPromptContent:
             sp = StreamProcessor(request_data={}, decoded_token={"sub": "u"})
         sp.agent_config = "not_a_dict"
         assert sp._get_prompt_content() is None
-
-
-class TestGetRequiredToolActions:
-
-    @pytest.mark.unit
-    def test_no_prompt_id_uses_default_preset(self):
-        mock_db = MagicMock()
-        with patch("docsgpt.api.answer.services.stream_processor.MongoDB") as MockMongo, \
-             patch("docsgpt.api.answer.services.stream_processor.settings") as mock_settings:
-            mock_settings.MONGO_DB_NAME = "docsgpt"
-            MockMongo.get_client.return_value = {"docsgpt": mock_db}
-
-            from docsgpt.api.answer.services.stream_processor import StreamProcessor
-            sp = StreamProcessor(request_data={}, decoded_token={"sub": "u"})
-        sp.agent_config = {}
-        # Missing prompt_id resolves to the default preset, so filtering
-        # stays enabled instead of falling back to "prefetch everything".
-        assert sp._get_required_tool_actions() is not None
-
-    @pytest.mark.unit
-    def test_no_template_syntax_returns_empty(self):
-        mock_db = MagicMock()
-        with patch("docsgpt.api.answer.services.stream_processor.MongoDB") as MockMongo, \
-             patch("docsgpt.api.answer.services.stream_processor.settings") as mock_settings:
-            mock_settings.MONGO_DB_NAME = "docsgpt"
-            MockMongo.get_client.return_value = {"docsgpt": mock_db}
-
-            from docsgpt.api.answer.services.stream_processor import StreamProcessor
-            sp = StreamProcessor(request_data={}, decoded_token={"sub": "u"})
-        sp.agent_config = {"prompt_id": "default"}
-        sp._prompt_content = "No template syntax here"
-        result = sp._get_required_tool_actions()
-        assert result == {}
-
-    @pytest.mark.unit
-    def test_caches_result(self):
-        mock_db = MagicMock()
-        with patch("docsgpt.api.answer.services.stream_processor.MongoDB") as MockMongo, \
-             patch("docsgpt.api.answer.services.stream_processor.settings") as mock_settings:
-            mock_settings.MONGO_DB_NAME = "docsgpt"
-            MockMongo.get_client.return_value = {"docsgpt": mock_db}
-
-            from docsgpt.api.answer.services.stream_processor import StreamProcessor
-            sp = StreamProcessor(request_data={}, decoded_token={"sub": "u"})
-        sp._required_tool_actions = {"tool1": {"action1"}}
-        result = sp._get_required_tool_actions()
-        assert result == {"tool1": {"action1"}}
 
 
 class TestConfigureRetriever:
@@ -740,53 +691,6 @@ class TestGetPromptContentDBPrompt:
         assert result is None
 
 
-# ---- Additional coverage: _get_required_tool_actions with template syntax ----
-
-class TestGetRequiredToolActionsTemplate:
-
-    @pytest.mark.unit
-    def test_template_syntax_extracts_usages(self):
-        mock_db = MagicMock()
-        with patch("docsgpt.api.answer.services.stream_processor.MongoDB") as MockMongo, \
-             patch("docsgpt.api.answer.services.stream_processor.settings") as mock_settings:
-            mock_settings.MONGO_DB_NAME = "docsgpt"
-            MockMongo.get_client.return_value = {"docsgpt": mock_db}
-
-            from docsgpt.api.answer.services.stream_processor import StreamProcessor
-            sp = StreamProcessor(request_data={}, decoded_token={"sub": "u"})
-
-        sp.agent_config = {"prompt_id": "default"}
-        sp._prompt_content = "Use {{tool.my_tool.action1}} for data"
-
-        with patch(
-            "docsgpt.templates.template_engine.TemplateEngine.extract_tool_usages",
-            return_value={"my_tool": {"action1"}},
-        ):
-            result = sp._get_required_tool_actions()
-        assert result == {"my_tool": {"action1"}}
-
-    @pytest.mark.unit
-    def test_template_extraction_exception_returns_empty(self):
-        mock_db = MagicMock()
-        with patch("docsgpt.api.answer.services.stream_processor.MongoDB") as MockMongo, \
-             patch("docsgpt.api.answer.services.stream_processor.settings") as mock_settings:
-            mock_settings.MONGO_DB_NAME = "docsgpt"
-            MockMongo.get_client.return_value = {"docsgpt": mock_db}
-
-            from docsgpt.api.answer.services.stream_processor import StreamProcessor
-            sp = StreamProcessor(request_data={}, decoded_token={"sub": "u"})
-
-        sp.agent_config = {"prompt_id": "default"}
-        sp._prompt_content = "Use {{broken}} template"
-
-        with patch(
-            "docsgpt.templates.template_engine.TemplateEngine.extract_tool_usages",
-            side_effect=RuntimeError("parse error"),
-        ):
-            result = sp._get_required_tool_actions()
-        assert result == {}
-
-
 # ---- Additional coverage: _validate_and_set_model ----
 
 class TestValidateAndSetModel:
@@ -888,17 +792,16 @@ class TestGetAgentKey:
     @pytest.mark.unit
     def test_no_agent_id(self):
         sp = self._make_sp()
-        key, is_shared, shared_token = sp._get_agent_key(None, "user1")
+        key, is_shared = sp._get_agent_key(None, "user1")
         assert key is None
         assert is_shared is False
-        assert shared_token is None
 
     @pytest.mark.unit
     def test_agent_not_found_raises(self):
         sp = self._make_sp()
         sp.agents_collection = MagicMock()
         sp.agents_collection.find_one.return_value = None
-        with pytest.raises(Exception, match="Agent not found"):
+        with pytest.raises(AgentUnavailableError):
             sp._get_agent_key("507f1f77bcf86cd799439011", "user1")
 
     @pytest.mark.unit
@@ -912,7 +815,7 @@ class TestGetAgentKey:
             "shared_with": [],
             "key": "agent_key",
         }
-        with pytest.raises(Exception, match="Unauthorized"):
+        with pytest.raises(AgentUnavailableError):
             sp._get_agent_key("507f1f77bcf86cd799439011", "user1")
 
     @pytest.mark.unit
@@ -927,12 +830,11 @@ class TestGetAgentKey:
             "key": "agent_key",
             "shared_token": "stoken",
         }
-        key, is_shared, shared_token = sp._get_agent_key(
+        key, is_shared = sp._get_agent_key(
             "507f1f77bcf86cd799439011", "user1"
         )
         assert key == "agent_key"
         assert is_shared is False
-        assert shared_token == "stoken"
         sp.agents_collection.update_one.assert_called_once()
 
     @pytest.mark.unit
@@ -947,12 +849,11 @@ class TestGetAgentKey:
             "key": "agent_key",
             "shared_token": "st",
         }
-        key, is_shared, shared_token = sp._get_agent_key(
+        key, is_shared = sp._get_agent_key(
             "507f1f77bcf86cd799439011", "user1"
         )
         assert key == "agent_key"
         assert is_shared is True
-        assert shared_token == "st"
         # Shared user should NOT trigger update_one
         sp.agents_collection.update_one.assert_not_called()
 
@@ -967,7 +868,7 @@ class TestGetAgentKey:
             "shared_with": [],
             "key": "agent_key",
         }
-        key, is_shared, _ = sp._get_agent_key(
+        key, is_shared = sp._get_agent_key(
             "507f1f77bcf86cd799439011", "user1"
         )
         assert key == "agent_key"
@@ -1114,7 +1015,7 @@ class TestConfigureAgent:
     def test_configure_agent_no_key_defaults(self):
         sp = self._make_sp()
         sp._resolve_agent_id = MagicMock(return_value=None)
-        sp._get_agent_key = MagicMock(return_value=(None, False, None))
+        sp._get_agent_key = MagicMock(return_value=(None, False))
         sp._configure_agent()
         assert sp.agent_config["agent_type"] == "classic"
         assert sp.agent_config["prompt_id"] == "default"
@@ -1127,7 +1028,7 @@ class TestConfigureAgent:
             decoded_token={"sub": "user1"},
         )
         sp._resolve_agent_id = MagicMock(return_value=None)
-        sp._get_agent_key = MagicMock(return_value=(None, False, None))
+        sp._get_agent_key = MagicMock(return_value=(None, False))
         sp._configure_agent()
         assert sp.agent_config["agent_type"] == "workflow"
         assert sp.agent_config["workflow"] == {"nodes": [], "edges": []}
@@ -1137,7 +1038,7 @@ class TestConfigureAgent:
     def test_configure_agent_with_api_key(self):
         sp = self._make_sp(request_data={"api_key": "test_api_key"})
         sp._resolve_agent_id = MagicMock(return_value=None)
-        sp._get_agent_key = MagicMock(return_value=(None, False, None))
+        sp._get_agent_key = MagicMock(return_value=(None, False))
         sp._get_data_from_api_key = MagicMock(return_value={
             "_id": "agent_abc",
             "prompt_id": "creative",
@@ -1160,7 +1061,7 @@ class TestConfigureAgent:
     def test_configure_agent_shared_keeps_caller_identity(self):
         sp = self._make_sp(decoded_token={"sub": "caller_user"})
         sp._resolve_agent_id = MagicMock(return_value="agent_id_1")
-        sp._get_agent_key = MagicMock(return_value=("agent_key", True, "st"))
+        sp._get_agent_key = MagicMock(return_value=("agent_key", True))
         sp._get_data_from_api_key = MagicMock(return_value={
             "_id": "agent_id_1",
             "prompt_id": "default",
@@ -1179,7 +1080,7 @@ class TestConfigureAgent:
     def test_configure_agent_with_workflow_config(self):
         sp = self._make_sp()
         sp._resolve_agent_id = MagicMock(return_value="agent_id_1")
-        sp._get_agent_key = MagicMock(return_value=("agent_key", False, None))
+        sp._get_agent_key = MagicMock(return_value=("agent_key", False))
         sp._get_data_from_api_key = MagicMock(return_value={
             "_id": "agent_id_1",
             "prompt_id": "default",
@@ -1205,7 +1106,7 @@ class TestConfigureAgent:
     def test_configure_agent_invalid_chunks_uses_the_default(self):
         sp = self._make_sp()
         sp._resolve_agent_id = MagicMock(return_value="agent_id_1")
-        sp._get_agent_key = MagicMock(return_value=("agent_key", False, None))
+        sp._get_agent_key = MagicMock(return_value=("agent_key", False))
         sp._get_data_from_api_key = MagicMock(return_value={
             "_id": "agent_id_1",
             "prompt_id": "default",
@@ -1756,7 +1657,7 @@ class TestConfigureAgentAdditionalPaths:
         """Cover lines 460-461: owner (not shared, not external api_key) sets decoded_token."""
         sp = self._make_sp(decoded_token={"sub": "user1"})
         sp._resolve_agent_id = MagicMock(return_value="agent_id_1")
-        sp._get_agent_key = MagicMock(return_value=("agent_key", False, None))
+        sp._get_agent_key = MagicMock(return_value=("agent_key", False))
         sp._get_data_from_api_key = MagicMock(return_value={
             "_id": "agent_id_1",
             "prompt_id": "default",
@@ -1776,7 +1677,7 @@ class TestConfigureAgentAdditionalPaths:
         """After _configure_agent caches _agent_data, _configure_source uses it."""
         sp = self._make_sp()
         sp._resolve_agent_id = MagicMock(return_value="agent_id_1")
-        sp._get_agent_key = MagicMock(return_value=("agent_key", False, None))
+        sp._get_agent_key = MagicMock(return_value=("agent_key", False))
         sp._get_data_from_api_key = MagicMock(return_value={
             "_id": "agent_id_1",
             "prompt_id": "default",
@@ -1797,7 +1698,7 @@ class TestConfigureAgentAdditionalPaths:
         """Cover line 437-438: data_key has no _id."""
         sp = self._make_sp(request_data={"api_key": "ext_key"})
         sp._resolve_agent_id = MagicMock(return_value=None)
-        sp._get_agent_key = MagicMock(return_value=(None, False, None))
+        sp._get_agent_key = MagicMock(return_value=(None, False))
         sp._get_data_from_api_key = MagicMock(return_value={
             "prompt_id": "default",
             "agent_type": "classic",
@@ -1816,7 +1717,7 @@ class TestConfigureAgentAdditionalPaths:
         """Cover line 470: chunks is None (no chunks key at all)."""
         sp = self._make_sp()
         sp._resolve_agent_id = MagicMock(return_value="agent_id_1")
-        sp._get_agent_key = MagicMock(return_value=("agent_key", False, None))
+        sp._get_agent_key = MagicMock(return_value=("agent_key", False))
         sp._get_data_from_api_key = MagicMock(return_value={
             "_id": "agent_id_1",
             "prompt_id": "default",
@@ -1860,7 +1761,7 @@ class TestConfigureAgentElseBranch:
         """Cover lines 480-497: no effective key, no workflow."""
         sp = self._make_sp(request_data={"prompt_id": "creative"})
         sp._resolve_agent_id = MagicMock(return_value=None)
-        sp._get_agent_key = MagicMock(return_value=(None, False, None))
+        sp._get_agent_key = MagicMock(return_value=(None, False))
         with patch("docsgpt.api.answer.services.stream_processor.settings") as mock_s:
             mock_s.AGENT_NAME = "classic"
             sp._configure_agent()
@@ -1879,7 +1780,7 @@ class TestConfigureAgentElseBranch:
             decoded_token={"sub": "wf_user"},
         )
         sp._resolve_agent_id = MagicMock(return_value=None)
-        sp._get_agent_key = MagicMock(return_value=(None, False, None))
+        sp._get_agent_key = MagicMock(return_value=(None, False))
         with patch("docsgpt.api.answer.services.stream_processor.settings") as mock_s:
             mock_s.AGENT_NAME = "classic"
             sp._configure_agent()
@@ -1892,7 +1793,7 @@ class TestConfigureAgentElseBranch:
         """Cover lines 481-482: workflow in request but not a dict."""
         sp = self._make_sp(request_data={"workflow": "string_workflow"})
         sp._resolve_agent_id = MagicMock(return_value=None)
-        sp._get_agent_key = MagicMock(return_value=(None, False, None))
+        sp._get_agent_key = MagicMock(return_value=(None, False))
         with patch("docsgpt.api.answer.services.stream_processor.settings") as mock_s:
             mock_s.AGENT_NAME = "classic"
             sp._configure_agent()
@@ -2032,12 +1933,11 @@ class TestGetAgentKeyEdgeCases:
             "key": "the_key",
             # no shared_token key
         }
-        key, is_shared, shared_token = sp._get_agent_key(
+        key, is_shared = sp._get_agent_key(
             "507f1f77bcf86cd799439011", "other_user"
         )
         assert key == "the_key"
         assert is_shared is True
-        assert shared_token is None
 
     @pytest.mark.unit
     def test_agent_find_raises_exception(self):
@@ -2164,726 +2064,7 @@ class TestPreFetchDocsFullPaths:
 
 
 # ---------------------------------------------------------------------------
-# Additional coverage: pre_fetch_tools full paths (lines 566-614)
-# ---------------------------------------------------------------------------
-
-
-class TestPreFetchToolsFullPaths:
-
-    def _make_sp(self):
-        mock_db = MagicMock()
-        with patch(
-            "docsgpt.api.answer.services.stream_processor.MongoDB"
-        ) as MockMongo, patch(
-            "docsgpt.api.answer.services.stream_processor.settings"
-        ) as mock_settings:
-            mock_settings.MONGO_DB_NAME = "docsgpt"
-            mock_settings.ENABLE_TOOL_PREFETCH = True
-            MockMongo.get_client.return_value = {"docsgpt": mock_db}
-
-            from docsgpt.api.answer.services.stream_processor import (
-                StreamProcessor,
-            )
-
-            sp = StreamProcessor(request_data={}, decoded_token={"sub": "u"})
-        return sp
-
-    @pytest.mark.unit
-    def test_tool_prefetch_disabled_globally(self):
-        """Cover lines 566-567: ENABLE_TOOL_PREFETCH is False."""
-        sp = self._make_sp()
-        with patch(
-            "docsgpt.api.answer.services.stream_processor.settings"
-        ) as mock_s:
-            mock_s.ENABLE_TOOL_PREFETCH = False
-            result = sp.pre_fetch_tools()
-        assert result is None
-
-    @pytest.mark.unit
-    def test_tool_prefetch_disabled_per_request(self):
-        """Cover lines 570-571: disable_tool_prefetch in request data."""
-        sp = self._make_sp()
-        sp.data = {"disable_tool_prefetch": True}
-        with patch(
-            "docsgpt.api.answer.services.stream_processor.settings"
-        ) as mock_s:
-            mock_s.ENABLE_TOOL_PREFETCH = True
-            result = sp.pre_fetch_tools()
-        assert result is None
-
-    @pytest.mark.unit
-    def test_no_user_tools_returns_none(self):
-        """Cover lines 576-585: no user tools found in DB."""
-        sp = self._make_sp()
-        sp.data = {}
-        sp._get_required_tool_actions = MagicMock(return_value=None)
-
-        mock_user_tools_collection = MagicMock()
-        mock_user_tools_collection.find.return_value = []
-        sp.db = MagicMock()
-        sp.db.__getitem__ = MagicMock(return_value=mock_user_tools_collection)
-
-        with patch(
-            "docsgpt.api.answer.services.stream_processor.settings"
-        ) as mock_s:
-            mock_s.ENABLE_TOOL_PREFETCH = True
-            result = sp.pre_fetch_tools()
-        assert result is None
-
-    @pytest.mark.unit
-    def test_tools_found_no_filtering(self):
-        """Cover lines 586-611: tools found, no filtering enabled."""
-        sp = self._make_sp()
-        sp.data = {}
-        sp._get_required_tool_actions = MagicMock(return_value=None)
-
-        tool_doc = {"_id": "tool1", "name": "my_tool", "config": {}}
-        mock_user_tools_collection = MagicMock()
-        mock_user_tools_collection.find.return_value = [tool_doc]
-        sp.db = MagicMock()
-        sp.db.__getitem__ = MagicMock(return_value=mock_user_tools_collection)
-
-        sp._fetch_tool_data = MagicMock(return_value={"action1": "result1"})
-
-        with patch(
-            "docsgpt.api.answer.services.stream_processor.settings"
-        ) as mock_s:
-            mock_s.ENABLE_TOOL_PREFETCH = True
-            result = sp.pre_fetch_tools()
-
-        assert result is not None
-        assert "my_tool" in result
-        assert "tool1" in result
-        sp._fetch_tool_data.assert_called_once_with(tool_doc, None)
-
-    @pytest.mark.unit
-    def test_tools_found_with_filtering_matching(self):
-        """Cover lines 593-602: filtering enabled, tool matches."""
-        sp = self._make_sp()
-        sp.data = {}
-        sp._get_required_tool_actions = MagicMock(
-            return_value={"my_tool": {"action1"}}
-        )
-
-        tool_doc = {"_id": "tool1", "name": "my_tool", "config": {}}
-        mock_user_tools_collection = MagicMock()
-        mock_user_tools_collection.find.return_value = [tool_doc]
-        sp.db = MagicMock()
-        sp.db.__getitem__ = MagicMock(return_value=mock_user_tools_collection)
-
-        sp._fetch_tool_data = MagicMock(return_value={"action1": "result1"})
-
-        with patch(
-            "docsgpt.api.answer.services.stream_processor.settings"
-        ) as mock_s:
-            mock_s.ENABLE_TOOL_PREFETCH = True
-            result = sp.pre_fetch_tools()
-
-        assert result is not None
-        assert "my_tool" in result
-
-    @pytest.mark.unit
-    def test_tools_found_with_filtering_no_match(self):
-        """Cover lines 601-602: filtering enabled, tool not in required."""
-        sp = self._make_sp()
-        sp.data = {}
-        sp._get_required_tool_actions = MagicMock(
-            return_value={"other_tool": {"action1"}}
-        )
-
-        tool_doc = {"_id": "tool1", "name": "my_tool", "config": {}}
-        mock_user_tools_collection = MagicMock()
-        mock_user_tools_collection.find.return_value = [tool_doc]
-        sp.db = MagicMock()
-        sp.db.__getitem__ = MagicMock(return_value=mock_user_tools_collection)
-
-        with patch(
-            "docsgpt.api.answer.services.stream_processor.settings"
-        ) as mock_s:
-            mock_s.ENABLE_TOOL_PREFETCH = True
-            result = sp.pre_fetch_tools()
-
-        assert result is None
-
-    @pytest.mark.unit
-    def test_fetch_tool_data_returns_none_skipped(self):
-        """Cover lines 606-611: _fetch_tool_data returns None, tools_data empty."""
-        sp = self._make_sp()
-        sp.data = {}
-        sp._get_required_tool_actions = MagicMock(return_value=None)
-
-        tool_doc = {"_id": "tool1", "name": "my_tool", "config": {}}
-        mock_user_tools_collection = MagicMock()
-        mock_user_tools_collection.find.return_value = [tool_doc]
-        sp.db = MagicMock()
-        sp.db.__getitem__ = MagicMock(return_value=mock_user_tools_collection)
-
-        sp._fetch_tool_data = MagicMock(return_value=None)
-
-        with patch(
-            "docsgpt.api.answer.services.stream_processor.settings"
-        ) as mock_s:
-            mock_s.ENABLE_TOOL_PREFETCH = True
-            result = sp.pre_fetch_tools()
-
-        assert result is None
-
-    @pytest.mark.unit
-    def test_exception_returns_none(self):
-        """Cover lines 612-614: exception during pre_fetch_tools."""
-        sp = self._make_sp()
-        sp.data = {}
-        sp._get_required_tool_actions = MagicMock(return_value=None)
-
-        sp.db = MagicMock()
-        sp.db.__getitem__ = MagicMock(side_effect=RuntimeError("DB error"))
-
-        with patch(
-            "docsgpt.api.answer.services.stream_processor.settings"
-        ) as mock_s:
-            mock_s.ENABLE_TOOL_PREFETCH = True
-            result = sp.pre_fetch_tools()
-
-        assert result is None
-
-    @pytest.mark.unit
-    def test_tools_filtering_by_id(self):
-        """Cover lines 597: required_actions matched by tool_id."""
-        sp = self._make_sp()
-        sp.data = {}
-        sp._get_required_tool_actions = MagicMock(
-            return_value={"tool1": {"action1"}}
-        )
-
-        tool_doc = {"_id": "tool1", "name": "my_tool", "config": {}}
-        mock_user_tools_collection = MagicMock()
-        mock_user_tools_collection.find.return_value = [tool_doc]
-        sp.db = MagicMock()
-        sp.db.__getitem__ = MagicMock(return_value=mock_user_tools_collection)
-
-        sp._fetch_tool_data = MagicMock(return_value={"action1": "result1"})
-
-        with patch(
-            "docsgpt.api.answer.services.stream_processor.settings"
-        ) as mock_s:
-            mock_s.ENABLE_TOOL_PREFETCH = True
-            result = sp.pre_fetch_tools()
-
-        assert result is not None
-        assert "tool1" in result
-
-
-# ---------------------------------------------------------------------------
-# Additional coverage: _fetch_tool_data full paths (lines 619-704)
-# ---------------------------------------------------------------------------
-
-
-class TestFetchToolDataFullPaths:
-
-    def _make_sp(self):
-        mock_db = MagicMock()
-        with patch(
-            "docsgpt.api.answer.services.stream_processor.MongoDB"
-        ) as MockMongo, patch(
-            "docsgpt.api.answer.services.stream_processor.settings"
-        ) as mock_settings:
-            mock_settings.MONGO_DB_NAME = "docsgpt"
-            MockMongo.get_client.return_value = {"docsgpt": mock_db}
-
-            from docsgpt.api.answer.services.stream_processor import (
-                StreamProcessor,
-            )
-
-            sp = StreamProcessor(request_data={}, decoded_token={"sub": "u"})
-        return sp
-
-    @pytest.mark.unit
-    def test_tool_fails_to_load(self):
-        """Cover lines 633-635: tool_manager.load_tool returns None."""
-        sp = self._make_sp()
-        tool_doc = {"_id": "t1", "name": "my_tool", "config": {}}
-
-        with patch(
-            "docsgpt.agents.tools.tool_manager.ToolManager"
-        ) as MockTM:
-            mock_manager = MagicMock()
-            mock_manager.load_tool.return_value = None
-            MockTM.return_value = mock_manager
-            result = sp._fetch_tool_data(tool_doc, None)
-
-        assert result is None
-
-    @pytest.mark.unit
-    def test_tool_no_actions_metadata(self):
-        """Cover lines 637-640: tool has no actions metadata."""
-        sp = self._make_sp()
-        tool_doc = {"_id": "t1", "name": "my_tool", "config": {}}
-
-        with patch(
-            "docsgpt.agents.tools.tool_manager.ToolManager"
-        ) as MockTM:
-            mock_tool = MagicMock()
-            mock_tool.get_actions_metadata.return_value = []
-            mock_manager = MagicMock()
-            mock_manager.load_tool.return_value = mock_tool
-            MockTM.return_value = mock_manager
-            result = sp._fetch_tool_data(tool_doc, None)
-
-        assert result is None
-
-    @pytest.mark.unit
-    def test_include_all_actions_when_required_none(self):
-        """Cover lines 644-651, 693-695, 700-701: required_actions=None
-        means include all actions."""
-        sp = self._make_sp()
-        tool_doc = {
-            "_id": "t1",
-            "name": "my_tool",
-            "config": {},
-            "actions": [],
-        }
-
-        with patch(
-            "docsgpt.agents.tools.tool_manager.ToolManager"
-        ) as MockTM:
-            mock_tool = MagicMock()
-            mock_tool.get_actions_metadata.return_value = [
-                {
-                    "name": "action1",
-                    "parameters": {"properties": {}},
-                }
-            ]
-            mock_tool.execute_action.return_value = "result1"
-            mock_manager = MagicMock()
-            mock_manager.load_tool.return_value = mock_tool
-            MockTM.return_value = mock_manager
-            result = sp._fetch_tool_data(tool_doc, None)
-
-        assert result is not None
-        assert result["action1"] == "result1"
-
-    @pytest.mark.unit
-    def test_include_all_actions_when_none_in_required(self):
-        """Cover lines 644-645: required_actions contains None,
-        so include_all_actions is True."""
-        sp = self._make_sp()
-        tool_doc = {
-            "_id": "t1",
-            "name": "my_tool",
-            "config": {},
-            "actions": [],
-        }
-
-        with patch(
-            "docsgpt.agents.tools.tool_manager.ToolManager"
-        ) as MockTM:
-            mock_tool = MagicMock()
-            mock_tool.get_actions_metadata.return_value = [
-                {
-                    "name": "action1",
-                    "parameters": {"properties": {}},
-                }
-            ]
-            mock_tool.execute_action.return_value = "result_all"
-            mock_manager = MagicMock()
-            mock_manager.load_tool.return_value = mock_tool
-            MockTM.return_value = mock_manager
-            result = sp._fetch_tool_data(tool_doc, {None, "action1"})
-
-        assert result is not None
-        assert result["action1"] == "result_all"
-
-    @pytest.mark.unit
-    def test_filter_actions_by_allowed_set(self):
-        """Cover lines 658-663: action not in allowed_actions is skipped."""
-        sp = self._make_sp()
-        tool_doc = {
-            "_id": "t1",
-            "name": "my_tool",
-            "config": {},
-            "actions": [],
-        }
-
-        with patch(
-            "docsgpt.agents.tools.tool_manager.ToolManager"
-        ) as MockTM:
-            mock_tool = MagicMock()
-            mock_tool.get_actions_metadata.return_value = [
-                {
-                    "name": "action1",
-                    "parameters": {"properties": {}},
-                },
-                {
-                    "name": "action2",
-                    "parameters": {"properties": {}},
-                },
-            ]
-            mock_tool.execute_action.return_value = "filtered_result"
-            mock_manager = MagicMock()
-            mock_manager.load_tool.return_value = mock_tool
-            MockTM.return_value = mock_manager
-            # Only action1 is required; action2 should be skipped
-            result = sp._fetch_tool_data(tool_doc, {"action1"})
-
-        assert result is not None
-        assert "action1" in result
-        assert "action2" not in result
-        mock_tool.execute_action.assert_called_once_with("action1")
-
-    @pytest.mark.unit
-    def test_action_name_none_skipped(self):
-        """Cover lines 655-657: action_meta with name=None is skipped."""
-        sp = self._make_sp()
-        tool_doc = {
-            "_id": "t1",
-            "name": "my_tool",
-            "config": {},
-            "actions": [],
-        }
-
-        with patch(
-            "docsgpt.agents.tools.tool_manager.ToolManager"
-        ) as MockTM:
-            mock_tool = MagicMock()
-            mock_tool.get_actions_metadata.return_value = [
-                {"name": None, "parameters": {"properties": {}}},
-                {"name": "action1", "parameters": {"properties": {}}},
-            ]
-            mock_tool.execute_action.return_value = "result1"
-            mock_manager = MagicMock()
-            mock_manager.load_tool.return_value = mock_tool
-            MockTM.return_value = mock_manager
-            result = sp._fetch_tool_data(tool_doc, None)
-
-        assert result is not None
-        assert "action1" in result
-        mock_tool.execute_action.assert_called_once_with("action1")
-
-    @pytest.mark.unit
-    def test_kwargs_from_saved_action(self):
-        """Cover lines 666-685: kwargs populated from saved_action parameters."""
-        sp = self._make_sp()
-        tool_doc = {
-            "_id": "t1",
-            "name": "my_tool",
-            "config": {},
-            "actions": [
-                {
-                    "name": "action1",
-                    "parameters": {
-                        "properties": {
-                            "param1": {"value": "saved_value"},
-                        }
-                    },
-                }
-            ],
-        }
-
-        with patch(
-            "docsgpt.agents.tools.tool_manager.ToolManager"
-        ) as MockTM:
-            mock_tool = MagicMock()
-            mock_tool.get_actions_metadata.return_value = [
-                {
-                    "name": "action1",
-                    "parameters": {
-                        "properties": {
-                            "param1": {"type": "string"},
-                        }
-                    },
-                }
-            ]
-            mock_tool.execute_action.return_value = "saved_result"
-            mock_manager = MagicMock()
-            mock_manager.load_tool.return_value = mock_tool
-            MockTM.return_value = mock_manager
-            result = sp._fetch_tool_data(tool_doc, None)
-
-        assert result is not None
-        mock_tool.execute_action.assert_called_once_with(
-            "action1", param1="saved_value"
-        )
-
-    @pytest.mark.unit
-    def test_kwargs_from_tool_config(self):
-        """Cover lines 687-688: param found in tool_config."""
-        sp = self._make_sp()
-        tool_doc = {
-            "_id": "t1",
-            "name": "my_tool",
-            "config": {"param1": "config_value"},
-            "actions": [],
-        }
-
-        with patch(
-            "docsgpt.agents.tools.tool_manager.ToolManager"
-        ) as MockTM:
-            mock_tool = MagicMock()
-            mock_tool.get_actions_metadata.return_value = [
-                {
-                    "name": "action1",
-                    "parameters": {
-                        "properties": {
-                            "param1": {"type": "string"},
-                        }
-                    },
-                }
-            ]
-            mock_tool.execute_action.return_value = "config_result"
-            mock_manager = MagicMock()
-            mock_manager.load_tool.return_value = mock_tool
-            MockTM.return_value = mock_manager
-            result = sp._fetch_tool_data(tool_doc, None)
-
-        assert result is not None
-        mock_tool.execute_action.assert_called_once_with(
-            "action1", param1="config_value"
-        )
-
-    @pytest.mark.unit
-    def test_kwargs_from_default(self):
-        """Cover lines 689-690: param has default in param_spec."""
-        sp = self._make_sp()
-        tool_doc = {
-            "_id": "t1",
-            "name": "my_tool",
-            "config": {},
-            "actions": [],
-        }
-
-        with patch(
-            "docsgpt.agents.tools.tool_manager.ToolManager"
-        ) as MockTM:
-            mock_tool = MagicMock()
-            mock_tool.get_actions_metadata.return_value = [
-                {
-                    "name": "action1",
-                    "parameters": {
-                        "properties": {
-                            "param1": {
-                                "type": "string",
-                                "default": "default_value",
-                            },
-                        }
-                    },
-                }
-            ]
-            mock_tool.execute_action.return_value = "default_result"
-            mock_manager = MagicMock()
-            mock_manager.load_tool.return_value = mock_tool
-            MockTM.return_value = mock_manager
-            result = sp._fetch_tool_data(tool_doc, None)
-
-        assert result is not None
-        mock_tool.execute_action.assert_called_once_with(
-            "action1", param1="default_value"
-        )
-
-    @pytest.mark.unit
-    def test_action_execution_exception_continues(self):
-        """Cover lines 694-698: action execution raises, continues to next."""
-        sp = self._make_sp()
-        tool_doc = {
-            "_id": "t1",
-            "name": "my_tool",
-            "config": {},
-            "actions": [],
-        }
-
-        with patch(
-            "docsgpt.agents.tools.tool_manager.ToolManager"
-        ) as MockTM:
-            mock_tool = MagicMock()
-            mock_tool.get_actions_metadata.return_value = [
-                {"name": "bad_action", "parameters": {"properties": {}}},
-                {"name": "good_action", "parameters": {"properties": {}}},
-            ]
-            mock_tool.execute_action.side_effect = [
-                RuntimeError("boom"),
-                "good_result",
-            ]
-            mock_manager = MagicMock()
-            mock_manager.load_tool.return_value = mock_tool
-            MockTM.return_value = mock_manager
-            result = sp._fetch_tool_data(tool_doc, None)
-
-        assert result is not None
-        assert "good_action" in result
-        assert "bad_action" not in result
-
-    @pytest.mark.unit
-    def test_all_actions_fail_returns_none(self):
-        """Cover line 700: action_results empty after all failures."""
-        sp = self._make_sp()
-        tool_doc = {
-            "_id": "t1",
-            "name": "my_tool",
-            "config": {},
-            "actions": [],
-        }
-
-        with patch(
-            "docsgpt.agents.tools.tool_manager.ToolManager"
-        ) as MockTM:
-            mock_tool = MagicMock()
-            mock_tool.get_actions_metadata.return_value = [
-                {"name": "action1", "parameters": {"properties": {}}},
-            ]
-            mock_tool.execute_action.side_effect = RuntimeError("fail")
-            mock_manager = MagicMock()
-            mock_manager.load_tool.return_value = mock_tool
-            MockTM.return_value = mock_manager
-            result = sp._fetch_tool_data(tool_doc, None)
-
-        assert result is None
-
-    @pytest.mark.unit
-    def test_outer_exception_returns_none(self):
-        """Cover lines 702-704: outer exception in _fetch_tool_data."""
-        sp = self._make_sp()
-        tool_doc = {"_id": "t1", "name": "my_tool", "config": {}}
-
-        with patch(
-            "docsgpt.agents.tools.tool_manager.ToolManager"
-        ) as MockTM:
-            MockTM.side_effect = RuntimeError("import error")
-            result = sp._fetch_tool_data(tool_doc, None)
-
-        assert result is None
-
-    @pytest.mark.unit
-    def test_saved_action_value_none_falls_through(self):
-        """Cover lines 682-684: saved_action param_value is None,
-        falls through to tool_config/default."""
-        sp = self._make_sp()
-        tool_doc = {
-            "_id": "t1",
-            "name": "my_tool",
-            "config": {"param1": "config_fallback"},
-            "actions": [
-                {
-                    "name": "action1",
-                    "parameters": {
-                        "properties": {
-                            "param1": {"value": None},
-                        }
-                    },
-                }
-            ],
-        }
-
-        with patch(
-            "docsgpt.agents.tools.tool_manager.ToolManager"
-        ) as MockTM:
-            mock_tool = MagicMock()
-            mock_tool.get_actions_metadata.return_value = [
-                {
-                    "name": "action1",
-                    "parameters": {
-                        "properties": {
-                            "param1": {"type": "string"},
-                        }
-                    },
-                }
-            ]
-            mock_tool.execute_action.return_value = "fallback_result"
-            mock_manager = MagicMock()
-            mock_manager.load_tool.return_value = mock_tool
-            MockTM.return_value = mock_manager
-            result = sp._fetch_tool_data(tool_doc, None)
-
-        assert result is not None
-        # Should fall through to tool_config value
-        mock_tool.execute_action.assert_called_once_with(
-            "action1", param1="config_fallback"
-        )
-
-    @pytest.mark.unit
-    def test_saved_action_param_not_in_saved_props(self):
-        """Cover lines 677-680: saved_action exists but param not
-        in saved_props, falls to tool_config."""
-        sp = self._make_sp()
-        tool_doc = {
-            "_id": "t1",
-            "name": "my_tool",
-            "config": {"param1": "from_config"},
-            "actions": [
-                {
-                    "name": "action1",
-                    "parameters": {
-                        "properties": {
-                            "other_param": {"value": "other_val"},
-                        }
-                    },
-                }
-            ],
-        }
-
-        with patch(
-            "docsgpt.agents.tools.tool_manager.ToolManager"
-        ) as MockTM:
-            mock_tool = MagicMock()
-            mock_tool.get_actions_metadata.return_value = [
-                {
-                    "name": "action1",
-                    "parameters": {
-                        "properties": {
-                            "param1": {"type": "string"},
-                        }
-                    },
-                }
-            ]
-            mock_tool.execute_action.return_value = "result"
-            mock_manager = MagicMock()
-            mock_manager.load_tool.return_value = mock_tool
-            MockTM.return_value = mock_manager
-            result = sp._fetch_tool_data(tool_doc, None)
-
-        assert result is not None
-        mock_tool.execute_action.assert_called_once_with(
-            "action1", param1="from_config"
-        )
-
-    @pytest.mark.unit
-    def test_no_saved_action_no_config_no_default(self):
-        """Cover lines 676-690: param not in saved_action, not in
-        tool_config, no default => kwargs empty for that param."""
-        sp = self._make_sp()
-        tool_doc = {
-            "_id": "t1",
-            "name": "my_tool",
-            "config": {},
-            "actions": [],
-        }
-
-        with patch(
-            "docsgpt.agents.tools.tool_manager.ToolManager"
-        ) as MockTM:
-            mock_tool = MagicMock()
-            mock_tool.get_actions_metadata.return_value = [
-                {
-                    "name": "action1",
-                    "parameters": {
-                        "properties": {
-                            "param1": {"type": "string"},
-                        }
-                    },
-                }
-            ]
-            mock_tool.execute_action.return_value = "no_param_result"
-            mock_manager = MagicMock()
-            mock_manager.load_tool.return_value = mock_tool
-            MockTM.return_value = mock_manager
-            result = sp._fetch_tool_data(tool_doc, None)
-
-        assert result is not None
-        # param1 has no source, so kwargs should be empty
-        mock_tool.execute_action.assert_called_once_with("action1")
-
-
-# ---------------------------------------------------------------------------
 # Additional coverage: _get_prompt_content exception branch (lines 722-724),
-# _get_required_tool_actions extraction + error (lines 740-750),
 # create_agent (lines 779-806, 811-822)
 # ---------------------------------------------------------------------------
 
@@ -2920,56 +2101,6 @@ class TestGetPromptContentGenericException:
             result = sp._get_prompt_content()
         assert result is None
         assert sp._prompt_content is None
-
-
-@pytest.mark.unit
-class TestGetRequiredToolActionsExtract:
-    """Cover lines 740-750: TemplateEngine extraction + exception."""
-
-    def _make_sp(self):
-        mock_db = MagicMock()
-        with patch(
-            "docsgpt.api.answer.services.stream_processor.MongoDB"
-        ) as MockMongo, patch(
-            "docsgpt.api.answer.services.stream_processor.settings"
-        ) as mock_settings:
-            mock_settings.MONGO_DB_NAME = "docsgpt"
-            MockMongo.get_client.return_value = {"docsgpt": mock_db}
-
-            from docsgpt.api.answer.services.stream_processor import (
-                StreamProcessor,
-            )
-
-            sp = StreamProcessor(request_data={}, decoded_token={"sub": "u"})
-        return sp
-
-    def test_template_engine_extraction_success(self):
-        sp = self._make_sp()
-        sp._required_tool_actions = None
-        sp._get_prompt_content = MagicMock(
-            return_value="Hello {{tool.action}} world"
-        )
-        mock_engine = MagicMock()
-        mock_engine.extract_tool_usages.return_value = {"tool": {"action"}}
-        with patch(
-            "docsgpt.templates.template_engine.TemplateEngine",
-            return_value=mock_engine,
-        ):
-            result = sp._get_required_tool_actions()
-        assert result == {"tool": {"action"}}
-
-    def test_template_engine_extraction_exception(self):
-        sp = self._make_sp()
-        sp._required_tool_actions = None
-        sp._get_prompt_content = MagicMock(
-            return_value="Hello {{tool.action}} world"
-        )
-        with patch(
-            "docsgpt.templates.template_engine.TemplateEngine",
-            side_effect=RuntimeError("import err"),
-        ):
-            result = sp._get_required_tool_actions()
-        assert result == {}
 
 
 @pytest.mark.unit

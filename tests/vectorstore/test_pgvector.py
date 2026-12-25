@@ -252,6 +252,12 @@ class TestPGVectorStoreAddTexts:
 
 @pytest.mark.unit
 class TestPGVectorStoreDeleteIndex:
+    def test_verify_staged_count_without_loading_text(self):
+        store, _, cursor, _ = _make_store(source_id="src:staging")
+        cursor.fetchall.return_value = [(2,)]
+        assert store.has_expected_rows(["a", "b"])
+        cursor.execute.assert_called_once_with("SELECT COUNT(*) FROM documents WHERE source_id = %s;", ("src:staging",))
+
     def test_delete_index_deletes_by_source_id(self):
         store, mock_conn, mock_cursor, _ = _make_store(source_id="src123")
 

@@ -290,7 +290,10 @@ class TestFinalizeReclaim:
         msg = _seed_message(
             pg_conn,
             status="failed",
-            metadata={"error": "KeyError: 'name'", "resume_retryable": True},
+            metadata={
+                "error": "KeyError: 'name'", "error_code": "server_error",
+                "error_params": {"name": "search"}, "resume_retryable": True,
+            },
         )
         repo = ConversationsRepository(pg_conn)
 
@@ -308,6 +311,8 @@ class TestFinalizeReclaim:
         meta = _meta(pg_conn, msg["id"])
         assert "resume_retryable" not in meta
         assert "error" not in meta
+        assert "error_code" not in meta
+        assert "error_params" not in meta
 
     def test_does_not_reclaim_a_failure_that_kept_its_claim(self, pg_conn):
         """No marker means no release happened, so the row stays terminal."""

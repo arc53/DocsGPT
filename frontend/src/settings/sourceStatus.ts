@@ -3,6 +3,7 @@ import type { TFunction } from 'i18next';
 import { abbreviateCount } from '../components/chunkUtils';
 import type { Doc } from '../models/misc';
 import { formatCount } from '../utils/dateTimeUtils';
+import { ocrLanguageMessage } from '../utils/ocrLanguageWarning';
 
 /**
  * A partly indexed source (sources API, `ingest_limit`): the files that fit
@@ -31,9 +32,11 @@ export type SourceOcrSkipped = {
   since?: string | null;
 };
 
+export type SourceS3Skipped = { files: number; retained: number };
+
 /** One line about a source that is indexed, but not whole. */
 export type SourceStatus = {
-  kind: 'partial' | 'ocrSkipped';
+  kind: 'partial' | 'ocrSkipped' | 's3Skipped' | 'ocrLanguages';
   text: string;
   /** What to do about it, for a tooltip. */
   hint?: string;
@@ -42,20 +45,41 @@ export type SourceStatus = {
 const STATUS = 'settings.sources.status';
 const noEscape = { interpolation: { escapeValue: false } };
 
+/** A policy exclusion may leave an older revision searchable. */
+export function s3SkippedStatus(
+  t: TFunction,
+  summary: SourceS3Skipped,
+): SourceStatus {
+  return {
+    kind: 's3Skipped',
+    text: t('settings.sources.s3Skipped.summary', {
+      count: summary.files,
+      files: formatCount(summary.files),
+      ...noEscape,
+    }),
+    hint: summary.retained
+      ? t('settings.sources.s3Skipped.searchable')
+      : undefined,
+  };
+}
+
 /**
- * The one status line of a source that syncs but is not indexed whole, worst
- * first: partly indexed ("Partial: 3,120 of 4,048 files, limit 20M tokens"),
- * else OCR skipped ("OCR skipped on 214 files: your usage quota is used
- * up"). A paused sync is worse than both and has its own line
- * (`sourceSyncPausedText`), which the caller shows instead.
+ * The most urgent indexing warning for the source card and picker.
+ * An open source also lists S3 exclusions and missing OCR languages alongside any other warning.
  *
  * @param t The translate function.
- * @param doc The source, with the server's `ingest_limit` and `ocr_skipped`.
- * @returns The line, or null for a source with neither state.
+ * @param doc The source with its indexing and download status.
+ * @returns The line, or null when there is no warning.
  */
 export function sourceStatusLine(
   t: TFunction,
-  doc: Pick<Doc, 'ingest_limit' | 'ocr_skipped'> | null | undefined,
+  doc:
+    | Pick<
+        Doc,
+        'ingest_limit' | 'ocr_skipped' | 'ocr_language_warning' | 's3_skipped'
+      >
+    | null
+    | undefined,
 ): SourceStatus | null {
   const partial = doc?.ingest_limit;
   if (partial && partial.state === 'partial') {
@@ -88,17 +112,25 @@ export function sourceStatusLine(
       hint: t(`${STATUS}.${key}Hint`),
     };
   }
-  return null;
+  if (doc?.ocr_language_warning) {
+    return {
+      kind: 'ocrLanguages',
+      text: ocrLanguageMessage(t, doc.ocr_language_warning, 'source'),
+    };
+  }
+  return doc?.s3_skipped?.files ? s3SkippedStatus(t, doc.s3_skipped) : null;
 }
 
 export function sourceWarning(t: TFunction, status: SourceStatus) {
+  const labels = {
+    partial: 'settings.sources.status.partlyIndexed',
+    ocrSkipped: 'settings.sources.status.ocrSkipped',
+    s3Skipped: 'settings.sources.s3Skipped.label',
+    ocrLanguages: 'ocrLanguageWarning.label',
+  };
   return {
     level: 'warning' as const,
-    label: t(
-      status.kind === 'partial'
-        ? 'settings.sources.status.partlyIndexed'
-        : 'settings.sources.status.ocrSkipped',
-    ),
+    label: t(labels[status.kind]),
     hint: [status.text, status.hint].filter(Boolean).join(' '),
   };
 }

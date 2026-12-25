@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from docsgpt.storage.db.repositories.conversation_wakes import ConversationWakesRepository
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
 
 
 def _conversation(conn, user_id: str = "u1") -> str:
@@ -114,6 +115,25 @@ class TestFoldAndSupersede:
 
 
 class TestSweeps:
+    def test_paused_chat_does_not_block_another_chat(self, pg_conn: Connection) -> None:
+        """An older paused chat cannot take a sweep slot or be claimed by an already queued worker."""
+        repo = ConversationWakesRepository(pg_conn)
+        paused, ready = _conversation(pg_conn), _conversation(pg_conn)
+        _wake(repo, paused, "early")
+        _wake(repo, ready, "late")
+        pg_conn.execute(text(
+            "UPDATE conversation_wakes SET created_at = now() - "
+            "CASE WHEN dedupe_key = 'early' THEN interval '24 hours' ELSE interval '10 minutes' END"
+        ))
+        PendingToolStateRepository(pg_conn).save_state(
+            paused, "u1", messages=[], tools_dict={}, tool_schemas=[], agent_config={},
+            pending_tool_calls=[{"call_id": "c1", "pause_type": "awaiting_answer"}],
+        )
+        assert repo.pending_conversations(older_than_seconds=300, limit=1) == [(ready, "u1")]
+        assert repo.claim_batch(paused) == []
+        assert repo.has_pending(paused)
+        assert repo.claim_batch(ready)[0]["dedupe_key"] == "late"
+
     def test_pending_conversations_and_stale_claims(self, pg_conn):
         repo = ConversationWakesRepository(pg_conn)
         conversation_id = _conversation(pg_conn)
