@@ -347,6 +347,10 @@ spec:
       - Nothing to answer ("thanks"): post nothing.
 
       Always drop `stale`, and update `waiting-on-author` and `maintainer-review` as `pr_review` would.
+      Except while checks run on a commit pushed since your last review: `pr.head_sha` is not
+      `last_bot_review.sha`, and `ci.state` or `coderabbit.status` is `pending`. Then leave both labels
+      alone and keep `last_bot_review.verdict`; the review sent once the checks finish decides them. No
+      such review comes for a draft or when `base_merges_only_since_review` is true, so decide there.
       When the reply drops an item or says what is still open, list every item still open and end with
       `<!-- docsgpt-triage kind=reply verdict=<verdict> -->` on its own line, so your next review starts
       from that list; any other reply carries no marker. Send Telegram only when the verdict becomes
