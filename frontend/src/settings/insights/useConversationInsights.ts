@@ -70,9 +70,9 @@ export function useConversationInsights(
       state.notifications?.health,
   );
   const streamHealthy = streamHealth === 'healthy';
-  const latestEvent = useSelector(
+  const recentEvents = useSelector(
     (state: { notifications?: { recentEvents?: SSEEvent[] } }) =>
-      state.notifications?.recentEvents?.[0],
+      state.notifications?.recentEvents,
   );
   const [state, setState] = useState<{
     status: InsightsFetchStatus;
@@ -120,20 +120,53 @@ export function useConversationInsights(
     insightsState(state.status, state.data),
   );
 
-  // Refresh quietly when the backend sweep emits `insights.updated` for this
-  // agent (or for any agent when viewing account-wide insights). Ignore
-  // events that were already in the ring buffer when the hook mounted.
-  const seenEvent = useRef<SSEEvent | undefined>(latestEvent);
+  // Defer event/reconnect refreshes while the tab is hidden or the initial
+  // request is still loading, so we never drop an update or supersede the
+  // initial load with a silent background failure.
+  const pendingRefresh = useRef(false);
+  const statusRef = useRef(state.status);
+  statusRef.current = state.status;
+
+  const requestQuietRefresh = useCallback(() => {
+    if (document.hidden || statusRef.current === 'loading') {
+      pendingRefresh.current = true;
+      return;
+    }
+    pendingRefresh.current = false;
+    refresh();
+  }, [refresh]);
+
   useEffect(() => {
-    if (!latestEvent || latestEvent === seenEvent.current) return;
-    seenEvent.current = latestEvent;
-    if (latestEvent.type !== 'insights.updated') return;
-    const eventAgentId = (
-      latestEvent.payload as { agent_id?: string } | undefined
-    )?.agent_id;
-    if (agentId && eventAgentId !== agentId) return;
-    if (!document.hidden) refresh();
-  }, [latestEvent, agentId, refresh]);
+    if (
+      state.status !== 'loading' &&
+      pendingRefresh.current &&
+      !document.hidden
+    ) {
+      pendingRefresh.current = false;
+      refresh();
+    }
+  }, [state.status, refresh]);
+
+  // Scan all unseen events in the ring buffer (newest first) so a burst of
+  // events in one SSE chunk cannot hide a matching `insights.updated`.
+  const seenEvent = useRef<SSEEvent | undefined>(recentEvents?.[0]);
+  useEffect(() => {
+    if (!recentEvents?.length) return;
+    const cursor = seenEvent.current;
+    if (recentEvents[0] === cursor) return;
+    seenEvent.current = recentEvents[0];
+    let matched = false;
+    for (const event of recentEvents) {
+      if (event === cursor) break;
+      if (event.type !== 'insights.updated') continue;
+      const eventAgentId = (event.payload as { agent_id?: string } | undefined)
+        ?.agent_id;
+      if (agentId && eventAgentId !== agentId) continue;
+      matched = true;
+      break;
+    }
+    if (matched) requestQuietRefresh();
+  }, [recentEvents, agentId, requestQuietRefresh]);
 
   // Catch up once when the event stream reconnects after being unhealthy.
   const sawUnhealthy = useRef(false);
@@ -144,9 +177,21 @@ export function useConversationInsights(
     }
     if (streamHealthy && sawUnhealthy.current) {
       sawUnhealthy.current = false;
-      if (!document.hidden) refresh();
+      requestQuietRefresh();
     }
-  }, [streamHealth, streamHealthy, refresh]);
+  }, [streamHealth, streamHealthy, requestQuietRefresh]);
+
+  // Always flush any deferred refresh when the tab becomes visible again.
+  useEffect(() => {
+    const onVisible = () => {
+      if (!document.hidden && pendingRefresh.current) {
+        pendingRefresh.current = false;
+        refresh();
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [refresh]);
 
   // Fall back to polling only while the event stream is not healthy.
   useEffect(() => {

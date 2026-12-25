@@ -352,19 +352,21 @@ class Sweep:
         """The passes, each while the sweep is still going: pending resolutions (no model call), messages until
         ``MESSAGE_SHARE`` of the budget left is spent, conversations, then messages again with what is left; then
         what failed alone with no call answering is set aside (``_park``)."""
-        self.pending_pass()
-        if self.deadline is not None and self._going():
-            now = time.monotonic()
-            self._pass_deadline = now + MESSAGE_SHARE * (self.deadline - now)
-        for step in (self.message_pass, self.conversation_pass, self.message_pass):
-            self._cut = False
-            if self._going():
-                step()
-            self._pass_deadline = None
-        if self._parked:  # failed alone and no call answered: the backend's fault, as a stop, unless told apart later
-            self.stopped = self.stopped or self._lone_stop
-            self._park()
-        self._publish_insights_updated()
+        try:
+            self.pending_pass()
+            if self.deadline is not None and self._going():
+                now = time.monotonic()
+                self._pass_deadline = now + MESSAGE_SHARE * (self.deadline - now)
+            for step in (self.message_pass, self.conversation_pass, self.message_pass):
+                self._cut = False
+                if self._going():
+                    step()
+                self._pass_deadline = None
+            if self._parked:  # failed alone and no call answered: the backend's fault, as a stop, unless told apart later
+                self.stopped = self.stopped or self._lone_stop
+                self._park()
+        finally:
+            self._publish_insights_updated()
         report = {**{k: self.stats.get(k, 0) for k in (
             "messages", "conversations", "resolutions", "calls", "states", "rows", "errors", "retries", "timeouts",
             "truncated")}, "stopped": self.stopped, "ms": round((time.monotonic() - self._started) * 1000)}
@@ -611,7 +613,7 @@ class Sweep:
                 if rows:
                     self.stats["resolutions"] += 1
                     self.stats["rows"] += len(rows)
-                    self._touch(candidate.get("user_id"), candidate.get("agent_id"))
+                    self._touch(candidate.get("user_id"), candidate.get("agent_id"), resolve_owner=True)
 
     # ---- calls and writes -----------------------------------------------------------------------------------------
 
@@ -835,12 +837,15 @@ class Sweep:
         if rows or derived:
             self._touch(rows[0].get("user_id"), rows[0].get("agent_id"))
 
-    def _touch(self, user_id: Optional[str], agent_id: Optional[str]) -> None:
+    def _touch(self, user_id: Optional[str], agent_id: Optional[str], *, resolve_owner: bool = False) -> None:
         """Record a ``(user_id, agent_id)`` whose Insights changed so ``run`` emits one event for it."""
         if user_id:
             self._touched.add((str(user_id), agent_id))
         if agent_id:
             agent = self._agents.get(agent_id)
+            if agent is None and resolve_owner and agent_id not in self._agents:
+                with db_readonly() as conn:
+                    agent = self._agent(conn, agent_id)
             owner = agent.row.get("user_id") if agent is not None else None
             if owner:
                 self._touched.add((str(owner), agent_id))

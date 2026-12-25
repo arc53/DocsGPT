@@ -7,7 +7,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { ChevronRight, ThumbsDown, ThumbsUp, WandSparkles } from 'lucide-react';
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -490,14 +490,8 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
   };
   useEffect(() => stopRetrying, [filterKey]);
 
-  // The cue to refresh: the activity revision moves when a run ends (or a
-  // poll found news), the running key when a run starts or ends. A run that
-  // only moves a step moves neither. Both moving at once refreshes once.
-  const seen = useRef(`${activityRevision}#${runningKey}`);
-  useEffect(() => {
-    const now = `${activityRevision}#${runningKey}`;
-    if (seen.current === now) return;
-    seen.current = now;
+  // Shared retry chain for event-driven and reconnect catch-up refreshes.
+  const startRefreshWithRetry = useCallback(() => {
     stopRetrying();
     const chain = retryChainRef.current;
     const attempt = async (tries: number) => {
@@ -511,7 +505,18 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
       );
     };
     void attempt(0);
-  }, [activityRevision, runningKey]);
+  }, []);
+
+  // The cue to refresh: the activity revision moves when a run ends (or a
+  // poll found news), the running key when a run starts or ends. A run that
+  // only moves a step moves neither. Both moving at once refreshes once.
+  const seen = useRef(`${activityRevision}#${runningKey}`);
+  useEffect(() => {
+    const now = `${activityRevision}#${runningKey}`;
+    if (seen.current === now) return;
+    seen.current = now;
+    startRefreshWithRetry();
+  }, [activityRevision, runningKey, startRefreshWithRetry]);
   const showsRunning = logs.some((log) => log.running);
   const streamHealth = useSelector(
     (state: { notifications?: { health?: string } }) =>
@@ -526,9 +531,9 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
     }
     if (streamHealthy && sawUnhealthy.current) {
       sawUnhealthy.current = false;
-      void refreshRef.current();
+      startRefreshWithRetry();
     }
-  }, [streamHealth, streamHealthy]);
+  }, [streamHealth, streamHealthy, startRefreshWithRetry]);
   useEffect(() => {
     if (!showsRunning || streamHealthy) return;
     const timer = window.setInterval(

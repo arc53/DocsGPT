@@ -276,4 +276,63 @@ describe('useConversationInsights refresh while labelling', () => {
     await tick(INSIGHTS_REFRESH_MS * 2);
     expect(getConversationInsights).toHaveBeenCalledTimes(2);
   });
+
+  it('refreshes when a matching insights.updated event is behind another event in a burst', async () => {
+    const initial = { id: '0-0', type: 'heartbeat', payload: {} };
+    store.notifications = { health: 'healthy', recentEvents: [initial] };
+    getConversationInsights
+      .mockReturnValueOnce(respond(body(2, 40)))
+      .mockReturnValueOnce(respond(body(11, 31)));
+    await mount();
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    // Deliver another event on top of the matching event in one batch.
+    store.notifications = {
+      health: 'healthy',
+      recentEvents: [
+        { id: '2-0', type: 'insights.updated', payload: { agent_id: 'other' } },
+        {
+          id: '1-0',
+          type: 'insights.updated',
+          payload: { agent_id: 'agent-1' },
+        },
+        initial,
+      ],
+    };
+    await act(async () => root.render(createElement(Probe)));
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+    expect(seen.data?.coverage.labelled_turns).toBe(11);
+  });
+
+  it('defers a matching event while hidden and refreshes when the tab returns', async () => {
+    store.notifications = { health: 'healthy', recentEvents: [] };
+    getConversationInsights
+      .mockReturnValueOnce(respond(body(2, 40)))
+      .mockReturnValueOnce(respond(body(15, 27)));
+    await mount();
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    hidden = true;
+    store.notifications = {
+      health: 'healthy',
+      recentEvents: [
+        {
+          id: '1-0',
+          type: 'insights.updated',
+          payload: { agent_id: 'agent-1' },
+        },
+      ],
+    };
+    await act(async () => root.render(createElement(Probe)));
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+    expect(seen.data?.coverage.labelled_turns).toBe(15);
+  });
 });

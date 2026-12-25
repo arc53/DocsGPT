@@ -6,7 +6,11 @@ import type { PushHealth } from '../notifications/notificationsSlice';
 import { selectToken } from '../preferences/preferenceSlice';
 import type { AppDispatch } from '../store';
 import type { WorkspaceState } from '../workspace/workspaceSlice';
-import { loadActivityNow, resetActivity } from './activitySlice';
+import {
+  loadActivityNow,
+  resetActivity,
+  selectActivityError,
+} from './activitySlice';
 
 /**
  * Fallback refresh while the event stream is down and the tab is visible.
@@ -33,6 +37,7 @@ export default function useActivityLoader(): void {
       state.notifications?.health,
   );
   const streamHealthy = streamHealth === 'healthy';
+  const hasError = useSelector(selectActivityError);
   const visible = usePageVisible();
   const loadedFor = useRef(token);
   const sawUnhealthy = useRef(false);
@@ -60,11 +65,11 @@ export default function useActivityLoader(): void {
   }, [dispatch, streamHealth, streamHealthy, visible]);
 
   useEffect(() => {
-    if (!visible || streamHealthy) return;
+    if (!visible || (streamHealthy && !hasError)) return;
     const timer = window.setInterval(
       () => void dispatch(loadActivityNow('poll')),
       ACTIVITY_REFRESH_MS,
     );
     return () => window.clearInterval(timer);
-  }, [dispatch, token, visible, workspaceId, streamHealthy]);
+  }, [dispatch, token, visible, workspaceId, streamHealthy, hasError]);
 }
