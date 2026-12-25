@@ -371,7 +371,7 @@ Through the API, an agent's folders are its `folders` field, a list of folder id
 - An image uploaded to Knowledge adds no text unless OCR is on (`OCR_ENABLED`, off by default) or `PARSE_IMAGE_REMOTE` sends it to the hosted parser. See [Document Parsing and OCR](/Sources/ocr#limits).
 - A folder upload leaves out hidden files and folders, such as `.git`.
 - Uploaded files are not checked against the sources you already have: uploading the same file again makes a second source.
-- An ingest or sync of a source with more than 10,000 files (`INGEST_MAX_FILES`) or 20 million tokens of chunked text (`INGEST_MAX_TOKENS`) fails, except that a Google Drive, SharePoint or Confluence source past the token cap keeps the files that fit. A new source from one of those three is refused before any download when its files are estimated at more than 1.5 times the token cap (`INGEST_PREFLIGHT_MARGIN`). See [Large sources](/Deploying/Background-Jobs#large-sources).
+- An ingest or sync of a source with more than 10,000 files (`INGEST_MAX_FILES`) or 20 million tokens of chunked text (`INGEST_MAX_TOKENS`) fails. A Google Drive, SharePoint or Confluence source past the token cap keeps the files that fit instead, though not in a [rebuild after a change of vector store](/Deploying/Vector-Stores#rebuild-a-source-after-changing-stores). A new source from one of those three is refused before any download when its files are estimated at more than 1.5 times the token cap (`INGEST_PREFLIGHT_MARGIN`). See [Large sources](/Deploying/Background-Jobs#large-sources).
 
 **Website**
 
