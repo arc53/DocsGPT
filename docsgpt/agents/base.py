@@ -696,7 +696,8 @@ class BaseAgent(ABC):
             turn stored no response: it failed, or came from another API),
             ``fallback_answered`` (a fallback model answered the last turn),
             ``chain_key_mismatch`` (another model, endpoint or credential),
-            ``native_parts_cap``, ``compression`` or ``chain_budget``.
+            ``native_parts_cap``, ``withheld_attachment`` (a guardrail withholds
+            a file of an earlier turn), ``compression`` or ``chain_budget``.
         """
         if not settings.OPENAI_RESPONSES_CHAIN_ACROSS_TURNS:
             return None, "disabled"
@@ -728,6 +729,11 @@ class BaseAgent(ABC):
         # earlier files instead.
         if self._replayed_native_parts() > int(settings.ATTACHMENT_MAX_NATIVE_PARTS):
             return None, "native_parts_cap"
+
+        # It may also hold the text of a file withheld only now; the local history lists the file as withheld.
+        earlier = getattr(self, "earlier_attachments", None) or []
+        if any(_attachment_id(a) in self.withheld_attachments for a in earlier):
+            return None, "withheld_attachment"
 
         current_epoch = _parse_epoch(getattr(self, "last_compression_at", None))
         if current_epoch is not None:

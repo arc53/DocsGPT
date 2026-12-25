@@ -757,6 +757,17 @@ class TestAttachments:
         agent._build_messages("system prompt", "q")
         assert agent.attachment_plan.files[0].status is FileStatus.WITHHELD
 
+    def test_a_file_withheld_after_its_turn_breaks_the_provider_chain(self, fake):
+        """Its score came after that turn sent it, so the provider's stored transcript holds its text."""
+        chat = [{"prompt": "q", "response": "a", "metadata": {"response_id": "resp_1", "response_chain_key": "key"}}]
+        stored = scoring.as_metadata(scoring.InjectionScore(0.98, 1, 1))
+        earlier = [{**row("e1", "", injection=stored), "content": None}]
+        agent = _agent(rules(stage="attachment"), earlier_attachments=earlier, attachment_planning=True,
+                       chat_history=chat)
+        agent.llm.responses_chain_key.return_value = "key"
+        agent._build_messages("system prompt", "q")
+        assert agent._previous_response_choice() == (None, "withheld_attachment")
+
     def test_a_file_sent_again_is_checked_once(self, fake):
         file = row("a1", PAYLOAD, injection=scoring.as_metadata(scoring.InjectionScore(0.98, 1, 1)))
         agent = _agent(rules(stage="attachment"), attachments=[file], earlier_attachments=[{**file, "content": None}],
