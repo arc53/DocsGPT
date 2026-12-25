@@ -57,7 +57,8 @@ DocsGPT schedule (daily, 07:00 UTC) ──► {"kind": "stale_sweep"} ───�
   manifest syncs gets every file uploaded, though it still re-embeds only the
   changed ones. An
   upload that fails or times out doesn't stop the agent from being applied;
-  the source keeps what it had and the run is marked failed.
+  the source keeps what it had and the run is marked failed. A failed run is
+  reported on Telegram.
 - The **triage manual** is a wiki source on DocsGPT Cloud
   (`docsgpt-triage-manual`): maintainers, label meanings, product scope and
   `/corrections.md`. Edit it in the DocsGPT UI; no deploy needed.
@@ -108,7 +109,9 @@ chat, sends nothing to Telegram, and changes GitHub only when you ask.
    | Name | Kind | Value |
    | --- | --- | --- |
    | `TRIAGE_WEBHOOK_URL` | secret | The agent's webhook URL (agent → More actions → Access Details) |
-   | `DOCSGPT_TRIAGE_PAT` | secret | A DocsGPT personal access token with `agents:read`, `agents:write`, `prompts:read`, `prompts:write`, `sources:read`, `sources:write`, `tools:read`, `models:read` |
+   | `DOCSGPT_TRIAGE_PAT` | secret | A DocsGPT personal access token with `agents:read`, `agents:write`, `prompts:read`, `prompts:write`, `sources:read`, `sources:write`, `tools:read`, `models:read`. Its owner needs the Editor role in the agent's team. Deploys fail once it expires |
+   | `DOCSGPT_TRIAGE_WORKSPACE` | variable | The id of the team that owns the agent and its sources; unset means the token owner's Personal workspace. Update it when the agent moves, or deploys no longer find the agent |
+   | `TRIAGE_ALERT_TELEGRAM_TOKEN`, `TRIAGE_ALERT_TELEGRAM_CHAT_ID` | secrets | Optional: the Telegram bot token and chat id that a failed *Triage agent* run reports to |
    | `TRIAGE_MODE` | variable | `shadow` to start; both workflows stay off while it is unset |
    | `TRIAGE_BOT_LOGIN` | variable | Optional, defaults to `arc53-machine` |
    | `TRIAGE_MAINTAINERS` | variable | Optional, comma-separated logins; defaults to the list in `relay.py` |
