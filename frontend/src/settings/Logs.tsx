@@ -86,6 +86,7 @@ const RUNNING_POLL_MS = 30_000;
  * for an answer has no poll to catch up. */
 const EVENT_REFRESH_RETRIES = 3;
 const EVENT_REFRESH_RETRY_MS = 2_000;
+const WORKFLOW_STEP_DEBOUNCE_MS = 800;
 
 /** Rows per page. */
 const PAGE_SIZE = 10;
@@ -448,7 +449,10 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
       parts.forEach((part) => addTagNames(part.tag_names));
       if (seq !== refreshSeqRef.current) return true;
       const previous = logsByPageRef.current;
-      if (!previous[1]) return true;
+      if (!previous[1]) {
+        pendingFirstPageRefreshRef.current = true;
+        return true;
+      }
       const merged = mergeLoadedPages(
         previous,
         data.logs,
@@ -486,14 +490,26 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
   // waits; a newer event, another filter or leaving the page ends the tries.
   const retryChainRef = useRef(0);
   const retryTimerRef = useRef<number | undefined>(undefined);
+  const pendingFirstPageRefreshRef = useRef(false);
+  const stepDebounceTimerRef = useRef<number | undefined>(undefined);
   const stopRetrying = () => {
     retryChainRef.current += 1;
     window.clearTimeout(retryTimerRef.current);
   };
-  useEffect(() => stopRetrying, [filterKey]);
+  useEffect(() => {
+    pendingFirstPageRefreshRef.current = false;
+    return () => {
+      stopRetrying();
+      window.clearTimeout(stepDebounceTimerRef.current);
+    };
+  }, [filterKey]);
 
   // Shared retry chain for event-driven and reconnect catch-up refreshes.
   const startRefreshWithRetry = useCallback(() => {
+    if (!logsByPageRef.current[1]) {
+      pendingFirstPageRefreshRef.current = true;
+      return;
+    }
     stopRetrying();
     const chain = retryChainRef.current;
     const attempt = async (tries: number) => {
@@ -509,6 +525,13 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
     void attempt(0);
   }, []);
 
+  const hasFirstPage = Boolean(logsByPage[1]);
+  useEffect(() => {
+    if (!hasFirstPage || !pendingFirstPageRefreshRef.current) return;
+    pendingFirstPageRefreshRef.current = false;
+    startRefreshWithRetry();
+  }, [hasFirstPage, startRefreshWithRetry]);
+
   // The cue to refresh: the activity revision moves when a run ends (or a
   // poll found news), the running key when a run starts or ends. A run that
   // only moves a step moves neither. Both moving at once refreshes once.
@@ -522,10 +545,16 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
   const showsRunning = logs.some((log) => log.running);
   const seenWorkflowStep = useRef(workflowStepRevision);
   useEffect(() => {
+    if (!hasFirstPage) return;
     if (seenWorkflowStep.current === workflowStepRevision) return;
     seenWorkflowStep.current = workflowStepRevision;
-    if (showsRunning) startRefreshWithRetry();
-  }, [workflowStepRevision, showsRunning, startRefreshWithRetry]);
+    if (!showsRunning) return;
+    window.clearTimeout(stepDebounceTimerRef.current);
+    stepDebounceTimerRef.current = window.setTimeout(
+      () => startRefreshWithRetry(),
+      WORKFLOW_STEP_DEBOUNCE_MS,
+    );
+  }, [hasFirstPage, workflowStepRevision, showsRunning, startRefreshWithRetry]);
   const streamHealth = useSelector(
     (state: { notifications?: { health?: string } }) =>
       state.notifications?.health,

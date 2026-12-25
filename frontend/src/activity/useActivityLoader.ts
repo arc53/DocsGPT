@@ -14,15 +14,9 @@ import {
 
 /**
  * Fallback refresh while the event stream is down or a refresh failed.
+ * While the stream is healthy and error-free, no periodic interval runs.
  */
 export const ACTIVITY_REFRESH_MS = 60_000;
-
-/**
- * Slow safety reconciliation while the stream is healthy, so silent heartbeat
- * expiries and 24-hour time-window counts (`next_24h`, `failed_24h`) still
- * settle without minute-by-minute polling.
- */
-export const ACTIVITY_SAFETY_REFRESH_MS = 5 * 60_000;
 
 /**
  * Keeps the Activity snapshot loaded for the whole app: the sidebar's marks
@@ -70,14 +64,10 @@ export default function useActivityLoader(): void {
   }, [dispatch, streamHealth, streamHealthy, visible]);
 
   useEffect(() => {
-    if (!visible) return;
-    const intervalMs =
-      streamHealthy && !hasError
-        ? ACTIVITY_SAFETY_REFRESH_MS
-        : ACTIVITY_REFRESH_MS;
+    if (!visible || (streamHealthy && !hasError)) return;
     const timer = window.setInterval(
       () => void dispatch(loadActivityNow('poll')),
-      intervalMs,
+      ACTIVITY_REFRESH_MS,
     );
     return () => window.clearInterval(timer);
   }, [dispatch, token, visible, workspaceId, streamHealthy, hasError]);

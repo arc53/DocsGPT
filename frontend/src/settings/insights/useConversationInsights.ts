@@ -21,6 +21,9 @@ import {
  */
 export const INSIGHTS_REFRESH_MS = 60_000;
 
+/** Wait before retrying a transient failed event/reconnect refresh. */
+const INSIGHTS_RETRY_MS = 5_000;
+
 /** The states the sweep is still working through, so worth asking again. */
 const STILL_LABELLING: InsightsState[] = ['analyzing', 'partial'];
 
@@ -70,6 +73,8 @@ export function useConversationInsights(
       state.notifications?.health,
   );
   const streamHealthy = streamHealth === 'healthy';
+  const streamHealthyRef = useRef(streamHealthy);
+  streamHealthyRef.current = streamHealthy;
   const insightsVersion = useSelector(
     (state: {
       notifications?: {
@@ -89,22 +94,43 @@ export function useConversationInsights(
   // null while a new window loads, and the window select must not offer
   // the longer windows meanwhile.
   const [retentionDays, setRetentionDays] = useState<number | undefined>();
+  const pendingRefresh = useRef(false);
+  const backgroundRetryTimer = useRef<number | undefined>(undefined);
+
+  useEffect(() => {
+    return () => window.clearTimeout(backgroundRetryTimer.current);
+  }, [agentId, filter, token]);
 
   const read = useCallback(
     (background: boolean) => {
       const id = ++requestId.current;
+      window.clearTimeout(backgroundRetryTimer.current);
       if (!background) setState({ status: 'loading', data: null });
       fetchInsights(agentId, filter, token)
         .then((body) => {
           if (id !== requestId.current) return;
+          if (background) pendingRefresh.current = false;
           setState({ status: 'ready', data: body });
           if (typeof body.retention_days === 'number')
             setRetentionDays(body.retention_days);
         })
         .catch((error) => {
           const denied = [401, 403, 404].includes(error?.status);
-          if ((!background || denied) && id === requestId.current)
+          if (id !== requestId.current) return;
+          if (!background || denied) {
+            pendingRefresh.current = false;
             setState({ status: 'error', data: null });
+            return;
+          }
+          // Retain the invalidation across transient background failures so an
+          // event/reconnect update is not dropped while the stream is healthy.
+          pendingRefresh.current = true;
+          if (!document.hidden && streamHealthyRef.current) {
+            backgroundRetryTimer.current = window.setTimeout(
+              () => activeRead.current(true),
+              INSIGHTS_RETRY_MS,
+            );
+          }
         });
     },
     [agentId, filter, token],
@@ -127,7 +153,6 @@ export function useConversationInsights(
   // Defer event/reconnect refreshes while the tab is hidden or the initial
   // request is still loading, so we never drop an update or supersede the
   // initial load with a silent background failure.
-  const pendingRefresh = useRef(false);
   const statusRef = useRef(state.status);
   statusRef.current = state.status;
 

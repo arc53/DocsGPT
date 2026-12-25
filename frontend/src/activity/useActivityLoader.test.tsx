@@ -19,10 +19,7 @@ import activityService from '../api/services/activityService';
 import type { PushHealth } from '../notifications/notificationsSlice';
 import reducer, { loadActivityNow, resetActivity } from './activitySlice';
 import type { NowSnapshot } from './types';
-import useActivityLoader, {
-  ACTIVITY_REFRESH_MS,
-  ACTIVITY_SAFETY_REFRESH_MS,
-} from './useActivityLoader';
+import useActivityLoader, { ACTIVITY_REFRESH_MS } from './useActivityLoader';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -116,18 +113,11 @@ describe('useActivityLoader', () => {
       );
       expect(activityService.now).toHaveBeenCalledTimes(1);
 
-      // No minute-by-minute polling while healthy, but safety reconciliation runs.
+      // No periodic polling while the stream is healthy.
       await act(async () => {
-        vi.advanceTimersByTime(ACTIVITY_REFRESH_MS * 3);
+        vi.advanceTimersByTime(ACTIVITY_REFRESH_MS * 10);
       });
       expect(activityService.now).toHaveBeenCalledTimes(1);
-
-      await act(async () => {
-        vi.advanceTimersByTime(
-          ACTIVITY_SAFETY_REFRESH_MS - ACTIVITY_REFRESH_MS * 3,
-        );
-      });
-      expect(activityService.now).toHaveBeenCalledTimes(2);
 
       // Stream drops: fallback polling runs.
       await act(async () => {
@@ -136,18 +126,18 @@ describe('useActivityLoader', () => {
       await act(async () => {
         vi.advanceTimersByTime(ACTIVITY_REFRESH_MS);
       });
-      expect(activityService.now).toHaveBeenCalledTimes(3);
+      expect(activityService.now).toHaveBeenCalledTimes(2);
 
-      // Stream reconnects: catches up once, then stops minute-by-minute polling again.
+      // Stream reconnects: catches up once, then stops polling again.
       await act(async () => {
         store.dispatch(notifications.actions.setHealth('healthy'));
       });
-      expect(activityService.now).toHaveBeenCalledTimes(4);
+      expect(activityService.now).toHaveBeenCalledTimes(3);
 
       await act(async () => {
-        vi.advanceTimersByTime(ACTIVITY_REFRESH_MS * 3);
+        vi.advanceTimersByTime(ACTIVITY_REFRESH_MS * 10);
       });
-      expect(activityService.now).toHaveBeenCalledTimes(4);
+      expect(activityService.now).toHaveBeenCalledTimes(3);
     } finally {
       vi.useRealTimers();
     }
