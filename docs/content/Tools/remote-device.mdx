@@ -165,7 +165,8 @@ Open the device from **Settings -> Tools** to:
 - Revoke it.
 
 The device and admin audit feeds report the approval decision and, when available, the start and finish
-times, exit code, output byte counts and any error. New entries leave `stdout_sha256` and `stderr_sha256`
+times, exit code, output byte counts and any error. The byte counts are best effort: they are 0 when the
+server had already cleaned up the finished command. New entries leave `stdout_sha256` and `stderr_sha256`
 empty. Both fields remain in the API response for compatibility.
 
 From the CLI:
