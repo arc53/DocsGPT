@@ -570,3 +570,47 @@ def test_raw_gen_stream_yields_refusal_deltas(openai_llm):
     )
 
     assert chunks == ["I can't ", "help."]
+
+
+def _stream_one_delta(llm, finish_reason="stop", **fields):
+    """Stream a single delta and return everything the generator yields."""
+    delta = types.SimpleNamespace(**{"tool_calls": None, **fields})
+    line = types.SimpleNamespace(
+        choices=[types.SimpleNamespace(delta=delta, finish_reason=finish_reason)]
+    )
+    llm.client.chat.completions.create = lambda **_: iter([line])
+    return list(
+        llm._raw_gen_stream(llm, model="gpt", messages=[{"role": "user", "content": "hi"}])
+    )
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("content", ["Answer", [{"type": "text", "text": "Answer"}]])
+def test_raw_gen_stream_prefers_content_over_a_refusal(openai_llm, content):
+    assert _stream_one_delta(openai_llm, content=content, refusal="No") == ["Answer"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("content, text", [("Answer", "Answer"), (None, "No")])
+def test_forwarded_tool_call_choice_does_not_repeat_the_refusal(openai_llm, content, text):
+    call = types.SimpleNamespace(
+        id="call_1",
+        index=0,
+        function=types.SimpleNamespace(name="search", arguments='{"q": "x"}'),
+    )
+
+    answer, choice = _stream_one_delta(
+        openai_llm, finish_reason="tool_calls", content=content, refusal="No", tool_calls=[call]
+    )
+    parsed = OpenAILLMHandler().parse_response(choice)
+
+    assert answer == text
+    assert not parsed.content
+    assert parsed.finish_reason == "tool_calls"
+    [tool_call] = parsed.tool_calls
+    assert (tool_call.id, tool_call.name, tool_call.arguments, tool_call.index) == (
+        "call_1",
+        "search",
+        '{"q": "x"}',
+        0,
+    )

@@ -1308,6 +1308,12 @@ class OpenAILLM(BaseLLM):
                             setattr(delta, key, None)
 
                 content = getattr(delta, "content", None)
+                refusal = self._extract_refusal_text(delta)
+                if refusal:
+                    # Surfaced below, or dropped in favour of the content. A
+                    # choice forwarded for its tool calls is parsed again, so
+                    # it must not carry the refusal.
+                    delta.refusal = None
                 finish_reason = getattr(choice, "finish_reason", None)
                 if finish_reason:
                     # Recorded before the text branch below can ``continue``,
@@ -1328,6 +1334,7 @@ class OpenAILLM(BaseLLM):
                         yield {"type": "thought", "thought": thought}
                     if text:
                         yield text
+                        refusal = ""
                     # The handler reads a yielded choice's content as answer
                     # text; what the parts held has been surfaced here, and
                     # the chunk's tool calls and finish reason still follow.
@@ -1339,11 +1346,11 @@ class OpenAILLM(BaseLLM):
                     # finish reason or tool calls, so the chunk still has to
                     # go through the handling below.
                     delta.content = content = None
-                refusal = self._extract_refusal_text(delta)
+                    refusal = ""
                 if refusal:
                     # A refusal is the model's answer, sent in its own field.
+                    # Content takes precedence, as when not streaming.
                     yield refusal
-                    delta.refusal = None
 
                 has_tool_calls = bool(getattr(delta, "tool_calls", None))
 
