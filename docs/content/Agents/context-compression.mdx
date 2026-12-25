@@ -89,9 +89,11 @@ The system is modularized into several components in `docsgpt/api/answer/service
 ## Limits
 
 - Context compression summarizes the conversation's messages and tool results, not the documents retrieved for each answer: the summary notes only how many documents an answer used.
-- Context compression works on a conversation DocsGPT stores. A request that sends its own `history` instead of a conversation id is never summarized; that history is trimmed to fit, oldest messages first.
+- Context compression between messages works on a conversation DocsGPT stores. A request that sends its own `history` instead of a conversation id has that history trimmed to fit, oldest messages first; it is summarized only when tool results fill the context during the answer.
+- When someone continues a conversation through a share link, context compression between messages covers only the messages of their own visit. The shared messages are sent word for word, and the oldest are dropped first when they don't fit.
 - Context compression starts at 80% (`COMPRESSION_THRESHOLD_PERCENTAGE`) of the model's context window, or of the agent's **Context limit** when that is lower, and each summary is capped at 4,000 tokens.
 - When context compression fails, for example on an unknown `COMPRESSION_MODEL_OVERRIDE`, the turn goes on with the uncompressed history and the error is only logged.
 - The **Context limit** and **History limit** are per-agent settings. A chat without an agent always uses the model's full context window.
 - An agent's **Context limit** takes 16,000 to 10,000,000 tokens, and its **History limit** at least 4,000 tokens and less than the context limit. A value outside these bounds is refused. See [Per-agent context limit](#per-agent-context-limit) and [Per-agent history limit](#per-agent-history-limit).
 - A **Context limit** or **History limit** at or above the model's context window has no effect.
+- With `ENABLE_CONVERSATION_COMPRESSION` off, DocsGPT summarizes no conversation, so an agent's **History limit** doesn't shorten the conversations it stores.

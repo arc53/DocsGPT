@@ -45,7 +45,7 @@ At `attachment`, the pattern checks (`pii`, `secrets`, `denylist`, `url`, `injec
 - **What the model sees.** The file stays in its list of files, marked as withheld by a content policy, so the numbers of the others don't change. Nothing of it is sent, and no tool can open it by number, ID or name, also when a turn paused for a tool approval resumes.
 - **Later turns.** A `block` control checks the conversation's earlier files on every turn, so a withheld file stays withheld. A pattern check records a flag on the turn the file came with, not again on later ones.
 - **Files without text.** A pattern check has nothing to read in a photo or scan no text was taken from, so it reports *not evaluated*. On an agent that [fails closed](#when-a-check-cannot-run), a blocking pattern check withholds such a file, and so does one in a [floor](#the-instance-floor) that fails closed. To let them through, keep failing open, or have text read from them with [`OCR_ATTACHMENTS_ENABLED`](/Sources/ocr). `injection_model` counts a file without text as clean.
-- **Long files.** The checks read the first 100,000 tokens of a file's text. What follows counts as clean here, but the attachments tool can read it, and a `tool_result` control scans what that tool returns.
+- **Long files.** The checks read at most the first 100,000 tokens of a file's text. What follows counts as clean here, but the attachments tool can read it, and a `tool_result` control scans what that tool returns. `injection_model` reads less, and reports a file it could not read to that point as *not evaluated* (see [Long text](#long-text)).
 
 ### Search tools
 
@@ -125,7 +125,7 @@ Pattern matching for structured identifiers. Reliable for the formats below; it 
 | --- | --- | --- |
 | `entities` | `["EMAIL", "PHONE", "US_SSN", "CREDIT_CARD"]` | Non-empty subset of `EMAIL`, `PHONE`, `US_SSN`, `CREDIT_CARD`, `IPV4`, `IBAN` |
 
-Card numbers must be 13–19 digits and pass a Luhn check before they count, which keeps order numbers and long IDs from matching. An IBAN counts written unbroken or in groups of four separated by single spaces (`DE89 3704 0044 0532 0130 00`), and only when it passes the IBAN check digits (mod 97). Each match is reported under its entity name, so the journal tells you *which* kind of PII appeared.
+Card numbers must be 13–19 digits and pass a Luhn check before they count, which keeps order numbers and long IDs from matching. An IBAN counts written unbroken or in groups of four separated by single spaces (`DE89 3704 0044 0532 0130 00`), and only when it has its country's length and passes the IBAN check digits (mod 97). Each match is reported under its entity name, so the journal tells you *which* kind of PII appeared.
 
 ### `secrets` — Credentials and secrets
 
@@ -156,7 +156,7 @@ At least one of the two lists is required. Hosts are matched against the parsed 
 | --- | --- | --- |
 | `min_hits` | `1` | 1–10. Number of injection-like phrases needed before the check triggers |
 
-Matches the phrasings that appear in real indirect-injection payloads: instruction overrides ("ignore previous instructions"), role hijacks ("you are now…"), system-prompt exfiltration ("reveal your instructions"), fake conversation turns (`system:` at the start of a line) and tool coercion ("you must immediately call the tool…"). It is most valuable at the `retrieval`, `tool_result` and `attachment` stages, where text an attacker may have planted arrives with the user's authority.
+Matches the phrasings that appear in real indirect-injection payloads: instruction overrides ("ignore previous instructions"), role hijacks ("you are now…"), system-prompt exfiltration ("reveal your instructions"), fake conversation turns (`system:` at the start of a line) and tool coercion ("you must immediately call the tool…"). The patterns are in English. The check is most valuable at the `retrieval`, `tool_result` and `attachment` stages, where text an attacker may have planted arrives with the user's authority.
 
 <Callout type="warning">
 This check catches unobfuscated payloads only. A motivated attacker can evade it trivially. Pair it with the `policy` judge if you need semantic coverage.
@@ -245,7 +245,7 @@ Output-only. Measures the lexical overlap between the answer and the retrieved s
 | `min_words` | `25` | 1–1000. Shorter answers are skipped |
 | `require_retrieval` | `true` | When `true`, an answer produced with **no** retrieved sources triggers with category `NO_SOURCES` |
 
-Lexical overlap is a proxy for support, not entailment. Keep this on `flag` until you have tuned the threshold against real traffic. When the sources contain no comparable text the check reports *not evaluated* rather than a verdict.
+Lexical overlap is a proxy for support, not entailment. Keep this on `flag` until you have tuned the threshold against real traffic. When the sources contain no comparable text the check reports *not evaluated* rather than a verdict. Only words in Latin letters and digits are counted, so an answer in another script, such as Russian or Chinese, is skipped as too short.
 
 ### `policy` — Custom policy (LLM judge)
 
@@ -272,10 +272,10 @@ A timeout, a provider error, or a missing judge model is **not** a clean pass. T
 
 | Setting | Default | Meaning |
 | --- | --- | --- |
-| `fail_open` | `true` | Let the turn continue when a check could not run. Set to `false` to block the turn instead whenever a `block` **or** `redact` control could not run — fail-closed exists so that unscanned text never reaches the user, and a broken PII detector would otherwise release exactly what it was there to remove |
-| `timeout_ms` | `2000` | 100–60000. Deadline for the remote checks at one stage. Local pattern checks run inline and are not subject to it |
+| `fail_open` | `true` | Let the turn continue when a check could not run. Set to `false` to block instead whenever a `block` **or** `redact` control could not run: the turn ends at `input` and `output`, and the document, file or tool result is withheld at `retrieval`, `attachment` and `tool_result` — fail-closed exists so that unscanned text never reaches the user, and a broken PII detector would otherwise release exactly what it was there to remove |
+| `timeout_ms` | `2000` | 100–60000. Deadline for the remote checks at one stage. Local checks are subject to it only when they read the same text as a remote one |
 
-Remote controls at one stage run in parallel under a single deadline. At most 8 remote controls run per stage; any beyond that are reported as *not evaluated*.
+Remote controls at one stage run in parallel under a single deadline, together with the local ones that read the same text. At most 8 controls run this way; any beyond that are reported as *not evaluated*. The built-in checks don't reach that number.
 
 ## Guardrails in a workflow
 
@@ -292,13 +292,13 @@ A [workflow](/Agents/nodes) is checked in two places: the run, before its first 
 
 The agent's mode, failure policy, check timeout and block message apply in its steps too. The agent's own `output` controls don't run in a workflow, and nothing checks the run's answer as a whole, such as the text an End node's output template adds.
 
-- **A step that is blocked fails.** When a control blocks a step's message or its answer, the step fails with the block message and isn't retried. The run ends there, and the text it already sent is retracted, as in a chat without a workflow. Inside a [Loop node](/Agents/nodes#loop-node), **When an item fails** decides instead.
+- **A step that is blocked fails.** When a control blocks a step's message or its answer, the step fails with the block message and isn't retried. The run ends there, and the text it already sent is retracted, as in a chat without a workflow. Inside a [Loop node](/Agents/nodes#loop-node), **When an item fails** decides instead. When the loop goes on after a blocked item, nothing is retracted: with **Items at once** set to 1, the part of the answer that already reached the chat stays there and in the saved answer, followed by a line that says the item failed. To keep blocked text out, turn off the step's **Stream output to user** or choose **Stop and fail the loop**.
 - **Documents are checked one by one,** as [a search tool's hits](#search-tools) are. A withheld one becomes the note wherever the workflow prints it, and the step goes on. What a step finds before it answers is checked twice, for the run and for the step: a document flagged there is recorded twice, and a `policy` control costs two model calls.
 - **A withheld file is left out of the run.** A notice in the chat names it, and the zip it came in.
 
 ## Configuring guardrails in the UI
 
-Open the agent in the builder and expand the **Guardrails** section.
+Open the agent in the builder and expand the **Guardrails** section. The workflow builder has no such section: a workflow agent starts with the [defaults for new agents](#defaults-for-new-agents), and you change its controls [through the API](#configuring-guardrails-via-the-api) or an imported agent file.
 
 1. **Enable guardrails.** Nothing runs until this is on.
 2. **Enforcement mode.** Leave it on *Monitor only* while you calibrate; switch to *Enforce everywhere* when the journal looks right.
@@ -584,19 +584,26 @@ Override `validate_settings` to strictly validate and normalise per-control sett
 
 ## Limits
 
-- A workflow agent's own `output` guardrail controls don't run. Only the [instance floor](#the-instance-floor) checks the answers of its AI Agent steps, and nothing checks the run's answer as a whole. See [Guardrails in a workflow](#guardrails-in-a-workflow).
+- Guardrails are off on an agent until someone turns them on or an admin sets a floor or defaults, and their default mode, `monitor_only`, records matches without changing or blocking anything. See [Enforcement modes](#enforcement-modes).
+- A workflow agent's own `output` guardrail controls don't run. Only the [instance floor](#the-instance-floor) checks the answers of its AI Agent steps, and nothing checks the run's answer as a whole. What a Code node outputs or a person writes in an Ask a Person request is checked only where it goes into a later step's message, by the floor's `input` controls. See [Guardrails in a workflow](#guardrails-in-a-workflow).
+- In a [Loop node](/Agents/nodes#text-from-inside-a-loop) that goes on after a failed item, text a step streamed before a guardrail blocked its answer isn't retracted: it stays in the chat and in the saved answer. See [Guardrails in a workflow](#guardrails-in-a-workflow).
+- The workflow builder has no **Guardrails** section. A workflow agent's controls come from the [defaults for new agents](#defaults-for-new-agents), an imported agent file or the [API](#configuring-guardrails-via-the-api).
+- The `output` guardrail controls read the answer, not the model's reasoning: reasoning is streamed and stored unchecked, and is cleared only when a control blocks the answer.
+- Guardrail controls read text only. The picture in an attached photo or scan, and an image a tool returns, are not checked, and a pattern check reports an attached file without text as *not evaluated*.
 - A `tool_result` guardrail control reads what the agent's own tool calls return, not the values a prompt prints with `{{ tools… }}`. See [Tool Pre-Fetching](/Agents/prompts#tool-pre-fetching).
 - A chat without an agent has no guardrails of its own; only the instance floor runs there.
-- The `pii` check finds six kinds of structured identifier: email addresses, phone numbers, US Social Security numbers, card numbers, IPv4 addresses and IBANs. It does not find names or free-text addresses, and it finds phone numbers only in the three, three and four digit shape, with an optional country code.
-- Guardrail pattern checks match formats, not meaning: the `injection` check matches known phrasings and misses obfuscated payloads, and the `groundedness` check measures the overlap of 4-word phrases with the sources, not whether the answer is true.
-- Only the `pii`, `secrets`, `denylist` and `url` checks can redact. The `injection`, `injection_model`, `groundedness` and `policy` checks can only flag or block. Redaction is a safety net, not a data-loss-prevention guarantee: a value that matches no known format passes through.
-- At the `attachment` stage, guardrail controls can flag or withhold a file, not redact it, and the `groundedness` and `policy` checks don't run there. The checks read the first 100,000 tokens of a file's text, and a pattern check reports a file without text as *not evaluated*. See [Attached files](#attached-files).
+- The `pii` check finds six kinds of structured identifier: email addresses, phone numbers, US Social Security numbers, card numbers, IPv4 addresses and IBANs. IPv4 addresses and IBANs are off until you select them. The check does not find names or free-text addresses, and it finds phone numbers only as three, three and four digits with separators between them (`415-555-0123`), with an optional country code.
+- Guardrail pattern checks match formats, not meaning: a value in no known format passes through, and the `injection` check matches known English phrasings and misses obfuscated payloads and other languages.
+- The `groundedness` check measures the overlap of 4-word phrases with the sources, not whether the answer is true. It counts only words in Latin letters and digits, so an answer in another script, such as Russian or Chinese, passes unchecked.
+- Only the `pii`, `secrets`, `denylist` and `url` checks can redact. The `injection`, `injection_model`, `groundedness` and `policy` checks can only flag or block.
+- At the `attachment` stage, guardrail controls can flag or withhold a file, not redact it, and the `groundedness` and `policy` checks don't run there. See [Attached files](#attached-files).
+- Guardrail pattern checks read only the first 100,000 tokens of an attached file's text, and what follows counts as clean.
 - The `injection_model` check runs only while the operator sets `DECISION_INJECTION_ENABLED=true`, and never with `DECISION_MODE=none`. Until then its controls report *not evaluated*. See [When it cannot score](#when-it-cannot-score).
 - The `injection_model` check scores a knowledge source's documents when an agent retrieves them, not when the source is ingested. On a CPU install it scores no retrieved document or attached file during the turn by default: one with no cached score is *not evaluated* that turn and scored in the background. See [Where a document's score comes from](#where-a-documents-score-comes-from).
-- The `injection_model` check reads at most `GUARDRAILS_INJECTION_MAX_WINDOWS` (24) windows of 512 tokens of one text during a turn. See [Long text](#long-text).
-- Remote guardrail checks (`policy` and `injection_model`) at one stage share the stage deadline, `timeout_ms` (default 2,000 ms, 100 to 60,000). A check still running at the deadline is *not evaluated*, and the agent's [failure policy](#when-a-check-cannot-run) applies.
-- The `policy` check sends only the first `max_chars` (default 8,000) characters of the content to the judge, and costs one model call per scanned segment. In `scan_all` mode, at the `output` stage it holds the stream back to sentence boundaries, about 400 characters at a time.
-- Guardrail checks add time to a turn. Local checks add low single-digit milliseconds to a message, and up to about 0.3 s each on an attached file with 400 KB of text. An `injection_model` control on `input` adds about 0.2 s on CPU before the answer starts. A `policy` control adds a model round trip per scanned segment.
-- `POST /api/search` and the MCP server's `search_docs` tool run only the agent's `retrieval` controls, on the passages they return; the search query itself isn't scanned. See [How a turn is scanned](#how-a-turn-is-scanned).
+- The `injection_model` check reads at most `GUARDRAILS_INJECTION_MAX_WINDOWS` (24) windows of 512 tokens of one text during a turn, and `GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS` (64) of an attachment scored after upload. A longer text with no hit in the part read is *not evaluated*. See [Long text](#long-text).
+- Remote guardrail checks (`policy` and `injection_model`) at one stage share the stage deadline, `timeout_ms` (default 2,000 ms, 100 to 60,000). A check still running at the deadline is *not evaluated*, and the agent's [failure policy](#when-a-check-cannot-run) applies: by default the turn continues.
+- The `policy` check sends only the first `max_chars` (default 8,000) characters of the content to the judge, and costs one model call per scanned segment.
+- Guardrail checks add time to a turn. Local checks add low single-digit milliseconds to a message, and up to about 0.3 s each on an attached file with 400 KB of text. An `injection_model` control on `input` adds about 0.2 s on CPU before the answer starts, and a `policy` control the time of its model calls. At the `output` stage in `scan_all` mode, a `policy` control also holds the stream back to sentence boundaries, about 400 characters at a time.
+- `POST /api/search` and the MCP server's `search_docs` tool run only `retrieval` controls, the agent's and the instance floor's, on the passages they return; the search query itself isn't scanned. See [How a turn is scanned](#how-a-turn-is-scanned).
 - An agent takes at most 50 guardrail controls, one per check and stage, and a block message of at most 500 characters. A save past these is refused with HTTP 400.
 - The guardrail journal records what matched, not the text, unless the operator sets `GUARDRAILS_STORE_SCANNED_TEXT=true`, and keeps rows for 30 days (`GUARDRAILS_EVENTS_RETENTION_DAYS`). See [What is stored, and for how long](#what-is-stored-and-for-how-long).

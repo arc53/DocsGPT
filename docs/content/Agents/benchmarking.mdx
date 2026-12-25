@@ -38,7 +38,7 @@ bench/
 
 ```yaml title="bench.yaml"
 agent: my-agent          # key name from `docsgpt-cli keys`, or a literal API key
-target: v1               # v1 | stream | webhook
+target: v1               # v1 | stream | answer | webhook
 # base_url: https://gptcloud.arc53.com
 # webhook_url: https://your-docsgpt/api/webhooks/agents/<token>   # for target: webhook
 # judge:
@@ -51,12 +51,13 @@ timeout: 120s
 
 ## Targets
 
-The same case can be exercised through three wire protocols:
+The same case can be exercised through four wire protocols:
 
 | Target | Protocol | Attachments | Token usage |
 |---|---|---|---|
 | `v1` (default) | `POST /v1/chat/completions`, Bearer key | ✅ | ✅ reported |
 | `stream` | `POST /stream`, SSE events | ✅ | — |
+| `answer` | `POST /api/answer`, one JSON reply | — | — |
 | `webhook` | Agent incoming webhook + `/api/task_status` polling | — | — |
 
 <Callout type="info">
@@ -171,7 +172,7 @@ docsgpt-cli bench --junit report.xml     # JUnit XML for CI test reporting
 ## Limits
 
 - Benchmarks run from `docsgpt-cli` on your own machine or CI runner. DocsGPT itself has no benchmark runner.
-- The `webhook` bench target can't send attachments: an agent's webhook takes only a JSON body or query parameters.
-- Only the `v1` bench target gets token usage back: `POST /stream` and an agent webhook's task result report no token counts.
-- A webhook run stops after `WEBHOOK_RUN_TIMEOUT` (600 seconds by default) and its task ends with the status `timeout`.
+- The `webhook` and `answer` bench targets don't send attachments: a case with `attachments` needs the `v1` or `stream` target.
+- Only the `v1` bench target reports token usage: `POST /stream` and `POST /api/answer` return no token counts, and `docsgpt-cli bench` doesn't read the ones in a webhook's task result.
+- A webhook run stops after `WEBHOOK_RUN_TIMEOUT` (600 seconds by default) and its task ends with the status `timeout`. On a worker that uses Celery's solo pool, the default of `docsgpt worker` on macOS and Windows, the timeout doesn't apply.
 - A webhook run that stops to wait for someone's answer, at an [Ask a Person](/Agents/nodes#ask-a-person-node) step or at a tool approval asked in Activity, ends its task with the status `waiting`. The answer comes later and is not on the task the `webhook` bench target polls.

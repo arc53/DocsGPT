@@ -16,7 +16,7 @@ It works in three places:
 - [Insights topics](#insights-topics): suggests topics from what an agent's users actually asked.
 
 <Callout type="info">
-Draft with DocsGPT never publishes or deletes anything, and saves only one thing on its own: a prompt it wrote for an agent, when you choose **Use this prompt**. The agent itself is saved only when you choose **Save Draft** or **Publish**.
+Draft with DocsGPT never publishes or deletes anything, and saves only one thing on its own: a prompt it wrote for an agent, when you choose **Use this prompt**. The agent itself is saved only when you choose **Save draft** or **Publish**.
 </Callout>
 
 It runs on your [task model](/Using/web-app#task-model). Every button and box below is hidden while the operator has turned it off, or while there is no task model to run on (see [For operators](#for-operators)).
@@ -40,13 +40,13 @@ On a new agent, DocsGPT builds the agent with you in four steps, in the order th
 
 Pick a starting point (**Website chat for customers**, **Internal helpdesk** or **Research assistant**), or describe the agent in the panel (**Describe the agent…**). A starting point shows its first questions straight away, before DocsGPT reads anything: a website chat asks what the company or product is called, an internal helpdesk which areas it covers, and a research assistant what the documents are and who uses it. Your answers, or **Skip and draft**, start the Basics step. A starting point tells every step what that kind of agent needs: a website chat, for example, asks for your company, attaches only what is safe for the public, and recommends the personal-information and prompt-injection checks. Each step ends with a short message, a **Filled 2 fields** line you can open to see what changed, and a button for the next step, such as **Next: Knowledge**. Before you go on, check the step's fields in the form: change them there, or tell DocsGPT what to change (**Or tell me what to change…**). If you edit a field DocsGPT just set, the step says so (**You changed Name in the form.**), and its next turn reads the form as you left it. Writing an approval such as "looks good" works like the button: the step moves on when DocsGPT's answer changes nothing and leaves nothing out, once any open prompt review is finished.
 
-You can also start the build before the form opens. **New Agent** on the Agents page opens **New agent**: a box to describe the agent with a **Build** button, which stays off until you write something, and under it the same three starting points as chips (**Website chat**, **Internal helpdesk** and **Research assistant**). Either one opens the new agent's form with the panel already on Basics. The two blank starts, **Blank agent** and **Blank workflow**, sit at the bottom of the window. Where Draft with DocsGPT is off, the window offers only the two blank starts (**Classic Agent** and **Workflow Agent**).
+You can also start the build before the form opens. **New agent** on the Agents page opens a window with a box to describe the agent with a **Build** button, which stays off until you write something, and under it the same three starting points as chips (**Website chat**, **Internal helpdesk** and **Research assistant**). Either one opens the new agent's form with the panel already on Basics. The two blank starts, **Blank agent** and **Blank workflow**, sit at the bottom of the window. Where Draft with DocsGPT is off, the window offers only the two blank starts (**Classic Agent** and **Workflow Agent**).
 
 The panel's header shows where you are (**Step 2 of 4 · Knowledge**) with a progress bar, and each finished step folds into one line, such as **Basics: Shipping help desk** (**Basics: no name yet** while the agent has none) or **Knowledge: 1 folder and Freight rates**. A step with nothing to set, such as Limits and safety for an editor who can't change the agent's policy, is skipped.
 
 **The more you say, the fewer steps.** When your description already covers a step, for example "use my Ops analyst prompt and the Freight rates tool", DocsGPT fills that step in the same turn, and the header says so (**Step 4 of 4 · Limits and safety · 3 filled at once**). A later step counts as filled only when the draft covers what it is for: Knowledge needs sources, Knowledge folders or tools (an agent type alone isn't enough), and Prompt and starters needs a prompt and starters, drafted or already in the form. **Check the form first** closes the panel so you can look before going on. Limits and safety is never filled ahead this way, but what you wrote counts once you get there: it asks only about what your words leave open (see [Limits and safety](#limits-and-safety)).
 
-When every step is done, the panel says nothing is saved yet: **Publish**, then try the agent in **Preview**, or **Save Draft** to come back later (**Preview** and **Save Draft** are in the toolbar's **⋯** menu). While **Publish** is still off, the message names what it needs instead, such as a name or a prompt, with a link to the first one (**Go to Name**).
+When every step is done, the panel says nothing is saved yet: **Publish**, then try the agent in **Preview**, or **Save draft** to come back later (**Preview** and **Save draft** are in the toolbar's **⋯** menu). While **Publish** is still off, the message names what it needs instead, such as a name or a prompt, with a link to the first one (**Go to Name**).
 
 ### Questions
 
@@ -105,7 +105,7 @@ Each field a draft changed is marked **Drafted**. **Undo** on the marker puts ba
 
 Closing the panel halfway keeps the build: the wand button reads **Resume** while the panel is closed and opens it where you left off. On a phone, the sheet steps aside after each step so you can see the form, and a bar at the bottom holds the step and its **Next** (**Finish** on the last step), which opens the sheet again so you see the next turn, its questions or the done message.
 
-**Save Draft** or **Publish** saves the form as usual, drafted fields included, and their **Drafted** marks go; a field DocsGPT fills while the save is under way keeps its mark. **Publish** also ends the conversation, unless you went on with it while publishing.
+**Save draft** or **Publish** saves the form as usual, drafted fields included, and their **Drafted** marks go; a field DocsGPT fills while the save is under way keeps its mark. **Publish** also ends the conversation, unless you went on with it while publishing.
 
 ### What it may change
 
@@ -276,6 +276,6 @@ See the [REST API reference](/API/reference) for the full schemas.
 - A draft adds at most 30 sources, 30 Knowledge folders and 30 tools at a time, and up to four Insights topics.
 - **Improve** works from Insights only when Insights is on for the instance and the agent, and the agent has at least 10 analyzed conversations in the last 30 days. It lists up to three gaps. See [Fix what Insights found](#fix-what-insights-found).
 - **Suggest from conversations** needs at least 10 conversations in the last 30 days, reads up to 300 recent questions and suggests up to eight topics. See [Insights topics](#insights-topics).
-- Draft with DocsGPT works on prompts of up to 100,000 characters; a longer one is refused with **The prompt is too long**.
+- Draft with DocsGPT works on prompts of up to 100,000 characters. A longer one is refused with **The prompt is too long** in the prompt panel; for an agent that uses one, DocsGPT reads only its start and leaves it as it is. A prompt it writes is at most 20,000 characters, and its edits can't make a prompt longer than that.
 - Draft with DocsGPT runs on a task model; with none it can use, it is hidden for that user.
 - Draft with DocsGPT is rate-limited per user, by default to 10 requests a minute (`DRAFTER_RATE_LIMIT_PER_MINUTE`) and 4 turns running at once (`DRAFTER_MAX_RUNNING_TURNS`), and a turn ends after 300 seconds (`DRAFTER_TURN_TIMEOUT_SECONDS`). Without Redis the rate limits are off. See [For operators](#for-operators).
