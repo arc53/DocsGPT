@@ -17,6 +17,11 @@ from docsgpt.storage.db.serialization import PGNativeJSONEncoder
 from docsgpt.utils import strip_null_bytes
 
 
+# No automatic rerun after a side effect. The next user turn can still
+# collect the original events once, including standalone watches and rounds.
+INTERRUPTED_AFTER_ACTION = "Interrupted after taking action. Waiting for the user."
+
+
 def _dump(value: Any) -> Optional[str]:
     """Serialize ``value`` for a jsonb CAST, stripping NULs Postgres rejects."""
     if value is None:
@@ -115,6 +120,22 @@ class ConversationWakesRepository:
         ).fetchall()
         return sorted((row_to_dict(r) for r in rows), key=lambda r: str(r.get("created_at") or ""))
 
+    def lock_owned(self, wakes: List[dict]) -> List[dict]:
+        """Lock only this attempt's claims before settling them or returning job results.
+
+        Stale recovery can hand the same wake to another worker, incrementing
+        its attempt counter. The earlier worker must leave that claim alone.
+        """
+        current = self._conn.execute(
+            text(
+                "SELECT id, attempts FROM conversation_wakes WHERE id = ANY(CAST(:ids AS uuid[])) "
+                "AND status = 'claimed' ORDER BY id FOR UPDATE"
+            ),
+            {"ids": [str(w["id"]) for w in wakes]},
+        )
+        attempts = {str(row.id): row.attempts for row in current}
+        return [w for w in wakes if attempts.get(str(w["id"])) == w["attempts"]]
+
     def release(self, wake_ids: Iterable[str]) -> int:
         """Put claimed wakes back to ``pending`` (the turn could not run yet)."""
         ids = [str(i) for i in wake_ids]
@@ -162,7 +183,7 @@ class ConversationWakesRepository:
         exclude_sources: Sequence[str] = (),
         exclude_key_suffix: Optional[str] = None,
     ) -> List[dict]:
-        """Take every pending wake of a conversation for the user's new message.
+        """Take pending and interrupted user-only events for the user's new message.
 
         Args:
             conversation_id: The conversation.
@@ -179,7 +200,8 @@ class ConversationWakesRepository:
             text(
                 "UPDATE conversation_wakes SET status = 'folded', delivered_at = now() "
                 "WHERE conversation_id = CAST(:conversation_id AS uuid) AND user_id = :user_id "
-                "AND status = 'pending' AND NOT (source = ANY(:exclude)) "
+                "AND (status = 'pending' OR (status = 'failed' AND error = :interrupted)) "
+                "AND NOT (source = ANY(:exclude)) "
                 "AND (CAST(:suffix AS text) IS NULL OR right(dedupe_key, length(:suffix)) <> :suffix) RETURNING *"
             ),
             {
@@ -187,6 +209,7 @@ class ConversationWakesRepository:
                 "user_id": user_id,
                 "exclude": list(exclude_sources),
                 "suffix": exclude_key_suffix,
+                "interrupted": INTERRUPTED_AFTER_ACTION,
             },
         ).fetchall()
         return sorted((row_to_dict(r) for r in rows), key=lambda r: str(r.get("created_at") or ""))

@@ -33,14 +33,14 @@ import json
 import logging
 import uuid
 from contextlib import nullcontext
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Callable, Dict, List, Optional, Tuple
 
 from sqlalchemy import Connection, text
 
 from docsgpt.background import jobs, wake
 from docsgpt.background.context import BackgroundContext, auto_resume_allowed
 from docsgpt.background.events import publish_conversation_continued
-from docsgpt.background.live_turn import LiveTurn
+from docsgpt.background.live_turn import LiveTurn, turn_failure
 from docsgpt.core.settings import settings
 from docsgpt.error import user_facing_error
 from docsgpt.guardrails.config import context_window_limit_of
@@ -49,7 +49,7 @@ from docsgpt.quotas.payer import published_access_payer
 from docsgpt.storage.db.base_repository import row_to_dict
 from docsgpt.storage.db.repositories.agents import agent_row_to_dict
 from docsgpt.storage.db.repositories.background_jobs import BackgroundJobsRepository
-from docsgpt.storage.db.repositories.conversation_wakes import ConversationWakesRepository
+from docsgpt.storage.db.repositories.conversation_wakes import INTERRUPTED_AFTER_ACTION, ConversationWakesRepository
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository, MessageUpdateOutcome
 from docsgpt.storage.db.repositories.tool_call_attempts import ToolCallAttemptsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
@@ -120,14 +120,14 @@ def consecutive_continuations(messages: List[Dict[str, Any]]) -> int:
     return count
 
 
-def _claim(conversation_id: str, limit: int) -> Tuple[Optional[List[Dict[str, Any]]], bool]:
+def _claim(conversation_id: str, limit: int) -> Tuple[List[dict], List[dict], Optional[str]]:
     """Claim the conversation's pending wakes, unless another continuation holds some.
 
     The conversation row lock serializes claimers, so two tasks never run a
     continuation in one conversation at once.
 
     Returns:
-        ``(wakes, busy)``: ``busy`` when another continuation is running.
+        The wakes, the history used for this claim and any reason to defer.
     """
     with db_session() as conn:
         conn.execute(
@@ -142,8 +142,13 @@ def _claim(conversation_id: str, limit: int) -> Tuple[Optional[List[Dict[str, An
             {"cid": conversation_id, "ttl": CLAIM_TTL_SECONDS},
         ).fetchone()
         if running is not None:
-            return None, True
-        return ConversationWakesRepository(conn).claim_batch(conversation_id, limit=limit), False
+            return [], [], "busy"
+        # An interrupted worker can release its wakes and commit a failed
+        # message while this task waits for the lock. Count that turn too.
+        messages = ConversationsRepository(conn).get_messages(conversation_id)
+        if consecutive_continuations(messages) >= int(settings.AUTO_RESUME_MAX_CONSECUTIVE):
+            return [], messages, "capped"
+        return ConversationWakesRepository(conn).claim_batch(conversation_id, limit=limit), messages, None
 
 
 def _take_job_results(wakes: List[Dict[str, Any]]) -> Tuple[List[Dict[str, Any]], List[Dict[str, Any]]]:
@@ -171,7 +176,9 @@ def _settle(wakes: List[Dict[str, Any]], status: str, *, message_id: Optional[st
             job_state: Optional[str] = None, error: Optional[str] = None) -> None:
     """Record the outcome on the wakes, and on their jobs' delivery state."""
     with db_session() as conn:
-        ConversationWakesRepository(conn).mark([w["id"] for w in wakes], status, message_id=message_id, error=error)
+        repo = ConversationWakesRepository(conn)
+        wakes = repo.lock_owned(wakes)
+        repo.mark([w["id"] for w in wakes], status, message_id=message_id, error=error)
         jobs_repo = BackgroundJobsRepository(conn)
         for event in wakes:
             if not is_final_job_event(event):
@@ -185,14 +192,15 @@ def _settle(wakes: List[Dict[str, Any]], status: str, *, message_id: Optional[st
                 jobs_repo.set_followup(job_id, message_id)
 
 
-def _release(wakes: List[Dict[str, Any]]) -> None:
-    """Hand claimed wakes and their job results back, for a later turn or the user's next message."""
-    with db_session() as conn:
-        ConversationWakesRepository(conn).release([w["id"] for w in wakes])
-        jobs_repo = BackgroundJobsRepository(conn)
-        for event in wakes:
-            if is_final_job_event(event):
-                jobs_repo.release_delivery(str(event["ref_id"]), "resumed")
+def _release(conn: Connection, wakes: List[Dict[str, Any]]) -> None:
+    """Return inputs only when the interrupted message commits and counts towards the turn cap."""
+    repo = ConversationWakesRepository(conn)
+    wakes = repo.lock_owned(wakes)
+    repo.release([w["id"] for w in wakes])
+    jobs_repo = BackgroundJobsRepository(conn)
+    for event in wakes:
+        if is_final_job_event(event):
+            jobs_repo.release_delivery(str(event["ref_id"]), "resumed")
 
 
 def _agent_config(conn: Connection, conversation: Dict[str, Any], model_id: Optional[str]) -> Optional[dict]:
@@ -430,19 +438,17 @@ def continue_conversation_body(conversation_id: str, attempt: int = 0) -> Dict[s
             # Retirement schedules the queued events. The sweep covers a missed signal.
             return {"state": "paused"}
         allowed = auto_resume_allowed(conn, conversation_id, user_id)
-        messages = ConversationsRepository(conn).get_messages(conversation_id)
     if not allowed:
         # Job results stay deliverable to check_job and the user's next message.
         _drop_pending(conversation_id)
         return {"state": "not_allowed"}
     if busy:
         return _defer(conversation_id, attempt, "a generation is running")
-    if consecutive_continuations(messages) >= int(settings.AUTO_RESUME_MAX_CONSECUTIVE):
+    wakes, messages, blocked = _claim(conversation_id, wake.MAX_BATCH)
+    if blocked == "capped":
         logger.info("continuation cap reached in %s; events wait for the user", conversation_id)
         return {"state": "capped"}
-
-    wakes, other_running = _claim(conversation_id, wake.MAX_BATCH)
-    if other_running:
+    if blocked == "busy":
         return _defer(conversation_id, attempt, "another continuation is running")
     if not wakes:
         return {"state": "idle"}
@@ -466,8 +472,8 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
     """Run the turn for the claimed wakes and deliver its answer as ``message_id`` (or stay silent).
 
     The message is written while the turn runs (:class:`LiveTurn`), so the
-    chat shows it working and can stop it; a silent or failed turn takes it
-    back out, except one refused for its model, which says so. When the row can't be reserved the message is appended at the end.
+    chat shows it working and can stop it. A model refusal or interrupted
+    answer stays visible. If reservation fails the message is appended at the end.
     """
     conversation_id = str(conversation["id"])
     user_id = conversation["user_id"]
@@ -502,7 +508,15 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
 
     # A stop by a limit fails like a refusal before the run: its results wait for the next turn.
     limit_stop = outcome.get("error_type") in RUN_LIMIT_ERROR_TYPES
-    if not stopped and outcome.get("error_type") not in (None, "TimeLimit") and (not answer or limit_stop):
+    progress = bool(outcome.get("tool_calls") or outcome.get("steps_completed"))
+    interrupted = (
+        outcome.get("error_type") == "stream_error"
+        and not outcome.get("guardrail_blocked")
+        and (progress or outcome.get("buffered_tool_input"))
+    )
+    if not stopped and outcome.get("error_type") not in (None, "TimeLimit") and (
+        (not answer and not interrupted) or limit_stop
+    ):
         if live is not None:
             live.discard()
         _settle(wakes, "failed", job_state="pending", error=str(outcome.get("error") or "")[:500])
@@ -515,23 +529,45 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
         wake.schedule_pending(conversation_id)
         return {"state": "suppressed", "events": len(wakes)}
 
+    failure = turn_failure(outcome, stopped=stopped)
+    # A fresh turn cannot deduplicate calls from the failed turn's journal.
+    # Only replay events automatically if no tool or workflow step ran.
+    retry = (
+        failure.get("error_code") == "stream_error"
+        and not progress
+        and not outcome.get("budget_deferred")
+    )
+    if failure and not retry:
+        reason = INTERRUPTED_AFTER_ACTION if interrupted and progress else failure["error"]
+        _settle(wakes, "failed", job_state="pending", error=reason)
+
+    def release_inputs(conn: Connection) -> None:
+        _release(conn, wakes)
+
+    on_saved = release_inputs if retry else None
+    save_error = "the continuation's message could not be saved"
     if live is None:
-        message_id = str(_append(conversation, wakes, outcome, message_id=message_id)["id"])
+        try:
+            row = _append(conversation, wakes, outcome, message_id=message_id, failure=failure, on_saved=on_saved)
+        except Exception:
+            if not retry:
+                raise
+            logger.exception("continuation %s: appending its interrupted message failed", message_id)
+            _settle(wakes, "failed", job_state="pending", error=save_error)
+            return {"state": "failed"}
+        message_id = str(row["id"])
     else:
         metadata = {**_responses_metadata(outcome), **_wake_metadata(wakes)}
-        saved = live.finish(outcome, metadata=metadata, stopped=stopped)
+        saved = live.finish(outcome, metadata=metadata, stopped=stopped, on_saved=on_saved)
         if saved is not MessageUpdateOutcome.UPDATED:
             if saved is not MessageUpdateOutcome.NOT_FOUND:
                 # The save failed: take the half-written row out (the reconciler fails it if this can't).
                 live.discard()
-            # The results stay deliverable to the user's next message.
-            _settle(wakes, "failed", job_state="pending", error="the continuation's message could not be saved")
+            if not failure or retry:
+                _settle(wakes, "failed", job_state="pending", error=save_error)
             return {"state": "superseded_by_user" if saved is MessageUpdateOutcome.NOT_FOUND else "failed"}
     _link_turn(message_id, outcome)
-    if outcome.get("error_type") == "TimeLimit":
-        # A failed message is left out of replay, so the results stay deliverable to the user's next message.
-        _settle(wakes, "failed", job_state="pending", error="Stopped: time limit.")
-    else:
+    if not failure:
         _settle(wakes, "delivered", message_id=message_id)
     publish_conversation_continued(user_id, conversation_id, message_id, wakes[0].get("source") or "job")
     if stopped:
@@ -549,10 +585,10 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
         except Exception:
             logger.exception("continuation %s: deferring the next round failed", message_id)
         return {"state": "deferred", "message_id": message_id, "events": len(wakes)}
-    if outcome.get("error_type") == "TimeLimit":
+    if failure:
         # Wakes that arrived during the run are still owed a turn.
         wake.schedule_pending(conversation_id)
-        return {"state": "failed", "message_id": message_id, "error": "TimeLimit"}
+        return {"state": "failed", "message_id": message_id, "error": outcome["error_type"]}
     _notify(conversation, wakes, answer)
     wake.schedule_pending(conversation_id)
     return {"state": "delivered", "message_id": message_id, "events": len(wakes)}
@@ -838,7 +874,8 @@ def _responses_metadata(outcome: Dict[str, Any]) -> Dict[str, Any]:
 
 def _append(
     conversation: Dict[str, Any], wakes: List[Dict[str, Any]], outcome: Dict[str, Any], *, message_id: str,
-    failure: Optional[Dict[str, Any]] = None,
+    failure: Dict[str, Any],
+    on_saved: Optional[Callable[[Connection], None]] = None,
 ) -> Dict[str, Any]:
     """Append the continuation as an assistant turn; its prompt is the event text, marked as not the user's.
 
@@ -847,15 +884,14 @@ def _append(
         wakes: The events the turn answers.
         outcome: What the turn produced.
         message_id: The id the message is written under.
-        failure: The ``error`` and ``error_code`` of a turn refused before it ran; saves it as failed.
+        failure: The ``error`` and ``error_code`` of a refused or interrupted turn, or an empty mapping.
+        on_saved: Update the turn's inputs in the same transaction as the appended row.
 
     Returns:
         The message row.
     """
-    if failure is None and outcome.get("error_type") == "TimeLimit":
-        failure = {"error": "Stopped: time limit.", "error_code": "time_limit"}
     with db_session() as conn:
-        return ConversationsRepository(conn).append_message(
+        row = ConversationsRepository(conn).append_message(
             str(conversation["id"]),
             {
                 "id": message_id,
@@ -869,9 +905,12 @@ def _append(
                 # the wake: without it the user's next turn cannot chain onto
                 # this one and resends the whole history.
                 "status": "failed" if failure else "complete",
-                "metadata": {**_responses_metadata(outcome), **_wake_metadata(wakes), **(failure or {})},
+                "metadata": {**_responses_metadata(outcome), **_wake_metadata(wakes), **failure},
             },
         )
+        if on_saved is not None:
+            on_saved(conn)
+        return row
 
 
 def _link_turn(message_id: str, outcome: Dict[str, Any]) -> None:

@@ -549,6 +549,49 @@ class TestContinuation:
         assert continuation.continue_conversation_body(conversation_id, 0)["state"] == "capped"
         assert _wakes(bg_db, conversation_id)[0]["status"] == "pending"
 
+    def test_buffered_proposal_can_retry_within_the_cap(self, bg_db, conversation, scheduled, events, monkeypatch):
+        """A partial tool delta did not run an action and still counts as an automatic attempt."""
+        conversation_id, _ = conversation
+        _queue(conversation_id, "proposal")
+        monkeypatch.setattr(continuation.settings, "AUTO_RESUME_MAX_CONSECUTIVE", 1)
+        monkeypatch.setattr(
+            continuation, "_run_turn", lambda *a, **kw: {"error_type": "stream_error", "buffered_tool_input": True}
+        )
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "failed"
+        assert _wakes(bg_db, conversation_id)[0]["status"] == "pending"
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "capped"
+
+    def test_claim_uses_history_under_the_lock(self, bg_db, conversation, scheduled, events, turn, monkeypatch):
+        """A different worker finishes after the early read and before this task claims."""
+        conversation_id, _ = conversation
+        _queue(conversation_id, "late")
+        monkeypatch.setattr(continuation.settings, "AUTO_RESUME_MAX_CONSECUTIVE", 1)
+        claim = continuation._claim
+
+        def finish_before_claim(*args):
+            with bg_db.begin() as conn:
+                ConversationsRepository(conn).append_message(
+                    conversation_id, {"prompt": "event", "response": "partial", "metadata": {"wake": {}}}
+                )
+            return claim(*args)
+
+        monkeypatch.setattr(continuation, "_claim", finish_before_claim)
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "capped"
+        assert _wakes(bg_db, conversation_id)[0]["status"] == "pending"
+
+    def test_late_worker_cannot_release_a_newer_claim(self, bg_db, conversation, scheduled):
+        """The original worker resumes after the sweeper and a new claim."""
+        conversation_id, _ = conversation
+        _queue(conversation_id, "reclaimed")
+        with bg_db.begin() as conn:
+            repo = ConversationWakesRepository(conn)
+            original = repo.claim_batch(conversation_id)
+            repo.release([original[0]["id"]])
+            newer = repo.claim_batch(conversation_id)
+            assert newer[0]["attempts"] > original[0]["attempts"]
+            continuation._release(conn, original)
+        assert _wakes(bg_db, conversation_id)[0]["status"] == "claimed"
+
     def test_a_failed_turn_leaves_the_result_for_the_user(self, bg_db, conversation, scheduled, events, monkeypatch):
         conversation_id, message_id = conversation
         job = _finished_job(conversation_id, message_id)
@@ -562,21 +605,125 @@ class TestContinuation:
         assert _job(bg_db, job["id"])["delivery_state"] == "pending"
         assert _wakes(bg_db, conversation_id)[0]["status"] == "failed"
 
-    @pytest.mark.parametrize("answer", ["", "Partial progress"])
-    def test_a_time_limit_leaves_the_result_for_the_user(self, bg_db, conversation, scheduled, events,
-                                                         monkeypatch, answer):
-        # A failed message is left out of replay, so a partial answer does not deliver the result either.
+    @pytest.mark.parametrize(
+        "answer,error_type",
+        [("", "TimeLimit"), ("Partial progress", "TimeLimit"), ("Partial progress", "stream_error")],
+    )
+    def test_an_interrupted_turn_leaves_the_result_for_the_user(
+        self, bg_db: Engine, conversation: tuple, scheduled: list, events: tuple, monkeypatch: pytest.MonkeyPatch,
+        answer: str, error_type: str,
+    ) -> None:
+        """A failed message is left out of replay, so a partial answer cannot deliver the result."""
         conversation_id, message_id = conversation
         job = _finished_job(conversation_id, message_id)
         wake.on_job_finished(job)
         monkeypatch.setattr(
             continuation, "_run_turn",
-            lambda *a, **kw: {"answer": answer, "tool_calls": [], "error_type": "TimeLimit",
-                              "error": "Stopped: time limit."},
+            lambda *a, **kw: {"answer": answer, "tool_calls": [], "error_type": error_type},
         )
         assert continuation.continue_conversation_body(conversation_id, 0)["state"] == "failed"
+        assert events[1] == []
         assert _job(bg_db, job["id"])["delivery_state"] == "pending"
+        expected = "pending" if error_type == "stream_error" else "failed"
+        assert _wakes(bg_db, conversation_id)[0]["status"] == expected
+
+    @pytest.mark.parametrize("reserve", [True, False])
+    def test_interrupted_batch_survives_worker_exit_after_writing_the_message(
+        self, bg_db: Engine, conversation: tuple, scheduled: list, events: tuple, monkeypatch: pytest.MonkeyPatch,
+        turn: tuple, reserve: bool,
+    ) -> None:
+        """A fresh worker can take both the finished job and the one-off events exactly once."""
+        conversation_id, message_id = conversation
+        job = _finished_job(conversation_id, message_id)
+        wake.on_job_finished(job)
+        _queue(conversation_id, "watch", source="job", ref_id=job["id"])
+        _queue(conversation_id, "round", source="continuation", ref_id=message_id)
+
+        def worker_exit(*args: object) -> None:
+            raise RuntimeError("worker exited")
+
+        with monkeypatch.context() as m:
+            if not reserve:
+                m.setattr(continuation.LiveTurn, "open", lambda *a, **kw: None)
+            m.setattr(continuation, "_run_turn", lambda *a, **kw: {"answer": "Partial", "error_type": "stream_error"})
+            m.setattr(continuation, "_link_turn", worker_exit)
+            with pytest.raises(RuntimeError, match="worker exited"):
+                continuation.continue_conversation_body(conversation_id)
+        assert _messages(bg_db, conversation_id)[-1]["status"] == "failed"
+        assert _job(bg_db, job["id"])["delivery_state"] == "pending"
+        assert [row["status"] for row in _wakes(bg_db, conversation_id)] == ["pending"] * 3
+        assert not events[1]
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "delivered"
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "idle"
+        assert turn[1] == [[f"job:{job['id']}:final", "watch", "round"]]
+        assert len(events[1]) == 1
+
+    @pytest.mark.parametrize("answer", ["Partial", ""])
+    @pytest.mark.parametrize("reserve", [True, False])
+    def test_an_interruption_after_a_tool_does_not_repeat_the_action(
+        self, bg_db: Engine, conversation: tuple, scheduled: list, events: tuple, monkeypatch: pytest.MonkeyPatch,
+        reserve: bool, answer: str,
+    ) -> None:
+        """A fresh turn has no journal protection for a previous turn's side effects."""
+        conversation_id, message_id = conversation
+        job = _finished_job(conversation_id, message_id)
+        wake.on_job_finished(job)
+        _queue(conversation_id, "watch", source="job", ref_id=job["id"])
+        _queue(conversation_id, "round", source="continuation", ref_id=message_id)
+        runs = []
+
+        def interrupted(*args: object, **kwargs: object) -> dict:
+            runs.append("run_code")
+            return {
+                "answer": answer, "error_type": "stream_error",
+                "tool_calls": [{"call_id": "c1", "name": "run_code", "status": "completed", "result": "done"}],
+            }
+
+        if not reserve:
+            monkeypatch.setattr(continuation.LiveTurn, "open", lambda *a, **kw: None)
+        monkeypatch.setattr(continuation, "_run_turn", interrupted)
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "failed"
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "idle"
+        assert runs == ["run_code"]
+        row = _messages(bg_db, conversation_id)[-1]
+        assert row["status"] == "failed" and row["tool_calls"][0]["result"] == "done"
         assert _wakes(bg_db, conversation_id)[0]["status"] == "failed"
+        assert _job(bg_db, job["id"])["delivery_state"] == "pending"
+        assert not events[1]
+        question, _ = fold.fold_turn(conversation_id, "u1", "what happened?")
+        assert "event watch" in question and "event round" in question
+        assert "Do not repeat" in question
+        assert fold.claim_for_turn(conversation_id, "u1") == []
+
+    @pytest.mark.parametrize("reserve", [True, False])
+    def test_failed_interruption_save_does_not_requeue_the_batch(
+        self, bg_db: Engine, conversation: tuple, scheduled: list, events: tuple, monkeypatch: pytest.MonkeyPatch,
+        reserve: bool,
+    ) -> None:
+        """No saved row means no automatic turn counted towards the consecutive cap."""
+        from docsgpt.background.live_turn import MessageUpdateOutcome
+
+        conversation_id, message_id = conversation
+        job = _finished_job(conversation_id, message_id)
+        wake.on_job_finished(job)
+        _queue(conversation_id, "watch")
+        monkeypatch.setattr(
+            continuation, "_run_turn", lambda *a, **kw: {"answer": "Partial", "error_type": "stream_error"}
+        )
+        if reserve:
+            monkeypatch.setattr(continuation.LiveTurn, "finish", lambda *a, **kw: MessageUpdateOutcome.INVALID)
+        else:
+            monkeypatch.setattr(continuation.LiveTurn, "open", lambda *a, **kw: None)
+
+            def failed_append(*args: object, **kwargs: object) -> None:
+                raise RuntimeError("write failed")
+
+            monkeypatch.setattr(ConversationsRepository, "append_message", failed_append)
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "failed"
+        assert [row["status"] for row in _wakes(bg_db, conversation_id)] == ["failed", "failed"]
+        assert _job(bg_db, job["id"])["delivery_state"] == "pending"
+        assert continuation.continue_conversation_body(conversation_id)["state"] == "idle"
+        assert not events[1]
 
     def test_the_turn_runs_as_the_reserved_message_and_can_hand_off(self, bg_db, conversation, scheduled, events,
                                                                     monkeypatch):

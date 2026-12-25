@@ -12,7 +12,7 @@ from openai import APIError, BadRequestError, OpenAI
 from docsgpt.attachment_names import normalize_attachment_filename
 from docsgpt.core import log_context
 from docsgpt.core.settings import settings
-from docsgpt.llm.base import BaseLLM, optional_int
+from docsgpt.llm.base import BaseLLM, ProviderStreamError, optional_int
 from docsgpt.llm.credential_scope import OPENAI_DEFAULT_BASE_URL, check_credential_scope
 from docsgpt.llm.deadlines import provider_event, stream_commit
 from docsgpt.llm.tool_images import (
@@ -180,7 +180,7 @@ def _truncate_base64_for_logging(messages):
     return truncated
 
 
-class ResponsesAPIError(RuntimeError):
+class ResponsesAPIError(ProviderStreamError):
     """A Responses call the provider failed, with the provider's error code.
 
     Attributes:
@@ -2241,7 +2241,7 @@ class OpenAILLM(BaseLLM):
                         )
                         return
                     status_error = self._responses_status_error(incomplete_response)
-                    raise RuntimeError(
+                    raise ResponsesAPIError(
                         status_error or "Responses API incomplete: unknown reason"
                     )
                 elif etype == "response.failed":

@@ -8,7 +8,7 @@ from contextlib import contextmanager
 
 import pytest
 from celery.exceptions import SoftTimeLimitExceeded
-from sqlalchemy import text
+from sqlalchemy import Engine, text
 
 from docsgpt.background import continuation, live_turn, wake
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
@@ -264,12 +264,15 @@ class TestLiveContinuation:
             status = conn.execute(text("SELECT status FROM conversation_wakes WHERE dedupe_key = 'k1'")).scalar()
         assert status == "failed"
 
-    def test_a_failed_save_takes_the_row_out_and_keeps_the_results(self, bg_db, conversation, quiet, monkeypatch):
+    @pytest.mark.parametrize("error_type", [None, "stream_error"])
+    def test_a_failed_save_takes_the_row_out_and_keeps_the_results(
+        self, bg_db, conversation, quiet, monkeypatch, error_type
+    ):
         monkeypatch.setattr(
             live_turn.LiveTurn, "finish", lambda self, *a, **kw: live_turn.MessageUpdateOutcome.INVALID
         )
         conversation_id, _ = conversation
-        seen = _install(monkeypatch, lambda message_id, live: _outcome("Lost."))
+        seen = _install(monkeypatch, lambda message_id, live: _outcome("Lost.", error_type=error_type))
         _queue(conversation_id)
         assert continuation.continue_conversation_body(conversation_id, 0)["state"] == "failed"
         assert _row(bg_db, seen["message_id"]) is None
@@ -406,6 +409,51 @@ def test_repositories_ignore_ids_that_are_not_uuids(pg_conn):
 
 
 class TestBudgetContinuation:
+    @pytest.mark.parametrize("reserve", [True, False])
+    def test_interrupted_answer_is_saved_as_failed(
+        self, bg_db: Engine, conversation: tuple, quiet: dict, monkeypatch: pytest.MonkeyPatch, reserve: bool
+    ) -> None:
+        """Keep progress without announcing a successful turn, even when the live row could not be reserved."""
+
+        def body(message_id: str, live: live_turn.LiveTurn | None) -> dict:
+            if live is not None:
+                live.event({"answer": "Partial"})
+            return _outcome("Partial", error_type="stream_error", error="private provider detail")
+
+        if not reserve:
+            monkeypatch.setattr(continuation.LiveTurn, "open", lambda *a, **kw: None)
+        seen = _install(monkeypatch, body)
+        _queue(conversation[0])
+        result = continuation.continue_conversation_body(conversation[0], 0)
+        assert result["state"] == "failed"
+        assert result["error"] == "stream_error"
+        assert quiet["notified"] == []
+        message_id = seen["message_id"]
+        row = _row(bg_db, message_id)
+        assert row["status"] == "failed" and row["response"] == "Partial"
+        assert row["message_metadata"]["error_code"] == "stream_error"
+        assert "private provider detail" not in row["message_metadata"]["error"]
+        if reserve:
+            terminal, event = _journal(bg_db, message_id)[-1]
+            assert terminal == "error" and event["code"] == "stream_error"
+            assert event["error"] == row["message_metadata"]["error"]
+
+    def test_time_limit_after_deferral_queues_the_next_round(
+        self, bg_db: Engine, conversation: tuple, quiet: dict, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A late timeout cannot lose the round the agent already asked to defer."""
+        seen = _install(
+            monkeypatch, lambda mid, live: _outcome("Progress", error_type="TimeLimit", budget_deferred=True)
+        )
+        _queue(conversation[0])
+        result = continuation.continue_conversation_body(conversation[0])
+        assert result["state"] == "deferred"
+        assert _row(bg_db, seen["message_id"])["status"] == "failed"
+        assert not quiet["notified"]
+        with bg_db.connect() as conn:
+            pending = conn.scalars(text("SELECT dedupe_key FROM conversation_wakes WHERE status = 'pending'"))
+            assert list(pending) == [f"round:{seen['message_id']}"]
+
     def test_time_limit_saves_failed_partial_answer(self, bg_db, conversation, quiet, monkeypatch):
         def body(message_id, live):
             live.event({"answer": "Saved progress"})

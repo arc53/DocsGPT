@@ -1,7 +1,7 @@
 """Integration tests for LLM fallback behaviour.
 
-Verifies that when a primary model fails (immediately or mid-stream), the
-per-agent backup model is used before the global FALLBACK_* settings.
+Before an answer starts, the per-agent backup takes precedence over the
+global FALLBACK_* settings. Partial answers must never be replayed.
 """
 
 import copy
@@ -371,8 +371,8 @@ class TestStreamingFallback:
         assert chunks == ["fallback1", "fallback2"]
         assert backup.gen_stream_called
 
-    def test_stream_mid_stream_failure_uses_backup(self, patch_model_utils):
-        """Primary yields some chunks then fails → backup stream follows partial output."""
+    def test_stream_failure_after_text_propagates(self, patch_model_utils) -> None:
+        """A second model would restart the answer and duplicate the prefix."""
         backup = FakeLLM(stream_chunks=["recovery1", "recovery2"])
 
         patch_model_utils(
@@ -386,9 +386,11 @@ class TestStreamingFallback:
             fail_at=2,  # yields ok1, ok2, then fails before ok3
             backup_models=["backup-model"],
         )
-        chunks = list(primary.gen_stream(**CALL_ARGS))
-        # First two from primary, then full backup stream
-        assert chunks == ["ok1", "ok2", "recovery1", "recovery2"]
+        stream = primary.gen_stream(**CALL_ARGS)
+        assert [next(stream), next(stream)] == ["ok1", "ok2"]
+        with pytest.raises(RuntimeError, match="mid-stream failure"):
+            next(stream)
+        assert not backup.gen_stream_called
 
     def test_stream_no_fallback_raises(self, monkeypatch):
         """Primary stream fails and no fallback → exception propagates."""
@@ -493,31 +495,46 @@ class TestStreamingFallback:
         assert primary.stream_calls == 2
         assert backup.gen_stream_called
 
-    def test_stream_transport_error_after_yield_skips_retry(
-        self, patch_model_utils
-    ):
-        """Transport error AFTER a chunk was yielded → don't retry the
-        primary (would duplicate delivered content), go straight to
-        fallback.
-        """
-        backup = FakeLLM(stream_chunks=["b1"])
-        patch_model_utils(
-            get_provider=lambda m, **_kwargs: "openai",
-            get_api_key=lambda p: "k",
-            create_llm=lambda type, **kw: backup,
-        )
-        primary = FakeLLM(
-            stream_chunks=["ok1", "ok2", "ok3"],
-            fail_at=2,  # yields ok1, ok2, then RemoteProtocolError
-            error_class=httpx.RemoteProtocolError,
-            backup_models=["backup-model"],
-        )
-        chunks = list(primary.gen_stream(**CALL_ARGS))
+    @pytest.mark.parametrize("schedule", [[1], [0, 1]])
+    def test_partial_json_never_restarts_on_another_model(self, schedule: list[int]) -> None:
+        """A disconnect on either attempt must not splice two JSON answers together."""
+        from docsgpt.llm.handlers.openai import OpenAILLMHandler
 
-        # Primary emitted two chunks, then straight to fallback (no retry).
-        assert chunks == ["ok1", "ok2", "b1"]
-        assert primary.stream_calls == 1
-        assert backup.gen_stream_called
+        primary = FakeLLM(
+            stream_chunks=['{"total":', "42}"],
+            fail_schedule=schedule,
+            error_class=httpx.RemoteProtocolError,
+        )
+        backup = FakeLLM(stream_chunks=['{"total":42}'])
+        primary._fallback_llm = backup
+        stream = OpenAILLMHandler().handle_streaming(
+            types.SimpleNamespace(llm=primary), primary.gen_stream(**CALL_ARGS), {}, []
+        )
+        assert next(stream) == '{"total":'
+        with pytest.raises(httpx.RemoteProtocolError):
+            next(stream)
+        assert primary.stream_calls == len(schedule)
+        assert not backup.gen_stream_called
+
+    def test_tool_call_prevents_restarting_the_stream(self) -> None:
+        """A tool call sent before an error must not be followed by a second attempt."""
+        call = types.SimpleNamespace(delta=types.SimpleNamespace(tool_calls=[{"id": "one"}]))
+        primary = FakeLLM(stream_chunks=[call, "tail"], fail_at=1)
+        backup = FakeLLM(stream_chunks=[call])
+        primary._fallback_llm = backup
+        stream = primary.gen_stream(**CALL_ARGS)
+        assert next(stream) is call
+        with pytest.raises(RuntimeError, match="mid-stream failure"):
+            next(stream)
+        assert not backup.gen_stream_called
+
+    def test_interrupted_tool_delta_is_distinguishable_from_an_empty_stream(self) -> None:
+        """The consumer can recover a buffered proposal without restarting this stream."""
+        call = types.SimpleNamespace(delta=types.SimpleNamespace(tool_calls=[{"id": "one"}]))
+        primary = FakeLLM(stream_chunks=[call, "tail"], fail_at=1, error_class=httpx2.RemoteProtocolError)
+        with pytest.raises(httpx2.RemoteProtocolError) as exc:
+            list(primary.gen_stream(**CALL_ARGS))
+        assert exc.value.buffered_tool_input
 
     def test_stream_non_transport_error_skips_retry(self, patch_model_utils):
         """Non-transport errors (e.g. app-level RuntimeError, 4xx) don't
@@ -910,9 +927,8 @@ class TestFallbackModelIdOverride:
         assert chunks == ["ok"]
         assert backup.last_model_received == "groq-gpt-oss-120b"
 
-    def test_mid_stream_fallback_receives_own_model_id(self, patch_model_utils):
-        """Mid-stream failure: fallback still gets its own model_id, not the
-        primary's that was already partially streaming."""
+    def test_fallback_after_reasoning_receives_own_model_id(self, patch_model_utils) -> None:
+        """Reasoning alone still permits a fallback with its own model id."""
         backup = FakeLLM(
             stream_chunks=["recovered"], model_id="groq-gpt-oss-120b"
         )
@@ -924,14 +940,14 @@ class TestFallbackModelIdOverride:
         )
 
         primary = FakeLLM(
-            stream_chunks=["partial1", "partial2", "boom"],
-            fail_at=2,
+            stream_chunks=[{"type": "thought", "thought": "thinking"}, "boom"],
+            fail_at=1,
             model_id="qwen/qwen3-4b-2507",
             backup_models=["groq-gpt-oss-120b"],
         )
         chunks = list(primary.gen_stream(**CALL_ARGS))
 
-        assert chunks == ["partial1", "partial2", "recovered"]
+        assert chunks == [{"type": "thought", "thought": "thinking"}, "recovered"]
         assert backup.last_model_received == "groq-gpt-oss-120b"
 
 
@@ -2191,16 +2207,28 @@ class TestAnsweringModel:
             }
         ]
 
-    def test_a_fallback_mid_stream_reports_both(self):
-        primary, _backup = _pair({"fail_at": 1, "error_class": _AzureServerError})
-
-        assert list(primary.gen_stream(**ROUND)) == ["chunk1", "fb1", "fb2"]
-
+    def test_a_fallback_after_reasoning_reports_both(self) -> None:
+        """Both providers contributed when reasoning preceded a successful fallback."""
+        thought = {"type": "thought", "thought": "thinking"}
+        primary, _backup = _pair({"stream_chunks": [thought, "tail"], "fail_at": 1, "error_class": _AzureServerError})
+        assert list(primary.gen_stream(**ROUND)) == [thought, "fb1", "fb2"]
         assert [(e["model"], e["fallback"]) for e in primary.answered_by] == [
             ("gpt-6.1-sol", False),
             ("kimi-k3", True),
         ]
         assert primary.answered_by[1]["reason"] == "_AzureServerError/500"
+
+    def test_a_partial_answer_records_only_the_primary(self) -> None:
+        """A backup which was never started cannot be credited for the answer."""
+        primary, backup = _pair({"fail_at": 1, "error_class": _AzureServerError})
+
+        with pytest.raises(_AzureServerError):
+            list(primary.gen_stream(**ROUND))
+
+        assert not backup.gen_stream_called
+        assert [(e["model"], e["fallback"]) for e in primary.answered_by] == [
+            ("gpt-6.1-sol", False),
+        ]
 
     def test_tool_rounds_answered_by_different_models_report_each_change(self):
         # Round 1 falls back, round 2 is the primary again, round 3 falls back.

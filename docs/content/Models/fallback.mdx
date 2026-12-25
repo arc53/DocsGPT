@@ -7,7 +7,10 @@ lastUpdated: 2026-10-06
 
 # Fallback Models
 
-DocsGPT can switch to a fallback model when the primary model fails, including after an answer has started streaming. This works for streaming and non-streaming requests.
+DocsGPT can switch to a fallback model when the primary model fails. For streaming requests, it can switch
+while the model is still reasoning. Once the stream delivers answer text or a tool call, DocsGPT reports
+an interruption if the provider fails before finishing. A backup model would start the answer over and
+could repeat a tool call.
 
 Choose a working primary model first. A missing default or an unavailable saved primary stops the
 request before it reaches a provider. A fallback can take over when a configured primary fails during
