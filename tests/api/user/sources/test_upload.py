@@ -527,6 +527,58 @@ class TestUploadFile:
             # What the upload is called in the app stays the plain name.
             assert kwargs["filename"] == "job"
 
+    @pytest.mark.parametrize("key", [None, "retry-me"])
+    @pytest.mark.parametrize("fails", ["save", "queue"])
+    def test_a_failed_upload_leaves_no_files_unless_its_key_can_retry(self, app, tmp_path, key, fails):
+        from docsgpt.api.user.sources import upload
+        from docsgpt.storage.local import LocalStorage
+
+        storage = LocalStorage(base_dir=str(tmp_path))
+        save_file, saved = storage.save_file, []
+
+        def save(file, path):
+            if fails == "save" and saved:
+                raise OSError("disk full")
+            saved.append(path)
+            return save_file(file, path)
+
+        with patch.object(storage, "save_file", save), patch(
+            "docsgpt.api.user.sources.upload.StorageCreator.get_storage", return_value=storage,
+        ), patch.object(upload.ingest, "apply_async", side_effect=RuntimeError("no broker")), patch.object(
+            upload, "_claim_task_or_get_cached", return_value=("task-1", None),
+        ), patch.object(upload, "_release_claim") as release, app.test_request_context(
+            "/api/upload", method="POST",
+            data={"user": "alice", "name": "job", "file": [(io.BytesIO(b"a"), "a.md"), (io.BytesIO(b"b"), "b.md")]},
+            content_type="multipart/form-data", headers={"Idempotency-Key": key} if key else {},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": "alice"}
+            response = upload.UploadFile().post()
+
+        assert response.status_code == 400
+        assert len(saved) == (1 if fails == "save" else 2)
+        assert [(tmp_path / path).exists() for path in saved] == [key is not None] * len(saved)
+        assert release.called is (key is not None)
+
+    def test_a_failed_cleanup_still_answers_the_upload(self, app):
+        from docsgpt.api.user.sources import upload
+
+        storage = MagicMock()
+        storage.save_file.side_effect = OSError("store down")
+        storage.remove_directory.side_effect = OSError("store down")
+        with patch(
+            "docsgpt.api.user.sources.upload.StorageCreator.get_storage", return_value=storage,
+        ), app.test_request_context(
+            "/api/upload", method="POST", content_type="multipart/form-data",
+            data={"user": "alice", "name": "job", "file": (io.BytesIO(b"a"), "a.md")},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": "alice"}
+            response = upload.UploadFile().post()
+
+        assert response.status_code == 400
+        storage.remove_directory.assert_called_once()
+
     def test_a_long_name_is_cut_only_in_the_folder(self, app):
         name = "n" * 255
 

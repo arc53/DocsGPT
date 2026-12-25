@@ -1593,6 +1593,7 @@ class UploadFile(Resource):
         file_name_map = {}
 
         stager: Optional[_UploadStager] = None
+        storage = None
         try:
             storage = StorageCreator.get_storage()
 
@@ -1684,7 +1685,15 @@ class UploadFile(Resource):
         except Exception as err:
             current_app.logger.error(f"Error uploading file: {err}", exc_info=True)
             if scoped_key:
+                # A retry with the key stores into the same folder, which may
+                # already be a source's: leave it.
                 _release_claim(scoped_key)
+            elif storage is not None:
+                # No source will name this folder, and a retry gets another.
+                try:
+                    storage.remove_directory(base_path)
+                except Exception as cleanup_err:
+                    current_app.logger.warning(f"Could not remove the failed upload {base_path}: {cleanup_err}")
             return make_response(jsonify({"success": False}), 400)
         # Predetermined id matches the dedup-claim row; loser GET sees same.
         response_task_id = predetermined_task_id or task.id

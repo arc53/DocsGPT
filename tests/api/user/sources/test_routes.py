@@ -800,6 +800,18 @@ class TestDeleteKeepsSharedFiles:
             assert [repo.get_any(str(src["id"]), src["user_id"]) for src in sources] == [None, None]
         assert storage.files == []
 
+    @pytest.mark.parametrize("still_stored", [True, False])
+    def test_a_file_the_store_did_not_remove_keeps_the_source(self, app, pg_conn, still_stored):
+        # S3 answers False for a failed delete; local storage does for a file already gone.
+        src = _seed_source(pg_conn, "u", name="docs", file_path=self.FOLDER)
+        storage = self._storage()
+        storage.delete_file.side_effect = None
+        storage.delete_file.return_value = False
+        storage.file_exists.return_value = still_stored
+
+        assert self._delete(app, pg_conn, src, storage)[0] is not still_stored
+        assert (self._row(pg_conn, src) is not None) is still_stored
+
     @pytest.mark.parametrize("raise_busy", [True, False])
     def test_a_folder_that_stays_busy_keeps_the_source(self, app, pg_conn, raise_busy):
         from docsgpt.api.user.sources import routes
