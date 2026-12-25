@@ -1589,7 +1589,9 @@ class UploadFile(Resource):
         # older uploads named after the source alone: in one folder, each
         # would index, sync away and delete the other's files. The name is cut
         # so the folder's stays within a file system's 255 bytes.
-        base_path = f"{settings.UPLOAD_FOLDER}/{safe_user}/{safe_name[:200]}-{source_uuid.hex}"
+        older_path = f"{settings.UPLOAD_FOLDER}/{safe_user}/{safe_name}"
+        short_name = safe_name.encode()[:200].decode(errors="ignore")
+        base_path = f"{settings.UPLOAD_FOLDER}/{safe_user}/{short_name}-{source_uuid.hex}"
         file_name_map = {}
 
         stager: Optional[_UploadStager] = None
@@ -1598,10 +1600,11 @@ class UploadFile(Resource):
         try:
             if scoped_key:
                 # A repeat of the key after its claim lapsed lands on the same
-                # source, which stays in the folder it has.
+                # source: one uploaded before folders had the id stays in its own.
                 with db_readonly() as conn:
                     source = SourcesRepository(conn).get(str(source_uuid), owner)
-                base_path = (source or {}).get("file_path") or base_path
+                if source and source.get("file_path") == older_path:
+                    base_path = older_path
             storage = StorageCreator.get_storage()
 
             # Stage and validate every file before the first storage write. A

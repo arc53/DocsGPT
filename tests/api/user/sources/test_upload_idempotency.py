@@ -114,15 +114,27 @@ class TestUploadIdempotency:
         assert row[1] == "ingest"
         assert row[2] == "pending"
 
-    @pytest.mark.parametrize("stored_in", ["inputs/alice/older-name", None])
-    def test_a_repeated_key_stays_in_the_folder_its_source_has(self, app, pg_conn, stored_in):
+    @pytest.mark.parametrize(
+        ("stored_as", "stays"),
+        [
+            # Named after the source alone, as uploads once were.
+            ("j", True),
+            # Another name went to another folder then too.
+            ("another-name", False),
+            (None, False),
+        ],
+    )
+    def test_a_repeated_key_stays_in_its_sources_older_folder(self, app, pg_conn, stored_as, stays):
         """Once the key's claim lapsed, a repeat lands on the same source: a new folder would strand its files."""
         from docsgpt.api.user.sources import upload
         from docsgpt.storage.db.repositories.sources import SourcesRepository
 
         source_id = upload._derive_source_id(upload._scoped_idempotency_key("up-again", "alice"))
-        if stored_in:
-            SourcesRepository(pg_conn).create("j", source_id=source_id, user_id="alice", file_path=stored_in)
+        root = f"{upload.settings.UPLOAD_FOLDER}/alice"
+        if stored_as:
+            SourcesRepository(pg_conn).create(
+                "j", source_id=source_id, user_id="alice", file_path=f"{root}/{stored_as}",
+            )
         storage, apply_mock = MagicMock(), _apply_async_mock()
 
         with _patch_db(pg_conn), patch(
@@ -139,7 +151,7 @@ class TestUploadIdempotency:
         assert response.status_code == 200
         kwargs = apply_mock.call_args.kwargs["kwargs"]
         assert kwargs["source_id"] == str(source_id)
-        folder = stored_in or f"{upload.settings.UPLOAD_FOLDER}/alice/j-{source_id.hex}"
+        folder = f"{root}/{stored_as}" if stays else f"{root}/j-{source_id.hex}"
         assert kwargs["file_path"] == folder
         assert storage.save_file.call_args.args[1] == f"{folder}/doc.txt"
 

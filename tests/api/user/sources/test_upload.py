@@ -587,16 +587,16 @@ class TestUploadFile:
         assert response.status_code == 400
         storage.remove_directory.assert_called_once()
 
-    def test_a_long_name_is_cut_only_in_the_folder(self, app):
-        name = "n" * 255
-
+    @pytest.mark.parametrize("name", ["n" * 255, "\u6587." + "\u6587" * 70])
+    def test_a_long_name_is_cut_only_in_the_folder(self, app, name):
         response, saved, kwargs = self._post_files(app, [(io.BytesIO(b"1"), "a.md")], name=name)
 
         assert response.status_code == 200
         folder = kwargs["file_path"].rsplit("/", 1)[1]
-        assert len(folder) <= 255
+        assert len(folder.encode()) <= 255
         assert folder.endswith(f"-{uuid.UUID(kwargs['source_id']).hex}")
-        assert kwargs["filename"] == name
+        # A name with no Latin letters is stored as an id and its extension.
+        assert kwargs["filename"].endswith(name if name.isascii() else name[1:])
 
     def test_folder_upload_keeps_relative_paths(self, app):
         response, saved, kwargs = self._post_files(app, [
