@@ -117,3 +117,51 @@ def test_write_does_not_touch_rolled_back_group():
 
     assert sweep._touched == set()
     assert sweep._touched_agents == set()
+
+
+def test_pending_pass_does_not_touch_rolled_back_deletion():
+    sweep = Sweep(model_version="test-model")
+    fake_conn = MagicMock()
+    read_cm = MagicMock()
+    read_cm.__enter__.return_value = fake_conn
+    read_cm.__exit__.return_value = False
+    write_cm = MagicMock()
+    write_cm.__enter__.return_value = fake_conn
+    write_cm.__exit__.side_effect = IntegrityError("stmt", {}, Exception("commit failed"))
+    fake_repo = MagicMock()
+    fake_repo.pending_resolutions.side_effect = [
+        [{"conversation_id": "c-1", "user_id": "user-a", "agent_id": "agent-team"}],
+        [],
+    ]
+
+    with (
+        patch("docsgpt.analytics.tasks.db_readonly", return_value=read_cm),
+        patch("docsgpt.analytics.tasks.db_session", return_value=write_cm),
+        patch("docsgpt.analytics.tasks.ConversationLabelsRepository", return_value=fake_repo),
+        patch.object(sweep, "_load", return_value=[]),
+        patch.object(sweep, "_conversation_rows", return_value=[]),
+        patch.object(sweep, "_release"),
+    ):
+        sweep.pending_pass()
+
+    assert sweep._touched == set()
+    assert sweep._touched_agents == set()
+
+
+def test_write_touches_committed_group():
+    sweep = Sweep(model_version="test-model")
+    fake_conn = MagicMock()
+    cm = MagicMock()
+    cm.__enter__.return_value = fake_conn
+    cm.__exit__.return_value = False
+    rows = [{"conversation_id": "c-1", "user_id": "user-a", "agent_id": "agent-1", "label": "topic", "message_id": "m-1"}]
+
+    with (
+        patch("docsgpt.analytics.tasks.db_session", return_value=cm),
+        patch.object(sweep, "_write_group", return_value=("user-a", "agent-1")),
+        patch.object(sweep, "_written"),
+    ):
+        sweep._write(rows, conversation_level=False)
+
+    assert sweep._touched == {("user-a", "agent-1")}
+    assert sweep._touched_agents == {"agent-1"}

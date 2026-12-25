@@ -348,4 +348,125 @@ describe('useConversationInsights refresh while labelling', () => {
     expect(seen.status).toBe('ready');
     expect(seen.data?.coverage.labelled_turns).toBe(12);
   });
+
+  it('preserves a newer hidden invalidation when an older background response resolves', async () => {
+    let resolveBg: (value: unknown) => void = () => undefined;
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 0,
+      insightsVersionsByAgent: {},
+    };
+    getConversationInsights
+      .mockReturnValueOnce(respond(body(2, 40)))
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveBg = resolve;
+        }),
+      )
+      .mockReturnValueOnce(respond(body(18, 24)));
+
+    await mount();
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    // First event starts a background refresh.
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 1,
+      insightsVersionsByAgent: { 'agent-1': 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+
+    // Second event arrives while tab is hidden and first background read is in flight.
+    hidden = true;
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 2,
+      insightsVersionsByAgent: { 'agent-1': 2 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+
+    // Older background response resolves; it must NOT drop the newer hidden invalidation.
+    await act(async () => {
+      resolveBg({ ok: true, json: () => Promise.resolve(body(6, 36)) });
+    });
+    await flush();
+
+    // Returning to the tab triggers the deferred refresh for the newer event.
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(3);
+    expect(seen.data?.coverage.labelled_turns).toBe(18);
+  });
+
+  it('does not schedule a retry if a background request fails after unmount', async () => {
+    let rejectBg: (err: unknown) => void = () => undefined;
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 0,
+      insightsVersionsByAgent: {},
+    };
+    getConversationInsights
+      .mockReturnValueOnce(respond(body(2, 40)))
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          rejectBg = reject;
+        }),
+      );
+
+    await mount();
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 1,
+      insightsVersionsByAgent: { 'agent-1': 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+
+    act(() => root.unmount());
+    await act(async () => {
+      rejectBg({ status: 503 });
+    });
+    await tick(10_000);
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips the transient background retry when the tab becomes hidden before it fires', async () => {
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 0,
+      insightsVersionsByAgent: {},
+    };
+    getConversationInsights
+      .mockReturnValueOnce(respond(body(2, 40)))
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+      .mockReturnValueOnce(respond(body(14, 28)));
+
+    await mount();
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 1,
+      insightsVersionsByAgent: { 'agent-1': 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+
+    // Tab hides before the 5s retry timer fires -> retry must be skipped.
+    hidden = true;
+    await tick(10_000);
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+
+    // Visibility return catches up from the preserved pendingRefresh flag.
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(3);
+    expect(seen.data?.coverage.labelled_turns).toBe(14);
+  });
 });

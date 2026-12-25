@@ -612,6 +612,7 @@ class Sweep:
                 except IntegrityError:  # deleted meanwhile, as in ``_write``
                     logger.debug("Analytics: conversation %s changed while it was settled; skipped", cid)
                     rows = []
+                    deleted = False
                 self._release()
                 if rows:
                     self.stats["resolutions"] += 1

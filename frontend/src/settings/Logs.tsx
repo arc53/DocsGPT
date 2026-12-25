@@ -495,22 +495,27 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
   const pendingFirstPageRefreshRef = useRef(false);
   const stepDebounceTimerRef = useRef<number | undefined>(undefined);
   const refreshInFlightRef = useRef(false);
-  const stepRefreshQueuedRef = useRef(false);
+  const refreshQueuedRef = useRef(false);
   const stopRetrying = () => {
     retryChainRef.current += 1;
     window.clearTimeout(retryTimerRef.current);
   };
   useEffect(() => {
     pendingFirstPageRefreshRef.current = false;
-    stepRefreshQueuedRef.current = false;
+    refreshInFlightRef.current = false;
+    refreshQueuedRef.current = false;
     return () => {
       stopRetrying();
+      refreshInFlightRef.current = false;
+      refreshQueuedRef.current = false;
       window.clearTimeout(stepDebounceTimerRef.current);
       stepDebounceTimerRef.current = undefined;
     };
   }, [filterKey]);
 
   // Shared retry chain for event-driven and reconnect catch-up refreshes.
+  // Activity/runningKey/reconnect changes preempt any slower in-flight refresh
+  // immediately (via refreshSeqRef); step timer fires queue behind it below.
   const startRefreshWithRetry = useCallback(() => {
     if (!logsByPageRef.current[1]) {
       pendingFirstPageRefreshRef.current = true;
@@ -529,8 +534,8 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
         }
       }
       if (chain !== retryChainRef.current) return;
-      if (stepRefreshQueuedRef.current && ok) {
-        stepRefreshQueuedRef.current = false;
+      if (refreshQueuedRef.current && ok) {
+        refreshQueuedRef.current = false;
         startRefreshWithRetry();
         return;
       }
@@ -574,7 +579,7 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
     stepDebounceTimerRef.current = window.setTimeout(() => {
       stepDebounceTimerRef.current = undefined;
       if (refreshInFlightRef.current) {
-        stepRefreshQueuedRef.current = true;
+        refreshQueuedRef.current = true;
         return;
       }
       startRefreshWithRetry();
