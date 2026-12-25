@@ -128,8 +128,9 @@ export function useConversationInsights(
     if (!latestEvent || latestEvent === seenEvent.current) return;
     seenEvent.current = latestEvent;
     if (latestEvent.type !== 'insights.updated') return;
-    const eventAgentId = (latestEvent.payload as { agent_id?: string } | undefined)
-      ?.agent_id;
+    const eventAgentId = (
+      latestEvent.payload as { agent_id?: string } | undefined
+    )?.agent_id;
     if (agentId && eventAgentId !== agentId) return;
     if (!document.hidden) refresh();
   }, [latestEvent, agentId, refresh]);
