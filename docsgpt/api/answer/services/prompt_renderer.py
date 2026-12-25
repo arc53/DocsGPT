@@ -21,8 +21,9 @@ _SUMMARIES = re.compile(r"(?<!\{)\{summaries\}")
 # The document-bearing keys of ``SourceNamespace.build``. ``documents`` is the
 # documented way to write a custom citation loop, so it must be here too. An
 # alias (``{% set s = source %}``) is not seen: that degrades to sending the
-# documents twice, never to sending them nowhere.
-_DOCUMENT_VARIABLE = re.compile(r"\bsource(?:\.|\[\s*['\"])(?:summaries|content|docs_together|documents)\b")
+# documents twice, never to sending them nowhere. A ``source`` key of another
+# value (``agent.ticket.source.content``) doesn't count.
+_DOCUMENT_VARIABLE = re.compile(r"(?<![\w.])source(?:\.|\[\s*['\"])(?:summaries|content|docs_together|documents)\b")
 
 
 def _is_template(text: str) -> bool:

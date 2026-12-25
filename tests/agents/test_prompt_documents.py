@@ -38,6 +38,9 @@ HOLDS_NONE = [
     pytest.param("An error's body is in resource.content.", id="plain-text-with-a-similar-name"),
     pytest.param("Read source.content of the ticket.", id="plain-text-with-the-same-name"),
     pytest.param("{{ system.date }}: the body is in resource.content.", id="template-with-a-similar-name"),
+    pytest.param(
+        "{{ agent.ticket.source.content }} {{ passthrough.source['content'] }}", id="source-key-of-another-value"
+    ),
 ]
 
 
