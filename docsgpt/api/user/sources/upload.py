@@ -1594,7 +1594,14 @@ class UploadFile(Resource):
 
         stager: Optional[_UploadStager] = None
         storage = None
+        sent = False
         try:
+            if scoped_key:
+                # A repeat of the key after its claim lapsed lands on the same
+                # source, which stays in the folder it has.
+                with db_readonly() as conn:
+                    source = SourcesRepository(conn).get(str(source_uuid), owner)
+                base_path = (source or {}).get("file_path") or base_path
             storage = StorageCreator.get_storage()
 
             # Stage and validate every file before the first storage write. A
@@ -1640,6 +1647,7 @@ class UploadFile(Resource):
             )
             if predetermined_task_id is not None:
                 ingest_kwargs["task_id"] = predetermined_task_id
+            sent = True
             task = ingest.apply_async(**ingest_kwargs)
         except AudioFileTooLargeError:
             if scoped_key:
@@ -1688,8 +1696,9 @@ class UploadFile(Resource):
                 # A retry with the key stores into the same folder, which may
                 # already be a source's: leave it.
                 _release_claim(scoped_key)
-            elif storage is not None:
+            elif storage is not None and not sent:
                 # No source will name this folder, and a retry gets another.
+                # Once sent, the task may run even if queueing it raised.
                 try:
                     storage.remove_directory(base_path)
                 except Exception as cleanup_err:

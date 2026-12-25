@@ -527,9 +527,17 @@ class TestUploadFile:
             # What the upload is called in the app stays the plain name.
             assert kwargs["filename"] == "job"
 
-    @pytest.mark.parametrize("key", [None, "retry-me"])
-    @pytest.mark.parametrize("fails", ["save", "queue"])
-    def test_a_failed_upload_leaves_no_files_unless_its_key_can_retry(self, app, tmp_path, key, fails):
+    @pytest.mark.parametrize(
+        ("key", "fails", "kept"),
+        [
+            (None, "save", False),
+            # The broker may have taken the task before it raised.
+            (None, "queue", True),
+            ("retry-me", "save", True),
+            ("retry-me", "queue", True),
+        ],
+    )
+    def test_a_failed_upload_keeps_only_files_something_may_use(self, app, pg_conn, tmp_path, key, fails, kept):
         from docsgpt.api.user.sources import upload
         from docsgpt.storage.local import LocalStorage
 
@@ -542,7 +550,7 @@ class TestUploadFile:
             saved.append(path)
             return save_file(file, path)
 
-        with patch.object(storage, "save_file", save), patch(
+        with _patch_db(pg_conn), patch.object(storage, "save_file", save), patch(
             "docsgpt.api.user.sources.upload.StorageCreator.get_storage", return_value=storage,
         ), patch.object(upload.ingest, "apply_async", side_effect=RuntimeError("no broker")), patch.object(
             upload, "_claim_task_or_get_cached", return_value=("task-1", None),
@@ -557,7 +565,7 @@ class TestUploadFile:
 
         assert response.status_code == 400
         assert len(saved) == (1 if fails == "save" else 2)
-        assert [(tmp_path / path).exists() for path in saved] == [key is not None] * len(saved)
+        assert [(tmp_path / path).exists() for path in saved] == [kept] * len(saved)
         assert release.called is (key is not None)
 
     def test_a_failed_cleanup_still_answers_the_upload(self, app):
