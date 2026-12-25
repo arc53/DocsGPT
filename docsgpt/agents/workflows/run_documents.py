@@ -14,7 +14,6 @@ fails the node with a message naming it.
 
 from __future__ import annotations
 
-import hashlib
 import html
 import json
 import logging
@@ -25,7 +24,7 @@ import time
 import zlib
 from typing import Any, Dict, List, Optional, Tuple
 
-from docsgpt.parser.document_lines import FORMAT_VERSION, extract_document_lines, number_lines
+from docsgpt.parser.document_lines import FORMAT_VERSION, extract_document_lines, number_lines, parser_fingerprint
 
 logger = logging.getLogger(__name__)
 
@@ -102,9 +101,10 @@ def attachment_text(entry: Dict[str, Any]) -> str:
     """
     body = _CLOSING_TAG.sub(r"<\\/\1", entry["text"])
     filename = html.escape(str(entry["filename"]), quote=True)
+    notice = "Extraction is incomplete. Some pages may be missing.\n" if entry.get("ocr_skipped") else ""
     return (
         f'<document id="{entry["id"]}" filename="{filename}" lines="{entry["line_count"]}">\n'
-        f"{body}\n</document>"
+        f"{notice}{body}\n</document>"
     )
 
 
@@ -318,6 +318,21 @@ class RunDocuments:
         except Exception:
             logger.exception("Workflow documents: parse of %s failed", name)
             raise WorkflowDocumentError(f'Document "{name}" could not be read.') from None
+        if isinstance(result, dict) and result.get("status") == "ok":
+            fingerprint = result.get("parser_fingerprint")
+            version = result.get("format_version")
+            if fingerprint is not None and fingerprint != parser_fingerprint():
+                raise WorkflowDocumentError(f'Document "{name}" was read with incompatible parser settings. Please retry.')
+            if type(version) is not int or version != FORMAT_VERSION or fingerprint is None:
+                # DOCX is read directly by the line extractor in both versions.
+                # Other formats, especially PDFs, may have used configured OCR;
+                # an older response cannot establish completeness or settings.
+                compatible = version is None or (type(version) is int and version <= FORMAT_VERSION)
+                if not compatible or os.path.splitext(name)[1].lower() != ".docx":
+                    raise WorkflowDocumentError(
+                        f'Document "{name}" was read by an incompatible parser version. Please retry.'
+                    )
+                return {**_parsed_lines(name, result), "_cache_eligible": False}
         return _parsed_lines(name, result)
 
     def _remember(
@@ -344,6 +359,8 @@ class RunDocuments:
             "tables": list(parsed.get("tables") or []),
             "text": number_lines(number, lines),
         }
+        if parsed.get("ocr_skipped"):
+            entry["ocr_skipped"] = parsed["ocr_skipped"]
         self._loaded[artifact_id] = (version.get("_number"), number, entry)
 
 
@@ -377,32 +394,7 @@ def _cache_key(version: Dict[str, Any], name: str) -> Optional[str]:
         return None
     suffix = os.path.splitext(name)[1].lower()
     reader = f"{suffix}|{version.get('mime_type') or ''}"
-    return f"workflow:doclines:v{FORMAT_VERSION}:{_parser_fingerprint()}:{reader}:{sha256}"
-
-
-# Settings families that can change what the configured parser (OCR,
-# speech-to-text, markup) reads from a file: every field the parsers read
-# outside the connector and ingest settings. Every field in them goes into
-# the cache key, so a new one is covered without touching this module.
-_PARSER_SETTING_PREFIXES = ("OCR_", "DOC_PARSER_", "DOCLING_", "ANYDOC_", "PDF_", "PARSE_", "STT_", "MARKUP_")
-# Fields outside those families that a parser reads: the OpenAI speech-to-text
-# backend that transcribes audio files.
-_PARSER_SETTING_NAMES = frozenset({"OPENAI_STT_MODEL", "OPENAI_BASE_URL"})
-_CREDENTIAL_SUFFIXES = ("_API_KEY", "_SECRET", "_TOKEN")
-
-
-def _parser_fingerprint() -> str:
-    """A short hash of every parser and OCR setting (credentials left out)."""
-    from docsgpt.core.settings import settings
-
-    values = {
-        field: getattr(settings, field, None)
-        for field in sorted(type(settings).model_fields)
-        if (field.startswith(_PARSER_SETTING_PREFIXES) or field in _PARSER_SETTING_NAMES)
-        and not field.endswith(_CREDENTIAL_SUFFIXES)
-    }
-    encoded = json.dumps(values, sort_keys=True, default=str).encode("utf-8")
-    return hashlib.sha256(encoded).hexdigest()[:16]
+    return f"workflow:doclines:v{FORMAT_VERSION}:{parser_fingerprint()}:{reader}:{sha256}"
 
 
 def _cache_ttl() -> int:
@@ -440,7 +432,7 @@ def _cache_set(version: Dict[str, Any], name: str, parsed: Dict[str, Any]) -> No
     who pays: kept, they would be served to a run whose payer could have had
     those pages read, until the entry expired.
     """
-    if parsed.get("ocr_skipped"):
+    if parsed.get("ocr_skipped") or parsed.get("_cache_eligible") is False:
         return
     key = _cache_key(version, name)
     ttl = _cache_ttl()

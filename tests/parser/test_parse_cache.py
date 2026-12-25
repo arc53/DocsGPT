@@ -535,6 +535,51 @@ class TestRecognisedPagesOfAnUnfinishedParse:
             kept.save({})
 
 
+def test_read_only_checkpoint_never_replaces_or_deletes_progress():
+    from unittest.mock import Mock
+
+    cache = Mock()
+    cache.load_pages.return_value = {0: "old"}
+    with parse_cache.keeping_pages(cache, SHA, writable=False) as kept:
+        assert kept.load() == {0: "old"}
+        kept.save({0: "old", 1: "new"})
+        kept.save({})
+    cache.store_pages.assert_not_called()
+    cache.drop_pages.assert_not_called()
+
+
+def test_checkpoint_writes_stop_when_lock_ownership_is_lost():
+    from unittest.mock import Mock
+
+    cache = Mock()
+    lock = parse_cache.ParseLock("alice", SHA)
+    redis = Mock()
+    lock._redis = redis
+    redis.get.return_value = lock._token.encode()
+    assert lock.owned()
+    with parse_cache.keeping_pages(cache, SHA, writable=lock.owned) as kept:
+        kept.save({0: "one"})
+        redis.get.return_value = b"another owner"
+        kept.save({0: "one", 1: "two"})
+        kept.save({})
+    cache.store_pages.assert_called_once_with(SHA, {0: "one"})
+    cache.drop_pages.assert_not_called()
+
+
+def test_only_a_stored_complete_parse_retires_loaded_checkpoints():
+    from unittest.mock import Mock
+
+    cache = Mock()
+    cache.load_pages.return_value = {1: "recognized"}
+    with parse_cache.keeping_pages(cache, SHA) as kept:
+        kept.retire()
+        cache.drop_pages.assert_not_called()
+        assert kept.load() == {1: "recognized"}
+        kept.retire()
+        kept.retire()
+    cache.drop_pages.assert_called_once_with(SHA)
+
+
 def test_parser_keys_include_language_overrides_through_delegates() -> None:
     """A per-parser language choice must survive a wrapper's fingerprint."""
     from docsgpt.parser.file.anydoc_parser import AnydocParser

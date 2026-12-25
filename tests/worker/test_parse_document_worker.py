@@ -288,7 +288,10 @@ def test_lines_output_returns_every_line_unbounded(monkeypatch):
         None, _ART_ID, {"workflow_run_id": "run-1"}, "u-1", {"output": "lines", "persist": True}
     )
 
-    assert out == {"status": "ok", "lines": lines, "tables": []}
+    assert out == {
+        "status": "ok", "lines": lines, "tables": [],
+        "format_version": dl.FORMAT_VERSION, "parser_fingerprint": dl.parser_fingerprint(),
+    }
     assert seen["filename"] == "statement.pdf"
     assert seen["data"] == b"%PDF-1.4 fake"
 

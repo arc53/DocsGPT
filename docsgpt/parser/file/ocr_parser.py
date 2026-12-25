@@ -1354,18 +1354,24 @@ class NativeOcrPdfParser(BaseParser):
         stored = self._page_store()
         if stored is not None:
             pages.update(stored.load())
-        if key is not None:
+        # A shared checkpoint is authoritative. A process-local snapshot may
+        # predate another reader's progress or its retirement.
+        if key is not None and stored is None:
             with self._kept_lock:
                 pages.update(self._kept_pages.get(key) or {})
         return pages
 
-    def _keep(self, key: Optional[Tuple], pages: Dict[int, str]) -> None:
+    def _keep(self, key: Optional[Tuple], pages: Dict[int, str], *, selective: bool = False) -> None:
         """Keep the pages recognised so far for a later parse; with none, forget them (the parse finished)."""
         if isinstance(self.engine, TesseractEngine) and self.engine.language_warning:
             pages = {}
+        if selective and not pages:
+            return  # A subset cannot retire the whole file's checkpoint.
         stored = self._page_store()
         if stored is not None:
-            stored.save(pages)
+            if not selective or stored.load() != pages:
+                stored.save(pages)
+            return
         if key is None:
             return
         with self._kept_lock:
@@ -1487,7 +1493,7 @@ class NativeOcrPdfParser(BaseParser):
             # OCR may not run for this run. The pages recognised are kept for
             # a later parse; a caller that skips failed pages gets those and
             # is told the rest were refused, not that they failed.
-            self._keep(key, kept)
+            self._keep(key, kept, selective=True)
             if not skip_failed:
                 raise refused
             self.last_ocr_refused = (refused.reason, len(missing))
@@ -1498,11 +1504,11 @@ class NativeOcrPdfParser(BaseParser):
                 raise OcrLanguageError(language_warning, path.name)
         elif missing and (rate_limited or not skip_failed):
             # Kept for the retry: only the missing pages are sent again.
-            self._keep(key, kept)
+            self._keep(key, kept, selective=True)
             raise _missing_pages_error(
                 path, engine.name, failures, len(missing), len(requested), rate_limit_first=skip_failed,
             )
-        self._keep(key, {})
+        self._keep(key, kept, selective=True)
         for index, error in failures.items():
             logger.warning(f"OCR of page {index + 1} of {path.name} failed ({error}); skipping that page")
         self.last_ocr_failed_pages = len(missing)

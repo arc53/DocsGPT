@@ -356,6 +356,112 @@ def test_mixed_pdf_keeps_text_when_ocr_initialization_fails(monkeypatch, mixed_o
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("failure", ["directory", "write", "selection"])
+def test_mixed_pdf_keeps_text_when_ocr_staging_fails(monkeypatch, mixed_ocr_enabled, failure):
+    from docsgpt.parser import document_reader
+
+    class _Parser:
+        ocr_enabled = True
+        parser_config_set = True
+
+        def ocr_pages(self, *args, **kwargs):
+            pytest.fail("OCR must not run after staging fails")
+
+    def fail(*args, **kwargs):
+        raise OSError("staging failed")
+
+    monkeypatch.setattr(document_reader, "_pick_parser", fail if failure == "selection" else lambda *a, **kw: _Parser())
+    if failure == "directory":
+        monkeypatch.setattr(document_lines.tempfile, "TemporaryDirectory", fail)
+    elif failure == "write":
+        monkeypatch.setattr(document_lines.Path, "write_bytes", fail)
+    out = extract_document_lines(_mixed_pdf_bytes(), "mixed.pdf")
+    assert out["lines"] == ["(p.1) First text", "(p.3) Last text"]
+    assert out["ocr_skipped"] == {"reason": "failed", "pages": 1}
+
+
+@pytest.mark.unit
+def test_mixed_pdf_keeps_ocr_results_if_staging_cleanup_fails(monkeypatch, mixed_ocr_enabled):
+    from contextlib import contextmanager
+
+    from docsgpt.parser import document_reader
+
+    temporary_directory = document_lines.tempfile.TemporaryDirectory
+
+    @contextmanager
+    def failing_cleanup(**kwargs):
+        with temporary_directory(**kwargs) as directory:
+            yield directory
+        raise OSError("cleanup failed")
+
+    class _Parser:
+        ocr_enabled = True
+        parser_config_set = True
+
+        def ocr_pages(self, path, indices, skip_failed=False):
+            return {1: "Recognised"}
+
+    monkeypatch.setattr(document_reader, "_pick_parser", lambda *a, **kw: _Parser())
+    monkeypatch.setattr(document_lines.tempfile, "TemporaryDirectory", failing_cleanup)
+    assert extract_document_lines(_mixed_pdf_bytes(), "mixed.pdf") == {
+        "lines": ["(p.1) First text", "(p.2) Recognised", "(p.3) Last text"], "tables": [],
+    }
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("retired", [False, True])
+@pytest.mark.parametrize("delete", [False, True])
+def test_selective_ocr_cannot_mutate_ingestion_checkpoint_after_lease_race(
+    monkeypatch, mixed_ocr_enabled, retired, delete,
+):
+    from contextvars import Context
+    from unittest.mock import Mock
+
+    from docsgpt.parser import document_reader, parse_cache
+
+    state = {0: "previous", 3: "outside requested subset"}
+    cache = Mock()
+    cache.load_pages.side_effect = lambda sha: dict(state)
+
+    def store(sha, pages):
+        state.clear()
+        state.update(pages)
+        return True
+
+    cache.store_pages.side_effect = store
+    cache.drop_pages.side_effect = lambda sha: state.clear()
+    # A lease check could succeed just before another owner changes the database.
+    owns = Mock(return_value=True)
+
+    def finish_ingestion_step():
+        with parse_cache.keeping_pages(cache, "sha") as ingestion:
+            ingestion.load()
+            ingestion.save({} if retired else {0: "previous", 3: "outside requested subset", 4: "new ingestion progress"})
+
+    class _Parser:
+        ocr_enabled = True
+        parser_config_set = True
+
+        def ocr_pages(self, path, indices, skip_failed=False):
+            kept = parse_cache.current_kept_pages()
+            assert kept.load() == state
+            Context().run(finish_ingestion_step)
+            cache.store_pages.reset_mock()
+            cache.drop_pages.reset_mock()
+            kept.save({} if delete else {0: "previous", 1: "recognised"})
+            return {1: "Recognised"}
+
+    monkeypatch.setattr(document_reader, "_pick_parser", lambda *a, **kw: _Parser())
+    with parse_cache.keeping_pages(cache, "sha", writable=owns):
+        out = extract_document_lines(_mixed_pdf_bytes(), "mixed.pdf")
+    assert "(p.2) Recognised" in out["lines"]
+    assert state == ({} if retired else {0: "previous", 3: "outside requested subset", 4: "new ingestion progress"})
+    cache.store_pages.assert_not_called()
+    cache.drop_pages.assert_not_called()
+    owns.assert_not_called()
+
+
+@pytest.mark.unit
 def test_text_pdf_does_not_initialize_ocr(monkeypatch):
     from docsgpt.parser import document_reader
 

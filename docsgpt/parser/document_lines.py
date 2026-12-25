@@ -16,7 +16,9 @@ extension whitelist, the parse byte cap and the zip-bomb check.
 from __future__ import annotations
 
 import csv
+import hashlib
 import io
+import json
 import logging
 import os
 import re
@@ -32,9 +34,24 @@ from docsgpt.utils import safe_filename
 
 logger = logging.getLogger(__name__)
 
-# Bumped whenever the line format changes, so cached line text from an
-# older format is never served.
-FORMAT_VERSION = 4  # Discard mixed-PDF results cached without available OCR in v3.
+# Bumped when extraction semantics change, including when older writers may
+# have populated the new namespace with results from older workers.
+FORMAT_VERSION = 5
+
+
+def parser_fingerprint() -> str:
+    """Identify settings that affect numbered-document extraction without including credentials."""
+    from docsgpt.core.settings import settings
+
+    prefixes = ("OCR_", "DOC_PARSER_", "DOCLING_", "ANYDOC_", "PDF_", "PARSE_", "STT_", "MARKUP_")
+    names = {"OPENAI_STT_MODEL", "OPENAI_BASE_URL"}
+    secrets = ("_API_KEY", "_SECRET", "_TOKEN")
+    values = {
+        field: getattr(settings, field, None)
+        for field in sorted(type(settings).model_fields)
+        if (field.startswith(prefixes) or field in names) and not field.endswith(secrets)
+    }
+    return hashlib.sha256(json.dumps(values, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
 
 CELL_SEPARATOR = " | "
 
@@ -348,38 +365,44 @@ def _ocr_missing_pdf_pages(data: bytes, safe_name: str, indices: List[int]) -> D
     from docsgpt.parser.document_reader import _effective_engine, _pick_parser, _resolve_ocr_enabled
     from docsgpt.parser.file.base_parser import TransientParseError
     from docsgpt.parser.file.ocr_parser import OcrLanguageError, OcrUnavailableError
+    from docsgpt.parser.parse_cache import reading_pages_only
 
     ocr_enabled = _resolve_ocr_enabled("auto")
     if not ocr_enabled:
         _ocr_skipped.set({"reason": "off", "pages": len(indices)})
         return {}
-    parser = _pick_parser(".pdf", ocr_enabled=ocr_enabled, engine=_effective_engine("auto"))
-    parser = getattr(parser, "fallback_parser", parser)  # AnyDoc delegates PDF OCR to its fallback.
-    if not (getattr(parser, "ocr_enabled", False) and hasattr(parser, "ocr_pages")):
-        _ocr_skipped.set({"reason": "unavailable", "pages": len(indices)})
-        return {}
-    with tempfile.TemporaryDirectory(prefix="doclines-") as directory:
-        path = Path(directory) / safe_name
-        path.write_bytes(data)
-        try:
-            if not parser.parser_config_set:
-                parser.init_parser()
-            texts = parser.ocr_pages(path, indices, skip_failed=True)
-        except OcrLanguageError as exc:
-            _ocr_skipped.set({"reason": "language_packs", **exc.warning})
-            return {}
-        except (OcrUnavailableError, ImportError):
-            logger.warning("OCR unavailable for %s; keeping text pages", safe_name, exc_info=True)
+    texts = None
+    try:
+        parser = _pick_parser(".pdf", ocr_enabled=ocr_enabled, engine=_effective_engine("auto"))
+        parser = getattr(parser, "fallback_parser", parser)  # AnyDoc delegates PDF OCR to its fallback.
+        if not (getattr(parser, "ocr_enabled", False) and hasattr(parser, "ocr_pages")):
             _ocr_skipped.set({"reason": "unavailable", "pages": len(indices)})
             return {}
-        except TransientParseError:
-            logger.warning("OCR temporarily failed for %s; keeping text pages", safe_name, exc_info=True)
+        with tempfile.TemporaryDirectory(prefix="doclines-") as directory:
+            path = Path(directory) / safe_name
+            path.write_bytes(data)
+            if not parser.parser_config_set:
+                parser.init_parser()
+            # A subset read cannot retire or replace an ingestion checkpoint.
+            with reading_pages_only():
+                texts = parser.ocr_pages(path, indices, skip_failed=True)
+    except OcrLanguageError as exc:
+        _ocr_skipped.set({"reason": "language_packs", **exc.warning})
+        return {}
+    except (OcrUnavailableError, ImportError):
+        logger.warning("OCR unavailable for %s; keeping text pages", safe_name, exc_info=True)
+        _ocr_skipped.set({"reason": "unavailable", "pages": len(indices)})
+        return {}
+    except TransientParseError:
+        logger.warning("OCR temporarily failed for %s; keeping text pages", safe_name, exc_info=True)
+        _ocr_skipped.set({"reason": "failed", "pages": len(indices)})
+        return {}
+    except Exception:
+        logger.warning("Selective OCR or temporary-file cleanup failed for %s", safe_name, exc_info=True)
+        if texts is None:
             _ocr_skipped.set({"reason": "failed", "pages": len(indices)})
             return {}
-        except Exception:  # Match AnyDoc's policy of retaining text pages on OCR failure.
-            logger.warning("OCR failed for %s; keeping text pages", safe_name, exc_info=True)
-            _ocr_skipped.set({"reason": "failed", "pages": len(indices)})
-            return {}
+        # Cleanup can fail after OCR succeeded. Keep the paid results.
     refused = getattr(parser, "last_ocr_refused", None)
     warning = (getattr(parser, "last_ocr_usage", None) or {}).get("ocr_language_warning")
     if refused:

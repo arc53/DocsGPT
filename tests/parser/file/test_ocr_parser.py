@@ -700,6 +700,24 @@ class TestScannedPageProbe:
         assert len(engine.calls) == 2
         assert parser.last_engine == "fake"
 
+    def test_selective_ocr_does_not_retire_shared_checkpoint(self, tmp_path, monkeypatch, settings):
+        pdf = _image_pdf(tmp_path / "scan.pdf", pages=3)
+        monkeypatch.setattr(settings, "OCR_RENDER_DPI", 72)
+        checkpoint = {0: "first", 2: "third"}
+
+        class _Store:
+            def load(self):
+                return dict(checkpoint)
+
+            def save(self, pages):
+                checkpoint.clear()
+                checkpoint.update(pages)
+
+        parser = op.NativeOcrPdfParser(engine=FakeEngine([]))
+        monkeypatch.setattr(parser, "_page_store", lambda: _Store())
+        assert parser.ocr_pages(pdf, [0]) == {0: "first"}
+        assert checkpoint == {0: "first", 2: "third"}
+
 
 @pytest.mark.unit
 class TestAnydocMixedDocuments:
