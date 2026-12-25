@@ -3,6 +3,8 @@
 # see .github/triage/README.md.
 name: Triage
 
+# A new event here also has to be allowed in the repository's Actions policy, or its runs fail
+# at startup (README.md, Setup, step 6).
 on:
   issues:
     types: [opened, reopened]
@@ -11,7 +13,9 @@ on:
   # zizmor: ignore[dangerous-triggers] needs secrets for fork PRs; never checks out or runs PR code
   pull_request_target:
     types: [opened, reopened, ready_for_review]
-  status:
+  # Only CodeRabbit's passed check starts a review (see the job's if).
+  check_run:
+    types: [completed]
   # zizmor: ignore[dangerous-triggers] reads the finished run's facts only; never checks out PR code
   workflow_run:
     workflows:
@@ -20,6 +24,9 @@ on:
       - Docs site
       - Build the Python package
     types: [completed]
+  # Reviews the PRs the events missed, such as forks whose CI waits for approval.
+  schedule:
+    - cron: "17 */3 * * *"
   workflow_dispatch:
     inputs:
       target:
@@ -37,18 +44,28 @@ permissions: {}
 env:
   CLI_VERSION: v1.13.0
 
-concurrency:
-  group: triage-${{ github.event.issue.number || github.event.pull_request.number || github.event.sha || github.event.workflow_run.head_sha || github.run_id }}
-  cancel-in-progress: false
-
 jobs:
   relay:
     if: >-
       github.repository == 'arc53/DocsGPT' && vars.TRIAGE_MODE != '' &&
-      (github.event_name == 'status' || github.event_name == 'workflow_run' || github.event.sender.type != 'Bot') &&
-      (github.event_name != 'status' || (github.event.context == 'CodeRabbit' && github.event.state == 'success'))
+      (github.event_name == 'check_run' || github.event_name == 'workflow_run' || github.event.sender.type != 'Bot') &&
+      (github.event_name != 'check_run' ||
+      (github.event.check_run.app.slug == 'coderabbitai' && github.event.check_run.conclusion == 'success'))
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    # On the job, not the workflow: every other app's check run starts a run whose job is
+    # skipped, and in a workflow-level group it would cancel a review waiting its turn.
+    concurrency:
+      group: >-
+        triage-${{ github.event.issue.number || github.event.pull_request.number ||
+        github.event.check_run.head_sha || github.event.workflow_run.head_sha ||
+        (github.event_name == 'schedule' && 'sweep') || github.run_id }}
+      cancel-in-progress: false
+    # A sweep sends several reviews and waits for each.
+    timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 20 }}
+    env:
+      # The reviews earlier sweeps sent: a review that ended without a comment leaves no marker,
+      # and would otherwise be sent again every sweep.
+      TRIAGE_SENT_FILE: ${{ github.event_name == 'schedule' && 'triage-state/sent.txt' || '' }}
     permissions:
       actions: read
       checks: read
@@ -62,6 +79,31 @@ jobs:
         with:
           persist-credentials: false
           sparse-checkout: .github/triage
+
+      # An artifact, not the Actions cache: image builds fill the cache past its limit, and GitHub
+      # then evicts the record within hours. The newest one from a run of this repository's main
+      # branch: a fork's pull request can upload an artifact under any name.
+      - name: Restore what earlier sweeps sent
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          artifacts="repos/$GITHUB_REPOSITORY/actions/artifacts"
+          gh api --paginate "$artifacts?name=triage-sweep-sent&per_page=100" --jq '
+            .artifacts[] | select((.expired | not) and .workflow_run.head_branch == "main"
+              and .workflow_run.head_repository_id == .workflow_run.repository_id)
+            | "\(.created_at) \(.id)"' > "$RUNNER_TEMP/records"
+          newest=$(sort "$RUNNER_TEMP/records" | tail -n 1 | cut -d' ' -f2)
+          if [ -z "$newest" ]; then
+            echo "::warning::No record of what earlier sweeps sent; reviews that ended without a comment are sent again."
+            exit 0
+          fi
+          gh api "$artifacts/$newest/zip" > "$RUNNER_TEMP/record.zip"
+          # Moved into place only when whole: the last step uploads whatever is there.
+          unzip -q "$RUNNER_TEMP/record.zip" -d "$RUNNER_TEMP/record"
+          mkdir -p "$(dirname "$TRIAGE_SENT_FILE")"
+          mv "$RUNNER_TEMP/record/sent.txt" "$TRIAGE_SENT_FILE"
+          echo "Restored $(wc -l < "$TRIAGE_SENT_FILE") keys"
 
       - name: Collect the facts
         id: facts
@@ -87,10 +129,35 @@ jobs:
           (cd "$cli_dir" && curl -fsSLO "$base/docsgpt-cli_linux_amd64.tar.gz" && curl -fsSLO "$base/checksums.txt" \
             && grep ' docsgpt-cli_linux_amd64.tar.gz$' checksums.txt | sha256sum -c - \
             && tar -xzf docsgpt-cli_linux_amd64.tar.gz docsgpt-cli)
+          if [ -n "$TRIAGE_SENT_FILE" ]; then mkdir -p "$(dirname "$TRIAGE_SENT_FILE")"; fi
           failed=0
+          result="$RUNNER_TEMP/triage/result.json"
           while IFS=$'\t' read -r key file; do
             echo "Triggering $(basename "$file")"
-            "$cli_dir/docsgpt-cli" agents trigger -f "$file" --idempotency-key "$key" --wait --timeout 8m \
-              < /dev/null > /dev/null || failed=1
+            if "$cli_dir/docsgpt-cli" agents trigger -f "$file" --idempotency-key "$key" --wait --timeout 8m --json \
+              < /dev/null > "$result"; then
+              if [ -n "$TRIAGE_SENT_FILE" ]; then echo "$key" >> "$TRIAGE_SENT_FILE"; fi
+            else
+              failed=1
+              # A status means the run ended, and the webhook would replay that failure, so the next
+              # sweep retries under a new key. Without one (timeout, no connection) the key stays.
+              if [ -n "$TRIAGE_SENT_FILE" ] && [ -n "$(jq -r '.status // empty' "$result")" ]; then
+                echo "$key-failed" >> "$TRIAGE_SENT_FILE"
+              fi
+            fi
           done < "$RUNNER_TEMP/triage/jobs.tsv"
+          if [ -s "$TRIAGE_SENT_FILE" ]; then
+            tail -n 3000 "$TRIAGE_SENT_FILE" > "$TRIAGE_SENT_FILE.new" && mv "$TRIAGE_SENT_FILE.new" "$TRIAGE_SENT_FILE"
+          fi
           exit "$failed"
+
+      # Every sweep, also one that sent nothing, so the record outlives a quiet month.
+      - name: Remember what this sweep sent
+        if: always() && github.event_name == 'schedule'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: triage-sweep-sent
+          path: ${{ env.TRIAGE_SENT_FILE }}
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 30

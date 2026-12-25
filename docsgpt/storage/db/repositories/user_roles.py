@@ -73,6 +73,13 @@ class UserRolesRepository:
     # ------------------------------------------------------------------
     # Writes
     # ------------------------------------------------------------------
+    def lock_oidc_admin(self, user_id: str) -> None:
+        """Serialize group reconciliation even when the account has no grant row to lock."""
+        self._conn.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"oidc_admin:{user_id}"},
+        )
+
     def grant(
         self,
         user_id: str,

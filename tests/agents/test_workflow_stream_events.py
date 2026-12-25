@@ -24,6 +24,7 @@ from docsgpt.agents.workflows.schemas import (
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.core.settings import settings
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 LIMIT = 4096
 
@@ -32,7 +33,7 @@ def _size(event: Dict[str, Any]) -> int:
     return len(json.dumps(event, ensure_ascii=False, default=str).encode("utf-8"))
 
 
-class _StubNodeAgent:
+class _StubNodeAgent(StandInNodeAgent):
     def __init__(self, answer: str, **kwargs):
         self._answer = answer
         self.tool_executor = None
@@ -66,7 +67,7 @@ def _engine(*middle: WorkflowNode, end_config: Dict[str, Any] = None) -> Workflo
         for i, (a, b) in enumerate(zip(nodes, nodes[1:]))
     ]
     graph = WorkflowGraph(workflow=Workflow(name="Stream"), nodes=nodes, edges=edges)
-    agent = SimpleNamespace(
+    agent = StandInRunAgent(
         endpoint="stream",
         llm_name="openai",
         model_id="gpt-4o-mini",

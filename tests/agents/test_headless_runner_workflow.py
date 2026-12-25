@@ -12,12 +12,21 @@ output for as long as the schedule existed.
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
 
 
-def _run(agent_config, monkeypatch, events=None, run_usage=None, setup=None):
+def _run(
+    agent_config: dict,
+    monkeypatch: pytest.MonkeyPatch,
+    events: list[dict] | None = None,
+    run_usage: dict | None = None,
+    setup: Callable[[MagicMock], None] | None = None,
+    **run_options: Any,
+) -> tuple[dict, dict]:
     """Drive ``run_agent_headless`` and capture the agent-factory kwargs; ``setup`` gets the agent to shape."""
     from docsgpt.agents import headless_runner as hr
 
@@ -60,7 +69,7 @@ def _run(agent_config, monkeypatch, events=None, run_usage=None, setup=None):
          ), \
          patch("docsgpt.core.model_utils.get_api_key_for_provider", return_value="k"), \
          patch("docsgpt.utils.calculate_doc_token_budget", return_value=1000):
-        outcome = hr.run_agent_headless(agent_config, "do the thing")
+        outcome = hr.run_agent_headless(agent_config, "do the thing", **run_options)
     return captured, outcome
 
 
@@ -183,6 +192,65 @@ class TestHeadlessWorkflowBinding:
 
 
 WORKFLOW = {"user_id": "u1", "id": "agent-1", "agent_type": "workflow", "workflow_id": "wf-1", "default_model_id": "m"}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("trigger", ["app", "api", "webhook", "schedule"])
+def test_agent_resume_keeps_the_agent_model_account(monkeypatch: pytest.MonkeyPatch, trigger: str) -> None:
+    """A shared agent's owner supplies its model even when a different person pays or answers."""
+    resume = {"run_user_id": "u2", "checkpoint": {"trigger": trigger, "model_id": "original", "model_user_id": "u1"}}
+    captured, _ = _run(WORKFLOW, monkeypatch, payer="u2", workflow_resume=resume)
+    assert captured["model_id"] == "original"
+    assert captured["model_user_id"] == captured["workflow_owner"] == "u1"
+    assert captured["decoded_token"] == {"sub": "u1"}
+
+
+@pytest.mark.unit
+def test_legacy_checkpoint_uses_graph_owner_and_ignores_input_owners(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An old checkpoint carries no model scope. Neither the answer nor the graph can provide one."""
+    supplied = {"model_user_id": "u3"}
+    resume = {
+        "run_user_id": "u2",
+        "checkpoint": {"trigger": "app", "model_id": "original", "state": supplied},
+        "output": supplied,
+    }
+    config = {**WORKFLOW, "id": None, "workflow": supplied, "model_user_id": "u3"}
+    captured, _ = _run(config, monkeypatch, model_id_override="original", workflow_resume=resume)
+    assert captured["model_id"] == "original"
+    assert captured["model_user_id"] == captured["workflow_owner"] == "u1"
+
+
+@pytest.mark.unit
+def test_resume_cannot_replace_a_missing_selection_with_a_new_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A checkpoint that recorded a model account needs its original model id too."""
+    from docsgpt.llm.llm_creator import ModelNotAvailableError
+
+    resume = {"run_user_id": "u2", "checkpoint": {"trigger": "app", "model_user_id": "u1", "model_id": None}}
+    with pytest.raises(ModelNotAvailableError):
+        _run(WORKFLOW, monkeypatch, workflow_resume=resume)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("agent_id", "trigger", "team_id", "saved_scope"),
+    [
+        ("agent-1", "app", None, "u2"),
+        (None, "api", None, "u2"),
+        (None, "app", None, "u3"),
+        (None, "app", "0f0c4b9e-1111-2222-3333-444455556666", "u2"),
+    ],
+    ids=["shared-agent", "api", "unrelated-account", "personal-model-in-team"],
+)
+def test_resume_rejects_an_unauthorized_model_account(
+    monkeypatch: pytest.MonkeyPatch, agent_id: str | None, trigger: str, team_id: str | None, saved_scope: str
+) -> None:
+    """A mismatched saved scope must fail even when the same model id is available elsewhere."""
+    from docsgpt.llm.llm_creator import ModelNotAvailableError
+
+    resume = {"run_user_id": "u2", "checkpoint": {"trigger": trigger, "model_id": "m", "model_user_id": saved_scope}}
+    with pytest.raises(ModelNotAvailableError) as refused:
+        _run({**WORKFLOW, "id": agent_id}, monkeypatch, workflow_resume=resume, team_id=team_id)
+    assert refused.value.model_id == "m"
 
 
 def _moved_before_asking(error_event: dict):

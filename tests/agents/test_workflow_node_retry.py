@@ -1,7 +1,6 @@
 """Workflow nodes retry transient model and sandbox failures before failing the run."""
 
 import threading
-from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -30,7 +29,9 @@ from docsgpt.agents.workflows.schemas import (
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine, _LoopItemCancelled
 from docsgpt.api.user.workflows.routes import validate_workflow_structure
 from docsgpt.core.run_budget import RunDeadlineExceeded, run_budget
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.quotas.service import QuotaExceededError
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 _REQUEST = httpx2.Request("POST", "https://llm.example.com/v1/chat/completions")
 
@@ -40,7 +41,7 @@ def _status_error(status: int, headers: Optional[Dict[str, str]] = None) -> open
     return openai.APIStatusError(f"Error code: {status}", response=response, body=None)
 
 
-class ScriptedAgent:
+class ScriptedAgent(StandInNodeAgent):
     """A node agent that plays one scripted attempt per ``gen`` call.
 
     Each script entry is an exception to raise, or a list of events to yield
@@ -95,7 +96,7 @@ def _engine(node: WorkflowNode, retry_defaults: Optional[Dict[str, Any]] = None)
     graph = WorkflowGraph(
         workflow=Workflow(name="Retry", retry_defaults=retry_defaults), nodes=nodes, edges=edges
     )
-    agent = SimpleNamespace(
+    agent = StandInRunAgent(
         endpoint="stream",
         llm_name="openai",
         model_id="gpt-4o-mini",
@@ -332,6 +333,23 @@ def test_a_400_fails_at_once(scripted):
     assert "attempts" not in log
 
 
+def test_a_model_removed_between_attempts_ends_retries_without_disclosing_its_id(scripted: dict) -> None:
+    """A prior transport failure does not make a missing selection retryable."""
+    missing = ModelNotAvailableError("private-model-429")
+    missing.__cause__ = _status_error(503)
+    scripted["script"] = [_status_error(500), missing]
+    engine = _engine(_agent_node(retry=RETRY))
+
+    events = _run(engine)
+
+    assert scripted["waits"] == [2.0]
+    assert "private-model" not in str(events)
+    log = _node_log(engine)
+    assert "private-model" not in str(log)
+    assert "choose another model" in log["attempts"][1]["error"]
+    assert log["attempts"][1]["reason"] is None
+
+
 def test_failures_past_max_attempts_fail_the_run(scripted):
     scripted["script"] = [_status_error(503), _status_error(503), _status_error(503)]
     engine = _engine(_agent_node(retry=RETRY))
@@ -500,6 +518,41 @@ def test_an_error_before_any_streamed_text_is_retried(scripted):
     events = _run(engine)
 
     assert [e["answer"] for e in events if "answer" in e] == ["Full answer"]
+
+
+@pytest.mark.parametrize("structured", [False, True])
+@pytest.mark.parametrize("empty", [[""], ["", " \n"], ["", _status_error(503)]])
+def test_an_attempt_that_streamed_no_text_is_retried(scripted, empty, structured):
+    """An event without text shows nothing, so nothing has to be taken back."""
+    marker = {"structured": True} if structured else {}
+    scripted["script"] = [
+        [{"answer": part, **marker} if isinstance(part, str) else part for part in empty],
+        [{"answer": "Full answer", **marker}],
+    ]
+    engine = _engine(_agent_node(stream_to_user=True, retry=RETRY))
+
+    events = _run(engine)
+
+    assert len(scripted["prompts"]) == 2
+    assert [e["answer"] for e in events if "answer" in e] == ["Full answer"]
+    assert not [e for e in events if e.get("type") == "error"]
+
+
+def test_an_empty_event_after_streamed_text_does_not_allow_a_retry(scripted):
+    scripted["script"] = [[{"answer": ""}, {"answer": "Half"}, {"answer": ""}, _status_error(503)]]
+
+    events = _run(_engine(_agent_node(stream_to_user=True, retry=RETRY)))
+
+    assert len(scripted["prompts"]) == 1
+    assert "".join(e["answer"] for e in events if "answer" in e) == "Half"
+
+
+def test_white_space_before_a_streamed_reply_stays_with_its_first_text(scripted):
+    scripted["script"] = [[{"answer": "\n"}, {"answer": "    "}, {"answer": "code"}, {"answer": "\n"}]]
+
+    events = _run(_engine(_agent_node(stream_to_user=True)))
+
+    assert [e["answer"] for e in events if "answer" in e] == ["\n    code", "\n"]
 
 
 def test_an_empty_reply_is_retried_and_the_last_one_is_kept(scripted):

@@ -16,23 +16,30 @@ from __future__ import annotations
 
 import logging
 import os
-from typing import List, Optional
+from typing import TYPE_CHECKING, List, Optional
 
 from docsgpt.core.model_settings import (
     AvailableModel,
     ModelCapabilities,
     ModelProvider,
 )
+from docsgpt.core.settings._shared import normalize_secret
+from docsgpt.llm.credential_scope import valid_model_endpoint
 from docsgpt.llm.openai import OpenAILLM
 from docsgpt.llm.providers.base import Provider
+
+if TYPE_CHECKING:
+    from docsgpt.core.model_yaml import ProviderCatalog
+    from docsgpt.core.settings import Settings
 
 logger = logging.getLogger(__name__)
 
 
-def _parse_model_names(llm_name: Optional[str]) -> List[str]:
-    if not llm_name:
+def local_model_names(settings: Settings) -> List[str]:
+    """Return the names reserved for an explicitly configured server, even if its URL needs repair."""
+    if settings.LLM_PROVIDER not in ("openai", "openai_compatible", "docsgpt") or not settings.OPENAI_BASE_URL:
         return []
-    return [name.strip() for name in llm_name.split(",") if name.strip()]
+    return [name.strip() for name in (settings.LLM_NAME or "").split(",") if name.strip()]
 
 
 class OpenAICompatibleProvider(Provider):
@@ -51,14 +58,18 @@ class OpenAICompatibleProvider(Provider):
         # decide per-file whether to contribute models.
         return True
 
-    def get_models(self, settings, catalogs) -> List[AvailableModel]:
+    def get_models(self, settings: Settings, catalogs: List[ProviderCatalog]) -> List[AvailableModel]:
+        """Materialize each catalog and add local names that no catalog already claims."""
         out: List[AvailableModel] = []
 
         for catalog in catalogs:
             out.extend(self._materialize_yaml_catalog(catalog))
 
-        if settings.OPENAI_BASE_URL and settings.LLM_NAME:
-            out.extend(self._materialize_legacy_local_endpoint(settings))
+        if valid_model_endpoint(settings.OPENAI_BASE_URL):
+            declared = {model.id for catalog in catalogs for model in catalog.models}
+            names = [name for name in local_model_names(settings) if name not in declared]
+            if names:
+                out.extend(self._materialize_legacy_local_endpoint(settings, names))
 
         return out
 
@@ -80,19 +91,14 @@ class OpenAICompatibleProvider(Provider):
             catalog: One parsed ``openai_compatible`` YAML file.
 
         Returns:
-            The catalog's models, each carrying its endpoint and key.
-
-        Raises:
-            ValueError: The YAML has no ``base_url``, or a blank one.
+            The catalog's models with their endpoint and key, or none for a missing endpoint.
         """
-        if not (catalog.base_url or "").strip():
-            raise ValueError(
-                f"{catalog.source_path}: openai_compatible YAML must set "
-                "'base_url'."
-            )
+        if not valid_model_endpoint(catalog.base_url):
+            logger.error("Skipping %s: openai_compatible needs a complete HTTP(S) base_url.", catalog.source_path)
+            return []
         api_key: Optional[str] = None
         if catalog.api_key_env:
-            api_key = os.environ.get(catalog.api_key_env)
+            api_key = normalize_secret(os.environ.get(catalog.api_key_env))
         if catalog.api_key_env and not api_key:
             logger.info(
                 "openai_compatible catalog %s skipped: env var %s is not set",
@@ -106,7 +112,7 @@ class OpenAICompatibleProvider(Provider):
             out.append(self._with_endpoint(m, catalog.base_url, api_key))
         return out
 
-    def _materialize_legacy_local_endpoint(self, settings) -> List[AvailableModel]:
+    def _materialize_legacy_local_endpoint(self, settings: Settings, names: List[str]) -> List[AvailableModel]:
         """Generate AvailableModels from ``LLM_NAME`` for the legacy
         ``OPENAI_BASE_URL`` deployment pattern (Ollama, LM Studio, ...).
 
@@ -118,7 +124,7 @@ class OpenAICompatibleProvider(Provider):
         attachments = resolve_attachment_alias("image")
         api_key = settings.OPENAI_API_KEY or settings.API_KEY
         out: List[AvailableModel] = []
-        for model_name in _parse_model_names(settings.LLM_NAME):
+        for model_name in names:
             out.append(
                 AvailableModel(
                     id=model_name,
@@ -131,6 +137,7 @@ class OpenAICompatibleProvider(Provider):
                         supported_attachment_types=attachments,
                     ),
                     api_key=api_key,
+                    keyless=not api_key,
                     display_provider="openai",
                 )
             )
@@ -152,9 +159,11 @@ class OpenAICompatibleProvider(Provider):
             description=model.description,
             capabilities=model.capabilities,
             enabled=model.enabled,
+            hidden=model.hidden,
             base_url=model.base_url if (model.base_url or "").strip() else base_url,
             display_provider=model.display_provider,
             upstream_model_id=model.upstream_model_id,
             source=model.source,
             api_key=api_key,
+            keyless=not api_key,
         )

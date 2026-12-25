@@ -314,12 +314,13 @@ def _require_on_agent(conn, agent_id: str, user_id: str, action: str):
         raise
 
 
-def _refuse_unfinished_agent_graph(conn, agent_id) -> Any:
+def _refuse_unfinished_agent_graph(conn, agent_id, *, new_path: bool = True) -> Any:
     """The 400 that keeps a schedule from running a workflow agent's unfinished graph.
 
     Args:
         conn: Open database connection.
         agent_id: The schedule's agent, or None for an agentless one.
+        new_path: False for Run now, which runs a schedule the agent has once.
 
     Returns:
         The error response, or None when the schedule may run.
@@ -327,7 +328,7 @@ def _refuse_unfinished_agent_graph(conn, agent_id) -> Any:
     if not agent_id:
         return None
     agent = AgentsRepository(conn).get_by_id(str(agent_id))
-    return refuse_unfinished_graph(conn, agent) if agent else None
+    return refuse_unfinished_graph(conn, agent, new_path=new_path) if agent else None
 
 
 def _user_id() -> Optional[str]:
@@ -1152,7 +1153,7 @@ class ScheduleRunNow(Resource):
                 return _err("schedule not found", 404)
             if schedule.get("status") == "cancelled":
                 return _err("schedule is cancelled", 409)
-            refusal = _refuse_unfinished_agent_graph(conn, schedule.get("agent_id"))
+            refusal = _refuse_unfinished_agent_graph(conn, schedule.get("agent_id"), new_path=False)
             if refusal is not None:
                 return refusal
             if ScheduleRunsRepository(conn).has_active_run(schedule_id):

@@ -22,6 +22,7 @@ from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
 from docsgpt.storage.db.repositories.teams import TeamsRepository
 from docsgpt.workspaces.context import WORKSPACE_HEADER
 from docsgpt.workspaces.principal import principal_id
+from docsgpt.api.answer.services.stream_processor import AgentUnavailableError
 
 
 @pytest.fixture
@@ -94,14 +95,14 @@ class TestMemberChatsWithTeamAgent:
     def test_a_stranger_with_only_the_id_is_refused(self, use_conn):
         _, principal = _team(use_conn)
         aid = str(_agent(use_conn, principal)["id"])
-        with pytest.raises(Exception, match="Unauthorized"):
+        with pytest.raises(AgentUnavailableError):
             _processor({"question": "q", "agent_id": aid}, "eve")._configure_agent()
 
     def test_an_ex_member_is_refused(self, use_conn):
         tid, principal = _team(use_conn)
         aid = str(_agent(use_conn, principal)["id"])
         TeamMembersRepository(use_conn).remove_member(tid, "vera")
-        with pytest.raises(Exception, match="Unauthorized"):
+        with pytest.raises(AgentUnavailableError):
             _processor({"question": "q", "agent_id": aid}, "vera")._configure_agent()
 
     def test_a_link_user_chats_in_their_own_personal_workspace(self, use_conn):

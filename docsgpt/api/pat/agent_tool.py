@@ -431,6 +431,7 @@ CATALOG: tuple[Action, ...] = (
             "entries": _list(_WEBSITE_ENTRIES, of="object", required=True),
             "skip": _list("Pages (a URL) or sections (https://host/path/*) to leave out. [] clears the list."),
             "keep_links": _bool("Keep the URL of links inside sentences in page text."),
+            "respect_robots": _bool("Leave out of a site's crawl the pages its robots.txt disallows."),
             "sync_frequency": _param(_SYNC),
         },
     ),
@@ -811,6 +812,10 @@ CATALOG = tuple(
 
 #: Token routes that are not actions, by reason. Every route in ``RULES`` is here or in ``CATALOG``.
 LEFT_OUT: dict[str, tuple[tuple[str, str], ...]] = {
+    "the confirmation flow for removing a previously indexed S3 copy": (
+        ("/api/sources/<string:source_id>/s3-skipped", "GET"),
+        ("/api/sources/<string:source_id>/s3-skipped", "DELETE"),
+    ),
     "wipes a workspace's chat list in one call": (("/api/delete_all_conversations", "DELETE"),),
     "read only by the app's delete confirm, and a token can't delete a custom model": (
         ("/api/user/models/<string:model_id>/usage", "GET"),

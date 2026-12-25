@@ -19,6 +19,18 @@ The sidebar holds:
 - **Chats**: your conversations, newest first. Each has a menu with **Rename**, **Share** (see [Sharing conversations](/Using/sharing)) and **Delete**, and can show one [status mark](/Using/activity#status-marks-on-sidebar-chats): working, waiting for you (an approval, clarifying questions or a [request](/Using/activity#requests)), failed, unread or watching.
 - **Settings**, grouped into **Personal** (**General**, **Access Tokens**), **Workspace** (**Knowledge**, **Connectors**, **Tools**, **Prompts**, **Custom Models**, **Teams**) and **Monitoring** (**Analytics**, **Insights** while the operator has insights on, **Logs**). Admins also get **Admin**.
 
+## Choose a chat model
+
+In **New Chat**, check the model above the suggestions before sending. A new browser uses the
+instance default when available. The browser remembers your selection and checks it against the
+current workspace's available models. If a saved choice is missing, choose another model. An open
+chat also offers the picker when the server rejects its model. If the list is empty, ask an
+administrator to [check the provider settings](/Deploying/Troubleshooting).
+
+**DocsGPT (hosted)** sends your message, history and any included documents to DocsGPT's hosted service.
+A chat with an agent uses [the agent's model](/Agents/basics). To change an unavailable model there,
+ask the owner to update the agent. A paused chat needs its original model to continue.
+
 ## Search your conversations
 
 Press **Ctrl+K** (**Cmd+K** on macOS), or use the search button in the sidebar, to open **Search conversations**. It matches conversation names and the text of your questions and the answers, and shows a snippet of the match. Pick a result to open that conversation.
@@ -57,17 +69,27 @@ Through the API, agent folders are `/api/folders` with `type=agent`, and `POST /
 
 ## Import an agent from YAML
 
-To bring in an agent exported from another instance (**Export as YAML**):
+**Export as YAML** requires Editor access or higher on the agent and every item it uses. This includes shared items, folders and their sources, and resources used inside workflow steps. If any item is inaccessible or Viewer-only, no file is downloaded and a message names the items to resolve. Request Editor access or ask a colleague who can edit everything to export it. Deleted items, and the built-in sources and prompt of an adopted template, are left out of the file. A locked team's items cannot be exported. The file leaves out credentials and named approvers. When the review flags omitted approvers, requests go to team Admins or to you in Personal. You can choose specific people again after importing.
 
-1. In **Manage Agents**, choose **Import**.
-2. Drop a `.yaml` or `.yml` file on the dialog, or click to choose one, then choose **Review**.
-3. The dialog shows whether the file creates a new agent or updates one you already have, and how it will match **Sources**, **Tools** and **Models** to your account. For a source that isn't found, pick one of yours or **Leave unattached**. A Knowledge folder the agent used is listed under **Sources** and matched to one of your own folders by its path, then by its name (a file exported by someone other than the folder's owner has only its name): it reads, for example, **Carriers: using your folder**, or **Carriers: you have no folder with this name**. For a folder with no match, pick one of your folders or **Leave unattached**; the problems the import would leave are listed first, under **Check before you import:**. For a tool or custom model that needs a secret, enter it, or leave it blank to skip that item.
-4. Choose **Import**.
+For a workflow, **Import** and **Export as YAML** count nodes across all
+branches, including the contents of loops. The default is 50 nodes per file.
+The builder's node palette shows your instance's file limit and the separate
+[limit on visits during a run](/Agents/nodes#node-visits-and-file-size).
 
-A new agent is imported as a draft. Re-importing a file updates the matching agent and keeps its current status, so a published agent stays live. If something was skipped, the dialog lists it before **Continue to agent** opens the agent.
+To import an agent from another instance, follow these steps.
+
+1. In **Manage Agents**, choose **Import**. Choose a `.yaml` or `.yml` file and select **Review**.
+2. Check the destination. A new agent starts as a draft. An update keeps the agent's current status, so changes to a published agent take effect immediately. Check the name carefully when only the slug matches.
+3. Check **Sources**, **Tools** and **Models**. A Knowledge folder matches by path, then name. For a missing folder or a source without a unique match, choose one in the destination or **Leave unattached**. After changing a match on an update, select **Review** again.
+4. Enter any keys needed to create tools or models. If the workflow's default model is missing, choose a replacement or **Use the instance default**. For each step with a missing model, choose a replacement or **Use the run’s model**. An old file with an empty choice also prompts you before clearing a saved selection.
+5. Check any removals, including named approvers. Resolve them or check the box to confirm the changes to the named agent. Choose **Import**. If the agent changed during review, review it again.
+
+If two sources have the same name, match each one separately. The dialog shows the file's keys, such as `source-0` and `source-1`, and distinguishes same-named choices in the destination by folder and ID. If an older file doesn't identify which source a workflow step used, the review names the affected step. Re-export the original agent to keep the sources distinct.
+
+The dialog lists anything skipped before **Continue to agent** opens the agent.
 
 <Callout type="warning">
-Importing a file that has no workflow over an existing workflow agent permanently deletes that agent's workflow, its run history and its artifacts. The review step warns you when this will happen.
+On a draft workflow agent, confirming a file with `workflow: null` can permanently delete the workflow, its history and its artifacts. The review warns you first. Omitting the workflow keeps the existing graph.
 </Callout>
 
 For the same import over the API, see [Agent portability](/API/agent-api#agent-portability-export--import).
@@ -85,9 +107,9 @@ Theme and language are saved in your browser, so set them again on another brows
 
 ### Task model
 
-The task model runs the work DocsGPT does for you outside a chat: drafting an agent, a prompt or Insights topics with [Draft with DocsGPT](/Agents/draft-with-docsgpt), extracting the knowledge graph of a [GraphRAG](/Sources/GraphRAG) source, and judging whether a [monitor](/Tools/monitors)'s condition is met. Chats keep the agent's model.
+The task model runs the work DocsGPT does for you outside a chat: drafting an agent, a prompt or Insights topics with [Draft with DocsGPT](/Agents/draft-with-docsgpt), extracting the knowledge graph of a [GraphRAG](/Sources/GraphRAG) source, judging whether a [monitor](/Tools/monitors)'s condition is met, and naming the [topics Insights discovers](/Using/analytics-and-logs#discovered-topics) in your agents' conversations. Chats keep the agent's model.
 
-The list holds the built-in models and your own [custom models](/Models/custom-models), like the model list of a chat. Until you choose one, the picked model is the one the instance runs for you (the order is below), and it follows the instance: when an admin changes the task model, the picked model and your tasks move with it. Choosing another model makes it your choice, and later admin changes no longer reach you; choose the instance's model to follow the instance again. A choice you already have stays yours if the instance later moves to the same model. When no model can run, none is picked. A custom model runs with your own key and endpoint. Your choice applies to your own drafts, to graph builds of the sources you own and to your monitors. It is saved as you pick; if you pick several models quickly, the last one is the one saved.
+The list holds the built-in models and your own [custom models](/Models/custom-models), like the model list of a chat. Until you choose one, the picked model is the one the instance runs for you (the order is below), and it follows the instance: when an admin changes the task model, the picked model and your tasks move with it. Choosing another model makes it your choice, and later admin changes no longer reach you; choose the instance's model to follow the instance again. A choice you already have stays yours if the instance later moves to the same model. When no model can run, none is picked. A custom model runs with your own key and endpoint. Your choice applies to your own drafts, to graph builds of the sources you own, to your monitors and to naming the discovered topics of the agents you own. It is saved as you pick; if you pick several models quickly, the last one is the one saved.
 
 Without a choice of yours, DocsGPT uses, in order: the model an admin set under **Admin → Defaults**, **Models**; the `TASK_MODEL_ID` setting; the instance's default model, unless it is disabled. A choice that stops working (the model leaves the catalog, or you delete or turn off your custom model) is skipped the same way, with no error. Settings then shows **Unavailable model** and a note that the instance default runs; your choice is kept and runs again if the model comes back, until you pick a model: the instance's to follow the instance again, or another to make it your choice. A source's own extraction model and the `GRAPHRAG_EXTRACTION_MODEL` and `MONITOR_JUDGE_MODEL` settings still come first for their task.
 
@@ -119,8 +141,31 @@ Once answered, the questions fold into a short record of what you picked, which 
 
 To answer later, open [Activity → Now → Needs you](/Using/activity#chat-approvals-and-questions) and choose **Answer**, or **Review** if the same turn also needs a tool approval. You have 72 hours from when the assistant asks. Dismissing [Waiting for you](/Using/activity#notifications-for-requests) leaves the questions in Activity until you respond, start a new turn or reach the deadline.
 
-There's nothing to turn on: every chat and every agent with tools or sources can ask in the web app. An agent with neither answers straight away. The [chat widget](/Extensions/chat-widget), chat bots and API calls don't ask: there the agent answers as before. An API client that can show the questions opts in; see [Clarifying questions](/API/agent-api#clarifying-questions) in the Agent API.
+There's nothing to turn on: in the web app, a chat without an agent and a Classic or Agentic agent can ask whenever they have a tool to use. Searching a source counts as one, so an Agentic agent with sources can ask, while a Classic agent with no tools whose sources are only [pre-fetched](/Sources/Per-source-configuration#exposure-prefetch-vs-agentic-tool), the default, answers straight away. A [Research agent](/Agents/basics#3-research-agent) that needs clarification asks in its answer's text instead, and a workflow asks through an [Ask a Person](/Agents/nodes#ask-a-person-node) step. The [chat widget](/Extensions/chat-widget), chat bots and API calls don't ask: there the agent answers as before. An API client that can show the questions opts in; see [Clarifying questions](/API/agent-api#clarifying-questions) in the Agent API.
 
 ## Default tools in chats without an agent
 
 Chats without an agent get a few built-in tools by default, such as memory, reading a web page and scheduling (your operator sets the list with `DEFAULT_CHAT_TOOLS`). To stop one of them being used in your chats, open **Settings → Tools** and turn off its switch; it's under **Included**. Tools you add yourself have the same switch. See [The Tools page](/Tools/basics#the-tools-page).
+
+## Limits
+
+**Clarifying questions**
+
+- Clarifying questions are asked only in the web app. The [chat widget](/Extensions/chat-widget), chat bots and API calls don't get them, unless an API client sends `capabilities: ["forms"]` (see [Clarifying questions](/API/agent-api#clarifying-questions) in the Agent API).
+- An assistant asks at most three clarifying questions, in one round per message; a second round in the same message is refused and the assistant answers with its best guess.
+- Clarifying questions need a turn with tools: a chat or agent with no tool to use (searching a source counts as one), a model that doesn't take tools, and an answer that must be structured output never ask. A Classic agent whose sources are only pre-fetched, the default, has no search tool, so it asks only when it has other tools.
+- Research agents, workflow agents, and scheduled and webhook runs never show clarifying questions (see [Clarifying questions](#clarifying-questions)).
+- Clarifying questions in the web app wait 3 days (72 hours) for an answer, as a tool approval in a chat does, and are then kept as not answered.
+
+**Task model**
+
+- The task model doesn't run chats: a chat uses its agent's model, or the model picked in the chat box.
+- One task model runs all of a person's DocsGPT tasks. Only graph extraction and monitor checks take a model of their own first: a source's extraction model, `GRAPHRAG_EXTRACTION_MODEL` and `MONITOR_JUDGE_MODEL`.
+- A task model choice that can't run is skipped without an error, and the instance's task model runs instead (see [Task model](#task-model)).
+
+**Agent library and settings**
+
+- Agent folders nest at most three levels deep.
+- **Export as YAML** needs Editor access on the agent and on every item it uses, none of them in a locked team; otherwise no file is downloaded. The file never holds credentials or named approvers (see [Import an agent from YAML](#import-an-agent-from-yaml)).
+- An exported or imported agent file holds at most 50 workflow nodes by default (`AGENT_IMPORT_MAX_WORKFLOW_NODES`); its size and the number of sources, tools and models in it are capped too (see [Agent portability](/API/agent-api#agent-portability-export--import)).
+- **Delete all conversations** deletes only the chats in your chat list in the current workspace, not the conversations in your agents' **Logs** (see [General settings](#general-settings)).

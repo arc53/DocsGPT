@@ -14,6 +14,7 @@ from docsgpt.guardrails.config import (
     AgentConfig,
     context_window_limit_of,
 )
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 
 @pytest.mark.unit
@@ -483,6 +484,21 @@ class TestPauseAndResume:
         agent.history_bound = 4
         assert agent.paused_turn_state()["history_bound"] == 4
 
+    def test_a_paused_turn_saves_the_failed_turns_its_history_left_out(
+        self, agent_base_params, mock_llm_creator, mock_llm_handler_creator
+    ):
+        from docsgpt.agents.classic_agent import ClassicAgent
+
+        agent = ClassicAgent(**agent_base_params)
+        assert agent.paused_turn_state()["excluded_failed"] == []
+        agent.excluded_failed = ["m1"]
+        assert agent.paused_turn_state()["excluded_failed"] == ["m1"]
+        assert agent.paused_turn_state()["history_start"] is None
+        agent.history_start = "a link's"
+        assert agent.paused_turn_state()["history_start"] == "a link's"
+        agent.history_snapshot = "a snapshot"
+        assert agent.paused_turn_state()["history_snapshot"] == "a snapshot"
+
     def test_the_resumed_agent_gets_it_back(self, monkeypatch, pg_conn):
         from contextlib import nullcontext
         from unittest.mock import MagicMock
@@ -503,6 +519,9 @@ class TestPauseAndResume:
             "agent_config": {
                 "model_id": "m1", "llm_name": "openai", "api_key": "k", "agent_type": "ClassicAgent",
                 "context_window_limit": LIMIT, "history_bound": 3,
+                "excluded_failed": ["m1"],
+                "history_start": "a link's",
+                "history_snapshot": "a snapshot",
             },
         }
         monkeypatch.setattr(cont_mod, "ContinuationService", lambda: cont_service)
@@ -521,6 +540,9 @@ class TestPauseAndResume:
         assert created["context_window_limit"] == LIMIT
         # The bound the turn began with, not one from the conversation now.
         assert resumed.history_bound == 3
+        assert resumed.excluded_failed == ["m1"]
+        assert resumed.history_start == "a link's"
+        assert resumed.history_snapshot == "a snapshot"
 
 
 @pytest.mark.unit
@@ -577,7 +599,7 @@ class TestWorkflowNodes:
 
         built = []
 
-        class _NodeAgent:
+        class _NodeAgent(StandInNodeAgent):
             tool_executor = SimpleNamespace()
 
             def gen(self, _prompt):
@@ -588,7 +610,7 @@ class TestWorkflowNodes:
             staticmethod(lambda agent_type, **kw: built.append(kw) or _NodeAgent()),
         )
         monkeypatch.setattr("docsgpt.core.model_utils.get_api_key_for_provider", lambda _name: None)
-        agent = SimpleNamespace(
+        agent = StandInRunAgent(
             endpoint="stream", llm_name="openai", model_id="gpt-4o-mini", api_key="k", chat_history=[],
             decoded_token={"sub": "alice"}, user="alice", _resolve_owner_id=lambda: "alice",
             tool_executor=SimpleNamespace(), context_window_limit=limit,

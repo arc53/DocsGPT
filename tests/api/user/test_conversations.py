@@ -1316,7 +1316,9 @@ class TestSubmitFeedbackWithApiKey:
             request.decoded_token = None
             return SubmitFeedback().post()
 
-    def test_valid_key_rates_its_own_conversation(self, app, pg_conn):
+    @pytest.mark.parametrize("sent", ["agent-key-ok", "AGENT-KEY-OK"])
+    def test_valid_key_rates_its_own_conversation(self, app, pg_conn, sent):
+        """In any letter case, as the routes that answer take a key."""
         from docsgpt.storage.db.repositories.conversations import (
             ConversationsRepository,
         )
@@ -1334,7 +1336,7 @@ class TestSubmitFeedbackWithApiKey:
                 "feedback": "LIKE",
                 "question_index": 0,
                 "conversation_id": conv_id,
-                "api_key": key,
+                "api_key": sent,
             },
         )
 

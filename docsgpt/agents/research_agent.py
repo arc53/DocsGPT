@@ -7,8 +7,11 @@ from typing import Any, Dict, Generator, List, Optional
 
 from docsgpt import tracing
 from docsgpt.core.run_budget import is_budget_exhausted
+from docsgpt.agents.attachment_budget import _attachment_id, assign_refs
+from docsgpt.agents.attachment_context import sanitize_filename
 from docsgpt.agents.base import BaseAgent
 from docsgpt.agents.cannot_complete import cannot_complete_reason, drop_cannot_complete_marker
+from docsgpt.agents.citations import document_key
 from docsgpt.agents.tool_executor import ToolExecutor, record_refused_call, refusal_texts
 from docsgpt.agents.tools.graph_search import add_graph_search_tool
 from docsgpt.agents.tools.internal_search import add_internal_search_tool
@@ -84,11 +87,17 @@ class CitationManager:
         self._counter = 0
 
     def add(self, doc: Dict) -> int:
-        """Register a source, return its citation number. Deduplicates by source."""
-        source = doc.get("source", "")
-        title = doc.get("title", "")
+        """Give each document one reference across research steps.
+
+        Args:
+            doc: A retrieved passage with its source and document identity.
+
+        Returns:
+            The number of the first passage from this document, preserving its link state.
+        """
+        key = document_key(doc)
         for num, existing in self.citations.items():
-            if existing.get("source") == source and existing.get("title") == title:
+            if key.matches(document_key(existing)):
                 return num
         self._counter += 1
         self.citations[self._counter] = doc
@@ -185,6 +194,8 @@ class ResearchAgent(BaseAgent):
         self._start_time: float = 0
         self._tokens_used: int = 0
         self._last_token_snapshot: int = 0
+        # Names of this turn's files an attachment control withheld, for the report to mention.
+        self._withheld_names: List[str] = []
 
     # ------------------------------------------------------------------
     # Budget & timeout helpers
@@ -397,7 +408,28 @@ class ResearchAgent(BaseAgent):
 
         self._add_attachments_tool(tools_dict)
         self._prepare_tools(tools_dict)
+        # Not in a workflow's step: the run checked its files, which come here without their text.
+        if self.attachment_planning:
+            self._withhold_attachments()
         return tools_dict
+
+    def _withhold_attachments(self) -> None:
+        """Keep a file an attachment control blocks from the research steps and from the report.
+
+        No plan is made of the files here: the steps open them with the attachments tool, and the report's
+        request carries ``self.attachments``.
+        """
+        self._screen_attachments()
+        withheld = self.withheld_attachments
+        if self._attachments_tool_config:
+            self._attachments_tool_config["withheld_refs"] = [
+                file.ref for file in assign_refs(self.attachments, self.earlier_attachments)
+                if withheld.intersection(file.attachment_ids)
+            ]
+        self._withheld_names = [
+            sanitize_filename(a.get("filename")) for a in self.attachments if _attachment_id(a) in withheld
+        ]
+        self.attachments = [a for a in self.attachments if _attachment_id(a) not in withheld]
 
     # ------------------------------------------------------------------
     # Phase 0: Clarification
@@ -924,9 +956,15 @@ class ResearchAgent(BaseAgent):
         synthesis_prompt = synthesis_prompt.replace("{findings}", findings)
         synthesis_prompt = synthesis_prompt.replace("{references}", references)
 
+        request = f"Please write the research report for: {question}"
+        if self._withheld_names:
+            request += (
+                "\n\nThese attached files were withheld by a content policy; tell the user they could not be used: "
+                f"{', '.join(self._withheld_names)}."
+            )
         messages = [
             {"role": "system", "content": synthesis_prompt},
-            {"role": "user", "content": f"Please write the research report for: {question}"},
+            {"role": "user", "content": request},
         ]
 
         from docsgpt.activity.flags import check_stream

@@ -520,6 +520,7 @@ class ContinuationService:
         tool_schemas: List[Dict],
         agent_config: Dict,
         client_tools: Optional[List[Dict]] = None,
+        claim: Optional[tuple[str, str]] = None,
     ) -> str:
         """Save execution state for later continuation.
 
@@ -536,9 +537,15 @@ class ContinuationService:
             tool_schemas: LLM-formatted tool schemas (agent.tools).
             agent_config: Config needed to recreate the agent on resume.
             client_tools: Client-provided tool schemas for client-side execution.
+            claim: The claim on the pause this turn resumed and pauses again: the state is saved only while
+                it is held.
 
         Returns:
             The ISO 8601 deadline stored by Postgres, for the stream and chat cards.
+
+        Raises:
+            ContinuationNotPendingError: Another request has the claimed pause by now, or a later question of the
+                conversation waits, which ends this turn: its message is saved with what it did.
         """
         with db_session() as conn:
             conv = ConversationsRepository(conn).get_by_legacy_id(conversation_id)
@@ -556,17 +563,32 @@ class ContinuationService:
                     f"{conversation_id!r} is neither a PG UUID nor a "
                     f"backfilled legacy Mongo id."
                 )
-            saved = PendingToolStateRepository(conn).save_state(
-                pg_conv_id,
-                user,
-                messages=_make_serializable(messages),
-                pending_tool_calls=_make_serializable(pending_tool_calls),
-                tools_dict=_make_serializable(tools_dict),
-                tool_schemas=_make_serializable(tool_schemas),
-                agent_config=_make_serializable(agent_config),
-                client_tools=_make_serializable(client_tools) if client_tools else None,
-                ttl_seconds=pause_ttl_seconds(pending_tool_calls, agent_config),
-            )
+            repo = PendingToolStateRepository(conn)
+            later = None
+            if claim is not None and not repo.holds_claim(*claim):
+                if not repo.holds_claim(*claim, agent_config.get("reserved_message_id")):
+                    raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
+                later = repo.load_state_any(pg_conv_id, user)
+            if later is not None:
+                # A later question waits on the conversation's one row. The turn is over
+                # then, with what it did, as when the question comes after its pause.
+                retire_paused_message(conn, _make_serializable({
+                    "user_id": user, "agent_config": agent_config, "pending_tool_calls": pending_tool_calls,
+                }), RETIRED_MOVED_ON)
+            else:
+                saved = repo.save_state(
+                    pg_conv_id,
+                    user,
+                    messages=_make_serializable(messages),
+                    pending_tool_calls=_make_serializable(pending_tool_calls),
+                    tools_dict=_make_serializable(tools_dict),
+                    tool_schemas=_make_serializable(tool_schemas),
+                    agent_config=_make_serializable(agent_config),
+                    client_tools=_make_serializable(client_tools) if client_tools else None,
+                    ttl_seconds=pause_ttl_seconds(pending_tool_calls, agent_config),
+                )
+        if later is not None:
+            raise ContinuationNotPendingError(NOT_PENDING_MESSAGE)
 
         logger.info(
             f"Saved continuation state for conversation {conversation_id} "
@@ -660,6 +682,11 @@ class ContinuationService:
 
         publish_pause_retired(accepted["user_id"], str(accepted["conversation_id"]), accepted["message_id"], "decided")
         return state_id, resumed_at
+
+    def owns_claim(self, claim: tuple[str, str], message_id: Optional[str] = None) -> bool:
+        """Whether the attempt that made ``claim`` still has the paused turn, and so may write to its message."""
+        with db_session() as conn:
+            return PendingToolStateRepository(conn).holds_claim(*claim, message_id)
 
     def finish_interrupted(
         self, claim: tuple[str, str], progress: Dict[str, Any], tool_calls: List[Dict[str, Any]],

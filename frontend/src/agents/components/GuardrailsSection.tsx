@@ -67,10 +67,11 @@ const STAGE_ORDER: GuardrailStage[] = [
 ];
 
 /**
- * Stages whose text is a list of items (retrieved documents, attached files):
- * an item-level check scores each one, so `block` withholds that item alone.
+ * Whether `block` withholds one item and the turn goes on: every check reads
+ * attached files one by one, an item-level check retrieved documents too.
  */
-const ITEM_STAGES = new Set<GuardrailStage>(['retrieval', 'attachment']);
+const withholdsOneItem = (info: GuardrailCheckInfo, stage: GuardrailStage) =>
+  stage === 'attachment' || (stage === 'retrieval' && Boolean(info.item_level));
 
 export const ACTION_KEYS: Record<GuardrailAction, string> = {
   flag: 'agents.form.guardrails.actions.flag',
@@ -805,8 +806,6 @@ function CheckCard({
       {active.map((control) => {
         const needsSetup = controlNeedsSetup(control);
         const panelKey = key(control.check, control.stage);
-        const perItem =
-          Boolean(info.item_level) && ITEM_STAGES.has(control.stage);
         return (
           <Card
             key={panelKey}
@@ -890,7 +889,7 @@ function CheckCard({
                 {t('agents.form.guardrails.setupRequired')}
               </p>
             )}
-            {perItem && (
+            {withholdsOneItem(info, control.stage) && (
               <p
                 className="text-muted-foreground mt-1 text-xs"
                 data-testid={`guardrail-item-level-${control.check}-${control.stage}`}

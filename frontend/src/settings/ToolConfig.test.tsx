@@ -464,6 +464,7 @@ describe('ToolConfig', () => {
         allowed_actions: ['edit', 'edit_credentials', 'use', 'use_in_own'],
         config: {
           server_url: 'https://mcp.example.com/mcp',
+          transport_type: 'sse',
           auth_type: authType,
         },
         configRequirements: {
@@ -494,6 +495,10 @@ describe('ToolConfig', () => {
       updateTool.mockResolvedValue({ ok: true });
       await render(mcpTool('oauth'));
       expect(container.querySelector('fieldset')?.disabled).toBe(true);
+      expect(
+        container.querySelector<HTMLButtonElement>('[role="combobox"]')
+          ?.disabled,
+      ).toBe(true);
       await rename();
       expect(updateTool).toHaveBeenCalledTimes(1);
       expect(updateTool.mock.calls[0][0]).not.toHaveProperty('config');
@@ -504,8 +509,11 @@ describe('ToolConfig', () => {
       updateTool.mockResolvedValue({ ok: true });
       await render(mcpTool('bearer'));
       expect(container.querySelector('fieldset')?.disabled).toBe(false);
+      expect(container.querySelector('[role="combobox"]')?.textContent).toBe(
+        'settings.tools.mcp.transports.sse',
+      );
       await rename();
-      expect(updateTool.mock.calls[0][0]).toHaveProperty('config');
+      expect(updateTool.mock.calls[0][0].config.transport_type).toBe('sse');
     });
   });
 

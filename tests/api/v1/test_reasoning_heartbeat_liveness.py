@@ -106,10 +106,15 @@ class _NoopJournalWriter:
     """No-op journal writer so the test exercises DB row state, not the
     message-events journal / Redis broadcast (orthogonal to heartbeats)."""
 
+    lost = False
+
     def __init__(self, *args, **kwargs) -> None:
         pass
 
     def record(self, *args, **kwargs) -> None:
+        pass
+
+    def fence(self, claim) -> None:
         pass
 
     def start_flush(self) -> None:

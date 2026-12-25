@@ -51,8 +51,8 @@ class OCRSettings(SettingsGroup):
             "OCR_BACKEND says; docling never OCRs with it. auto: docling's pick, ocrmac on macOS "
             "(excellent), rapidocr on Linux (silently shreds some long text lines; avoid as a server default). "
             "ocrmac | rapidocr: force one of those. auto/ocrmac/rapidocr exist only inside docling; the native "
-            "backend runs tesseract for them. An engine that is not installed degrades (docling: to auto) with "
-            "a warning instead of failing the parse."
+            "backend runs tesseract for them. Both backends report unavailable Tesseract languages and keep "
+            "readable text without switching engines."
         ),
     )
     OCR_MODEL: Optional[str] = Field(
@@ -70,8 +70,9 @@ class OCRSettings(SettingsGroup):
     OCR_LANGS: str = Field(
         default="eng",
         description=(
-            'Tesseract language packs, "+"-separated (e.g. "eng+chi_sim+deu"). Other engines keep their own '
-            "defaults; their language codes differ."
+            'Tesseract languages to use at runtime, "+"-separated (e.g. "eng+chi_sim+deu"). Install the packs '
+            "on the worker (TESSERACT_LANGS for local Docker builds). OCR uses only requested packs that load "
+            "and warns about incomplete reads. Other engines keep their own language defaults."
         ),
     )
     OCR_DEEPSEEK_PROVIDER: Literal["ollama", "vllm", "novita", "deepinfra", "custom"] = Field(

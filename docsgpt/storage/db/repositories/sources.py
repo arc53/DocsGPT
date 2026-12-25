@@ -53,6 +53,14 @@ _ATTEMPTS_USED_SQL = (
     "THEN (metadata -> :key ->> 'attempts')::numeric >= :max_attempts ELSE false END, false)"
 )
 
+# Paused sources keep their visit time. Sort them behind eligible work before
+# limiting the batch. The worker rechecks source_store.mismatch under the lock.
+_STAMP_STORE_ORDER_SQL = (
+    "(type = 'wiki' OR config ->> 'kind' = 'wiki' OR COALESCE("
+    "CASE WHEN jsonb_typeof(metadata -> 'vector_store') = 'string' THEN NULLIF(metadata ->> 'vector_store', '') END, "
+    ":baseline, :store) = :store) DESC NULLS LAST, "
+)
+
 
 def _coerce_uuid_ids(extra_ids: Optional[list]) -> list:
     """Coerce id strings to ``uuid.UUID`` for binding against UUID columns.
@@ -417,24 +425,19 @@ class SourcesRepository:
         )
         return allowed
 
-    def find_by_name(self, user_id: str, name: str) -> Optional[dict]:
-        """Return a user's source whose name matches ``name`` (case-insensitive).
+    def matching_ids_by_name(self, user_id: str, name: str) -> list[str]:
+        """Find up to two owned sources with this name, ignoring case.
 
-        Used by agent YAML import to map a portable source name back to a
-        concrete source id. Returns the oldest match when names collide.
+        Agent import needs to distinguish no match, a unique match and an
+        ambiguous name without loading any source content.
         """
         if not name:
-            return None
+            return []
         result = self._conn.execute(
-            text(
-                _ROW_SELECT + " "
-                "WHERE user_id = :user_id AND lower(name) = lower(:name) "
-                "ORDER BY created_at LIMIT 1"
-            ),
+            text("SELECT id FROM sources WHERE user_id = :user_id AND lower(name) = lower(:name) LIMIT 2"),
             {"user_id": user_id, "name": name},
         )
-        row = result.fetchone()
-        return row_to_dict(row) if row is not None else None
+        return [str(sid) for sid in result.scalars()]
 
     def list_for_user(
         self,
@@ -943,6 +946,7 @@ class SourcesRepository:
 
     def list_documents_repairs(
         self, limit: int, version: Optional[int] = None, max_attempts: Optional[int] = None,
+        *, store: Optional[str] = None, baseline: Optional[str] = None,
     ) -> list[str]:
         """Ids of the sources whose catalog waits for a repair, the ones not visited the longest first.
 
@@ -958,6 +962,8 @@ class SourcesRepository:
             version: The pass's current version, which ``max_attempts`` counts at.
             max_attempts: Leave out a source whose visits at ``version`` began
                 this many times and never reported (:meth:`begin_stamp_visit`).
+            store: Prefer repairs on this worker's backend before limiting the batch.
+            baseline: The assumed store of an unmarked source.
 
         Returns:
             Source ids, as strings.
@@ -969,10 +975,11 @@ class SourcesRepository:
                 "AND (metadata -> 'documents_stamped' ->> 'repair' = 'true' "
                 "OR metadata -> 'documents_stamped' ->> 'writing' = 'true') "
                 + (f"AND NOT {_ATTEMPTS_USED_SQL} " if capped else "")
-                + "ORDER BY metadata -> 'documents_stamped' ->> 'at' NULLS FIRST, created_at, id LIMIT :limit"
+                + f"ORDER BY {_STAMP_STORE_ORDER_SQL if store else ''}"
+                "metadata -> 'documents_stamped' ->> 'at' NULLS FIRST, created_at, id LIMIT :limit"
             ),
             {
-                "limit": int(limit),
+                "limit": int(limit), "store": store, "baseline": baseline,
                 **(
                     {"key": "documents_stamped", "version": str(version), "max_attempts": max_attempts}
                     if capped else {}
@@ -1027,6 +1034,7 @@ class SourcesRepository:
 
     def list_to_stamp(
         self, key: str, version: int, limit: int, skip_types: Sequence[str] = (), max_attempts: Optional[int] = None,
+        *, store: Optional[str] = None, baseline: Optional[str] = None,
     ) -> list[str]:
         """Ids of the sources a pass versioned in ``metadata[key]`` has not finished at ``version``.
 
@@ -1050,6 +1058,8 @@ class SourcesRepository:
             skip_types: Source types the pass leaves alone.
             max_attempts: Leave out a source whose visits at ``version`` began
                 this many times and never reported; ``None`` lists it.
+            store: Prefer sources on this worker's backend before limiting the batch.
+            baseline: The assumed store of an unmarked source.
 
         Returns:
             Source ids, as strings.
@@ -1061,12 +1071,14 @@ class SourcesRepository:
                 "AND (NOT COALESCE(metadata -> :key ->> 'version' = :version AND metadata -> :key ->> 'done' = 'true', false) "
                 "OR metadata -> :key ->> 'writing' = 'true') "
                 + (f"AND NOT {_ATTEMPTS_USED_SQL} " if max_attempts is not None else "")
-                + "ORDER BY COALESCE(metadata -> :key ->> 'writing' = 'true' "
+                + f"ORDER BY {_STAMP_STORE_ORDER_SQL if store else ''}"
+                "COALESCE(metadata -> :key ->> 'writing' = 'true' "
                 "OR metadata -> :key ->> 'repair' = 'true', false) DESC, "
                 "metadata -> :key ->> 'at' NULLS FIRST, created_at, id LIMIT :limit"
             ),
             {
                 "skip": list(skip_types), "key": key, "version": str(version), "limit": int(limit),
+                "store": store, "baseline": baseline,
                 **({"max_attempts": max_attempts} if max_attempts is not None else {}),
             },
         )

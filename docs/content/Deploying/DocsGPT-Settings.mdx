@@ -53,10 +53,10 @@ The [Settings Reference](/Deploying/Settings-Reference) lists every setting with
 
 Here are some of the most fundamental settings you'll likely want to configure:
 
-- **`LLM_PROVIDER`**: This setting determines which Large Language Model (LLM) provider DocsGPT will use. It tells DocsGPT which API to interact with.
+- **`LLM_PROVIDER`** selects the provider to use by default when you omit `LLM_NAME`. A request can still choose another enabled model.
 
   - **Common values:**
-    - `docsgpt`: Use the DocsGPT Public API Endpoint (simple and free, as offered in `setup.sh` option 1).
+    - `docsgpt` uses [hosted DocsGPT](/Models/cloud-providers#hosted-docsgpt), the standard installation's default.
     - `openai`: Use OpenAI's API (requires an API key).
     - `google`: Use Google Gemini models with an AI Studio API key (Vertex AI is not supported).
     - `anthropic`: Use Anthropic's Claude models.
@@ -64,7 +64,9 @@ Here are some of the most fundamental settings you'll likely want to configure:
     - `openrouter`, `novita`: Use OpenRouter or Novita.
     - `openai` (when using local inference engines like Ollama, Llama.cpp, TGI, etc.): This signals DocsGPT to use an OpenAI-compatible API format, even if the actual LLM is running locally.
 
-- **`LLM_NAME`**: The default model. For a cloud provider it must be a model id from the [model catalog](https://github.com/arc53/DocsGPT/tree/main/docsgpt/core/models) or from a [custom model YAML](#adding-custom-models-models_config_dir); any other name is ignored, with a warning in the log, and the provider's first model is used. With `OPENAI_BASE_URL` it is required and names the model(s) your server serves, comma-separated. See [Default Model Selection](/Models/local-inference#default-model-selection).
+- **`ENABLE_HOSTED_DOCSGPT`** defaults to `false`. Set it to `true` to allow hosted DocsGPT alongside another provider or inference server. [Review saved choices](/upgrading#review-hosted-model-choices) first. The stock `docsgpt` provider works without this extra opt-in.
+
+- **`LLM_NAME`** selects the default from the [model catalog](https://github.com/arc53/DocsGPT/tree/main/docsgpt/core/models) or a [custom model YAML](#adding-custom-models-models_config_dir). With `OPENAI_BASE_URL` it is required and names the models your server serves, separated by commas. If no listed ID is enabled, the default stays unset. See [Default Model Selection](/Models/local-inference#default-model-selection).
 
   - **Examples:**
     - For `LLM_PROVIDER=openai`: `gpt-5.5`
@@ -168,8 +170,17 @@ request that sends a stored thought back as `reasoning_content`. A working templ
 - Extend an existing provider's catalog by dropping a YAML with the
   same `provider:` value as the built-in (e.g. `provider: anthropic`
   with extra models).
-- Override a built-in model's capabilities by re-declaring the same
-  `id` — later wins, override is logged at `WARNING`.
+- Replace a built-in model by reusing its `id`, even when you change providers.
+  DocsGPT reads operator files in filename order and logs a warning for each override.
+  The last definition wins. If it is disabled, lacks a required key or has an
+  invalid endpoint, that ID stays unavailable.
+- Retire a model. `hidden: true` on a model stops offering it for new choices, while
+  agents, workflows and requests that already name it keep running. `enabled: false`
+  refuses it everywhere and wins over `hidden`. The model `LLM_NAME` makes the default is
+  always offered, so name another default before you hide it.
+
+Names you register with `OPENAI_BASE_URL` and `LLM_NAME` take precedence over built-in
+chat models. An operator YAML for the same ID takes precedence over both.
 
 **What you cannot do via `MODELS_CONFIG_DIR`:** add a brand-new
 non-OpenAI provider. That requires a Python plugin under
@@ -263,8 +274,8 @@ for the engines and flows.
 | `MARKUP_MAX_BYTES` | `8000000` | anydoc engine: HTML/XHTML larger than this are head-truncated before the `markdownify` parser runs (its tree costs ~50x the input). `0` disables the gate. |
 | `PDF_TRUST_CHECK` | `true` | Trust-check anydoc's PDF output for the two silent-loss classes (Type0 fonts without ToUnicode, CJK-declaring PDFs with CJK-less text). Flagged files re-parse on Docling when installed, else the findings go to the document's parse record (`warnings`). |
 | `ANYDOC_TABLEIZE` | `false` | Rewrite dot-leader / whitespace-aligned table runs in anydoc's PDF markdown into GFM tables. |
-| `OCR_ENGINE` | `tesseract` | OCR engine when OCR is on: `tesseract` (recommended, both backends; optional system package — build with `INSTALL_TESSERACT=true` or `apt`/`brew` install it), `deepseek` (DeepSeek-OCR on a local or hosted endpoint; always the native backend), or the Docling-only `auto`, `ocrmac`, `rapidocr`. Unavailable engines degrade with a warning. See the [OCR guide](/Sources/ocr). |
-| `OCR_LANGS` | `eng` | Tesseract language packs, `+`-separated (e.g. `eng+chi_sim+deu`). |
+| `OCR_ENGINE` | `tesseract` | Choose `tesseract` (recommended on both backends, install with `apt` or `brew` or build with `INSTALL_TESSERACT=true`), `deepseek` (local or hosted, always native), or Docling's `auto`, `ocrmac` or `rapidocr`. A Tesseract failure never changes engines. See the [OCR guide](/Sources/ocr). |
+| `OCR_LANGS` | `eng` | Tesseract languages to use at runtime, separated by `+` (e.g. `eng+chi_sim+deu`). Local Docker builds install the packs in `TESSERACT_LANGS`. DocsGPT uses the requested packs that load and [warns about incomplete reads](/Sources/ocr#missing-or-damaged-language-packs). |
 | `OCR_DEEPSEEK_PROVIDER` | `ollama` | Where DeepSeek-OCR runs: `ollama`, `vllm`, `novita`, `deepinfra` or `custom`. Each preset supplies the URL, model and concurrency. See [DeepSeek-OCR](/Sources/ocr#deepseek-ocr). |
 | `OCR_DEEPSEEK_URL` | preset | Chat-completions URL; overrides the preset's. |
 | `OCR_DEEPSEEK_MODEL` | preset | Model name at that endpoint; overrides the preset's. |
@@ -296,7 +307,7 @@ The settings below control speech-to-text behaviour for both voice input and aud
 | `STT_PROVIDER` | Speech-to-text backend provider, or `none` to switch speech-to-text off. | `openai`, `faster_whisper`, `none` |
 | `OPENAI_STT_MODEL` | OpenAI transcription model used when `STT_PROVIDER=openai`. | `gpt-4o-mini-transcribe` |
 | `STT_LANGUAGE` | Optional language hint passed to the provider. Leave unset for auto-detection when supported. | `en`, `es`, unset |
-| `STT_MAX_FILE_SIZE_MB` | Maximum file size accepted by the synchronous `/api/stt` endpoint. | `50` |
+| `STT_MAX_FILE_SIZE_MB` | Maximum size of one audio file, in MB: voice input (`/api/stt`), audio uploaded as a source and audio attachments. Uploaded files are also held to `UPLOAD_MAX_FILE_BYTES`. | `50` |
 | `STT_ENABLE_TIMESTAMPS` | Include timestamp segments in the normalized transcript response and stored parser metadata. | `true`, `false` |
 | `STT_ENABLE_DIARIZATION` | Reserved provider option for speaker diarization. Some providers may ignore it. | `true`, `false` |
 
@@ -363,7 +374,7 @@ Set `ENCRYPTION_SECRET_KEY` before anyone connects a service, and never just rep
 To change `ENCRYPTION_SECRET_KEY` on an install that already stores credentials (including one that ran on the public default, `default-docsgpt-encryption-key`):
 
 1. Move the current value to `ENCRYPTION_SECRET_KEY_PREVIOUS` and put the new one in `ENCRYPTION_SECRET_KEY`, on the API and the worker.
-2. Restart them, then run `docsgpt connectors reencrypt` with the same settings. It rewrites every connection, every secret saved on a tool (API Tool secrets, MCP credentials kept on the tool) and every custom-model API key with the new key. Connections neither key opens are marked **Reconnect needed**; tool and custom-model secrets neither key opens are left unchanged and counted. Running it again changes nothing. In Docker, run it in the backend container of your Compose file:
+2. Restart them, then run `docsgpt connectors reencrypt` with the same settings. It rewrites every connection, every secret saved on a tool (API Tool secrets, MCP credentials kept on the tool) and every custom-model API key with the new key. Connections neither key opens are marked **Needs reconnecting**; tool and custom-model secrets neither key opens are left unchanged and counted. Running it again changes nothing. In Docker, run it in the backend container of your Compose file:
    - `docsgpt up`: `docker compose -f ~/.docsgpt/server/docker-compose.yaml exec backend python -m docsgpt connectors reencrypt` (or the stack directory you chose)
    - standalone file: `docker compose -f docker-compose-standalone.yaml exec backend python -m docsgpt connectors reencrypt`
    - checkout: `docker compose --env-file .env -f deployment/docker-compose-hub.yaml exec backend python -m docsgpt connectors reencrypt` (or `deployment/docker-compose.yaml`)
@@ -554,7 +565,7 @@ These control how sources are retrieved and whether the advanced RAG features ar
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `PER_SOURCE_RETRIEVAL_ENABLED` | `true` | Master switch for per-source retrieval config. When `false`, all sources fall back to the classic retriever regardless of their stored config. |
+| `PER_SOURCE_RETRIEVAL_ENABLED` | `true` | Master switch for per-source retrieval config. When `false`, all of an answer's sources are searched with one retriever: the one set on the agent's first source, else the agent's own, or the one a request without an agent names (`classic` by default). See [Per-Source Configuration](/Sources/Per-source-configuration#limits). |
 | `GRAPHRAG_ENABLED` | `false` | Enable [GraphRAG](/Sources/GraphRAG). Requires `VECTOR_STORE=pgvector`. |
 | `GRAPHRAG_EXTRACTION_MODEL` | unset | Model used for ingest-time graph extraction when the source sets none. Unset uses the source owner's [task model](/Using/web-app#task-model). |
 | `GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION` | `2000` | Hard cap on chunks extracted per source (cost control). `0` extracts nothing. |
@@ -638,8 +649,10 @@ The realtime notifications channel has its own settings — see [Realtime Events
 
 ## Vector indexes on pgvector
 
-DocsGPT does **not** create a vector index on the `documents` table, and for
-most deployments it should not have one. Exact search is correct and fast well
+By default DocsGPT does **not** create a vector index on the `documents` table,
+and for most deployments it should not have one (for very large sources, see
+[An index per large source on pgvector](/Deploying/Vector-Stores#an-index-per-large-source-on-pgvector),
+turned on with `PGVECTOR_SOURCE_INDEX_MIN_ROWS`). Exact search is correct and fast well
 past the size most corpora reach, and searches are filtered to a single source
 (`WHERE source_id = ...`) — a filter an approximate index applies only *after*
 picking its candidates.
@@ -662,7 +675,10 @@ indexed search returns fewer rows than the source actually holds. You can pin
 probes explicitly with `PGVECTOR_IVFFLAT_PROBES`.
 
 A search narrowed to some documents of a source (such as an agent's search
-after it lists the files) never goes through a vector index. It ranks only
+after it lists the files) never goes through a vector index. The exception is
+a search narrowed by file name, path or date in a source whose document catalog
+doesn't cover every chunk (see [Vector Stores](/Deploying/Vector-Stores#limits)).
+Otherwise it ranks only
 those documents' chunks, exactly, and finds them through the
 `documents_source_doc_key_idx` index, so it reads little more than those
 chunks. On an existing table the first run of the `index-lexical` task, or of

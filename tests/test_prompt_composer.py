@@ -107,6 +107,16 @@ class TestPersonaSlot:
         assert "{{ system.date }}" in out
         assert "{% if x %}" in out
 
+    @pytest.mark.parametrize("text,is_persona", [
+        ("An error's body is in resource.content.", True),
+        ("You are Vicky.\n{summaries}", False),
+    ])
+    def test_only_the_summaries_marker_keeps_a_plain_prompt_out_of_the_slot(self, text, is_persona):
+        from docsgpt.api.answer.services.prompt_renderer import resolve_prompt_skeleton
+
+        expected = (compose_preset("default"), text) if is_persona else (text, None)
+        assert resolve_prompt_skeleton(text, "custom-id") == expected
+
     def test_no_persona_leaves_no_empty_section(self):
         assert "## Your role" not in self._render(None)
 

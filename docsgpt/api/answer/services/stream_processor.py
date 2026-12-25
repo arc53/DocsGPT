@@ -16,8 +16,17 @@ from docsgpt.api.answer.services.compression import CompressionOrchestrator
 from docsgpt.api.answer.services.compression.threshold_checker import uses_responses_api
 from docsgpt.api.answer.services.compression.token_counter import TokenCounter
 from docsgpt.api.answer.services.compression.types import (
+    NO_SNAPSHOT,
+    failed_turn_ids,
+    history_start,
     is_compression_summary_row,
     latest_usable_compression_point,
+    snapshot_id,
+    without_failed_turns,
+    without_other_snapshots,
+    without_partial_summaries,
+    without_response_id,
+    without_unlike_start,
 )
 from docsgpt.api.answer.services.conversation_service import ConversationService
 from docsgpt.api.answer.services.passthrough import stored_passthrough
@@ -47,9 +56,11 @@ from docsgpt.core.model_utils import (
     get_model_capabilities,
     get_provider_from_model_id,
     get_token_limit,
-    validate_model_id,
+    model_is_usable,
+    resolve_dispatch_provider,
 )
 from docsgpt.agents.client_capabilities import FORMS, parse_capabilities
+from docsgpt.agents.prompt_tools import prompt_tool_values
 from docsgpt.agents.tools.ask_user import is_awaiting_answer, offered_questions
 from docsgpt.agents.tools.wiki import apply_resume_caller_rules, outside_edits_allowed
 from docsgpt.core.settings import settings
@@ -88,7 +99,10 @@ class ChatWorkspaceError(Exception):
     ``workspace_not_found`` (404): the request names a team the caller is not in.
     ``workspace_mismatch`` (409): the agent lives in another workspace than the chat.
     ``conversation_not_found`` (404): the chat it continues is one the caller
-    can't read (a team chat they left with the team, or none at all).
+    can't read (a team chat they left with the team, or none at all), or one
+    the request's API key may not carry on.
+    ``share_link_not_found`` (404): the share link it names is gone, paused,
+    read-only or another key's.
     ``custom_model_personal_only`` (400): a team chat asked for the caller's
     own custom model, which runs only in Personal.
     """
@@ -98,6 +112,29 @@ class ChatWorkspaceError(Exception):
         self.status = status
         self.code = code
         self.message = message
+
+
+# The code and message of a chat refused its agent (see ``AgentUnavailableError``).
+AGENT_UNAVAILABLE_CODE = "agent_unavailable"
+AGENT_UNAVAILABLE_MESSAGE = (
+    "This agent isn't available to you. Its link may have been turned off or replaced: "
+    "ask its owner for the current link."
+)
+
+
+class AgentUnavailableError(Exception):
+    """A chat refused its agent: the agent is gone, or the caller has no way in.
+
+    The caller may have reached it through a link that has since been turned
+    off or replaced. A missing agent and one the caller may not use answer
+    alike, so the refusal doesn't tell anyone whether an agent id exists.
+    """
+
+    code = AGENT_UNAVAILABLE_CODE
+    message = AGENT_UNAVAILABLE_MESSAGE
+
+    def __init__(self) -> None:
+        super().__init__(self.message)
 
 
 def item_in_chat_workspace(
@@ -271,10 +308,6 @@ def is_preset_prompt_id(prompt_id: Any) -> bool:
     """
     pid = str(prompt_id)
     return is_composed_preset(pid) or pid in _PROMPT_PRESETS_WITHOUT_ROW
-
-# Tools whose approval is decided per call from live state, not the stored
-# ``require_approval`` flags (see ``ToolExecutor.check_pause``).
-_LIVE_APPROVAL_TOOLS = frozenset({"remote_device", "code_executor"})
 
 
 def authorized_prompt_id(
@@ -601,6 +634,34 @@ def wiki_tool_config(
     return None
 
 
+def unattended_wiki_config(
+    conn: Any,
+    source_ids: List[Any],
+    user_id: Optional[str],
+    *,
+    endpoint: Optional[str],
+    external_caller: bool,
+    public_link_caller: bool,
+) -> Optional[Dict[str, Any]]:
+    """The WikiTool config of a headless run or a workflow's step, which can't stop to ask, or None.
+
+    A webhook's input comes from whoever holds its URL, and a run for an API
+    key, a widget or a public link (a schedule set through one included) is
+    that caller's. Such a run edits only when the wiki's owner allows outside
+    edits. Nobody can approve an edit here, so no action waits for one.
+
+    Args:
+        conn: An open database connection.
+        source_ids: The run's or the step's source ids, in order.
+        user_id: Whose rights to the wiki the run has, and whose its edits are.
+        endpoint: The run's endpoint (``webhook``, ``schedule``, ``stream``...).
+        external_caller: The run is for an API-key or widget caller.
+        public_link_caller: The run is for someone who uses the agent's public link.
+    """
+    outside_caller = bool(external_caller or public_link_caller or endpoint == "webhook")
+    return wiki_tool_config(conn, source_ids, {"sub": user_id}, outside_caller=outside_caller)
+
+
 T = TypeVar("T")
 
 
@@ -653,22 +714,6 @@ def flush_trace_after_request(processor: "StreamProcessor") -> None:
         return response
 
 
-def _without_response_id(turn: Dict[str, Any]) -> Dict[str, Any]:
-    """A copy of a history ``turn`` that a new turn cannot chain onto (``metadata.response_id`` removed).
-
-    Args:
-        turn: A history entry, as the caller sent it.
-
-    Returns:
-        The entry, its metadata copied without ``response_id``; the entry
-        itself when it has no metadata.
-    """
-    metadata = turn.get("metadata") if isinstance(turn, dict) else None
-    if not isinstance(metadata, dict) or "response_id" not in metadata:
-        return turn
-    return {**turn, "metadata": {k: v for k, v in metadata.items() if k != "response_id"}}
-
-
 class UnfinishedWorkflowError(Exception):
     """A chat named a draft workflow agent whose stored graph isn't finished.
 
@@ -719,6 +764,13 @@ def asks_team_for_approval(
     return asking_setting({"agent_type": agent_type, "config": config}) is not None
 
 class StreamProcessor:
+    #: The promptable share link a question came through, when it names one.
+    share_link_id: Optional[str] = None
+    #: That link's snapshot, read once the link is checked; it opens the turn's history.
+    _link_snapshot: Optional[List[Dict[str, Any]]] = None
+    #: The agent of the request's API key, set where the key's chat is checked.
+    _key_agent_id: Optional[str] = None
+
     def __init__(
         self,
         request_data: Dict[str, Any],
@@ -748,6 +800,7 @@ class StreamProcessor:
             self.decoded_token.get("sub") if self.decoded_token is not None else None
         )
         self.conversation_id = self.data.get("conversation_id")
+        self.share_link_id = self.data.get("share_link_id") or None
         # Kept on the conversation and the turn's Logs row; prompt rendering
         # reads the raw request field.
         self.passthrough = stored_passthrough(self.data.get("passthrough"))
@@ -761,6 +814,15 @@ class StreamProcessor:
         # replayed with its answer); a compression during the turn covers no
         # row past it. None when the history did not come from the database.
         self.history_bound: Optional[int] = None
+        # Row ids of the failed turns this turn's history leaves out (a visit
+        # to a share link); a compression during the turn records them.
+        self.excluded_failed: List[str] = []
+        # What the history starts with when that isn't the conversation's own
+        # first turn (a share link's snapshot, or a later turn after a trim).
+        self.history_start: Optional[str] = None
+        # The share link's snapshot in this turn's history or summary; a
+        # compression during the turn records it.
+        self.history_snapshot: Optional[str] = NO_SNAPSHOT
         self.history_covered_index = -1
         self.retrieved_docs = []
         # Which sources the pre-fetch searched and which failed to (see
@@ -772,7 +834,6 @@ class StreamProcessor:
         self.builder_preview = False
         self.retriever_config = {}
         self.is_shared_usage = False
-        self.shared_token = None
         # Set by _get_agent_key: the caller reaches the agent only through its
         # public link (not its owner, no team grant).
         self.public_link_usage = False
@@ -809,7 +870,6 @@ class StreamProcessor:
         self.prompt_renderer = PromptRenderer()
         self._prompt_content: Optional[str] = None
         self._persona: Optional[str] = None
-        self._required_tool_actions: Optional[Dict[str, Set[Optional[str]]]] = None
         self.compressed_summary: Optional[str] = None
         self.compressed_summary_tokens: int = 0
         # When the conversation's history was last compressed (DB point or
@@ -1125,6 +1185,17 @@ class StreamProcessor:
             )
             if not conversation:
                 raise ValueError("Conversation not found or unauthorized")
+            # A summary that doesn't say whose snapshot it holds is from before
+            # they did, when a question through a link began a chat of its own.
+            conversation = without_other_snapshots(
+                conversation, snapshot_id(self.share_link_id, self._link_snapshot),
+                unrecorded=not self.share_link_id,
+            )
+            if self.share_link_id:
+                self.excluded_failed = failed_turn_ids(conversation)
+                conversation = without_failed_turns(conversation)
+            else:
+                conversation = without_partial_summaries(conversation)
 
             self.earlier_attachments = self._with_request_earlier_attachments(
                 self._load_earlier_attachments(conversation)
@@ -1166,28 +1237,72 @@ class StreamProcessor:
                     if not is_compression_summary_row(query)
                 ]
             self.history_bound = self._history_bound(conversation)
+            self._open_with_link_snapshot()
+        elif self.share_link_id:
+            # A visit's first question: the snapshot is all there is, whatever
+            # history the request sends.
+            self.history_bound = -1
+            self.earlier_attachments = []
+            self._ensure_turn_fits()
+            self._open_with_link_snapshot()
         else:
             # A new conversation: no saved row is in this turn's history.
             self.history_bound = -1
             self.earlier_attachments = self._with_request_earlier_attachments([])
             self._ensure_turn_fits()
             sent = json.loads(self.data.get("history", "[]"))
-            # model_user_id keeps history trim aligned with the BYOM's
-            # actual context window instead of the default 128k.
-            history = limit_chat_history(
-                sent,
-                max_token_limit=self._context_window_limit(),
-                model_id=self.model_id,
-                user_id=self.model_user_id,
+            self.history = self._trimmed_history(sent)
+
+    def _trimmed_history(self, turns: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+        """The newest of ``turns`` that fit the model's window and the agent's limits.
+
+        Args:
+            turns: History entries, oldest first.
+
+        Returns:
+            The kept turns, oldest first.
+        """
+        # model_user_id keeps history trim aligned with the BYOM's
+        # actual context window instead of the default 128k.
+        history = limit_chat_history(
+            turns,
+            max_token_limit=self._context_window_limit(),
+            model_id=self.model_id,
+            user_id=self.model_user_id,
+        )
+        # These turns have no summary to fold older ones into, so the
+        # history limit drops them.
+        history = self._within_history_limit(history)
+        if history and len(history) < len(turns):
+            # The provider's transcript behind the last response id still
+            # holds the dropped turns: chaining onto it would undo the trim.
+            history[-1] = without_response_id(history[-1])
+        return history
+
+    def _open_with_link_snapshot(self) -> None:
+        """Put the share link's snapshot, if any, in front of the visit's stored turns, within the history limits.
+
+        The stored turns are compressed on their own first; the oldest turns,
+        the snapshot's, go first when both don't fit. The last answer's stored
+        response is chained onto only when its history started the same way:
+        the visit may have been continued without the link, or with another.
+        """
+        snapshot = self._link_snapshot
+        if snapshot is not None:
+            stored = len(self.history)
+            self.history = self._trimmed_history([*snapshot, *self.history])
+            kept = max(len(self.history) - stored, 0)
+            dropped = max(stored - len(self.history), 0)
+            if kept:
+                self.history_snapshot = snapshot_id(self.share_link_id, snapshot)
+            self.history_start = history_start(
+                self.share_link_id, self.history[:kept], dropped, summarized=self.history_snapshot
             )
-            # A caller's own history has no summary to fold older turns
-            # into, so the history limit drops them.
-            history = self._within_history_limit(history)
-            if history and len(history) < len(sent):
-                # The provider's transcript behind the last response id still
-                # holds the dropped turns: chaining onto it would undo the trim.
-                history[-1] = _without_response_id(history[-1])
-            self.history = history
+            if dropped:
+                # A saved turn is missing too, so a summary made during this turn
+                # doesn't cover it and must not be stored as if it did.
+                self.history_bound = None
+        self.history = without_unlike_start(self.history, self.history_start)
 
     def _history_bound(self, conversation: Dict[str, Any]) -> int:
         """The last saved row this turn's history holds whole: the summary's, or any settled one after it.
@@ -1222,6 +1337,9 @@ class StreamProcessor:
                 current_query_tokens=self._turn_token_estimate(),
                 context_window_limit=self._context_window_limit(),
                 history_token_limit=self._history_token_limit(),
+                skip_failed_turns=bool(self.share_link_id),
+                snapshot=snapshot_id(self.share_link_id, self._link_snapshot),
+                unrecorded_summaries=not self.share_link_id,
             )
 
             if not result.success:
@@ -1249,6 +1367,7 @@ class StreamProcessor:
 
             if result.compressed_summary:
                 self.compressed_summary = result.compressed_summary
+                self.history_snapshot = result.history_snapshot
                 self.compressed_summary_tokens = TokenCounter.count_message_tokens(
                     [{"content": result.compressed_summary}]
                 )
@@ -1283,6 +1402,9 @@ class StreamProcessor:
                 qi = offset + i
                 if 0 <= qi < len(recent) and "metadata" in recent[qi]:
                     entry["metadata"] = recent[qi]["metadata"]
+            # The history is the one the compression check read, just after
+            # this turn's own read: a turn can fail between the two.
+            self.excluded_failed = result.excluded_failed
 
         except Exception as e:
             logger.error(
@@ -1306,6 +1428,7 @@ class StreamProcessor:
                     ),
                 }
                 for query in conversation.get("queries", [])
+                if not is_compression_summary_row(query)
             ]
 
     def _load_earlier_attachments(self, conversation: Dict[str, Any]) -> List[Dict[str, Any]]:
@@ -1403,7 +1526,9 @@ class StreamProcessor:
             repo = AttachmentsRepository(conn)
             resolved = repo.resolve_ids(ids)
             pg_ids = list(dict.fromkeys(resolved.get(str(i), str(i)) for i in ids))
-            return repo.list_for_planning(pg_ids, self.initial_user_id)
+            rows = repo.list_for_planning(pg_ids, self.initial_user_id)
+            refused = self._files_refused_to_key(conn, rows)
+            return [row for row in rows if str(row["id"]) not in refused] if refused else rows
 
     def _window(self) -> int:
         """The turn's model window: what decides whether the turn can fit at all."""
@@ -1590,22 +1715,38 @@ class StreamProcessor:
         self.attachments = self._get_attachments_content(
             attachment_ids, self.initial_user_id
         )
+        refused = getattr(self, "_refused_attachment_ids", None)
+        if refused:
+            # The turn is saved with the ids left here: a refused file must not become the chat's own.
+            self.data["attachments"] = [i for i in attachment_ids if str(i) not in refused]
+
+    def _files_refused_to_key(self, conn: Any, rows: List[Dict[str, Any]]) -> Set[str]:
+        """Ids of the rows this request's API key must not open (:func:`files_key_may_not_read`)."""
+        key = (getattr(self, "data", None) or {}).get("api_key")
+        if not key or not rows:
+            return set()
+        from docsgpt.api.user.sharing.snapshot import files_key_may_not_read
+
+        return files_key_may_not_read(conn, rows, key, self._key_agent_id)
 
     def _get_attachments_content(self, attachment_ids, user_id):
         if not attachment_ids:
             return []
         attachments = []
         # An id with no row yet is a file the worker has not finished (an API
-        # client that did not wait for its parse): the manifest names it.
+        # client that did not wait for its parse): the manifest names it. A
+        # file the request's key must not open is answered the same way.
         self.missing_attachment_ids = []
+        self._refused_attachment_ids: Set[str] = set()
         try:
             with db_readonly() as conn:
                 repo = AttachmentsRepository(conn)
+                found: List[Tuple[str, Dict[str, Any]]] = []
                 for attachment_id in attachment_ids:
                     try:
                         attachment_doc = repo.get_any(str(attachment_id), user_id)
                         if attachment_doc:
-                            attachments.append(attachment_doc)
+                            found.append((str(attachment_id), attachment_doc))
                         else:
                             self.missing_attachment_ids.append(str(attachment_id))
                     except Exception as e:
@@ -1614,82 +1755,79 @@ class StreamProcessor:
                             exc_info=True,
                         )
                 # A zip is followed by the files the worker unpacked from it.
-                attachments = repo.expand_archives(attachments, user_id)
+                rows = repo.expand_archives([row for _, row in found], user_id)
+                refused = self._files_refused_to_key(conn, rows)
+                if refused:
+                    self._refused_attachment_ids = {name for name, row in found if str(row["id"]) in refused}
+                    self.missing_attachment_ids.extend(sorted(self._refused_attachment_ids))
+                    rows = [row for row in rows if str(row["id"]) not in refused]
+                # Set last, so a failed check opens nothing.
+                attachments = rows
         except Exception as e:
             logger.error(f"Error opening attachments connection: {e}", exc_info=True)
         return attachments
 
-    def _validate_and_set_model(self):
-        """Pick model_id with agent authority on agent-bound chats.
+    def _validate_and_set_model(self) -> None:
+        """Resolve the selected model before any retrieval or history compression.
 
-        An agent runs on its default under its owner's account. Without an
-        agent, the requested model resolves in the chat's account: the
-        caller's in Personal, the team's principal in a team chat, where the
-        caller's own custom models are refused.
+        The agent's choice takes precedence over the body. An omitted choice inherits the
+        deployment default. A saved choice that has become unusable must be fixed explicitly.
 
         Raises:
-            ChatWorkspaceError: 400 ``custom_model_personal_only`` for the caller's own model in a team chat.
-            ValueError: Any other requested model this chat doesn't offer.
+            ChatWorkspaceError: The caller requested a personal model in a team chat.
+            ModelNotAvailableError: The selected model or an inherited default is unavailable.
         """
-        from docsgpt.core.model_settings import ModelRegistry
+        from docsgpt.llm.llm_creator import ModelNotAvailableError
 
-        requested_model = self.data.get("model_id")
-        # Caller picks from their own BYOM layer; agent defaults resolve
-        # under the owner's layer (shared agents have caller != owner).
-        caller_user_id = self.initial_user_id
-        owner_user_id = self.agent_config.get("user_id") or caller_user_id
-
-        # Agent-bound: agent's default_model_id wins, body's model_id is dropped.
+        caller = self.initial_user_id
         agent_bound = self._agent_data is not None
+        team_id = getattr(self, "workspace_team_id", None)
         if agent_bound:
-            agent_default_model = self.agent_config.get("default_model_id", "")
-            if agent_default_model and validate_model_id(
-                agent_default_model, user_id=owner_user_id
-            ):
-                self.model_id = agent_default_model
-                self.model_user_id = owner_user_id
-            else:
-                self.model_id = get_default_model_id()
-                self.model_user_id = None
-            return
-
-        if requested_model:
-            # A team chat offers the instance's models and the team's own, which
-            # resolve in the team's account; a person's own models stay out of it.
-            team_id = getattr(self, "workspace_team_id", None)
-            scope_user_id = principal_id(team_id) if team_id else caller_user_id
-            if not validate_model_id(requested_model, user_id=scope_user_id):
-                if team_id and caller_user_id and validate_model_id(requested_model, user_id=caller_user_id):
-                    raise ChatWorkspaceError(
-                        400,
-                        "custom_model_personal_only",
-                        "Your own custom models can't be used in a team chat. "
-                        "Pick one of the team's models or a model the whole instance offers.",
-                    )
-                registry = ModelRegistry.get_instance()
-                available_models = [
-                    m.id
-                    for m in registry.get_enabled_models(user_id=scope_user_id)
-                ]
-                raise ValueError(
-                    f"Invalid model_id '{requested_model}'. "
-                    f"Available models: {', '.join(available_models[:5])}"
-                    + (
-                        f" and {len(available_models) - 5} more"
-                        if len(available_models) > 5
-                        else ""
-                    )
-                )
-            self.model_id = requested_model
-            self.model_user_id = scope_user_id
+            requested = self.agent_config.get("default_model_id")
+            # Even an inherited default can have an agent owner's custom backups.
+            owner = self.agent_config.get("user_id") or caller
         else:
-            self.model_id = get_default_model_id()
-            self.model_user_id = None
+            requested = self.data.get("model_id")
+            owner = principal_id(team_id) if team_id else caller
+
+        if requested and not model_is_usable(requested, user_id=owner):
+            if not agent_bound and team_id and caller and model_is_usable(requested, user_id=caller):
+                raise ChatWorkspaceError(
+                    400,
+                    "custom_model_personal_only",
+                    "Your own custom models can't be used in a team chat. "
+                    "Pick one of the team's models or a model the whole instance offers.",
+                )
+            raise ModelNotAvailableError(requested, "Invalid model_id. Choose an enabled model.")
+        self.model_id = requested or get_default_model_id()
+        if not self.model_id:
+            raise ModelNotAvailableError(None, "Choose an enabled model or ask an administrator to set a default.")
+        # The chosen model can be a shared default while backups and search
+        # screening still resolve custom ids inside the selected workspace.
+        self.model_user_id = owner if agent_bound or requested or team_id else None
 
     def _get_agent_key(self, agent_id: Optional[str], user_id: Optional[str], *, record_use: bool = True) -> tuple:
-        """Get the live key after checking access, optionally recording a new use."""
+        """Get the live key after checking access, optionally recording a new use.
+
+        Args:
+            agent_id: The agent the request names, or None.
+            user_id: The caller.
+            record_use: Record the turn as the agent's latest use (its owner's or
+                a team member's).
+
+        Returns:
+            ``(key, is_shared_usage)``: the agent's key (None for a draft) and
+            whether the caller chats with someone else's agent. The agent's
+            public link token is not returned: it belongs to the agent, and a
+            chat never stores it.
+
+        Raises:
+            AgentPausedError: The caller reaches the agent only from outside
+                and its owner is deactivated.
+            AgentUnavailableError: The agent is missing or the caller may not use it.
+        """
         if not agent_id:
-            return None, False, None
+            return None, False
         try:
             with db_readonly() as conn:
                 # Lookup without user scoping — access control is done
@@ -1708,7 +1846,8 @@ class StreamProcessor:
                 if agent is None:
                     agent = repo.get_by_legacy_id(str(agent_id))
                 if agent is None:
-                    raise Exception("Agent not found")
+                    logger.info("Chat refused: agent %s not found", agent_id)
+                    raise AgentUnavailableError()
                 agent_owner = agent.get("user_id")
                 is_owner = agent_owner == user_id
 
@@ -1754,7 +1893,8 @@ class StreamProcessor:
                 if is_outside and not (
                     self._holds_agent_key(agent) or self._holds_share_link(conn, agent, user_id)
                 ):
-                    raise Exception("Unauthorized access to the agent")
+                    logger.info("Chat refused: caller has no access to agent %s", agent_id)
+                    raise AgentUnavailableError()
                 # The link and the key pause while the owner is deactivated;
                 # a team grant does not.
                 if is_outside:
@@ -1782,9 +1922,8 @@ class StreamProcessor:
             return (
                 str(agent["key"]) if agent.get("key") else None,
                 not is_owner,
-                agent.get("shared_token"),
             )
-        except AgentPausedError:
+        except (AgentPausedError, AgentUnavailableError):
             raise
         except Exception as e:
             logger.error(f"Error in get_agent_key: {str(e)}", exc_info=True)
@@ -2133,7 +2272,7 @@ class StreamProcessor:
 
         The history load would refuse it later anyway; here it gets a code the
         client can act on instead of an agent access error. Key traffic reads
-        the chat as the agent's owner, so it is left to that load.
+        the chat as the agent's owner: :meth:`_refuse_other_key_conversation`.
 
         Raises:
             ChatWorkspaceError: 404 ``conversation_not_found``.
@@ -2144,6 +2283,63 @@ class StreamProcessor:
             raise ChatWorkspaceError(
                 404, "conversation_not_found", "This chat isn't there, or you no longer have access to it."
             )
+
+    def _load_share_link(self) -> None:
+        """Check the share link a question came through and read the snapshot it shows.
+
+        The link has to be one that answers questions with this request's key:
+        whatever else it is (revoked, read-only, another key's, paused with a
+        locked team), it is answered as an unknown link.
+
+        Raises:
+            ChatWorkspaceError: 404 ``share_link_not_found``.
+        """
+        if not self.share_link_id:
+            return
+        from docsgpt.api.user.sharing.routes import chat_link_paused
+        from docsgpt.api.user.sharing.snapshot import link_conversation, snapshot_history
+        from docsgpt.storage.db.repositories.shared_conversations import SharedConversationsRepository
+
+        key = self.data.get("api_key")
+        with db_readonly() as conn:
+            link = SharedConversationsRepository(conn).find_by_uuid(str(self.share_link_id))
+            if link and link.get("is_promptable") and key and link.get("api_key") == key:
+                conversation = link_conversation(conn, link)
+                if conversation is not None and not chat_link_paused(conn, conversation):
+                    self._link_snapshot = snapshot_history(conn, link)
+                    return
+        raise ChatWorkspaceError(
+            404, "share_link_not_found", "This link might be broken, or the shared chat is no longer there."
+        )
+
+    def _refuse_other_key_conversation(self, owner: Optional[str], agent_id: Optional[str]) -> None:
+        """Refuse a key request that names a chat its agent's key may not carry on.
+
+        The rule is :func:`key_may_use_conversation`'s.
+
+        Args:
+            owner: The user the key runs as.
+            agent_id: The key's agent.
+
+        Raises:
+            ChatWorkspaceError: 404 ``conversation_not_found``, as for a chat that doesn't exist.
+        """
+        key = self.data.get("api_key")
+        if not key:
+            return
+        self._key_agent_id = str(agent_id) if agent_id else None
+        if not self.conversation_id:
+            return
+        from docsgpt.api.user.sharing.snapshot import key_may_use_conversation
+
+        conversation = self._existing_conversation(owner)
+        if conversation is not None:
+            with db_readonly() as conn:
+                if key_may_use_conversation(conn, conversation, key, agent_id):
+                    return
+        raise ChatWorkspaceError(
+            404, "conversation_not_found", "This chat isn't there, or you no longer have access to it."
+        )
 
     def _existing_conversation(self, identity: Optional[str]) -> Optional[Dict[str, Any]]:
         """The request's conversation as ``identity`` may read it, or None (looked up once per identity)."""
@@ -2340,12 +2536,13 @@ class StreamProcessor:
 
         Unified flow: resolve the effective API key, then extract config once.
         """
+        self._load_share_link()
         self._refuse_unreadable_conversation()
         agent_id = self._resolve_agent_id()
         # Who asked, before an API key swaps the identity to the agent's owner.
         caller = self.initial_user_id
 
-        self.agent_key, self.is_shared_usage, self.shared_token = self._get_agent_key(
+        self.agent_key, self.is_shared_usage = self._get_agent_key(
             agent_id, self.initial_user_id
         )
         self.agent_id = str(agent_id) if agent_id else None
@@ -2368,13 +2565,14 @@ class StreamProcessor:
             else:
                 with db_readonly() as conn:
                     if draft_row.get("agent_type") == "workflow":
-                        from docsgpt.api.user.agents.graph_checks import unfinished_graph_errors
+                        from docsgpt.api.user.agents.graph_checks import run_graph_errors
 
-                        if unfinished_graph_errors(conn, draft_row):
+                        if run_graph_errors(conn, draft_row):
                             raise UnfinishedWorkflowError()
                     self._agent_data = self._agent_run_data(conn, draft_row)
             if self._agent_data.get("_id"):
                 self.agent_id = str(self._agent_data.get("_id"))
+            self._refuse_other_key_conversation(self._agent_data.get("user"), self._agent_data.get("_id"))
             # An API key runs as the agent's owner, so its chat is the agent's
             # workspace whatever the request names.
             if self.data.get("api_key"):
@@ -2792,126 +2990,18 @@ class StreamProcessor:
     def pre_fetch_tools(self) -> Optional[Dict[str, Any]]:
         """Pre-fetch tool data for template rendering before agent creation.
 
-        Runs the actions the prompt template names on the toolset the agent
-        run gets, so a teammate or public-link user renders the owner's
-        prompt with the owner's tools, never their own.
+        Runs the read-only actions the prompt template names on the toolset
+        the agent run gets, so a teammate or public-link user renders the
+        owner's prompt with the owner's tools, never their own.
 
         Returns:
             Action results keyed by tool name and tool id, or None when
             nothing was fetched.
         """
-        if not settings.ENABLE_TOOL_PREFETCH:
-            logger.info(
-                "Tool pre-fetching disabled globally via ENABLE_TOOL_PREFETCH setting"
-            )
-            return None
-
         if self.data.get("disable_tool_prefetch", False):
             logger.info("Tool pre-fetching disabled for this request")
             return None
-
-        required_tool_actions = self._get_required_tool_actions()
-        filtering_enabled = required_tool_actions is not None
-
-        try:
-            user_id = self.initial_user_id or "local"
-            outside_caller = bool(
-                self.agent_config.get("external_api_caller") or self.agent_config.get("public_link_caller")
-            )
-            # The same toolset the run gets: an agent's own tools (resolved as
-            # its owner, or the editor who attached them), else the caller's
-            # tools plus defaults. Explicit rows first, so they claim names.
-            run_tools = [
-                tool for tool in self._run_tool_executor().get_tools().values()
-                if isinstance(tool, dict) and not tool.get("client_side")
-            ]
-            tool_docs = sorted(run_tools, key=lambda tool: bool(tool.get("default")))
-            if not tool_docs:
-                return None
-
-            tools_data = {}
-
-            for tool_doc in tool_docs:
-                tool_name = tool_doc.get("name")
-                tool_id = str(tool_doc.get("_id") or tool_doc.get("id"))
-                is_default = bool(tool_doc.get("default"))
-
-                if filtering_enabled:
-                    required_actions_by_name = required_tool_actions.get(
-                        tool_name, set()
-                    )
-                    required_actions_by_id = required_tool_actions.get(tool_id, set())
-
-                    required_actions = required_actions_by_name | required_actions_by_id
-
-                    if not required_actions:
-                        continue
-                else:
-                    # No template names a default tool, so running its
-                    # actions blind would only inject noise.
-                    if is_default:
-                        continue
-                    required_actions = None
-
-                owner = tool_doc.get("user_id")
-                if owner and (owner != user_id or outside_caller):
-                    # Someone else's tool (a widget or API run carries the
-                    # owner's id but isn't the owner): pre-fetch asks nobody,
-                    # so only what the run would do without asking.
-                    required_actions = self._unasked_actions(tool_doc, required_actions)
-                    if not required_actions:
-                        continue
-
-                tool_data = self._fetch_tool_data(tool_doc, required_actions)
-                if tool_data:
-                    # Explicit rows claim the name key; a default tool takes
-                    # it only when no explicit row of the same name exists
-                    # (explicit rows are processed first).
-                    if not is_default:
-                        tools_data[tool_name] = tool_data
-                    else:
-                        tools_data.setdefault(tool_name, tool_data)
-                    tools_data[tool_id] = tool_data
-
-            return tools_data if tools_data else None
-        except Exception as e:
-            logger.warning(f"Failed to pre-fetch tools: {type(e).__name__}")
-            return None
-
-    @staticmethod
-    def _unasked_actions(
-        tool_doc: Dict[str, Any], required_actions: Optional[Set[Optional[str]]]
-    ) -> Set[Optional[str]]:
-        """The required actions of someone else's tool that run without asking.
-
-        A tool on someone else's connected account runs on their account or
-        needs the caller's own connection, a tool that decides approval per
-        call (a remote device, the code executor) can't be judged from its
-        stored flags, an approval-gated action waits for a person, and a
-        write with the owner's credentials needs the owner's say-so;
-        pre-fetch has none of these, so all are left out.
-
-        Args:
-            tool_doc: The tool row, owned by someone other than the caller.
-            required_actions: Action names the template needs; None, or a set
-                holding None, means all of them.
-
-        Returns:
-            The action names to run, empty when there are none.
-        """
-        from docsgpt.connectors.permissions import owner_credential_writes, tool_actions
-
-        if tool_doc.get("connection_id") or tool_doc.get("name") in _LIVE_APPROVAL_TOOLS:
-            return set()
-        owner_writes = set(owner_credential_writes(tool_doc))
-        unasked = {
-            action.get("name") for action in tool_actions(tool_doc)
-            if action.get("name") and action.get("active", True) and not action.get("require_approval")
-            and action.get("name") not in owner_writes
-        }
-        if required_actions is None or None in required_actions:
-            return unasked
-        return {name for name in required_actions if name in unasked}
+        return prompt_tool_values(self._run_tool_executor(), self._get_prompt_content(), self.initial_user_id)
 
     def _run_tool_executor(self):
         """A ``ToolExecutor`` resolving the toolset this turn's agent run gets.
@@ -2962,96 +3052,6 @@ class StreamProcessor:
             logger.warning("Failed to resolve enabled tool names for prompt gating")
             return None
 
-    def _fetch_tool_data(
-        self,
-        tool_doc: Dict[str, Any],
-        required_actions: Optional[Set[Optional[str]]],
-    ) -> Optional[Dict[str, Any]]:
-        """Fetch and execute tool actions with saved parameters"""
-        try:
-            from docsgpt.agents.tools.tool_manager import ToolManager
-
-            tool_name = tool_doc.get("name")
-            tool_config = tool_doc.get("config", {}).copy()
-            tool_config["tool_id"] = str(tool_doc["_id"])
-
-            tool_manager = ToolManager(config={tool_name: tool_config})
-            user_id = self.initial_user_id or "local"
-            tool = tool_manager.load_tool(tool_name, tool_config, user_id=user_id)
-
-            if not tool:
-                logger.debug(f"Tool '{tool_name}' failed to load")
-                return None
-
-            tool_actions = tool.get_actions_metadata()
-            if not tool_actions:
-                logger.debug(f"Tool '{tool_name}' has no actions")
-                return None
-
-            saved_actions = tool_doc.get("actions", [])
-
-            include_all_actions = required_actions is None or (
-                required_actions and None in required_actions
-            )
-            allowed_actions: Set[str] = (
-                {action for action in required_actions if isinstance(action, str)}
-                if required_actions
-                else set()
-            )
-
-            action_results = {}
-            for action_meta in tool_actions:
-                action_name = action_meta.get("name")
-                if action_name is None:
-                    continue
-                if (
-                    not include_all_actions
-                    and allowed_actions
-                    and action_name not in allowed_actions
-                ):
-                    continue
-
-                try:
-                    saved_action = None
-                    for sa in saved_actions:
-                        if sa.get("name") == action_name:
-                            saved_action = sa
-                            break
-
-                    action_params = action_meta.get("parameters", {})
-                    properties = action_params.get("properties", {})
-
-                    kwargs = {}
-                    for param_name, param_spec in properties.items():
-                        if saved_action:
-                            saved_props = saved_action.get("parameters", {}).get(
-                                "properties", {}
-                            )
-                            if param_name in saved_props:
-                                param_value = saved_props[param_name].get("value")
-                                if param_value is not None:
-                                    kwargs[param_name] = param_value
-                                    continue
-
-                        if param_name in tool_config:
-                            kwargs[param_name] = tool_config[param_name]
-                        elif "default" in param_spec:
-                            kwargs[param_name] = param_spec["default"]
-
-                    result = tool.execute_action(action_name, **kwargs)
-                    action_results[action_name] = result
-                except Exception as e:
-                    logger.debug(
-                        f"Action '{action_name}' execution failed: {type(e).__name__}"
-                    )
-                    continue
-
-            return action_results if action_results else None
-
-        except Exception as e:
-            logger.debug(f"Tool pre-fetch failed for '{tool_name}': {type(e).__name__}")
-            return None
-
     def _get_prompt_content(self) -> Optional[str]:
         """Retrieve and cache the raw prompt content for the current agent configuration."""
         if self._prompt_content is not None:
@@ -3074,31 +3074,6 @@ class StreamProcessor:
             logger.debug(f"Failed to fetch prompt '{prompt_id}': {type(e).__name__}")
             self._prompt_content = None
         return self._prompt_content
-
-    def _get_required_tool_actions(self) -> Optional[Dict[str, Set[Optional[str]]]]:
-        """Determine which tool actions are referenced in the prompt template"""
-        if self._required_tool_actions is not None:
-            return self._required_tool_actions
-
-        prompt_content = self._get_prompt_content()
-        if prompt_content is None:
-            return None
-
-        if "{{" not in prompt_content or "}}" not in prompt_content:
-            self._required_tool_actions = {}
-            return self._required_tool_actions
-
-        try:
-            from docsgpt.templates.template_engine import TemplateEngine
-
-            template_engine = TemplateEngine()
-            usages = template_engine.extract_tool_usages(prompt_content)
-            self._required_tool_actions = usages
-            return self._required_tool_actions
-        except Exception as e:
-            logger.debug(f"Failed to extract tool usages: {type(e).__name__}")
-            self._required_tool_actions = {}
-            return self._required_tool_actions
 
     def _resume_output_format(self, agent_config: Dict[str, Any]) -> Tuple[Optional[Dict], bool, bool]:
         """Pick the structured-output settings for a resumed turn.
@@ -3247,6 +3222,10 @@ class StreamProcessor:
         if self.initial_user_id is None and key_owner:
             self.initial_user_id = key_owner
             self.decoded_token = {"sub": key_owner}
+        self._load_share_link()
+        self._refuse_other_key_conversation(
+            key_owner, (key_agent.get("id") or key_agent.get("_id")) if key_agent else None
+        )
 
         # A team chat carries on only for someone still in its team; its
         # in-chat tools stay the team's.
@@ -3323,7 +3302,6 @@ class StreamProcessor:
         # right scope; non-None for shared-agent owner BYOM where the
         # caller's identity differs from the model owner's.
         model_user_id = agent_config.get("model_user_id")
-        llm_name = agent_config.get("llm_name", settings.LLM_PROVIDER)
         from docsgpt.agents.chat_pause import ChatResume, restore_tools
         from docsgpt.api.user.resource_access import run_reader
 
@@ -3344,9 +3322,17 @@ class StreamProcessor:
         json_schema, json_schema_strict, json_object = self._resume_output_format(agent_config)
         retriever_config = agent_config.get("retriever_config")
 
-        # Recreate dependencies
+        # Use the authorized owner's account on older pauses that predate an explicit scope.
+        # The saved provider is only a hint. Rebuild internal search with the same live model.
+        model_user_id = model_user_id or live.get("user_id")
+        if not model_user_id and self.workspace_team_id:
+            model_user_id = principal_id(self.workspace_team_id)
+        llm_name = resolve_dispatch_provider(
+            agent_config.get("llm_name"), model_id, user_id=model_user_id or self.initial_user_id,
+        )
         system_api_key = get_api_key_for_provider(llm_name)
         credentials = {
+            "model_id": model_id, "model_user_id": model_user_id, "llm_name": llm_name,
             "api_key": system_api_key, "user_api_key": user_api_key, "decoded_token": self.decoded_token,
         }
         if retriever_config:
@@ -3525,6 +3511,9 @@ class StreamProcessor:
         # The bound the turn began with; a state saved without one leaves the
         # handler to bound the point by the rows still being answered.
         agent.history_bound = agent_config.get("history_bound")
+        agent.excluded_failed = agent_config.get("excluded_failed")
+        agent.history_start = agent_config.get("history_start")
+        agent.history_snapshot = agent_config.get("history_snapshot")
         agent.tools = tool_schemas
         agent = self._answers_read_by_caller(agent)
         if self.resume_claim and checkpoints_decisions(state):
@@ -3921,6 +3910,9 @@ class StreamProcessor:
         # A workflow's steps render their prompts in the same zone.
         agent.local_timezone = self._local_timezone()
         agent.history_bound = getattr(self, "history_bound", None)
+        agent.excluded_failed = getattr(self, "excluded_failed", None)
+        agent.history_start = getattr(self, "history_start", None)
+        agent.history_snapshot = getattr(self, "history_snapshot", None)
         agent.decision_record = self.decision_record
         # The stream reuses the payer and limits the setup gate resolved instead of resolving them again.
         agent.run_admission = getattr(self, "run_admission", None)

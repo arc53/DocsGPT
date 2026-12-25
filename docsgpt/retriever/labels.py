@@ -11,6 +11,7 @@ source shows links.
 from __future__ import annotations
 
 import email.utils
+import json
 import math
 import os
 import re
@@ -18,6 +19,7 @@ import uuid
 from datetime import date, datetime, timezone
 from typing import Any, Dict, Iterable, List, Optional, Tuple
 
+from docsgpt.security.encryption import keyed_digest
 from docsgpt.storage.db.document_identity import normalize_relative_path
 
 #: The title of a chunk whose document has neither a title nor a file name.
@@ -47,6 +49,60 @@ DATE_KEYS = (
 _AUTHOR_MAX = 200
 
 
+def source_label(metadata: Dict[str, Any], fallback_source: str) -> str:
+    """Take only a string source, since a browser can coerce an array into a web address.
+
+    Args:
+        metadata: The chunk's original metadata.
+        fallback_source: The id of the store the chunk was retrieved from.
+
+    Returns:
+        The chunk's source when it is a nonempty string, otherwise the store id.
+    """
+    value = metadata.get("source") if isinstance(metadata, dict) else None
+    return value if isinstance(value, str) and value else fallback_source
+
+
+def web_link(value: Any) -> Optional[str]:
+    """Recognize HTTP(S) addresses regardless of scheme case, like the app and widget.
+
+    Args:
+        value: A chunk metadata field.
+
+    Returns:
+        The address with its original case, or None for a non-web value.
+    """
+    if isinstance(value, str):
+        # NULs disappear from the wire and from persisted messages.
+        address = value.replace("\x00", "").strip()
+        if address.lower().startswith(("https://", "http://")):
+            return address
+    return None
+
+
+def legacy_document_key(metadata: Dict[str, Any], source_id: str) -> Optional[str]:
+    """Identify a legacy document before its address can be hidden by attribution.
+
+    The key goes out with the citation even while the source hides its links,
+    so it is made under the deployment's own key: a plain hash would let a
+    reader confirm a guessed address.
+
+    Args:
+        metadata: Original chunk metadata or an older citation that kept its address.
+        source_id: The normalized id of the source searched.
+
+    Returns:
+        An opaque key for an address-bearing document, or None for ordinary labels.
+    """
+    source = source_label(metadata, source_id)
+    title = display_title(metadata)
+    address = web_link(metadata.get("url")) or web_link(source) or web_link(metadata.get("link"))
+    if not address and not web_link(title):
+        return None
+    identity = (source_id, source, title, address)
+    return keyed_digest("docsgpt-legacy-document-v1", json.dumps(identity).encode())
+
+
 def labels_from_metadata(
     metadata: Dict[str, Any], text: str, fallback_source: str
 ) -> Dict[str, Any]:
@@ -63,6 +119,9 @@ def labels_from_metadata(
     it belongs to: the store it was retrieved from, the metadata's only when no
     store id is given), ``doc_id`` (its document, D26; absent on a chunk
     stamped before document identity) and ``chunk_key`` (see :func:`chunk_key`).
+    A legacy document with an address also gets a ``legacy_doc_key`` before
+    attribution can replace its labels. A pause preserves this opaque key
+    even when the original address must stay out of the saved citation.
     The allowlisted facts the model and the citation see (D27) follow when the
     chunk knows them: ``date`` (origin date, ``YYYY-MM-DD``), ``author`` and
     ``location`` (``p. 3``, ``§ Setup › Install``, ``12:04–12:51``), with
@@ -81,15 +140,14 @@ def labels_from_metadata(
 
     Returns:
         dict: ``title``, ``source``, ``filename``, ``source_id``, ``chunk_key``,
-        and ``doc_id``, ``path``, ``date``, ``author``, ``location`` and ``loc`` when known.
+        and ``doc_id`` or ``legacy_doc_key``, ``path``, ``date``, ``author``, ``location`` and ``loc`` when known.
     """
     metadata = metadata if isinstance(metadata, dict) else {}
 
     title = display_title(metadata)
-    source = metadata.get("source") or fallback_source
     labels = {
         "title": title,
-        "source": source,
+        "source": source_label(metadata, fallback_source),
         "filename": file_label(metadata) or title,
         # The store's id, not the chunk's own: chunk metadata can be written through the chunk API, and a
         # ``source_id`` in it would hand the citation (and the analytics keyed on it) another user's source.
@@ -99,6 +157,8 @@ def labels_from_metadata(
     doc_id = document_id_of(metadata)
     if doc_id:
         labels["doc_id"] = doc_id
+    elif legacy_key := legacy_document_key(metadata, labels["source_id"]):
+        labels["legacy_doc_key"] = legacy_key
     locator = locator_of(metadata)
     for key, value in (
         ("path", document_path(metadata)),
@@ -641,6 +701,25 @@ def title_withheld(doc: Dict[str, Any]) -> bool:
         bool: True when the title is withheld.
     """
     return "title" in set(doc.get(WITHHELD_FIELDS_KEY) or ())
+
+
+def without_withheld_fields(doc: Dict[str, Any]) -> Dict[str, Any]:
+    """The document without the labels a retrieval control withheld (:data:`WITHHELD_FIELDS_KEY`).
+
+    For a document a workflow step's template prints: a template can read any
+    key. Every label but the date and the author names the file or a place in
+    it, so one withheld takes the file's other names and ``loc`` along.
+
+    Args:
+        doc: A retrieved document.
+
+    Returns:
+        dict: ``doc`` itself when nothing is withheld, else a copy without the withheld labels.
+    """
+    withheld = set(doc.get(WITHHELD_FIELDS_KEY) or ())
+    if withheld - {"date", "author"}:
+        withheld |= {"path", "filename", "source", "loc"}
+    return {key: value for key, value in doc.items() if key not in withheld} if withheld else doc
 
 
 def prompt_title(doc: Dict[str, Any]) -> str:

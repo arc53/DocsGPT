@@ -2,6 +2,7 @@
 title: Connecting DocsGPT to Cloud LLM Providers
 sidebarTitle: ☁️ Cloud Providers
 description: Connect DocsGPT to various Cloud Large Language Model (LLM) providers to power your document Q&A.
+website: /product/models
 lastUpdated: 2026-12-16
 ---
 
@@ -17,7 +18,7 @@ To connect to a cloud LLM provider, you will typically need to configure the fol
 
 *   **`LLM_PROVIDER`**:  The provider whose models answer by default (for example `openai`, `google`, `anthropic`).
 *   **`API_KEY`**:  Your API key for that provider. You can use the provider's own variable instead, such as `OPENAI_API_KEY` (see [Provider API keys](#provider-api-keys)).
-*   **`LLM_NAME`** (optional):  The default model. It must be a model id from DocsGPT's [model catalog](https://github.com/arc53/DocsGPT/tree/main/docsgpt/core/models), such as `gpt-5.5`, `gemini-3.5-flash` or `claude-sonnet-4-6`, or from your own [custom model YAML](/Deploying/DocsGPT-Settings#adding-custom-models-models_config_dir). A name that is not in the catalog is ignored, and DocsGPT logs a warning and uses the provider's first model. Leave it unset to use that first model.
+*   **`LLM_NAME`** (optional) picks an enabled ID from the [model catalog](https://github.com/arc53/DocsGPT/tree/main/docsgpt/core/models) or your [custom model YAML](/Deploying/DocsGPT-Settings#adding-custom-models-models_config_dir). Examples include `gpt-5.5`, `gemini-3.5-flash` and `claude-sonnet-4-6`. An unavailable choice leaves the default unset. See [Default Model Selection](/Models/local-inference#default-model-selection).
 
 For example:
 
@@ -28,8 +29,19 @@ LLM_NAME=gpt-5.5
 ```
 
 <Callout type="warning">
-If DocsGPT cannot register a model for the provider you chose, for example because the key is missing or `LLM_PROVIDER` is misspelled, the default model is the hosted DocsGPT model and chats are sent to the public DocsGPT API. The API and the worker log an `ERROR` at startup when this happens, and `docsgpt doctor` reports it as a failure. Check the startup log after changing providers.
+A misspelled provider, a missing key or an incomplete endpoint can leave the instance without a default even when the model list has entries. The API and worker still start and log an error. `docsgpt doctor` fails its model check. Pick an enabled model explicitly or correct the settings and restart the API and workers.
 </Callout>
+
+## Hosted DocsGPT
+
+On a standard installation, `LLM_PROVIDER=docsgpt` uses **DocsGPT (hosted)**, model ID `docsgpt-local`.
+Despite the ID, this sends messages and any context included in the request to `https://oai.arc53.com`.
+
+When you configure a different provider, model or inference server, hosted DocsGPT is hidden by default.
+To offer it alongside your other models, first [review saved choices](/upgrading#review-hosted-model-choices).
+Then set `ENABLE_HOSTED_DOCSGPT=true` on the API and workers and restart them. This makes the model available
+for explicit use, including as a [backup](/Models/fallback). It does not fill a missing default for another
+provider. To make it the default, select `LLM_PROVIDER=docsgpt` and unset `OPENAI_BASE_URL` and `LLM_NAME`.
 
 ## Explicitly Supported Cloud Providers
 
@@ -37,7 +49,7 @@ DocsGPT offers direct, streamlined support for the following cloud LLM providers
 
 | Provider                          | `LLM_PROVIDER` | Example `LLM_NAME`          |
 | :-------------------------------- | :------------- | :-------------------------- |
-| DocsGPT Public API                | `docsgpt`      | unset                       |
+| DocsGPT (hosted)                  | `docsgpt`      | unset                       |
 | OpenAI                            | `openai`       | `gpt-5.5`                   |
 | Google Gemini (AI Studio API key) | `google`       | `gemini-3.5-flash`          |
 | Anthropic (Claude)                | `anthropic`    | `claude-sonnet-4-6`         |
@@ -65,7 +77,7 @@ Each provider's models are registered when its key is set. `API_KEY` counts as t
 | `DASHSCOPE_API_KEY`   | Alibaba Qwen (`qwen3.8-max`)                       |
 | `ZAI_API_KEY`         | Z.ai GLM (`glm-5.3`)                               |
 
-`LLM_PROVIDER` still decides the default. With `LLM_PROVIDER=openai`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` both set, both providers appear in the picker and `gpt-5.5` is the default. To make a DeepSeek, Qwen or GLM model the default, set `LLM_NAME` to its id (for example `LLM_NAME=deepseek-v4-flash`).
+With `LLM_NAME` unset, `LLM_PROVIDER` decides the default. With `LLM_PROVIDER=openai`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` both set, both providers appear in the picker and `gpt-5.5` is the default. To make a DeepSeek, Qwen or GLM model the default, set `LLM_NAME` to its id (for example `LLM_NAME=deepseek-v4-flash`).
 
 To add a provider or model that is not in the catalog, write a model YAML and load it with [`MODELS_CONFIG_DIR`](/Deploying/DocsGPT-Settings#adding-custom-models-models_config_dir).
 
@@ -82,20 +94,21 @@ The model decides where a request goes: it carries its provider, its key and its
 
 | Error | Cause |
 | :---- | :---- |
-| `Model '<id>' is not available` | The model is an `openai_compatible` model DocsGPT doesn't have (its key variable is unset, or its YAML isn't loaded), a custom model the user can no longer reach, or `LLM_PROVIDER=openai_compatible` with no model. |
+| `Model '<id>' is not available` | DocsGPT has no enabled model with that ID: it is disabled or not in the catalog, its key is unset, its YAML isn't loaded, it is the hosted DocsGPT model while that is off, or it is a custom model the user can no longer reach. |
+| `No model is available` | The request names no model and the instance has no default, for example `LLM_PROVIDER=openai_compatible` with no model registered. |
 | `Refusing to send a <provider> request to <host>` | A configured key was about to reach a host it wasn't configured for. Nothing was sent. The message lists the hosts the key belongs to, never the key. Check `LLM_PROVIDER`, the provider keys and the model's endpoint. |
 
 A key configured for an `https` endpoint is never sent to the same host over `http`, and plain `http` is accepted only for a server on your own network; see [Plain http and your API key](/Models/local-inference#plain-http-and-your-api-key).
 
 The provider SDKs' own endpoint variables (`ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`, `GOOGLE_GENAI_USE_VERTEXAI`) are ignored, because they would send a key to a host DocsGPT never checked. To reach a provider through a proxy or another endpoint, give the model a `base_url` in a [model YAML](/Deploying/DocsGPT-Settings#adding-custom-models-models_config_dir).
 
-A model name that isn't in the catalog still works for a provider with a fixed endpoint, such as `FALLBACK_LLM_NAME=gpt-4o-mini` with `FALLBACK_LLM_PROVIDER=openai`: it goes to that provider with that provider's key.
+The [global fallback](/Models/fallback) can use an unlisted model name with a fixed-endpoint provider. Regular selections must name an enabled model, including a model you registered on a custom server.
 
 ## Connecting to OpenAI-Compatible Cloud APIs
 
 DocsGPT can also connect to any cloud provider that offers an OpenAI-compatible API through `OPENAI_BASE_URL`. Set `LLM_PROVIDER=openai`, the provider's endpoint as `OPENAI_BASE_URL`, its key as `API_KEY`, and the model name as `LLM_NAME`. `LLM_NAME` is required here, because DocsGPT registers exactly the model(s) it names; separate several with commas.
 
-Setting `OPENAI_BASE_URL` hides the DocsGPT and OpenAI catalogs, so only the models in `LLM_NAME` are offered, plus any whose provider-specific key is set.
+Setting `OPENAI_BASE_URL` hides the OpenAI catalog. The picker offers your server's models and other configured providers. [Hosted DocsGPT](#hosted-docsgpt) requires a separate opt-in. A server URL needs a scheme and host, and `LLM_NAME` must name a model on that server.
 
 **Example for DeepSeek (OpenAI-Compatible API):**
 
@@ -112,11 +125,11 @@ Remember to consult the documentation of your chosen OpenAI-compatible cloud pro
 
 ### The `openai_compatible` provider
 
-`openai_compatible` is not a value for `LLM_PROVIDER` on its own: setting it registers nothing unless a model YAML with its key is loaded. It is the provider behind models that carry their **own** `base_url` and API key:
+`openai_compatible` is not a value for `LLM_PROVIDER` on its own: setting it registers nothing by itself. It needs a model YAML, with its key set if the YAML names one, or `OPENAI_BASE_URL` and `LLM_NAME`. It is the provider behind models that carry their **own** `base_url` and API key:
 
 - catalog entries such as DeepSeek, Alibaba and Z.ai, which name their key variable (`api_key_env`) and endpoint in their YAML;
 - your own model YAMLs in [`MODELS_CONFIG_DIR`](/Deploying/DocsGPT-Settings#adding-custom-models-models_config_dir);
-- custom models that users add for themselves, or team Admins for their team, in **Settings → Custom Models** (bring your own model). Outbound requests for these use an SSRF-pinned HTTP client, so their base URL must be a public address: a server on `localhost` or your LAN (such as a local Ollama) is refused. Configure those as the operator, with `OPENAI_BASE_URL` or a model YAML, which is not checked. See [Outbound network access](/Deploying/Security#outbound-network-access).
+- custom models that users add for themselves, or team Admins for their team, in **Settings → Custom Models** (bring your own model). Outbound requests for these use an SSRF-pinned HTTP client, so their base URL must be a public address: a server on `localhost` or your LAN (such as a local Ollama) is refused unless the operator opens its host with `SAFE_URL_ALLOWED_HOSTS`. The name `localhost` stays refused even when listed: for a loopback server, list its IP address and use it in the base URL (see [Allowing private hosts](/Deploying/Security#allowing-private-hosts)). Otherwise configure such a server as the operator, with `OPENAI_BASE_URL` or a model YAML, which is not checked. See [Outbound network access](/Deploying/Security#outbound-network-access).
 
 ## OpenAI Responses API and reasoning
 
@@ -124,7 +137,7 @@ For OpenAI models that support it, DocsGPT can call the newer **Responses API** 
 
 - `reasoning_effort` — per-model reasoning effort hint (for example `medium`) declared in the model catalog.
 - `OPENAI_RESPONSES_STORE` (default `false`) — when `true`, lets OpenAI persist Responses API state server-side and chains calls with `previous_response_id`. When `false`, DocsGPT requests encrypted reasoning items and persists those ciphertext items itself so reasoning survives tool calls and later conversation turns without OpenAI retaining the response.
-- `OPENAI_RESPONSES_CHAIN_ACROSS_TURNS` (default `true`) and `OPENAI_RESPONSES_CHAIN_BUDGET_TOKENS` (default: the model's `context_window`) — in store mode a new user turn chains onto the previous response, which keeps the provider's stored transcript and its prompt cache warm. The chain is bounded: once the previous turn's reported prompt reaches the budget, or after the conversation history has been compressed, the next turn starts from DocsGPT's own saved history instead. Chained tool rounds do not re-send an unchanged system message. Every turn of a conversation whose call goes out unchained logs one `responses_chain_reset` line at INFO with `reason`, `conversation_id`, `activity_id` and `model`; the same reason is on that call's `chat` span as `docsgpt.chain_reset_reason`. The reasons are `first_turn`, `disabled` (store mode or cross-turn chaining off), `no_previous_response` (the last turn stored no response, or the caller's own `history` was trimmed to fit), `fallback_answered` (a fallback model answered the last turn), `chain_key_mismatch` (another model, endpoint or key), `native_parts_cap`, `compression` (before the turn or during it), `chain_budget`, `history_mismatch` (the history does not answer every tool call of the response it would chain onto), `not_found` (the provider no longer has that response), `chain_rejected` (the provider refused the chained request because its stored transcript does not hold the tool calls it answers) and `previous_call_failed`. On `not_found` and `chain_rejected` the same model retries the call once, unchained, before any fallback model is tried, provided nothing of the response has streamed yet. A turn chained onto the previous turn's answer sends only the new question: that answer waits on no tool output.
+- `OPENAI_RESPONSES_CHAIN_ACROSS_TURNS` (default `true`) and `OPENAI_RESPONSES_CHAIN_BUDGET_TOKENS` (default: the model's `context_window`) — in store mode a new user turn chains onto the previous response, which keeps the provider's stored transcript and its prompt cache warm. The chain is bounded: once the previous turn's reported prompt reaches the budget, or after the conversation history has been compressed, the next turn starts from DocsGPT's own saved history instead. Chained tool rounds do not re-send an unchanged system message. Every turn of a conversation whose call goes out unchained logs one `responses_chain_reset` line at INFO with `reason`, `conversation_id`, `activity_id` and `model`; the same reason is on that call's `chat` span as `docsgpt.chain_reset_reason`. The reasons are `first_turn`, `disabled` (store mode or cross-turn chaining off), `no_previous_response` (the last turn stored no response, the caller's own `history` was trimmed to fit, or the stored response was made from a different history: it left out other failed turns, or it started with a different [share link](/Using/sharing) snapshot or with none), `fallback_answered` (a fallback model answered the last turn), `chain_key_mismatch` (another model, endpoint or key), `native_parts_cap`, `withheld_attachment` (a [guardrail](/Agents/guardrails#attached-files) withholds a file of an earlier turn, whose text the stored transcript may hold), `compression` (before the turn or during it), `chain_budget`, `history_mismatch` (the history does not answer every tool call of the response it would chain onto), `not_found` (the provider no longer has that response), `chain_rejected` (the provider refused the chained request because its stored transcript does not hold the tool calls it answers) and `previous_call_failed`. On `not_found` and `chain_rejected` the same model retries the call once, unchained, before any fallback model is tried, provided nothing of the response has streamed yet. A turn chained onto the previous turn's answer sends only the new question: that answer waits on no tool output.
 - `prompt_cache_breakpoints` (model capability, default `false`): set it to `true` in a model's YAML for GPT-5.6 and later models, which cache only at prompt-cache breakpoints. DocsGPT then marks a breakpoint on each user message and puts a turn's attachment block after the question, so a turn that resends its history unchained (after a compression, a restart or a chain past its budget) reads earlier turns back from the provider's cache instead of writing the whole prompt again. Earlier models reject the field with a 400, so leave it off for them. Resent history replays each turn's tool calls round by round, as they ran, and the context checks count the encrypted reasoning every replayed call carries (the provider bills it in full as input). A turn that answers a finished background job stores its response id too, so the next user turn can chain onto it.
 - `responses_store` (model capability, default `true`): set it to `false` in a model's YAML to send that model's Responses requests unchained while `OPENAI_RESPONSES_STORE` is on for the rest. Some models do not reuse the prompt cache across requests chained with `previous_response_id`, but cache the same conversation sent whole. For such a model DocsGPT sends `store: false`, no `previous_response_id` (within a turn's tool loop or across turns) and the full input on every request, with reasoning carried as encrypted items, as it does for every model when `OPENAI_RESPONSES_STORE` is off. Its calls log the chain reset reason `disabled`. `true` follows the setting and cannot turn store mode on.
 - `send_reasoning_content` (model capability, default `true`): on Chat Completions, DocsGPT sends each stored thought back as `reasoning_content` on its assistant message, which DeepSeek thinking mode requires and most endpoints ignore. Set it to `false` in a model's YAML for an endpoint that refuses the field, such as Mistral (a 422, "Extra inputs are not permitted").
@@ -137,3 +150,17 @@ See [App Configuration](/Deploying/DocsGPT-Settings) for the full settings refer
 ## Adding Support for Other Cloud Providers
 
 If you wish to connect to a cloud provider that is not explicitly listed above or doesn't offer OpenAI API compatibility, you can extend DocsGPT to support it. Write an LLM class in `docsgpt/llm/` (the existing modules are examples) and a provider plugin in `docsgpt/llm/providers/` that points at it and says how to find its API key, then add the plugin to `ALL_PROVIDERS` in `docsgpt/llm/providers/__init__.py` and list its models in a YAML under `docsgpt/core/models/`. See [Adding Support for Other Local Engines](/Models/local-inference#adding-support-for-other-local-engines) for the two parts.
+
+## Limits
+
+- `LLM_PROVIDER` accepts `docsgpt`, `openai`, `anthropic`, `google`, `groq`, `openrouter`, `novita` and `openai_compatible`. With any other value, or a provider whose key is missing, the instance has no default model unless `LLM_NAME` names an enabled one.
+- DocsGPT has no native chat provider for Azure OpenAI, AWS Bedrock or Hugging Face. Such a service works only through an OpenAI-compatible endpoint (`OPENAI_BASE_URL` or a model YAML).
+- The `google` provider takes a Gemini API key from Google AI Studio; Vertex AI credentials (a project, a location and a service account) are not supported.
+- Without `OPENAI_BASE_URL`, `LLM_NAME` must name an enabled model from the catalog or a model YAML. When none of its names does, the default stays unset: DocsGPT picks no other model in its place.
+- An instance without a default model still starts. A chat that names no model, and an agent without a model of its own, stop with an error; the API and the worker log an `ERROR` at startup and `docsgpt doctor` fails its model check. See [Default Model Selection](/Models/local-inference#default-model-selection).
+- The hosted DocsGPT model is offered only while `LLM_PROVIDER=docsgpt`, `OPENAI_BASE_URL` is unset and `LLM_NAME` names no other model, or with `ENABLE_HOSTED_DOCSGPT=true`. Elsewhere it is not in the picker, an agent saved with it stops, and it can't be a backup. See [Hosted DocsGPT](#hosted-docsgpt).
+- The model picker lists every enabled model of each provider that has a key, except those a model YAML [hides](/Deploying/DocsGPT-Settings#adding-custom-models-models_config_dir). `LLM_NAME` picks the default model; it doesn't narrow the list.
+- The provider SDKs' own endpoint variables (`ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`, `GOOGLE_GENAI_USE_VERTEXAI`) are ignored. See [Keys stay with their provider](#keys-stay-with-their-provider).
+- Setting `OPENAI_BASE_URL` hides the OpenAI catalog, and the hosted DocsGPT model unless `ENABLE_HOSTED_DOCSGPT` is on. From that server only the models named in `LLM_NAME` are offered, next to those of other configured providers.
+- The OpenAI Responses API is used only for models whose YAML sets `api_flavor: responses` (or custom models whose **API protocol** is **Responses**); every other OpenAI-compatible model is called through Chat Completions.
+- Models that users add in **Settings → Custom Models** have limits of their own; see [Custom Models](/Models/custom-models#limits).

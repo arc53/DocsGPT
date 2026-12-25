@@ -7,6 +7,7 @@ from urllib.parse import urldefrag, urljoin
 
 from docsgpt.parser.remote.base import BaseRemote, dedupe_virtual_paths, fetch_failure, unreachable_for_now
 from docsgpt.parser.remote.page_content import (
+    DisallowedRedirectError,
     FetchBudget,
     fetch_page,
     final_url,
@@ -14,8 +15,10 @@ from docsgpt.parser.remote.page_content import (
     header_charset,
     html_soup,
     is_html,
+    is_refused_redirect,
     link_base,
     note_requested_url,
+    note_where_it_led,
     page_document,
     page_key,
     within_url_limits,
@@ -38,6 +41,8 @@ class CrawlerLoader(BaseRemote):
         limit: Optional[int] = None,
         keep_links: bool = False,
         budget: Optional[FetchBudget] = None,
+        accept_link: Optional[Callable[[str], bool]] = None,
+        check_hop: Optional[Callable[[str], None]] = None,
     ):
         """
         Args:
@@ -45,9 +50,17 @@ class CrawlerLoader(BaseRemote):
             limit: Most pages to fetch (``None`` for no cap).
             keep_links: Keep the URL of links inside sentences in page text.
             budget: Fetches the whole load may still make; ``None`` for no cap.
+            accept_link: Which links to queue, when ``accept`` may itself need a
+                fetch (the robots.txt of a link's host): ``accept`` is then
+                asked only when a queued link's turn comes. ``None`` queues
+                what ``accept`` takes.
+            check_hop: Asked about each address a page redirects to before it
+                is requested (``fetch_page``); ``None`` follows them all.
         """
         self.limit = limit
         self.accept = accept
+        self.accept_link = accept_link
+        self.check_hop = check_hop
         self.keep_links = keep_links
         self.budget = budget
         # Whether the last crawl stopped at the limit with pages left to visit.
@@ -59,13 +72,24 @@ class CrawlerLoader(BaseRemote):
         # Whether a page of the last crawl failed for a reason that may pass
         # (a timeout, a 5xx; ``unreachable_for_now``): its links were never
         # followed, so a page it leads to may still be on the site. A refused
-        # page (401, 403, an unsafe address) says what is there and doesn't count.
+        # page (401, 403, an unsafe address, a redirect to one no load fetches)
+        # says what is there and doesn't count.
         self.transient_failure = False
+        # Whether the start page redirected where it may not be fetched, so the
+        # last crawl had no link to follow.
+        self.start_dropped = False
         # ``{url: reason}`` of the pages that could not be fetched (not those
         # that answered 404 or 410): a sync keeps their indexed chunks.
         self.fetch_failed: Dict[str, str] = {}
         # The pages that answered 404 or 410: gone, whatever else failed.
         self.gone: Set[str] = set()
+        # The pages behind a link that redirect to or through an address robots.txt disallows.
+        self.disallowed: Set[str] = set()
+        # The pages that answered with no text, and those that led off the site or where
+        # robots.txt lets nothing be fetched (``BaseRemote.undecided``).
+        self.undecided: Set[str] = set()
+        # Where each page address leads, when its fetch told (``BaseRemote.led_to``).
+        self.led_to: Dict[str, Set[str]] = {}
 
     def load_data(self, inputs: Union[str, List[str]]) -> List[Document]:
         """Crawl from a start page, following links the scope accepts.
@@ -82,6 +106,7 @@ class CrawlerLoader(BaseRemote):
         """
         self.cut_short = False
         self.transient_failure = False
+        self.start_dropped = False
         url = inputs
         if isinstance(url, list) and url:
             url = url[0]
@@ -124,28 +149,42 @@ class CrawlerLoader(BaseRemote):
             # toward the limit too instead of letting the crawl run past it.
             if self.limit is not None and charged >= self.limit:
                 # Left over only if a queued page wasn't reached by a redirect.
-                self.limit_reached = any(page_key(link) not in done for link in queue)
+                self.limit_reached = any(
+                    page_key(link) not in done and (self.accept_link is None or self.accept_link(link))
+                    for link in queue
+                )
                 break
             current_url = queue.popleft()
             current_key = page_key(current_url)
             if current_key in done:
                 # An earlier page redirected here.
                 continue
+            is_seed = current_key == seed_key
+            if self.accept_link is not None and not is_seed and not self.accept(current_url):
+                # Queued before the rules of its host were known.
+                continue
             done.add(current_key)
             if self.budget is not None and not self.budget.take():
                 self.limit_reached = True
                 self.cut_short = True
                 break
-            is_seed = current_key == seed_key
             if keep_seed or not is_seed:
                 charged += 1
+            # Every address a redirect of this one led to, noted before ``check_hop`` is asked.
+            hops: List[str] = []
+
+            def _check_hop(target: str, hops: List[str] = hops) -> None:
+                hops.append(target)
+                if self.check_hop is not None:
+                    self.check_hop(target)
 
             try:
                 # Capped at the page size gate: the links come from the same
                 # bytes the document does.
-                response = fetch_page(current_url, timeout=30, budget=self.budget)
+                response = fetch_page(current_url, timeout=30, budget=self.budget, check_hop=_check_hop)
                 response.raise_for_status()
                 page_url = final_url(response, current_url)
+                note_where_it_led(self.led_to, current_url, [*hops, page_url])
                 keep = keep_seed if is_seed else True
                 if page_url != current_url:
                     # Redirected: the page is where it landed, which must be
@@ -158,12 +197,15 @@ class CrawlerLoader(BaseRemote):
                             if final_key in by_key:
                                 # A page already loaded: this link is another way to it.
                                 note_requested_url(by_key[final_key], current_url)
+                            else:
+                                self.undecided.add(current_url)
                             continue
                         done.add(final_key)
                         seen.add(final_key)
-                    keep = self._on_site(page_url)
+                    keep = self._on_site(page_url, self.accept)
                     if not keep and not is_seed:
                         logging.info(f"Dropping {current_url}: it redirects out of scope to {page_url}")
+                        self.undecided.add(current_url)
                         continue
                     if keep and is_seed and not keep_seed:
                         # A start page outside the scope that lands inside it
@@ -187,10 +229,13 @@ class CrawlerLoader(BaseRemote):
                         # The page is there: a sync keeps what it indexed of it (D1).
                         self.fetch_failed[page_url] = (str(e) or type(e).__name__)[:300]
                 if document is not None and keep:
+                    note_where_it_led(self.led_to, current_url, [*hops, page_url], loaded=True)
                     # The worker matches the tree entry by any address that led to it.
                     note_requested_url(document, current_url)
                     by_key[page_key(page_url)] = document
                     loaded_content.append(document)
+                elif keep:
+                    self.undecided.update((current_url, page_url))
                 if not html:
                     # Not a page (a PDF or image the site links to), or plain
                     # text or Markdown whose "links" are text: none to follow.
@@ -200,14 +245,24 @@ class CrawlerLoader(BaseRemote):
                 # The header's charset, as for the page text: a link's path
                 # read in the wrong one is a different address.
                 soup = html_soup(body, header_charset(content_type))
+            except DisallowedRedirectError as e:
+                logging.info(f"Dropping {current_url}: {e}")
+                note_where_it_led(self.led_to, current_url, hops, e)
+                self.undecided.add(current_url)
+                if is_seed:
+                    self.start_dropped = True
+                else:
+                    self.disallowed.add(current_url)
+                continue
             except Exception as e:
                 logging.error(f"Error processing URL {current_url}: {e}", exc_info=True)
+                note_where_it_led(self.led_to, current_url, hops, e)
                 reason = fetch_failure(e)
                 if reason:
                     self.fetch_failed[current_url] = reason
                 else:
                     self.gone.add(current_url)
-                if unreachable_for_now(e):
+                if unreachable_for_now(e) and not is_refused_redirect(current_url, e):
                     self.transient_failure = True
                 continue
 
@@ -231,12 +286,13 @@ class CrawlerLoader(BaseRemote):
                     continue
                 if link_key in seen:
                     continue
-                if self._on_site(link):
+                if self._on_site(link, self.accept_link or self.accept):
                     seen.add(link_key)
                     queue.append(link)
 
         return dedupe_virtual_paths(loaded_content)
 
-    def _on_site(self, url: str) -> bool:
+    @staticmethod
+    def _on_site(url: str, accept: Callable[[str], bool]) -> bool:
         """Whether the crawl may take ``url``: ``accept`` says so and it is within ``within_url_limits``."""
-        return within_url_limits(url) and self.accept(url)
+        return within_url_limits(url) and accept(url)

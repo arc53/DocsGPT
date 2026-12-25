@@ -11,12 +11,15 @@ class DocsGPTProvider(Provider):
     llm_class = DocsGPTAPILLM
 
     def get_api_key(self, settings) -> Optional[str]:
-        # No provider-specific key; the LLM class can use the generic
-        # API_KEY fallback if it needs one. Mirrors model_utils' historical
-        # behavior of returning settings.API_KEY when no specific key exists.
-        return settings.API_KEY
+        # DocsGPTAPILLM supplies its own public credential.
+        return None
 
     def is_enabled(self, settings) -> bool:
-        # The hosted DocsGPT model is hidden when the deployment is
-        # pointed at a custom OpenAI-compatible endpoint.
-        return not settings.OPENAI_BASE_URL
+        """Offer the stock hosted model, or an alternative the operator has opted into."""
+        if getattr(settings, "ENABLE_HOSTED_DOCSGPT", False) is True:
+            return True
+        return (
+            settings.LLM_PROVIDER == self.name
+            and not settings.OPENAI_BASE_URL
+            and settings.LLM_NAME in (None, "", "docsgpt", "docsgpt-local")
+        )

@@ -9,6 +9,10 @@ from pydantic_settings import NoDecode
 
 from docsgpt.core.settings._shared import EnvList, SettingsGroup
 
+# A run and each Loop item have their own fixed visit budget. Only the size
+# of a portable graph can be overridden, including for older agent files.
+WORKFLOW_MAX_VISITS = 50
+
 
 class AgentSettings(SettingsGroup):
     """What an agent may do per turn and how its context is kept within budget."""
@@ -51,8 +55,10 @@ class AgentSettings(SettingsGroup):
     ENABLE_TOOL_PREFETCH: bool = Field(
         default=True,
         description=(
-            "Run the tool actions a prompt template names before the agent's first turn, so its tools "
-            "variables render with their results. Does not affect document retrieval."
+            "Run the read-only tool actions a prompt template names before the agent's first turn, in chats and "
+            "in scheduled, webhook and follow-up runs, so its tools variables render with their results. Actions "
+            "that write, are off or ask first, and tools on a connected account, never run this way. Does not "
+            "affect document retrieval."
         ),
     )
     TOOL_RESULT_MAX_TOKENS: int = Field(
@@ -374,9 +380,12 @@ class AgentSettings(SettingsGroup):
         ),
     )
     AGENT_IMPORT_MAX_WORKFLOW_NODES: int = Field(
-        default=200,
+        default=WORKFLOW_MAX_VISITS,
         ge=1,
-        description="Most workflow nodes an agent file may hold. Export refuses a workflow agent over it.",
+        description=(
+            "Most nodes in an imported or exported workflow, counting all branches and Loop bodies. "
+            "Set to 200 to accept older files of up to 200 nodes. Does not change the visit limit per path."
+        ),
     )
     AGENT_IMPORT_MAX_WORKFLOW_EDGES: int = Field(
         default=400,

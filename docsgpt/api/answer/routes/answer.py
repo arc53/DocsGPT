@@ -5,6 +5,7 @@ from flask import make_response, request
 from flask_restx import fields, Resource
 
 from docsgpt.agents.context_overflow import ContextOverflowError
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.api import api
 
 from docsgpt.api.answer.routes.base import answer_ns, BaseAnswerResource, UsageRefused
@@ -21,6 +22,7 @@ from docsgpt.api.answer.services.continuation_service import (
 from docsgpt.api.answer.services.persistence_policy import resolve_persistence
 from docsgpt.api.owner_pause import AgentPausedError
 from docsgpt.api.answer.services.stream_processor import (
+    AgentUnavailableError,
     ChatWorkspaceError,
     StreamProcessor,
     UnfinishedWorkflowError,
@@ -50,7 +52,17 @@ class AnswerResource(Resource, BaseAnswerResource):
             ),
             "conversation_id": fields.String(
                 required=False,
-                description="Existing conversation ID (loads history)",
+                description=(
+                    "Existing conversation ID (loads history). With an api_key, it must be a conversation of the "
+                    "key's agent"
+                ),
+            ),
+            "share_link_id": fields.String(
+                required=False,
+                description=(
+                    "The promptable share link the question is asked through, with the link's api_key. The history "
+                    "is then the link's snapshot and the conversation's stored turns; `history` is ignored"
+                ),
             ),
             "skip_pause_expires_at": fields.String(
                 required=False,
@@ -211,9 +223,9 @@ class AnswerResource(Resource, BaseAnswerResource):
                     index=None,
                     should_persist=should_persist,
                     visibility=visibility,
+                    attachment_ids=data.get("attachments", []),
                     agent_id=processor.agent_id,
                     is_shared_usage=processor.is_shared_usage,
-                    shared_token=processor.shared_token,
                     model_id=processor.model_id,
                     request_id=processor.request_id,
                     trace=processor.trace,
@@ -248,9 +260,9 @@ class AnswerResource(Resource, BaseAnswerResource):
         except UsageRefused as refused:
             # A limit used up, found before setup reached a model.
             return refused.response
-        except ContextOverflowError as e:
-            # A turn too big for the window, found before any provider call.
-            logger.info("/api/answer - turn does not fit the context window: %s", bounded_error_text(e))
+        except (ContextOverflowError, ModelNotAvailableError) as e:
+            # Setup failed before a provider call. Return a curated reason and remedy.
+            logger.info("/api/answer - cannot start the turn: %s", bounded_error_text(e))
             public = user_facing_error(e)
             body = {"error": public.message, "code": public.code}
             if public.params:
@@ -261,6 +273,10 @@ class AnswerResource(Resource, BaseAnswerResource):
             return make_response({"error": e.message, "code": e.code}, 400)
         except AgentPausedError as e:
             # The agent's owner is deactivated: its link and key are paused. Nothing ran.
+            return make_response({"error": e.message, "code": e.code}, 403)
+        except AgentUnavailableError as e:
+            # The agent is gone or no longer lets the caller in (a link turned
+            # off or replaced). Nothing ran.
             return make_response({"error": e.message, "code": e.code}, 403)
         except ChatWorkspaceError as e:
             # A team the caller is not in, or an agent from another workspace. Nothing ran.

@@ -39,6 +39,7 @@ from werkzeug.datastructures import FileStorage
 from docsgpt.api.v1.translator import InlineFile
 from docsgpt.core.settings import settings
 from docsgpt.error import bounded_error_text
+from docsgpt.parser.attachment_ocr import attachment_ocr_key, can_reuse_ocr
 from docsgpt.parser.file.constants import is_attachment_archive
 from docsgpt.upload_limits import UnsupportedUploadTypeError
 from docsgpt.utils import safe_filename
@@ -62,6 +63,26 @@ def _find_parsed(user: str, content_hash: str, *, archive: bool) -> Optional[Dic
 
     with db_readonly() as conn:
         return AttachmentsRepository(conn).find_by_hash(user, content_hash, archive=archive)
+
+
+def _open_to_agents_key(row: Dict[str, Any], agent_id: Optional[str]) -> bool:
+    """Whether a request made with the agent's key may be answered with this row.
+
+    The owner may have sent the same bytes in a chat of their own, whose
+    files the key can't open; the request's copy is then stored as its own.
+    A zip and the files unpacked from it are open or closed together.
+    """
+    if not agent_id:
+        return True
+    from docsgpt.api.user.sharing.snapshot import files_key_may_not_read
+    from docsgpt.storage.db.repositories.agents import AgentsRepository
+    from docsgpt.storage.db.session import db_readonly
+
+    with db_readonly() as conn:
+        agent = AgentsRepository(conn).get_by_id(str(agent_id))
+        if not (agent and agent.get("key")):
+            return False
+        return not files_key_may_not_read(conn, [row], agent["key"], agent_id)
 
 
 def _archive_status(user: str, attachment_id: str) -> Optional[str]:
@@ -278,11 +299,12 @@ def start_inline_files(
             continue
         try:
             row = _find_parsed(user, inline.content_hash, archive=is_attachment_archive(inline.filename))
+            if row and not _open_to_agents_key(row, agent_id):
+                row = None
         except Exception as exc:
             logger.warning("Could not look up an earlier parse of %s: %s", inline.filename, bounded_error_text(exc))
             row = None
-        if row and row.get("id") and not (row.get("metadata") or {}).get("ocr_refused"):
-            # (A row read without the OCR it needs is parsed again: OCR may run by now.)
+        if row and row.get("id") and can_reuse_ocr(row, attachment_ocr_key(inline.filename)):
             ingest.converted[inline.content_hash] = str(row["id"])
             continue
         try:
