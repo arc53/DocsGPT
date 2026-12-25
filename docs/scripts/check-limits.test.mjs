@@ -83,6 +83,16 @@ test('a bullet inside a code block is not a list', () => {
   assert.deepEqual(limitsProblems(page('## Limits\n\n```text\n- Example.\n```\n\n- A real limit.')), []);
 });
 
+test('a fence with text after its marker does not close a code block', () => {
+  const open = limitsProblems(page('## Limits\n\n~~~text\n~~~not-a-close\n- Example.\n~~~'));
+  assert.match(open[0], /has no list/);
+  assert.deepEqual(limitsProblems(page('## Limits\n\n~~~text\n- Example.\n~~~  \r\n\n- A real limit.')), []);
+});
+
+test('a line that starts with inline code in three backticks opens no code block', () => {
+  assert.deepEqual(limitsProblems(page(`\`\`\`npm install\`\`\` adds it.\n\n${LIMITS}`)), []);
+});
+
 test('a closing section that is not a list of links is reported', () => {
   const prose = limitsProblems(page(`${LIMITS}\n\n## Next steps\n\nRun the installer, then sign in.`));
   assert.match(prose[0], /"Next steps" after Limits is not a list of links/);

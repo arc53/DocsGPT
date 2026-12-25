@@ -69,12 +69,14 @@ export function needsLimits(page) {
 function codeLines(lines) {
   let fence;
   return lines.map((line) => {
-    const mark = line.match(/^\s*(`{3,}|~{3,})/)?.[1];
-    if (mark) {
-      if (!fence) fence = mark;
-      else if (mark[0] === fence[0] && mark.length >= fence.length) fence = undefined;
+    const [, mark, rest] = line.match(/^\s*(`{3,}|~{3,})(.*)/s) ?? [];
+    if (fence) {
+      // Only a bare fence closes the block; one with text after it is part of the code.
+      if (mark?.[0] === fence[0] && mark.length >= fence.length && !rest.trim()) fence = undefined;
       return true;
     }
+    // Backticks later on the line make it inline code, not a fence.
+    if (mark && !(mark[0] === '`' && rest.includes('`'))) fence = mark;
     return Boolean(fence);
   });
 }

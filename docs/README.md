@@ -65,6 +65,8 @@ that already exists.
 - `scripts/check-dates.mjs`: checks every page's `lastUpdated` date (`npm run dates:check`).
 - `scripts/sync-dates.mjs`: dates the pages whose content changed on `main` (`npm run dates:sync`).
 - `scripts/check-generated.mjs`: fails when a pull request changes a generated file.
+- `scripts/check-limits.mjs`: fails when a feature page has no `## Limits` section
+  (`npm run limits:check`); [AGENTS.md](AGENTS.md) says which pages need one and what goes in it.
 - `scripts/check-website.mjs`: checks the pages' `website` links to www.docsgpt.cloud against
   `lib/website-pages.json` and the website's sitemap (`npm run website:check`).
 

@@ -134,7 +134,9 @@ quickstart, the changelog, the upgrade notes, troubleshooting runbooks and
 `Extensions/community`.
 `scripts/check-limits.mjs` holds the list, and `npm run limits:check` fails on a feature
 page with no such section, with one under another name, or with a section after it that is
-not a closing list of links. A new page in a feature folder is checked without being listed.
+not a closing list of links. A new page in a feature folder is checked without being listed, a
+folder's `index.mdx` included: when the index only links to its pages, add it to `EXEMPT` in that
+script.
 
 **What goes in it.** A list, one limit per bullet, each a full sentence that still makes
 sense when quoted alone (name the feature, not "it"):

@@ -18,6 +18,13 @@ test('reads the website route from the frontmatter only', () => {
   assert.equal(readWebsite('# No frontmatter\n\nwebsite: /product/agents\n'), undefined);
 });
 
+test('leaves a YAML comment after the route out', () => {
+  assert.equal(readWebsite(page('website: /deploy # note\n')), '/deploy');
+  assert.equal(readWebsite(page('website: "/deploy" # note\n')), '/deploy');
+  assert.equal(readWebsite(page('website: /deploy#note\n')), '/deploy#note');
+  assert.equal(readWebsite(page('website: # /deploy\n')), undefined);
+});
+
 test('reads the routes of a sitemap, the home page as "/"', () => {
   const xml =
     '<urlset><url><loc>https://www.docsgpt.cloud/</loc></url>' +

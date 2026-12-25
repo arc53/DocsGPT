@@ -30,7 +30,8 @@ const SITEMAP = `${WEBSITE}/sitemap.xml`;
 
 const PAGE_RE = /\.mdx?$/;
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?\r?\n)?---/;
-const FIELD_RE = /^website:[ \t]*(['"]?)(\S*?)\1[ \t]*$/m;
+// The route, quoted or not; a YAML comment may follow it.
+const FIELD_RE = /^website:[ \t]*(['"]?)(\S*?)\1(?:[ \t]+#.*)?[ \t]*$/m;
 // A website route: "/product/agents", no host, no trailing slash, no query.
 const ROUTE_RE = /^\/[a-z0-9-]+(\/[a-z0-9-]+)*$/;
 
