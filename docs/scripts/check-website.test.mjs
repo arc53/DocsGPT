@@ -20,6 +20,13 @@ test('reads the website route from the frontmatter only', () => {
   assert.equal(readWebsite('# No frontmatter\n\nwebsite: /product/agents\n'), undefined);
 });
 
+test('reads a quoted key and a space before the colon, as YAML does', () => {
+  assert.equal(readWebsite(page('"website": /deploy\n')), '/deploy');
+  assert.equal(readWebsite(page("'website' : '/deploy' # note\n")), '/deploy');
+  assert.equal(readWebsite(page('website : /deploy\n')), '/deploy');
+  assert.equal(readWebsite(page('websites: /deploy\n')), undefined);
+});
+
 test('leaves a YAML comment after the route out', () => {
   assert.equal(readWebsite(page('website: /deploy # note\n')), '/deploy');
   assert.equal(readWebsite(page('website: "/deploy" # note\n')), '/deploy');

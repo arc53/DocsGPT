@@ -30,8 +30,8 @@ const SITEMAP = `${WEBSITE}/sitemap.xml`;
 
 const PAGE_RE = /\.mdx?$/;
 const FRONTMATTER_RE = /^---\r?\n([\s\S]*?\r?\n)?---/;
-// The route, quoted or not; a YAML comment may follow it.
-const FIELD_RE = /^website:[ \t]*(['"]?)(\S*?)\1(?:[ \t]+#.*)?[ \t]*$/m;
+// The key and the route, each quoted or not; a YAML comment may follow the route.
+const FIELD_RE = /^(['"]?)website\1[ \t]*:[ \t]*(['"]?)(\S*?)\2(?:[ \t]+#.*)?[ \t]*$/m;
 // A website route: "/product/agents", no host, no trailing slash, no query.
 const ROUTE_RE = /^\/[a-z0-9-]+(\/[a-z0-9-]+)*$/;
 
@@ -43,7 +43,7 @@ const ROUTE_RE = /^\/[a-z0-9-]+(\/[a-z0-9-]+)*$/;
  */
 export function readWebsite(text) {
   const block = text?.match(FRONTMATTER_RE)?.[1];
-  return block?.match(FIELD_RE)?.[2] || undefined;
+  return block?.match(FIELD_RE)?.[3] || undefined;
 }
 
 /**

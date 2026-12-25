@@ -4,10 +4,11 @@ name: Docs site
 # page has a valid lastUpdated date, and checks every internal link and #anchor
 # in the built pages, offline. A pull request must also leave alone the files
 # and dates that the "Generated docs" workflow owns (generated-docs.yml). The
-# pages' links to www.docsgpt.cloud are checked against that site's sitemap. A
-# weekly job checks the external links in the docs and the top-level Markdown
-# files, which it reports and never fails on, and the links to the website
-# again, so a page renamed there is noticed without a change to the docs.
+# pages' links to www.docsgpt.cloud are checked against that site's sitemap.
+# Every week one job reports the broken external links in the docs and the
+# top-level Markdown files without failing on them, and another checks the links
+# to the website again, so a page renamed there is noticed without a change to
+# the docs.
 
 on:
   pull_request:
@@ -114,18 +115,10 @@ jobs:
         with:
           persist-credentials: false
 
-      # The script uses Node alone, so the runner's own Node runs it. Unlike the
-      # step below it fails: a website page that is gone leaves a dead link
-      # under every docs page that names it.
-      - name: Check the links to the website
-        run: node docs/scripts/check-website.mjs
-
       # Only http(s) links are checked: --root-dir turns the docs' root-relative
       # links into local paths, which --scheme then leaves out (the build job
       # covers those). Code blocks are skipped, so example URLs are not fetched.
-      # It runs when the step above failed too; that step still fails the job.
       - name: Check external links
-        if: ${{ !cancelled() }}
         uses: lycheeverse/lychee-action@e7477775783ea5526144ba13e8db5eec57747ce8 # v2.9.0
         with:
           fail: false
@@ -140,3 +133,19 @@ jobs:
             --max-retries 3
             'README.md' 'HACKTOBERFEST.md' 'CONTRIBUTING.md' 'docs/README.md'
             'docs/content/**/*.mdx'
+
+  # A job of its own, so neither check can fail the other or use up its time.
+  website-links:
+    name: Check the links to the website
+    if: github.event_name == 'schedule' || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      # The script uses Node alone, so the runner's own Node runs it. Unlike the
+      # external link check it fails: a website page that is gone leaves a dead
+      # link under every docs page that names it.
+      - name: Check the links to the website
+        run: node docs/scripts/check-website.mjs
