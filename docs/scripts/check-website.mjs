@@ -163,8 +163,10 @@ export async function fetchText(url, signal) {
  */
 function whole(url, xml, root, entry) {
   if (!new RegExp(`<${root}[\\s>]`).test(xml) || !xml.includes(`</${root}>`)) throw new Error(`${url} is not a sitemap`);
-  const entries = xml.match(new RegExp(`<${entry}[\\s>]`, 'g')) ?? [];
-  if (entries.length !== sitemapLocations(xml).length) throw new Error(`${url} has entries without a readable URL`);
+  const entries = xml.split(new RegExp(`<${entry}[\\s>]`)).slice(1);
+  if (entries.some((text) => sitemapLocations(text).length !== 1)) {
+    throw new Error(`${url} has entries without a readable URL`);
+  }
   return xml;
 }
 
