@@ -121,6 +121,8 @@ export type ToolCallsType = {
     tool_id: string;
     result?: McpCallToolResult;
   };
+  /** The visual a completed call drew; its page is read by this id. */
+  visual?: { id: string; title: string };
 };
 
 /** The arguments to show for a call: what it sends, not what the model asked. */

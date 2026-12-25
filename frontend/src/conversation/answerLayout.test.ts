@@ -48,6 +48,16 @@ describe('layoutAnswer', () => {
     ).toEqual(['thought', 'group(call,call,call)', 'text']);
   });
 
+  it('keeps a visual out of the group, and a failed one too', () => {
+    const visual = (id: string, status: ToolCallsType['status']) =>
+      call(id, { tool_name: 'show_visual', status });
+    const drawn = [calls[0], calls[1], visual('v', 'completed'), calls[2]];
+    const failed = [calls[0], calls[1], visual('v', 'error'), calls[2]];
+    const steps = [tool('a'), tool('b'), tool('v'), tool('c')];
+    expect(shape(layout(steps, drawn))).toEqual(Array(4).fill('call'));
+    expect(shape(layout(steps, failed))).toEqual(Array(4).fill('call'));
+  });
+
   it('leaves one or two steps as single rows', () => {
     expect(shape(layout([tool('a'), tool('b'), text('Done.')], calls))).toEqual(
       ['call', 'call', 'text'],

@@ -510,6 +510,56 @@ describe('ConversationMessages', () => {
       expect(autoScroll()).toBe(false);
     });
 
+    // A swipe over a frame reaches this page only as a scroll.
+    describe('a scroll with the focus in a frame', () => {
+      const scrollInFrame = (place: string, questionTop = 0) => {
+        const holder = document.createElement('div');
+        holder.innerHTML = `<div ${place}><iframe></iframe></div>`;
+        vi.spyOn(document, 'activeElement', 'get').mockReturnValue(
+          holder.querySelector('iframe'),
+        );
+        vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+          function (this: Element) {
+            const top =
+              this.getAttribute('data-scroll-anchor') === 'true'
+                ? questionTop
+                : 0;
+            return { top, bottom: top, height: 0 } as DOMRect;
+          },
+        );
+        stream('a');
+        container.querySelector<HTMLElement>(
+          '[data-message-scroller-spacer]',
+        )!.style.height = '200px';
+        growByOneRow(200, new Event('scroll', { bubbles: true }), holder);
+      };
+      afterEach(() => {
+        vi.restoreAllMocks();
+      });
+
+      it('releases the pin when the frame is a visual', () => {
+        scrollInFrame('data-visual');
+        expect(autoScroll()).toBe(false);
+      });
+
+      it('is the app’s own when it ends where the question is pinned', () => {
+        scrollInFrame('data-visual', 64);
+        expect(autoScroll()).toBe(true);
+      });
+
+      it('changes nothing in a chat without visuals', () => {
+        scrollInFrame('data-app');
+        expect(autoScroll()).toBe(true);
+      });
+    });
+
+    it('stops following when a visual is pressed', () => {
+      const visual = document.createElement('div');
+      visual.setAttribute('data-visual', '');
+      const click = new MouseEvent('click', { bubbles: true });
+      expect(growByOneRow(0, click, visual).scrollTop).toBe(500);
+    });
+
     it('pins the next question again after a release', () => {
       const viewport = growByOneRow(
         3,
@@ -522,6 +572,37 @@ describe('ConversationMessages', () => {
       });
       stream('a longer answer', 'third');
       expect(viewport.scrollTop).toBe(500);
+    });
+  });
+
+  // Firefox stops anchoring for good after a few corrections in a row, as when
+  // the visuals of a chat that opens get their heights.
+  describe('scroll anchoring as a chat opens', () => {
+    const open = (toolCalls?: Query['tool_calls']) => {
+      render([{ prompt: 'hi', response: 'hello', tool_calls: toolCalls }]);
+      return container.querySelector<HTMLElement>(
+        '[data-slot="message-scroller-viewport"]',
+      )!;
+    };
+    const visual: Query['tool_calls'] = [
+      {
+        tool_name: 'show_visual',
+        action_name: 'show_visual',
+        call_id: 'v',
+        arguments: {},
+        visual: { id: 'v1', title: 'Fees' },
+      },
+    ];
+
+    it('waits for the first gesture in a chat with visuals', () => {
+      const viewport = open(visual);
+      expect(viewport.style.overflowAnchor).toBe('none');
+      viewport.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+      expect(viewport.style.overflowAnchor).toBe('');
+    });
+
+    it('is left alone in any other chat', () => {
+      expect(open().style.overflowAnchor ?? '').toBe('');
     });
   });
 

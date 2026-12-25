@@ -142,6 +142,8 @@ const ConversationBubble = forwardRef<
     errorAction?: React.ReactNode;
     questionNumber?: number;
     isStreaming?: boolean;
+    /** The model is writing a visual right now. */
+    drawingVisual?: boolean;
     handleUpdatedQuestionSubmission?: (
       updatedquestion?: string,
       updated?: boolean,
@@ -199,6 +201,7 @@ const ConversationBubble = forwardRef<
     errorAction,
     questionNumber,
     isStreaming,
+    drawingVisual,
     handleUpdatedQuestionSubmission,
     editConfirmation,
     filesAttached,
@@ -252,6 +255,9 @@ const ConversationBubble = forwardRef<
   const [isQuestionCollapsed, setIsQuestionCollapsed] = useState(true);
 
   const completedArtifacts = deriveArtifactChips(toolCalls, jobArtifacts);
+  // Nothing to copy or read aloud, but still an answer to rate.
+  const showsOnlyVisual =
+    !message && !!handleFeedback && toolCalls?.some((call) => call.visual);
   // Only a view that can open an artifact lists the run's (a shared chat
   // can't, and its reader may not own the run).
   const runArtifacts = useRunArtifacts(
@@ -675,6 +681,7 @@ const ConversationBubble = forwardRef<
             toolCalls={toolCalls}
             segments={segments}
             isStreaming={isStreaming}
+            drawingVisual={drawingVisual}
             // A citation pill jumps to a source card, so an answer whose
             // sources are not shown has nothing to cite.
             sourceCount={showSources ? (sources?.length ?? 0) : 0}
@@ -773,7 +780,7 @@ const ConversationBubble = forwardRef<
         )}
         {/* Not drawn while streaming: an empty row's margins made the end of
             the stream shrink the turn, which jolts the chat scroll. */}
-        {message && (type === 'ERROR' || !isStreaming) && (
+        {(message || showsOnlyVisual) && (type === 'ERROR' || !isStreaming) && (
           // ml-4 plus each button's own p-2 puts the first glyph on the answer's
           // ml-6 text column.
           <div className="my-2 ml-4 flex flex-wrap justify-start gap-2">
@@ -783,16 +790,18 @@ const ConversationBubble = forwardRef<
                   {retryBtn}
                 </div>
                 <div className="relative block items-center justify-center">
-                  <CopyButton textToCopy={message} />
+                  <CopyButton textToCopy={message ?? ''} />
                 </div>
               </>
             ) : (
               <>
                 {!isStreaming && (
                   <>
-                    <div className="relative block items-center justify-center">
-                      <CopyButton textToCopy={message} />
-                    </div>
+                    {message && (
+                      <div className="relative block items-center justify-center">
+                        <CopyButton textToCopy={message} />
+                      </div>
+                    )}
                     {research && message && (
                       <div className="relative block items-center justify-center">
                         <IconButton
@@ -815,7 +824,7 @@ const ConversationBubble = forwardRef<
                         />
                       </div>
                     )}
-                    {ttsAvailable && (
+                    {ttsAvailable && message && (
                       <div className="relative block items-center justify-center">
                         <SpeakButton text={message} />
                       </div>

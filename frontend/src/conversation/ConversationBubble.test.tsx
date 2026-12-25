@@ -36,6 +36,8 @@ vi.mock('./useRunArtifacts', () => ({
   useRunArtifacts: () => runArtifactsMock(),
 }));
 
+vi.mock('./VisualView', () => ({ default: () => <div>VISUAL</div> }));
+
 import { useState } from 'react';
 
 import type { ArtifactCardItem } from './artifactCards';
@@ -551,6 +553,32 @@ describe('ConversationBubble', () => {
       `button[aria-label="${en.conversation.copy}"]`,
     );
     expect(copy?.closest('.my-2.ml-4')).not.toBeNull();
+  });
+
+  it('lets an answer that is only a visual be rated', async () => {
+    const drawn: ToolCallsType = {
+      tool_name: 'show_visual',
+      action_name: 'show_visual',
+      call_id: 'v',
+      arguments: { title: 'Fees' },
+      status: 'completed',
+      visual: { id: 'v1', title: 'Fees' },
+    };
+    await render(
+      <ConversationBubble
+        type="ANSWER"
+        message=""
+        toolCalls={[drawn]}
+        handleFeedback={() => {}}
+      />,
+    );
+    const names = [...container.querySelectorAll('button')].map((button) =>
+      button.getAttribute('aria-label'),
+    );
+    expect(names).toEqual([
+      tr('conversation.feedback.like'),
+      tr('conversation.feedback.dislike'),
+    ]);
   });
 
   it('renders the question edit actions as pill buttons', async () => {

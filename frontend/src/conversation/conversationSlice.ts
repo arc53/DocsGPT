@@ -88,6 +88,7 @@ import {
 import { lastShownIndex } from './shownQueries';
 import { ToolCallsType } from './types';
 import { readJobArtifacts } from './artifactChips';
+import { noteVisualStart } from './visualCall';
 import {
   applyLoopItem,
   applyWorkflowStep,
@@ -758,6 +759,11 @@ async function answerQuestion(
             currentConversationId ===
             (getState() as RootState).conversation.conversationId
           ) {
+            noteVisualStart(
+              data,
+              (getState() as RootState).conversation.queries[targetIndex],
+              (query) => dispatch(updateQuery({ index: targetIndex, query })),
+            );
             if (data.type === 'end') {
               dispatch(conversationSlice.actions.setStatus('idle'));
               // Only update research status if this query has research data
@@ -967,6 +973,7 @@ async function answerQuestion(
         idempotencyKey,
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
         arg.skipPauseExpiresAt,
+        state.preference.visualsEnabled,
       );
     } else {
       const answer = await handleFetchAnswer(
@@ -983,6 +990,7 @@ async function answerQuestion(
         idempotencyKey,
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
         arg.skipPauseExpiresAt,
+        state.preference.visualsEnabled,
       ).catch((error: unknown) => {
         if (!(error instanceof ApiError)) throw error;
         if (error.code === NOT_PENDING_CODE) rejectedSkip = error.message;
@@ -1643,6 +1651,11 @@ async function sendToolActions(
       )
         return;
 
+      noteVisualStart(
+        data,
+        (getState() as RootState).conversation.queries[targetIndex],
+        (query) => dispatch(updateQuery({ index: targetIndex, query })),
+      );
       if (data.type === 'end') {
         dispatch(conversationSlice.actions.setStatus('idle'));
         // Through the shared refresh, so a generated title announced while
@@ -1730,6 +1743,7 @@ async function sendToolActions(
       }
     },
     idempotencyKey,
+    state.preference.visualsEnabled,
   );
   if (signal.aborted) autoApprove?.clear();
   if (
@@ -1811,6 +1825,7 @@ export const conversationSlice = createSlice({
       delete state.queries[index].sources;
       delete state.queries[index].tool_calls;
       delete state.queries[index].segments;
+      delete state.queries[index].drawingVisual;
       delete state.queries[index].error;
       delete state.queries[index].errorCode;
       delete state.queries[index].errorParams;
@@ -2136,6 +2151,8 @@ export const conversationSlice = createSlice({
       const status = tail?.status as MessageStatus | undefined;
       query.messageStatus = status;
       query.lastHeartbeatAt = tail?.last_heartbeat_at ?? query.lastHeartbeatAt;
+      // A tail doesn't tell what is being written now.
+      delete query.drawingVisual;
       // Even a failed run can settle a pause in another tab. Its saved
       // calls (including an empty list) replace our waiting decisions.
       if (

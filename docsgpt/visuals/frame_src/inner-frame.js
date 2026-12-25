@@ -497,6 +497,7 @@ const FROM_APP = {
       const face = new FontFace('Inter', bytes, { weight: '100 900' });
       document.fonts.add(face);
       await face.load().catch(() => {}); // not a font: the system's own is used
+      charts?.draw(); // labels have other widths with it
     }
     fontDone = true;
     themeChanged();

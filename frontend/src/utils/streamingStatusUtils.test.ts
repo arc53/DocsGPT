@@ -415,6 +415,14 @@ describe('getToolChipLabel for built-in tools', () => {
     getToolChipLabel(call(overrides), t);
   const chip = 'conversation.toolChip.';
 
+  it('says in plain words that a visual is, or was, being drawn', () => {
+    const visual = { tool_name: 'show_visual', action_name: 'show_visual' };
+    expect(label({ ...visual, status: 'pending' })).toBe(
+      'conversation.streamingStatus.drawingVisual',
+    );
+    expect(label({ ...visual, status: 'error' })).toBe(`${chip}drawingVisual`);
+  });
+
   it('names wiki reads by page', () => {
     expect(
       label({

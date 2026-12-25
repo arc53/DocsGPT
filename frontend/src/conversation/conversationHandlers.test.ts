@@ -4,6 +4,7 @@ const service = vi.hoisted(() => ({ answerStream: vi.fn(), answer: vi.fn() }));
 vi.mock('../api/services/conversationService', () => ({ default: service }));
 
 import {
+  handleFetchAnswer,
   handleFetchAnswerSteaming,
   handleFetchSharedAnswer,
   handleFetchSharedAnswerStreaming,
@@ -71,6 +72,80 @@ describe('stream requests say the app renders question forms', () => {
       tool_actions: [{ call_id: 'ask-1', answer: 'Which quarter? → Q3' }],
       capabilities: ['forms'],
     });
+  });
+});
+
+describe('requests say the app draws visuals, where they are on', () => {
+  const signal = new AbortController().signal;
+  beforeEach(() => {
+    service.answerStream.mockReset().mockImplementation(async () => ended());
+    service.answer
+      .mockReset()
+      .mockImplementation(async () => new Response('{"answer":"42"}'));
+  });
+
+  it('on a new turn', async () => {
+    const ask = (...more: [visuals?: boolean]) =>
+      handleFetchAnswerSteaming(
+        'late fees by month',
+        signal,
+        'tok',
+        [],
+        'conv-1',
+        null,
+        () => {},
+        undefined,
+        undefined,
+        undefined,
+        true,
+        undefined,
+        undefined,
+        [],
+        undefined,
+        ...more,
+      );
+    await ask(true);
+    await ask();
+    const sent = service.answerStream.mock.calls.map(
+      ([payload]) => payload.capabilities,
+    );
+    expect(sent).toEqual([['forms', 'visuals'], ['forms']]);
+  });
+
+  it('on a resume', async () => {
+    await handleSubmitToolActions(
+      'conv-1',
+      [{ call_id: 'ask-1', skipped: true }],
+      'tok',
+      signal,
+      () => {},
+      undefined,
+      true,
+    );
+    expect(service.answerStream.mock.calls[0][0].capabilities).toEqual([
+      'forms',
+      'visuals',
+    ]);
+  });
+
+  it('with live answers switched off, without the forms', async () => {
+    await handleFetchAnswer(
+      'late fees by month',
+      signal,
+      'tok',
+      [],
+      'conv-1',
+      null,
+      undefined,
+      undefined,
+      true,
+      undefined,
+      undefined,
+      [],
+      undefined,
+      true,
+    );
+    expect(service.answer.mock.calls[0][0].capabilities).toEqual(['visuals']);
   });
 });
 

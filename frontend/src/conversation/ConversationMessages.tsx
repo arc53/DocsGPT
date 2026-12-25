@@ -42,6 +42,7 @@ import WorkspaceMismatchAction from './WorkspaceMismatchAction';
 import StreamingStatusLine from './StreamingStatusLine';
 import { pendingQuestionCall, type QuestionAction } from './questionCall';
 import type { EditConfirmation } from './useConfirmSkip';
+import { isVisualCall } from './visualCall';
 import { cn } from '@/lib/utils';
 
 type ConversationMessagesProps = {
@@ -117,6 +118,38 @@ const SCROLL_KEYS = new Set([
   'PageUp',
   ' ',
 ]);
+
+// How far below the top the primitive puts a pinned question (its default peek).
+const PIN_PEEK_PX = 64;
+
+/**
+ * Whether the pointer or the focus is in the frame of a visual. Its wheel, touch
+ * and key events never reach this page; only the scroll they cause does.
+ */
+function visualHasInput(vp: HTMLElement): boolean {
+  const active = document.activeElement;
+  return (
+    vp.querySelector('[data-visual] iframe:hover') !== null ||
+    (active?.tagName === 'IFRAME' &&
+      vp.contains(active) &&
+      active.closest('[data-visual]') !== null)
+  );
+}
+
+/** Where the primitive scrolls to when it pins the latest question. */
+function pinnedScrollTop(vp: HTMLElement): number | null {
+  const question = [...vp.querySelectorAll('[data-scroll-anchor="true"]')].at(
+    -1,
+  );
+  const content = vp.querySelector('[data-slot="message-scroller-content"]');
+  if (!question || !content) return null;
+  const top =
+    question.getBoundingClientRect().top -
+    vp.getBoundingClientRect().top +
+    vp.scrollTop;
+  const padding = parseFloat(getComputedStyle(content).paddingTop) || 0;
+  return Math.max(0, top - padding - PIN_PEEK_PX);
+}
 
 /** The pin spacer's rendered height; 0 when the primitive shows none. */
 function spacerHeight(vp: HTMLElement): number {
@@ -262,22 +295,60 @@ export default function ConversationMessages({
     // leftover spacer holds nothing, as in the follow effect.
     const onToggleClick = (event: MouseEvent) => {
       const target = event.target as Element | null;
-      if (!target?.closest('[aria-expanded]')) return;
+      if (!target?.closest('[aria-expanded], [data-visual]')) return;
       if (isPinned(vp)) return;
       if (contentEndDistance(vp) >= STICK_THRESHOLD_PX) return;
       stickToBottomRef.current = false;
       vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
     };
+    // A swipe over a visual shows up here only as a scroll. While the question
+    // is pinned the primitive scrolls to one place, so a scroll that ends
+    // anywhere else is the reader's: treat it as the wheel it was, or the next
+    // words pull the chat back.
+    const onVisualScroll = () => {
+      if (!isPinned(vp) || !visualHasInput(vp)) return;
+      if (vp.hasAttribute('data-autoscrolling')) return;
+      const pinned = pinnedScrollTop(vp);
+      if (pinned === null || Math.abs(vp.scrollTop - pinned) <= 1) return;
+      vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+    };
+    vp.addEventListener('scroll', onVisualScroll, { passive: true });
     vp.addEventListener('wheel', releasePin, { passive: true });
     vp.addEventListener('touchmove', releasePin, { passive: true });
     vp.addEventListener('keydown', onKeyDown);
     vp.addEventListener('click', onToggleClick, true);
     return () => {
+      vp.removeEventListener('scroll', onVisualScroll);
       vp.removeEventListener('wheel', releasePin);
       vp.removeEventListener('touchmove', releasePin);
       vp.removeEventListener('keydown', onKeyDown);
       vp.removeEventListener('click', onToggleClick, true);
     };
+  }, [hasMessages]);
+
+  // Until the reader scrolls, a chat sits at its end and the primitive holds it
+  // there. Firefox stops scroll anchoring for good after a few corrections in a
+  // row, as when the visuals of a chat that opens get their heights, and the
+  // text then jumped as the reader scrolled up. So with visuals the anchoring
+  // waits for the first gesture.
+  useEffect(() => {
+    const vp = document.querySelector<HTMLElement>(MS_VIEWPORT_SELECTOR);
+    if (!vp || !queries.some((query) => query.tool_calls?.some(isVisualCall)))
+      return;
+    const gestures = ['wheel', 'touchmove', 'keydown', 'pointerdown'];
+    const anchor = () => {
+      vp.style.overflowAnchor = '';
+      vp.removeEventListener('scroll', onScroll);
+      for (const name of gestures) vp.removeEventListener(name, anchor);
+    };
+    const onScroll = () => {
+      if (visualHasInput(vp)) anchor();
+    };
+    vp.style.overflowAnchor = 'none';
+    vp.addEventListener('scroll', onScroll, { passive: true });
+    for (const name of gestures)
+      vp.addEventListener(name, anchor, { passive: true });
+    return anchor;
   }, [hasMessages]);
 
   // While an answer streams, its turn only grows. A row swapped for a shorter
@@ -571,6 +642,7 @@ export default function ConversationMessages({
             onQuestionAction={onQuestionAction}
             feedback={query.feedback}
             isStreaming={isCurrentlyStreaming}
+            drawingVisual={query.drawingVisual}
             agentId={agentId}
             messageId={query.messageId}
             handleFeedback={
@@ -592,7 +664,14 @@ export default function ConversationMessages({
           )}
         >
           <div className="flex max-w-full flex-col flex-wrap items-start self-start lg:flex-nowrap">
-            <StreamingStatusLine className="my-2 ml-6" />
+            <StreamingStatusLine
+              label={
+                query.drawingVisual
+                  ? t('conversation.streamingStatus.drawingVisual')
+                  : undefined
+              }
+              className="my-2 ml-6"
+            />
           </div>
         </div>
       );

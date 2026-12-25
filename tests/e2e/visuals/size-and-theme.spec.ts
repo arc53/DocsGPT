@@ -57,6 +57,26 @@ test('the text below moves once, and never again', async ({ app }) => {
   expect(await app.height()).toBeGreaterThan(200); // before anything is drawn
 });
 
+// With other widths a label can need one line more, so the chart grew a moment
+// after it was shown.
+test('charts are first shown with the font of the app', async ({ app }) => {
+  await app.page.evaluate(() => {
+    const column = document.getElementById('box')?.parentElement;
+    if (column) column.style.width = '804px';
+  });
+  const names =
+    'Baltic Haul,Nordline,Transalp,Kestrel,Ostrel,Vantaa Cargo,Rhein Express,Porto Lines,Alba Freight';
+  const rows = names
+    .split(',')
+    .map((name) => `<tr><td>${name}<td>4,500<td>6,000<td>13,400`);
+  await app.show(
+    `<table data-chart="grouped"><caption>Late fees</caption><thead><tr><th>Carrier<th>Q1<th>Q2<th>Q3</thead><tbody>${rows.join('')}</table>`,
+  );
+  const shown = await app.height();
+  await app.page.waitForTimeout(400);
+  expect(await app.height()).toBe(shown);
+});
+
 test('does not remember a height the reader made', async ({ app }) => {
   await app.show(
     `<button id=b onclick="d.style.height = '500px'">x</button><div id=d></div>`,

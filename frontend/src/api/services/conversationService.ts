@@ -61,6 +61,9 @@ const conversationService = {
     apiClient.get(endpoints.CONVERSATION.CONVERSATION(id), token, {}),
   tailMessage: (messageId: string, token: string | null): Promise<any> =>
     apiClient.get(endpoints.CONVERSATION.MESSAGE_TAIL(messageId), token, {}),
+  /** A visual's page, or its text when visuals are off. */
+  getVisual: (id: string, token: string | null): Promise<Response> =>
+    apiClient.get(endpoints.CONVERSATION.VISUAL(id), token, {}),
   getConversations: (
     token: string | null,
     before?: { date: string; id: string },

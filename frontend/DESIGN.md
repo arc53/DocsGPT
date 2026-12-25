@@ -810,6 +810,26 @@ family; never hand-build a `<pre>` in a Card. Text is `font-mono text-xs`
 Every copy button in the family is the icon-only `CopyButton` at `sm`, drawn
 by the component; never `showText` there.
 
+### Visuals (`conversation/VisualView.tsx`)
+
+A visual the model draws (`show_visual`) is part of the answer's text: no
+card, border, header or title of ours, and its text lines up with the
+answer's. Its look comes from `docsgpt/visuals/frame_src/visual.css`, which gets
+our tokens.
+
+- **Buttons**: ⋯ and Expand in one bordered pill in the gap above the visual,
+  on hover and focus, always on touch. They never cover the visual.
+- **Expand in place** opens the same running frame in a card over the page
+  (`bg-card shadow-modal rounded-2xl`; the whole screen below `sm`), with
+  labelled Show as table and Collapse. It is a native `<dialog>`, not a
+  `Modal`: a frame that moves to a portal starts again and loses its state.
+- **Slider**: only in a visual, `<input type="range">` with the label on its
+  left and the value on its right above a 4px track, `primary` up to the 16px
+  thumb. The app's own numbers stay fields.
+- **When something is wrong**: one muted `text-sm` line in plain words, Retry
+  or Show again beside it, then what the visual says as text and tables, then
+  Details with the error. No Alert: the answer itself is fine.
+
 ### SectionHeader (`ui/section-header.tsx`)
 
 `<SectionHeader as title count description actions size tone>`. `size`:

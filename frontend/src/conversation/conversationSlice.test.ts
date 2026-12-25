@@ -89,6 +89,18 @@ describe('applyMessageTail — streaming partial', () => {
     expect(next.queries[0].response).toBe('Hello, par');
   });
 
+  // The lost stream had begun a visual; what is written now, a tail can't tell.
+  it('no longer says that a visual is being drawn', () => {
+    const next = reducer(
+      reducer(
+        undefined,
+        setConversation([{ ...baseQuery, drawingVisual: true }]),
+      ),
+      applyMessageTail({ index: 0, tail: { status: 'streaming' } }),
+    );
+    expect(next.queries[0].drawingVisual).toBeUndefined();
+  });
+
   it('updates response on each successive tail tick', () => {
     let state = seedSlice();
     state = reducer(
@@ -1725,6 +1737,19 @@ describe('resumeQuestion', () => {
     expect(store.getState().conversation.queries[0].tool_calls![0].status).toBe(
       'skipped',
     );
+  });
+
+  it('knows that the resumed answer is writing a visual', async () => {
+    vi.mocked(handleSubmitToolActions).mockImplementation(
+      frames([
+        { type: 'tool_call_started', data: { tool_name: 'show_visual' } },
+      ]),
+    );
+    const store = makeStore();
+    await store.dispatch(
+      resumeQuestion({ callId: 'ask-1', action: { skipped: true } }),
+    );
+    expect(store.getState().conversation.queries[0].drawingVisual).toBe(true);
   });
 
   const waitingCall = (store: ReturnType<typeof makeStore>) =>

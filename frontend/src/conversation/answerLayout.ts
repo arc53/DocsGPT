@@ -1,6 +1,7 @@
 import { AnswerSegment } from './answerSegments';
 import { isHiddenCall, isQuestionCall } from './questionCall';
 import { ToolCallsType } from './types';
+import { isVisualCall } from './visualCall';
 import { isWikiWriteCall } from './wikiToolCall';
 
 /** A run of this many tool steps folds into one step group. */
@@ -25,14 +26,15 @@ export type FlowItem =
 /**
  * Whether a call can sit in a step group. Approvals, clarifying questions
  * (`ask_user`, waiting or answered), wiki writes, the scheduler, background
- * jobs and MCP App views render as cards that carry actions or a record, so
- * they stay in the column.
+ * jobs and MCP App views render as cards that carry actions or a record, and
+ * a visual is part of the answer, so they stay in the column.
  */
 export function isGroupable(call: ToolCallsType): boolean {
   return (
     call.status !== 'awaiting_approval' &&
     !isQuestionCall(call) &&
     !isWikiWriteCall(call) &&
+    !isVisualCall(call) &&
     call.tool_name !== 'scheduler' &&
     !call.job_id &&
     !call.ui

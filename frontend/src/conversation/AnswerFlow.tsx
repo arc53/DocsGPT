@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import SchedulerToolCallCard from '../agents/schedules/SchedulerToolCallCard';
 import BackgroundJobCard from '../backgroundJobs/BackgroundJobCard';
+import ErrorBoundary from '../components/ErrorBoundary';
 import { Button } from '../components/ui/button';
 import { usePacedText } from '../hooks';
 import MonitorLinkCard, { parseMonitorLink } from '../monitors/MonitorLinkCard';
@@ -21,6 +22,8 @@ import { type SandboxArtifact } from './sandboxLinks';
 import StepGroup, { NotRunBadge, StepIcon, ToolCallDetail } from './StepGroup';
 import StreamingStatusLine from './StreamingStatusLine';
 import { ToolCallsType } from './types';
+import { isVisualCall } from './visualCall';
+import VisualView from './VisualView';
 import { isWikiWriteCall } from './wikiToolCall';
 import { cn } from '@/lib/utils';
 
@@ -31,6 +34,8 @@ type AnswerFlowProps = {
   // Absent on reload, where the order is synthesized from the flat fields.
   segments?: AnswerSegment[];
   isStreaming?: boolean;
+  /** The model is writing a visual right now; see `noteVisualStart`. */
+  drawingVisual?: boolean;
   /** How many sources the answer can cite; see `MarkdownAnswer`. */
   sourceCount?: number;
   /** Opens a cited source's reader; see `MarkdownAnswer`. */
@@ -67,6 +72,7 @@ export default function AnswerFlow({
   toolCalls,
   segments,
   isStreaming,
+  drawingVisual,
   sourceCount,
   onOpenSource,
   agentId,
@@ -79,6 +85,7 @@ export default function AnswerFlow({
   renderQuestion,
   renderWikiWrite,
 }: AnswerFlowProps) {
+  const { t } = useTranslation();
   const steps = getAnswerSegments({
     thought,
     tool_calls: toolCalls,
@@ -95,7 +102,7 @@ export default function AnswerFlow({
   // leaves. Deriving it a second time from the flat fields let the two disagree,
   // which showed up as no indicator at all between a settled step and the answer.
   const isLiveThought = (index: number) =>
-    Boolean(isStreaming) && index === lastStep;
+    Boolean(isStreaming) && !drawingVisual && index === lastStep;
   const isLiveCall = (call: ToolCallsType) =>
     Boolean(isStreaming) && isToolCallRunning(call);
   const hasLiveStep = steps.some((step, index) => {
@@ -198,6 +205,21 @@ export default function AnswerFlow({
             </div>
           );
 
+        if (isVisualCall(call)) {
+          const step = (
+            <InlineToolCallChip toolCall={call} isLive={isLiveCall(call)} />
+          );
+          return (
+            <ErrorBoundary key={`visual-${call.call_id}`} fallback={() => step}>
+              <VisualView
+                toolCall={call}
+                isLive={isLiveCall(call)}
+                fallback={step}
+              />
+            </ErrorBoundary>
+          );
+        }
+
         if (call.ui)
           return (
             <McpAppView
@@ -232,6 +254,11 @@ export default function AnswerFlow({
       {isStreaming && !hasLiveStep && !suppressStatusLine && (
         <StreamingStatusLine
           hasAnswerText={Boolean(message)}
+          label={
+            drawingVisual
+              ? t('conversation.streamingStatus.drawingVisual')
+              : undefined
+          }
           className="my-2 ml-6"
         />
       )}

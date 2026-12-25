@@ -467,9 +467,13 @@ export function applySelectedKnowledge(
 /**
  * What the web app can render, sent with every ``/stream`` request. ``forms``:
  * it draws clarifying questions as cards and resumes the turn with the
- * answer; without it the server never offers the model questions.
+ * answer; without it the server never offers the model questions. ``visuals``:
+ * it draws visuals in the answer.
+ *
+ * @param visuals Whether the server has visuals switched on.
  */
-export const CLIENT_CAPABILITIES: ClientCapability[] = ['forms'];
+const streamCapabilities = (visuals: boolean): ClientCapability[] =>
+  visuals ? ['forms', 'visuals'] : ['forms'];
 
 export function handleFetchAnswer(
   question: string,
@@ -485,6 +489,7 @@ export function handleFetchAnswer(
   idempotencyKey?: string,
   activeFolders: string[] = [],
   skipPauseExpiresAt?: string,
+  visuals = false,
 ): Promise<
   | {
       result: any;
@@ -525,6 +530,8 @@ export function handleFetchAnswer(
   if (modelId) {
     payload.model_id = modelId;
   }
+
+  if (visuals) payload.capabilities = ['visuals'];
 
   // Add attachments to payload if they exist
   if (attachments && attachments.length > 0) {
@@ -584,6 +591,7 @@ export function handleFetchAnswerSteaming(
   idempotencyKey?: string,
   activeFolders: string[] = [],
   skipPauseExpiresAt?: string,
+  visuals = false,
 ): Promise<Answer> {
   const payload: RetrievalPayload = {
     question: question,
@@ -597,7 +605,7 @@ export function handleFetchAnswerSteaming(
     // explicitly opts into the sidebar; save_conversation alone no longer
     // lists it.
     visibility: save_conversation ? 'listed' : 'hidden',
-    capabilities: CLIENT_CAPABILITIES,
+    capabilities: streamCapabilities(visuals),
   };
 
   if (skipPauseExpiresAt !== undefined)
@@ -782,11 +790,12 @@ export function handleSubmitToolActions(
   signal: AbortSignal,
   onEvent: (event: MessageEvent) => void,
   idempotencyKey?: string,
+  visuals = false,
 ): Promise<Answer> {
   const payload = {
     conversation_id: conversationId,
     tool_actions: toolActions,
-    capabilities: CLIENT_CAPABILITIES,
+    capabilities: streamCapabilities(visuals),
   };
 
   const headers: Record<string, string> = {};

@@ -123,6 +123,26 @@ describe('agent preview questions', () => {
     ).toBe('success');
   });
 
+  it('knows that a visual is being written until the next event', async () => {
+    const store = makeStore();
+    const drawing: unknown[] = [];
+    vi.mocked(handleFetchAnswerSteaming).mockImplementation(
+      async (_q, _signal, _token, _docs, _conv, _prompt, onEvent) => {
+        for (const data of [
+          { type: 'tool_call_started', data: { tool_name: 'show_visual' } },
+          { type: 'answer', answer: 'By month:' },
+        ]) {
+          onEvent(event(data));
+          drawing.push(store.getState().agentPreview.queries[0].drawingVisual);
+        }
+        return undefined as never;
+      },
+    );
+    store.dispatch(addQuery({ prompt: 'q' }));
+    await store.dispatch(fetchPreviewAnswer({ question: 'q' }));
+    expect(drawing).toEqual([true, false]);
+  });
+
   const paused = {
     tool_name: 'ask_user',
     action_name: 'ask_user',

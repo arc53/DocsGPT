@@ -1,0 +1,28 @@
+import type { Query } from './conversationModels';
+import type { ToolCallsType } from './types';
+
+const SHOW_VISUAL = 'show_visual';
+
+/** Whether a call draws a visual in the answer. */
+export const isVisualCall = (call: Pick<ToolCallsType, 'tool_name'>) =>
+  call.tool_name === SHOW_VISUAL;
+
+/**
+ * Notes on a turn that the model has begun to write a visual, until the
+ * stream's next event.
+ *
+ * @param query The turn as it is now.
+ * @param update Changes the turn; only called when something changes.
+ */
+export function noteVisualStart(
+  event: { type?: string; data?: Pick<ToolCallsType, 'tool_name'> },
+  query: Query | undefined,
+  update: (change: Pick<Query, 'drawingVisual'>) => void,
+): void {
+  const drawingVisual =
+    event.type === 'tool_call_started' &&
+    !!event.data &&
+    isVisualCall(event.data);
+  if (query && !!query.drawingVisual !== drawingVisual)
+    update({ drawingVisual });
+}

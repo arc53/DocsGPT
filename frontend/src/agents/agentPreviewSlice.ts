@@ -37,6 +37,7 @@ import {
   expireToolPause as expirePause,
   pauseExpired,
 } from '../conversation/toolPause';
+import { noteVisualStart } from '../conversation/visualCall';
 import { NOT_PENDING_CODE } from '../conversation/conversationSlice';
 import { readChatRequest } from '../personRequests/chatRequest';
 import { selectChatModelId } from '../preferences/preferenceSlice';
@@ -93,6 +94,7 @@ export const fetchPreviewAnswer = createAsyncThunk<
           state.preference.prompt.id,
           previewEventHandler(
             dispatch,
+            getState,
             indx ?? state.agentPreview.queries.length - 1,
           ),
           indx,
@@ -100,6 +102,10 @@ export const fetchPreviewAnswer = createAsyncThunk<
           attachmentIds,
           false,
           modelId,
+          undefined,
+          undefined,
+          undefined,
+          state.preference.visualsEnabled,
         );
       } else {
         const answer = await handleFetchAnswer(
@@ -113,6 +119,10 @@ export const fetchPreviewAnswer = createAsyncThunk<
           attachmentIds,
           false,
           modelId,
+          undefined,
+          undefined,
+          undefined,
+          state.preference.visualsEnabled,
         );
 
         if (answer) {
@@ -166,11 +176,17 @@ export const fetchPreviewAnswer = createAsyncThunk<
  */
 function previewEventHandler(
   dispatch: Dispatch,
+  getState: () => unknown,
   targetIndex: number,
 ): (event: MessageEvent) => void {
   return (event) => {
     const data = JSON.parse(event.data);
 
+    noteVisualStart(
+      data,
+      (getState() as RootState).agentPreview.queries[targetIndex],
+      (query) => dispatch(updateQuery({ index: targetIndex, query })),
+    );
     if (data.type === 'end') {
       dispatch(agentPreviewSlice.actions.setStatus('idle'));
     } else if (data.type === 'id') {
@@ -287,7 +303,7 @@ export const resumePreviewQuestion = createAsyncThunk<
         dispatch(agentPreviewSlice.actions.setStatus('loading'));
         // The first frame tells whether the server took the answers.
         let taken: boolean | null = null;
-        const onEvent = previewEventHandler(dispatch, index);
+        const onEvent = previewEventHandler(dispatch, getState, index);
         try {
           await handleSubmitToolActions(
             conversationId,
@@ -301,6 +317,8 @@ export const resumePreviewQuestion = createAsyncThunk<
               }
               onEvent(event);
             },
+            undefined,
+            state.preference.visualsEnabled,
           );
         } catch (error) {
           if (taken === true || signal.aborted) throw error;
@@ -338,6 +356,7 @@ export const agentPreviewSlice = createSlice({
       delete state.queries[index].sources;
       delete state.queries[index].tool_calls;
       delete state.queries[index].segments;
+      delete state.queries[index].drawingVisual;
       delete state.queries[index].error;
       delete state.queries[index].errorCode;
       delete state.queries[index].errorParams;

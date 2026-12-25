@@ -505,6 +505,9 @@ that order into blocks:
 - One or two calls stay single step rows. Approval bars, question blocks,
   wiki-write cards and the scheduler card carry actions (or a record), so they
   end a run and stay in the column.
+- A visual (`show_visual`) is text, not a step: it ends a run too. While the
+  model writes it the waiting line says "Drawing a visual…"; a call that
+  failed is an ordinary step (see DESIGN.md › Visuals).
 - Labels name the action and its target (`describeToolCall`: "Read wiki page
   /sales/pricing.md", "Added todo “…”", "Updated the note", "Checked the BTC
   price in EUR"); a tool without its own case is "Used {tool}: {action}", and

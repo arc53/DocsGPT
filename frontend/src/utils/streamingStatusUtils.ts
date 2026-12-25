@@ -1,6 +1,7 @@
 import type { TFunction } from 'i18next';
 
 import type { ToolCallsType } from '../conversation/types';
+import { isVisualCall } from '../conversation/visualCall';
 
 const WEB_SEARCH_ACTIONS = new Set([
   'brave_web_search',
@@ -302,6 +303,7 @@ export function describeToolCall(toolCall: ToolCallsType): ToolActivity {
   if (attachments) return attachments;
   const connector = describeConnectorCall(toolCall);
   if (connector) return connector;
+  if (isVisualCall(toolCall)) return { key: 'drawingVisual' };
   if (action_name === 'run_code') return { key: 'runningCode' };
   if (ARTIFACT_ACTIONS.has(action_name)) return { key: 'creatingArtifact' };
   if (tool_name === 'internal_search') return { key: 'searchingKnowledge' };

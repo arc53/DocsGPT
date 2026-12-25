@@ -77,6 +77,7 @@ const preloadedState: { preference: Preference } = {
     authRequired: false,
     attachmentBudgetShare: null,
     analyticsEnabled: false,
+    visualsEnabled: false,
     analyticsMaxTopics: MAX_TOPICS,
     analyticsMaxOverlapping: MAX_OVERLAPPING,
     turnLimitDefaults: null,

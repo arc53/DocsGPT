@@ -38,6 +38,7 @@ const render = (props: {
   toolCalls?: ToolCallsType[];
   segments?: AnswerSegment[];
   isStreaming?: boolean;
+  drawingVisual?: boolean;
   suppressStatusLine?: boolean;
 }): string =>
   renderToStaticMarkup(
@@ -354,6 +355,16 @@ describe('AnswerFlow activity indicator', () => {
     });
     expect(html).not.toContain('Thinking…');
     expect(html).toContain('shimmer-text');
+  });
+
+  it('says that a visual is being drawn, also right after reasoning', () => {
+    const html = render({
+      thought: 'A chart fits best.',
+      isStreaming: true,
+      drawingVisual: true,
+    });
+    expect(html).toContain('Drawing a visual…');
+    expect(html.match(/shimmer-text/g)).toHaveLength(1);
   });
 
   it('says it is generating once answer text has started', () => {

@@ -428,10 +428,9 @@ function startCharts(onCount) {
   new MutationObserver(scan).observe(document.documentElement, { childList: true, subtree: true });
   // A script can set a slider's value, which changes nothing in the tree.
   for (const name of ['input', 'change', 'click']) addEventListener(name, () => setTimeout(scan));
-  // Labels have other widths once the font is there.
-  document.fonts.addEventListener('loadingdone', () => liveCharts().forEach((chart) => chart.draw()));
 
   return {
+    draw: () => liveCharts().forEach((chart) => chart.draw()),
     showAsTable(asTable) {
       liveCharts().forEach((chart) => chart.showAsTable(asTable));
       markOverflow();

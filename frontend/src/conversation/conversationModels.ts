@@ -12,7 +12,7 @@ export type MESSAGE_TYPE = 'QUESTION' | 'ANSWER' | 'ERROR';
 export type Status = 'idle' | 'loading' | 'failed' | 'awaiting_tool_actions';
 export type FEEDBACK = 'LIKE' | 'DISLIKE' | null;
 /** What a client tells the server it can render (the request's `capabilities`). */
-export type ClientCapability = 'forms';
+export type ClientCapability = 'forms' | 'visuals';
 // Mirrors ``conversation_messages.status``.
 export type MessageStatus = 'pending' | 'streaming' | 'complete' | 'failed';
 
@@ -114,6 +114,9 @@ export interface Query {
   // from the order the backend saved (``hydrateSegments``); when that is absent
   // or no longer fits, ``getAnswerSegments`` synthesizes one.
   segments?: AnswerSegment[];
+  // The model is writing a visual (`show_visual`), live only: the call itself
+  // comes once the page is written.
+  drawingVisual?: boolean;
   // Set when this answer came from a workflow agent run; lets the chat render
   // the run's produced artifacts as cards (useRunArtifacts).
   workflow_run_id?: string;
@@ -182,6 +185,9 @@ export interface RetrievalPayload {
   save_conversation?: boolean;
   visibility?: 'listed' | 'hidden';
   model_id?: string;
-  /** What the client can render; `forms` lets the model ask clarifying questions. */
+  /**
+   * What the client can render; `forms` lets the model ask clarifying
+   * questions, `visuals` lets it draw in the answer.
+   */
   capabilities?: ClientCapability[];
 }

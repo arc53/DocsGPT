@@ -83,6 +83,11 @@ export EMBEDDINGS_BASE_URL="http://127.0.0.1:7899/v1"
 export EMBEDDINGS_KEY="e2e-fake-key"
 
 # -----------------------------------------------------------------------------
+# Visuals in answers
+# -----------------------------------------------------------------------------
+export INLINE_VISUALS="on"
+
+# -----------------------------------------------------------------------------
 # Determinism — disable features that introduce non-determinism in tests
 # -----------------------------------------------------------------------------
 export ENABLE_CONVERSATION_COMPRESSION="false"
