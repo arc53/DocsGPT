@@ -1005,12 +1005,17 @@ def _delete_stored_files(storage, file_path: str) -> None:
     """Delete a source's stored files: everything in its folder, or its one file.
 
     Raises:
-        OSError: A file is still stored. ``False`` alone doesn't say so: a
-            store also answers it for a file already gone.
+        OSError: A file is still stored. The folder is listed again to tell:
+            ``delete_file`` also answers ``False`` for a file already gone.
     """
-    for path in storage.list_files(file_path) if storage.is_directory(file_path) else [file_path]:
-        if storage.delete_file(path) is False and storage.file_exists(path):
-            raise OSError(f"Could not remove {path} from storage")
+    if storage.is_directory(file_path):
+        for path in storage.list_files(file_path):
+            storage.delete_file(path)
+        left = len(storage.list_files(file_path))
+    else:
+        left = int(storage.delete_file(file_path) is False and storage.file_exists(file_path))
+    if left:
+        raise OSError(f"{left} files of {file_path} could not be removed from storage")
 
 
 def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = None) -> bool:

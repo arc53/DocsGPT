@@ -801,13 +801,20 @@ class TestDeleteKeepsSharedFiles:
         assert storage.files == []
 
     @pytest.mark.parametrize("still_stored", [True, False])
-    def test_a_file_the_store_did_not_remove_keeps_the_source(self, app, pg_conn, still_stored):
+    @pytest.mark.parametrize("path", [FOLDER, f"{FOLDER}.md"])
+    def test_a_file_the_store_did_not_remove_keeps_the_source(self, app, pg_conn, path, still_stored):
         # S3 answers False for a failed delete; local storage does for a file already gone.
-        src = _seed_source(pg_conn, "u", name="docs", file_path=self.FOLDER)
+        src = _seed_source(pg_conn, "u", name="docs", file_path=path)
         storage = self._storage()
-        storage.delete_file.side_effect = None
-        storage.delete_file.return_value = False
-        storage.file_exists.return_value = still_stored
+
+        def delete_file(stored):
+            if not still_stored and stored in storage.files:
+                storage.files.remove(stored)
+            return False
+
+        storage.delete_file.side_effect = delete_file
+        # For the folder, not even S3's own check for the file says it is there.
+        storage.file_exists.side_effect = lambda stored: still_stored and stored == f"{self.FOLDER}.md"
 
         assert self._delete(app, pg_conn, src, storage)[0] is not still_stored
         assert (self._row(pg_conn, src) is not None) is still_stored
