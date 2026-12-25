@@ -513,14 +513,30 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
     void attempt(0);
   }, [activityRevision, runningKey]);
   const showsRunning = logs.some((log) => log.running);
+  const streamHealth = useSelector(
+    (state: { notifications?: { health?: string } }) =>
+      state.notifications?.health,
+  );
+  const streamHealthy = streamHealth === 'healthy';
+  const sawUnhealthy = useRef(false);
   useEffect(() => {
-    if (!showsRunning) return;
+    if (streamHealth === 'unhealthy') {
+      sawUnhealthy.current = true;
+      return;
+    }
+    if (streamHealthy && sawUnhealthy.current) {
+      sawUnhealthy.current = false;
+      void refreshRef.current();
+    }
+  }, [streamHealth, streamHealthy]);
+  useEffect(() => {
+    if (!showsRunning || streamHealthy) return;
     const timer = window.setInterval(
       () => void refreshRef.current(),
       RUNNING_POLL_MS,
     );
     return () => window.clearInterval(timer);
-  }, [showsRunning, filterKey]);
+  }, [showsRunning, streamHealthy, filterKey]);
 
   const levelOptions = [
     { label: t('settings.logs.levels.all'), value: 'all' },

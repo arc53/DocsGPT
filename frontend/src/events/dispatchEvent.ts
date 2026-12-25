@@ -63,6 +63,9 @@ const KNOWN_TYPES: ReadonlySet<string> = new Set([
   // A listed chat got its generated title; consumed by the conversation listener.
   'conversation.renamed',
   'notification.created',
+  // Conversation insights sweep updated labels (docsgpt/analytics/tasks.py);
+  // consumed by useConversationInsights.
+  'insights.updated',
   // A chat answer started or ended, a scheduled run started, a webhook run
   // started or ended (docsgpt/activity), a workflow run started a step
   // (workflow_agent.py); consumed by activitySlice.

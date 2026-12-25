@@ -2,6 +2,10 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { useSelector } from 'react-redux';
 
 import userService from '../../api/services/userService';
+import type {
+  PushHealth,
+  SSEEvent,
+} from '../../notifications/notificationsSlice';
 import { selectToken } from '../../preferences/preferenceSlice';
 import type { ConversationInsights } from '../types';
 import {
@@ -61,6 +65,15 @@ export function useConversationInsights(
   filter: string,
 ) {
   const token = useSelector(selectToken);
+  const streamHealth = useSelector(
+    (state: { notifications?: { health?: PushHealth } }) =>
+      state.notifications?.health,
+  );
+  const streamHealthy = streamHealth === 'healthy';
+  const latestEvent = useSelector(
+    (state: { notifications?: { recentEvents?: SSEEvent[] } }) =>
+      state.notifications?.recentEvents?.[0],
+  );
   const [state, setState] = useState<{
     status: InsightsFetchStatus;
     data: ConversationInsights | null;
@@ -107,8 +120,36 @@ export function useConversationInsights(
     insightsState(state.status, state.data),
   );
 
+  // Refresh quietly when the backend sweep emits `insights.updated` for this
+  // agent (or for any agent when viewing account-wide insights). Ignore
+  // events that were already in the ring buffer when the hook mounted.
+  const seenEvent = useRef<SSEEvent | undefined>(latestEvent);
   useEffect(() => {
-    if (!labelling) return;
+    if (!latestEvent || latestEvent === seenEvent.current) return;
+    seenEvent.current = latestEvent;
+    if (latestEvent.type !== 'insights.updated') return;
+    const eventAgentId = (latestEvent.payload as { agent_id?: string } | undefined)
+      ?.agent_id;
+    if (agentId && eventAgentId !== agentId) return;
+    if (!document.hidden) refresh();
+  }, [latestEvent, agentId, refresh]);
+
+  // Catch up once when the event stream reconnects after being unhealthy.
+  const sawUnhealthy = useRef(false);
+  useEffect(() => {
+    if (streamHealth === 'unhealthy') {
+      sawUnhealthy.current = true;
+      return;
+    }
+    if (streamHealthy && sawUnhealthy.current) {
+      sawUnhealthy.current = false;
+      if (!document.hidden) refresh();
+    }
+  }, [streamHealth, streamHealthy, refresh]);
+
+  // Fall back to polling only while the event stream is not healthy.
+  useEffect(() => {
+    if (!labelling || streamHealthy) return;
     const poll = () => {
       if (!document.hidden) refresh();
     };
@@ -118,7 +159,7 @@ export function useConversationInsights(
       window.clearInterval(timer);
       document.removeEventListener('visibilitychange', poll);
     };
-  }, [labelling, refresh]);
+  }, [labelling, streamHealthy, refresh]);
 
   return { ...state, retentionDays, retry, refresh };
 }

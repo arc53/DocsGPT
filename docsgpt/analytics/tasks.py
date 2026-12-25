@@ -103,6 +103,8 @@ BUILD_FAILED = "build_failed"
 #: Reasons a state was not answered that count an attempt on its message (or conversation); the others leave it to
 #: the next sweep.
 _RETRIED = ("backend_error", "bad_item")
+#: SSE event emitted once per (user_id, agent_id) when a sweep changes conversation insights labels.
+INSIGHTS_UPDATED = "insights.updated"
 
 TURN_QUESTIONS = {"answer_status": schema.ANSWER_STATUS, "unanswered_reason": schema.UNANSWERED_REASON}
 REACTION_QUESTIONS = {"reaction": schema.REACTION, "frustrated": schema.FRUSTRATED,
@@ -318,6 +320,7 @@ class Sweep:
         self._failing: set[str] = set()  # conversations failed alone since a call last answered
         self._cut = False  # LONE_FAILURES of them: the running pass ends
         self._lone_stop: Optional[str] = None  # how the sweep reports parked items no call vouched for
+        self._touched: set[tuple[str, Optional[str]]] = set()  # (user_id, agent_id) changed this sweep
 
     # ---- control --------------------------------------------------------------------------------------------------
 
@@ -361,6 +364,7 @@ class Sweep:
         if self._parked:  # failed alone and no call answered: the backend's fault, as a stop, unless told apart later
             self.stopped = self.stopped or self._lone_stop
             self._park()
+        self._publish_insights_updated()
         report = {**{k: self.stats.get(k, 0) for k in (
             "messages", "conversations", "resolutions", "calls", "states", "rows", "errors", "retries", "timeouts",
             "truncated")}, "stopped": self.stopped, "ms": round((time.monotonic() - self._started) * 1000)}
@@ -607,6 +611,7 @@ class Sweep:
                 if rows:
                     self.stats["resolutions"] += 1
                     self.stats["rows"] += len(rows)
+                    self._touch(candidate.get("user_id"), candidate.get("agent_id"))
 
     # ---- calls and writes -----------------------------------------------------------------------------------------
 
@@ -827,6 +832,35 @@ class Sweep:
         derived = [row for row in derived if not _unchanged(row, labels)]
         if derived:
             self.stats["rows"] += repo.upsert_many(derived)
+        if rows or derived:
+            self._touch(rows[0].get("user_id"), rows[0].get("agent_id"))
+
+    def _touch(self, user_id: Optional[str], agent_id: Optional[str]) -> None:
+        """Record a ``(user_id, agent_id)`` whose Insights changed so ``run`` emits one event for it."""
+        if user_id:
+            self._touched.add((str(user_id), agent_id))
+        if agent_id:
+            agent = self._agents.get(agent_id)
+            owner = agent.row.get("user_id") if agent is not None else None
+            if owner:
+                self._touched.add((str(owner), agent_id))
+
+    def _publish_insights_updated(self) -> None:
+        """Emit ``insights.updated`` once per touched ``(user_id, agent_id)``; never raises."""
+        if not self._touched:
+            return
+        try:
+            from docsgpt.events.publisher import publish_user_event
+        except Exception:  # noqa: BLE001
+            logger.debug("Analytics: could not import event publisher", exc_info=True)
+            return
+        for user_id, agent_id in sorted(self._touched, key=lambda pair: (pair[0], pair[1] or "")):
+            try:
+                payload = {"agent_id": agent_id} if agent_id else {}
+                scope = {"kind": "agent", "id": agent_id} if agent_id else {}
+                publish_user_event(user_id, INSIGHTS_UPDATED, payload, scope=scope)
+            except Exception:  # noqa: BLE001
+                logger.debug("Analytics: failed to publish %s for user=%s agent=%s", INSIGHTS_UPDATED, user_id, agent_id, exc_info=True)
 
     # ---- derived rows ---------------------------------------------------------------------------------------------
 

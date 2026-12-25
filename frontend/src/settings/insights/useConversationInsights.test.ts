@@ -1,7 +1,19 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
-const store = vi.hoisted(() => ({ preference: { token: 't' } }));
+const store = vi.hoisted(() => ({
+  preference: { token: 't' },
+  notifications: undefined as
+    | {
+        health?: 'connecting' | 'healthy' | 'unhealthy';
+        recentEvents?: Array<{
+          id?: string;
+          type: string;
+          payload?: Record<string, unknown>;
+        }>;
+      }
+    | undefined,
+}));
 vi.mock('react-redux', () => ({
   useSelector: (selector: (state: unknown) => unknown) => selector(store),
 }));
@@ -60,6 +72,7 @@ describe('useConversationInsights refresh while labelling', () => {
     vi.useFakeTimers();
     getConversationInsights.mockReset();
     statuses.length = 0;
+    store.notifications = undefined;
     hidden = false;
     Object.defineProperty(document, 'hidden', {
       configurable: true,
@@ -197,5 +210,70 @@ describe('useConversationInsights refresh while labelling', () => {
       resolveStale({ ok: true, json: () => Promise.resolve(body(5, 37)) });
     });
     expect(seen.data?.coverage.labelled_turns).toBe(20);
+  });
+
+  it('does not poll while the event stream is healthy and refreshes on matching insights.updated', async () => {
+    store.notifications = { health: 'healthy', recentEvents: [] };
+    getConversationInsights
+      .mockReturnValueOnce(respond(body(2, 40)))
+      .mockReturnValueOnce(respond(body(10, 32)));
+    await mount();
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    await tick(INSIGHTS_REFRESH_MS * 3);
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    // Event for another agent is ignored.
+    store.notifications = {
+      health: 'healthy',
+      recentEvents: [
+        { id: '1-0', type: 'insights.updated', payload: { agent_id: 'other' } },
+      ],
+    };
+    await act(async () => root.render(createElement(Probe)));
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    // Event without agent_id is ignored on an agent-scoped view.
+    store.notifications = {
+      health: 'healthy',
+      recentEvents: [{ id: '2-0', type: 'insights.updated', payload: {} }],
+    };
+    await act(async () => root.render(createElement(Probe)));
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    // Event for this agent triggers a quiet refresh.
+    store.notifications = {
+      health: 'healthy',
+      recentEvents: [
+        {
+          id: '3-0',
+          type: 'insights.updated',
+          payload: { agent_id: 'agent-1' },
+        },
+      ],
+    };
+    await act(async () => root.render(createElement(Probe)));
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+    expect(seen.data?.coverage.labelled_turns).toBe(10);
+  });
+
+  it('catches up once when the event stream reconnects after being unhealthy', async () => {
+    store.notifications = { health: 'unhealthy', recentEvents: [] };
+    getConversationInsights
+      .mockReturnValueOnce(respond(body(2, 40)))
+      .mockReturnValueOnce(respond(body(7, 35)));
+    await mount();
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    store.notifications = { health: 'healthy', recentEvents: [] };
+    await act(async () => root.render(createElement(Probe)));
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+    expect(seen.data?.coverage.labelled_turns).toBe(7);
+
+    // No further polling now that the stream is healthy.
+    await tick(INSIGHTS_REFRESH_MS * 2);
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
   });
 });
