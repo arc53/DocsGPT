@@ -217,14 +217,14 @@ export default function DocumentArtifactView({
   artifact,
   initialVersion,
   onRefresh,
-  onVersionChange,
+  onVersionSelect,
 }: {
   artifact: DocumentArtifact;
   /** The version to show first (a card's); the current one when unset or gone. */
   initialVersion?: number;
   onRefresh: () => void;
-  /** The version now showing, for a caller that acts on it. */
-  onVersionChange?: (version: number) => void;
+  /** The user picked a version; not called for the one shown on open. */
+  onVersionSelect?: (version: number) => void;
 }) {
   const { t } = useTranslation();
   const token = useSelector(selectToken);
@@ -241,10 +241,6 @@ export default function DocumentArtifactView({
   const [downloading, setDownloading] = useState(false);
   const [restoring, setRestoring] = useState(false);
   const [actionError, setActionError] = useState<string | null>(null);
-
-  useEffect(() => {
-    onVersionChange?.(selectedVersion);
-  }, [onVersionChange, selectedVersion]);
 
   // Guards async setState after the sidebar closes mid-request (the download /
   // restore promises can resolve after unmount), mirroring the sidebar's
@@ -397,7 +393,10 @@ export default function DocumentArtifactView({
       <div className="flex flex-wrap items-center gap-2">
         <Select
           value={String(selectedVersion)}
-          onValueChange={(v) => setSelectedVersion(Number(v))}
+          onValueChange={(v) => {
+            setSelectedVersion(Number(v));
+            onVersionSelect?.(Number(v));
+          }}
         >
           <SelectTrigger size="sm" className="w-auto">
             <History className="size-3.5" />

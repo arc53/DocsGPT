@@ -126,7 +126,7 @@ describe('Conversation docked companion', () => {
     expect(messages().dataset.split).toBe('false');
   });
 
-  it('closes the sheet before jumping to the prompt on a phone', async () => {
+  it('keeps the sheet open when jumping to the prompt on a phone', async () => {
     media.isMobile = true;
     media.isDesktop = false;
     await act(async () => root.render(<Conversation />));
@@ -145,9 +145,10 @@ describe('Conversation docked companion', () => {
         .querySelector<HTMLButtonElement>('[data-testid="scroll-to-prompt"]')!
         .click(),
     );
-    await act(async () => vi.advanceTimersByTime(20));
 
-    expect(document.querySelector('[data-slot="sheet-content"]')).toBeNull();
+    expect(
+      document.querySelector('[data-slot="sheet-content"]'),
+    ).not.toBeNull();
     expect(promptJump).toHaveBeenCalledWith(0);
   });
 

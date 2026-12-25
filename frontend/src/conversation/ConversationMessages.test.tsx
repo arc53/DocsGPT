@@ -520,7 +520,7 @@ describe('ConversationMessages', () => {
     }
   });
 
-  it('scrolling to the end releases the pin', () => {
+  it('holds a jump that starts at the end until the reader scrolls back to it', () => {
     scroller.scrolls.length = 0;
     const observers: { cb: ResizeObserverCallback; el?: Element }[] = [];
     vi.stubGlobal(
@@ -554,25 +554,36 @@ describe('ConversationMessages', () => {
           />,
         );
       });
-      const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
-      act(() => jump(0));
-      expect(scroller.scrolls).toHaveLength(1);
-
-      // The scroll-to-end button lands on the content's end: the latest turn
-      // is what the reader chose, so there is no earlier prompt to hold.
       const viewport = container.querySelector<HTMLElement>(
         '[data-slot="message-scroller-viewport"]',
       )!;
       Object.defineProperty(viewport, 'scrollHeight', { value: 1000 });
       Object.defineProperty(viewport, 'clientHeight', { value: 500 });
-      viewport.scrollTop = 500;
-      act(() => viewport.dispatchEvent(new Event('scroll')));
+      const scrollTo = (top: number) => {
+        viewport.scrollTop = top;
+        act(() => viewport.dispatchEvent(new Event('scroll')));
+      };
+      const resize = () =>
+        act(() => {
+          for (const observer of observers.filter((o) => o.el === viewport))
+            observer.cb([], observer as unknown as ResizeObserver);
+        });
 
-      act(() => {
-        for (const observer of observers.filter((o) => o.el === viewport))
-          observer.cb([], observer as unknown as ResizeObserver);
-      });
+      // The jump starts at the end, so its first frames are still near it.
+      scrollTo(500);
+      const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
+      act(() => jump(0));
       expect(scroller.scrolls).toHaveLength(1);
+      scrollTo(490);
+      scrollTo(200);
+      resize();
+      expect(scroller.scrolls).toHaveLength(2);
+
+      // The scroll-to-end button lands on the content's end: the latest turn
+      // is what the reader chose, so there is no earlier prompt to hold.
+      scrollTo(500);
+      resize();
+      expect(scroller.scrolls).toHaveLength(2);
     } finally {
       vi.unstubAllGlobals();
     }

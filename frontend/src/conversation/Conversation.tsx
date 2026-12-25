@@ -553,17 +553,9 @@ export default function Conversation() {
     [],
   );
 
-  const handleScrollToPrompt = useCallback(
-    (index: number) => {
-      if (!isMobile) {
-        promptJumpRef.current?.(index);
-        return;
-      }
-      setCompanion(null);
-      window.requestAnimationFrame(() => promptJumpRef.current?.(index));
-    },
-    [isMobile],
-  );
+  const handleScrollToPrompt = useCallback((index: number) => {
+    promptJumpRef.current?.(index);
+  }, []);
 
   // The artifact showing, whether opened from its card or from a list.
   const shownArtifact =

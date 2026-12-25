@@ -149,11 +149,15 @@ function PromptJumpBridge({
   // The prompt the last jump landed on. A resize re-measures it, so a panel
   // narrowing or a window change does not leave the target above the fold.
   const jumpedRef = useRef<number | null>(null);
+  // Whether the view has been away from the end since that jump. A jump that
+  // starts at the end must not count its own first frames as arriving there.
+  const leftEndRef = useRef(false);
 
   useEffect(() => {
     if (!register) return;
     register((index) => {
       jumpedRef.current = index;
+      leftEndRef.current = false;
       const reduced =
         typeof window.matchMedia === 'function' &&
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -193,8 +197,9 @@ function PromptJumpBridge({
     // the latest turn, so there is no earlier prompt to hold.
     const onScroll = () => {
       if (jumpedRef.current === null) return;
-      if (contentEndDistance(viewport, 0) <= END_RELEASE_THRESHOLD_PX)
-        jumpedRef.current = null;
+      if (contentEndDistance(viewport, 0) > END_RELEASE_THRESHOLD_PX)
+        leftEndRef.current = true;
+      else if (leftEndRef.current) jumpedRef.current = null;
     };
     viewport.addEventListener('pointerdown', release, { passive: true });
     viewport.addEventListener('wheel', release, { passive: true });
