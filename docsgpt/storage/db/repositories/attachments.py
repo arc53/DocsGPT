@@ -287,6 +287,46 @@ class AttachmentsRepository:
         """
         return self._with_archive_members(rows, user_id, "*")
 
+    def archive_families(self, rows: list[dict]) -> dict[str, set[str]]:
+        """Each attachment's id with those of its zip and of every file unpacked from that zip.
+
+        The files of a zip inside a zip are members of the uploaded one, so a
+        family is one level deep.
+
+        Args:
+            rows: Attachment rows (``id``, ``user_id``, ``metadata``).
+
+        Returns:
+            ``{attachment id: ids}``; a file that has nothing to do with a zip
+            has only its own id.
+        """
+        archives: dict[str, str] = {}
+        for row in rows:
+            metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
+            parent = metadata.get("parent_attachment_id")
+            if parent or is_archive_row(row):
+                archives[str(row["id"])] = str(parent or row["id"])
+        members: dict[str, set[str]] = {}
+        if archives:
+            result = self._conn.execute(
+                text(
+                    "SELECT metadata->>'parent_attachment_id' AS archive_id, id::text AS id FROM attachments "
+                    "WHERE user_id = ANY(:user_ids) AND metadata->>'parent_attachment_id' = ANY(:archive_ids)"
+                ),
+                {
+                    "user_ids": sorted({str(row["user_id"]) for row in rows}),
+                    "archive_ids": sorted(set(archives.values())),
+                },
+            )
+            for member in result.fetchall():
+                members.setdefault(member.archive_id, set()).add(member.id)
+        families: dict[str, set[str]] = {}
+        for row in rows:
+            row_id = str(row["id"])
+            archive = archives.get(row_id)
+            families[row_id] = {row_id, archive, *members.get(archive, ())} if archive else {row_id}
+        return families
+
     def first_conversations(self, rows: list[dict], user_id: str) -> dict[str, str]:
         """The conversation each attachment was first sent in, for its lineage (M04).
 
@@ -330,6 +370,36 @@ class AttachmentsRepository:
             if sends:
                 found[attachment] = min(sends, key=lambda send: (send[0], send[1]))[2]
         return found
+
+    def sent_outside_agents_hidden_chats(self, ids: list[str], api_key: str, agent_id: Optional[Any]) -> set[str]:
+        """Which attachments a message outside one agent's hidden chats carries, whoever sent it.
+
+        Args:
+            ids: PG ``attachments.id`` values.
+            api_key: The agent's key; a chat started with it may have no ``agent_id``.
+            agent_id: The agent.
+
+        Returns:
+            The ids sent anywhere else: a listed chat, another agent's, or one with no agent.
+        """
+        wanted = [str(i) for i in ids if looks_like_uuid(str(i))]
+        if not wanted:
+            return set()
+        # Found through conversation_messages_attachments_idx, as in ``first_conversations``.
+        result = self._conn.execute(
+            text(
+                "SELECT DISTINCT a.id::text FROM conversation_messages m "
+                "JOIN conversations c ON c.id = m.conversation_id "
+                "CROSS JOIN LATERAL unnest(m.attachments) AS a(id) "
+                "WHERE m.attachments && CAST(:ids AS uuid[]) AND m.attachments <> '{}' "
+                "AND a.id = ANY(CAST(:ids AS uuid[])) "
+                "AND NOT (c.visibility = 'hidden' AND ("
+                "COALESCE(c.agent_id = CAST(:agent_id AS uuid), false) "
+                "OR COALESCE(lower(c.api_key) = lower(:api_key), false)))"
+            ),
+            {"ids": wanted, "agent_id": str(agent_id) if agent_id else None, "api_key": api_key},
+        )
+        return {str(row[0]) for row in result.fetchall()}
 
     def _with_archive_members(self, rows: list[dict], user_id: str, columns: str) -> list[dict]:
         """Insert each archive's member rows after it (owner-scoped, archive order, no repeats)."""

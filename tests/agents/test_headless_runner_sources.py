@@ -76,7 +76,7 @@ def _run(
          patch("docsgpt.core.model_utils.get_api_key_for_provider", return_value="k"), \
          patch("docsgpt.utils.calculate_doc_token_budget", return_value=1000), \
          patch("docsgpt.agents.headless_runner.QuotaService.check", return_value=None):
-        hr.run_agent_headless(config, QUERY, endpoint="webhook", **run_kwargs)
+        hr.run_agent_headless(config, QUERY, **{"endpoint": "webhook", **run_kwargs})
     seen["searches"] = [c.args[0] for c in retriever.search.call_args_list]
     return seen
 

@@ -7,7 +7,7 @@ import { useNavigate } from 'react-router-dom';
 import connectorsService from '../api/services/connectorsService';
 import { Alert, AlertAction, AlertDescription } from '../components/ui/alert';
 import { Avatar } from '../components/ui/avatar';
-import { Modal, ModalActions } from '../components/ui/modal';
+import { Modal } from '../components/ui/modal';
 import { OptionCard } from '../components/ui/option-card';
 import {
   connectionErrorCode,
@@ -127,7 +127,6 @@ export default function TeamServiceToolDialog({
           <ConnectorIcon icon={connector.icon} className="size-7" />
         </Avatar>
       }
-      footer={<ModalActions cancelLabel={t('cancel')} onCancel={onClose} />}
     >
       <div className="flex flex-col gap-5">
         {refusal ? (

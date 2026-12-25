@@ -270,6 +270,9 @@ SCRIPTS = {
     "verify-offline": ("verify_offline", "check that the install runs with networking off"),
     "reembed": ("reembed", "re-embed every index with the configured embedding model"),
     "grant-admin": ("grant_admin", "grant, revoke or list the admin role (AUTH_TYPE=oidc)"),
+    "vector-store-baseline": (
+        "vector_store_baseline", "show or correct the store that sources with no store on record are assumed to use",
+    ),
     "ocr-check": ("ocr_check", "send one page to the configured OCR engine and report what came back"),
 }
 
@@ -661,7 +664,7 @@ def _sweep_when_free(tasks, days: int, agent_id: Optional[str], wait: bool) -> d
     """
     from docsgpt.core.settings import settings
 
-    bound = settings.ANALYTICS_SWEEP_BUDGET_SECONDS + settings.DECISION_BACKGROUND_TIMEOUT + 60
+    bound = settings.ANALYTICS_SWEEP_BUDGET_SECONDS + settings.DECISION_ANALYTICS_TIMEOUT + 60
     waited = 0
     while True:
         report = tasks.sweep(budget_seconds=None, days=days, agent_id=agent_id)

@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.engine import Connection
 
 from docsgpt.activity import planned
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
@@ -76,6 +77,18 @@ class TestPlannedSlots:
         events = _week(pg_conn)["events"]
         assert len(events) == 3  # Wed, Thu, Fri 07:00
         assert {e["state"] for e in events} == {"paused"}
+
+    @pytest.mark.parametrize("failures,automatic", [(2, False), (3, True)])
+    def test_paused_slots_include_the_reason_and_count(
+        self, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, failures: int, automatic: bool
+    ) -> None:
+        """Expose the server's automatic-pause decision, including for a schedule paused manually."""
+        monkeypatch.setattr(planned.settings, "SCHEDULE_AUTOPAUSE_FAILURES", 3)
+        schedule = _schedule(pg_conn, status="paused")
+        SchedulesRepository(pg_conn).update_internal(str(schedule["id"]), {"consecutive_failure_count": failures})
+        events = _week(pg_conn)["events"]
+        assert events and all(event["autopaused"] is automatic for event in events)
+        assert all(event["consecutive_failure_count"] == failures for event in events)
 
     def test_a_one_time_task_is_one_slot(self, pg_conn):
         conv = str(ConversationsRepository(pg_conn).create("u1", "Halvorsen QBR")["id"])

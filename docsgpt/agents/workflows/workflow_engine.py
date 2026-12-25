@@ -10,6 +10,7 @@ import time
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any, Callable, Dict, Generator, Iterator, List, Optional, TYPE_CHECKING
 
 from celery.exceptions import SoftTimeLimitExceeded
@@ -23,6 +24,7 @@ from docsgpt.agents.workflows.retry import (
     INVALID_OUTPUT,
     RETRYABLE_NODE_TYPES,
     TRANSIENT,
+    DecisionUnavailableError,
     EmptyCompletionError,
     InvalidNodeOutputError,
     RetryPolicy,
@@ -43,6 +45,8 @@ from docsgpt.agents.workflows.run_documents import (
     snapshot_documents,
 )
 from docsgpt.agents.workflows.schemas import (
+    AI_DECISION_MAX_BRANCHES,
+    AI_DECISION_NO_MATCH,
     LOOP_RESERVED_VARIABLES,
     STREAM_OUTPUT_VALUES,
     AgentNodeConfig,
@@ -58,6 +62,7 @@ from docsgpt.agents.workflows.schemas import (
     NodeType,
     WorkflowGraph,
     WorkflowNode,
+    branch_key,
     parent_id_of,
 )
 from docsgpt.core.json_schema_utils import (
@@ -67,9 +72,20 @@ from docsgpt.core.json_schema_utils import (
 from docsgpt.activity.flags import stream_cancelled
 from docsgpt.agents.context_overflow import is_context_length_error
 from docsgpt.core.run_budget import StreamCancelled, is_budget_exhausted, round_seconds_left
+from docsgpt.core.settings.agents import WORKFLOW_MAX_VISITS
 from docsgpt.error import sanitize_api_error, user_facing_error
+from docsgpt.guardrails.runtime import step_config
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.templates.namespaces import NamespaceManager
-from docsgpt.templates.template_engine import TemplateEngine, TemplateRenderError
+from docsgpt.templates.template_engine import (
+    LIMIT_INTEGER,
+    LIMIT_OUTPUT,
+    LIMIT_SIZE,
+    LIMIT_STEPS,
+    RenderDiagnosis,
+    TemplateEngine,
+    TemplateRenderError,
+)
 
 try:
     import jsonschema
@@ -89,7 +105,7 @@ _RUN_DOCUMENTS = object()
 
 
 def _uses_template_syntax(text: Optional[str]) -> bool:
-    """Whether a step's system prompt is a template, by the rule chat prompts follow (``PromptRenderer``).
+    """Whether a step's system prompt or message is a template, by the rule chat prompts follow (``PromptRenderer``).
 
     Text without ``{{ }}`` is sent as typed.
     """
@@ -134,12 +150,29 @@ _IDENTIFIER_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 # Error of a loop item stopped because another item failed the loop.
 _ITEM_STOPPED_MESSAGE = "Stopped because another item failed."
 
+# The reason in the line that marks a cut item in the answer: its length, and
+# the characters that would format it, link it or end the line's italics.
+# ``]`` and ``>`` do nothing without the ``[`` or ``<`` before them, and stay as
+# they are: the web app reads ``\[ … \]`` as a formula. An address is broken at
+# its colon, or a parser that links bare addresses takes in the escapes and the
+# closing ``*`` too.
+_ITEM_REASON_MAX_CHARS = 300
+_MARKDOWN_SPECIAL_RE = re.compile(r"([\\`*_~$\[<]|:(?=//))")
+
 # How often a node waiting to retry checks whether the run was stopped.
 _RETRY_POLL_SECONDS = 0.5
 
 # Most characters of a rejected reply's validation error quoted to the next
 # attempt; the error can repeat the whole reply.
 _RETRY_FEEDBACK_MAX_CHARS = 1000
+
+# The question an AI decision asks when its node sets no instructions of its own.
+_DECISION_QUESTION = "Which branch does the text belong on?"
+# What the decision model reads for its no-match option, worded like the trained questions' ``other``. Only a model
+# without ``fits`` gets the option, or a node with a single branch (a choice needs two options).
+_DECISION_NO_MATCH_TEXT = "None of the above."
+# Seconds an AI decision waits for the decision model, loading included: a chat run and a scheduled one.
+_DECISION_TIMEOUT_SECONDS = 30.0
 
 # Added to a node's prompt when its last reply was rejected as invalid output.
 _INVALID_OUTPUT_FEEDBACK = (
@@ -151,6 +184,15 @@ _INVALID_OUTPUT_FEEDBACK = (
 class WorkflowLoopError(ValueError):
     """A loop node is misconfigured or one of its items failed; the message is safe to show."""
 
+    def __init__(self, message: str, *, model_params: Optional[Dict[str, Any]] = None) -> None:
+        """Keep a failed model step's location for translated chat errors."""
+        super().__init__(message)
+        self.model_params = model_params
+
+
+class WorkflowDecisionError(ValueError):
+    """An AI decision is misconfigured or the decision model is off; the message is safe to show."""
+
 
 class WorkflowToolPauseError(ValueError):
     """A step's tool stopped to wait for a person, which a step can't do; the message is safe to show."""
@@ -159,6 +201,109 @@ class WorkflowToolPauseError(ValueError):
 class WorkflowAskPersonError(ValueError):
     """An Ask a Person step could not stop the run to ask; the message is safe to show."""
 
+
+class WorkflowStepBlockedError(ValueError):
+    """A guardrail blocked an agent step; the message is the block message, shown as written."""
+
+    def __init__(self, message: str, guardrail: Optional[Dict[str, Any]]) -> None:
+        """Keep what blocked it: chats and unattended runs then drop the text sent before the block."""
+        super().__init__(message)
+        self.guardrail = guardrail
+
+
+# What a failed step says about its prompt to chat, the widget, shared links and API callers: one fixed
+# sentence per kind of failure, never the error's own text, which can quote a value of the run.
+_PROMPT_ERROR_PUBLIC = {
+    "syntax": "This step failed because its prompt has a template syntax error.",
+    "unknown_filter": "This step failed because its prompt uses a filter that does not exist.",
+    "unknown_test": "This step failed because its prompt uses a test that does not exist.",
+    "undefined": "This step failed because its prompt references an undefined variable.",
+    "security": "This step failed because its prompt tried an access the template sandbox refuses.",
+    "limit": "This step failed because its prompt went past a template limit.",
+    "other": "This step failed because an expression in its prompt raised an error.",
+}
+# The detail's wording of each render limit the template engine enforces.
+_PROMPT_LIMIT_DETAIL = {
+    LIMIT_STEPS: "The prompt took too many steps to render.",
+    LIMIT_OUTPUT: "The rendered prompt is too long.",
+    LIMIT_INTEGER: "A number in the prompt is too large.",
+    LIMIT_SIZE: "A value in the prompt is too large.",
+}
+
+
+def _prompt_error_detail(diagnosis: RenderDiagnosis, step_title: str) -> str:
+    """The builder's Preview text for a step prompt that failed to render.
+
+    Every part comes from the template source or from fixed wording: the
+    step's title, the line, the kind of failure and a name the source writes
+    out. The error's own message is never used; a syntax error's description
+    comes from compiling the source again (see ``TemplateEngine.diagnose``).
+
+    Args:
+        diagnosis: What the template engine could tell from the source.
+        step_title: The step's title, as the step's error names it.
+
+    Returns:
+        For example ``"Summarize, prompt line 3. Unknown filter 'summarise'."``
+    """
+    where = f"{step_title}, prompt line {diagnosis.line}." if diagnosis.line else f"{step_title}, prompt."
+    category, name = diagnosis.category, diagnosis.name
+    if category == "syntax":
+        message = (diagnosis.message or "").strip().rstrip(".")
+        what = f"Syntax error: {message}." if message else "Syntax error."
+    elif category in ("unknown_filter", "unknown_test", "undefined"):
+        noun = {"unknown_filter": "Unknown filter", "unknown_test": "Unknown test", "undefined": "Undefined variable"}
+        what = f"{noun[category]} '{name}'." if name else f"{noun[category]}."
+    elif category == "security":
+        what = "The template sandbox refused an access."
+    elif category == "limit":
+        what = _PROMPT_LIMIT_DETAIL.get(diagnosis.reason or "", "The prompt went past a template limit.")
+    else:
+        what = f"An expression raised {diagnosis.error_type}." if diagnosis.error_type else "An expression failed."
+    return f"{where} {what}"
+
+
+class WorkflowPromptError(ValueError):
+    """A step's system prompt failed to render.
+
+    ``str()`` gives :attr:`public`, so every place that keeps or shows the
+    error as text (the saved step, the run's error, a trace) gets the short
+    reason.
+
+    Attributes:
+        public: A fixed sentence for the kind of failure, safe for any caller.
+        detail: The step, the prompt line, the kind of failure and a name the
+            source writes out, for the workflow's author (the builder's
+            Preview, the saved step's ``error_detail``). Never holds a value
+            of the run or the error's own text.
+        prompt_id: The saved prompt that failed, whose text the detail
+            describes, so the detail goes only to someone allowed that
+            prompt's text; None for the step's own text or a preset.
+    """
+
+    def __init__(self, public: str, detail: str, prompt_id: Optional[str] = None):
+        """Keep the short reason (the error's text), the detail and the saved prompt, as the class describes."""
+        super().__init__(public)
+        self.public = public
+        self.detail = detail
+        self.prompt_id = prompt_id
+
+    @classmethod
+    def from_diagnosis(
+        cls, diagnosis: RenderDiagnosis, step_title: str, *, prompt_id: Optional[str] = None
+    ) -> "WorkflowPromptError":
+        """The error for a step whose prompt failed as ``diagnosis`` says.
+
+        Args:
+            diagnosis: ``TemplateEngine.diagnose`` of the render error.
+            step_title: The step's title.
+            prompt_id: The saved prompt that failed, or None.
+
+        Returns:
+            The error, with its short reason and its detail.
+        """
+        public = _PROMPT_ERROR_PUBLIC.get(diagnosis.category, _PROMPT_ERROR_PUBLIC["other"])
+        return cls(public, _prompt_error_detail(diagnosis, step_title), prompt_id)
 
 
 def tool_pause_message(pending_calls: Any) -> str:
@@ -191,15 +336,56 @@ def tool_pause_message(pending_calls: Any) -> str:
 
 
 class _LoopItemFailed(Exception):
-    """A node in a loop item's body failed; carries the message shown for it."""
+    """A node in a loop item's body failed; carries the message shown for it.
 
-    def __init__(self, message: str):
+    ``detail`` is set when the node's prompt failed to render: the text the
+    builder's Preview shows and the item's saved ``error_detail``;
+    ``prompt_id`` names the saved prompt it describes, if any.
+    """
+
+    def __init__(
+        self, message: str, detail: Optional[str] = None, prompt_id: Optional[str] = None,
+        *, model_step: Optional[str] = None, guardrail: Optional[Dict[str, Any]] = None,
+    ) -> None:
+        """Pass the public failure and any step-specific details to the loop."""
         super().__init__(message)
         self.message = message
+        self.detail = detail
+        self.prompt_id = prompt_id
+        self.model_step = model_step
+        self.guardrail = guardrail
 
 
 class _LoopItemCancelled(Exception):
     """A loop item stopped between nodes because another item failed the loop."""
+
+
+def _step_error_text(node: WorkflowNode, error: Exception) -> str:
+    """Describe a failed step or attempt without exposing a private model ID.
+
+    Args:
+        node: The step that failed.
+        error: The underlying failure.
+
+    Returns:
+        The text to save with the run.
+    """
+    if isinstance(error, ModelNotAvailableError):
+        return (
+            f'The model for step "{node.title or node.type.value}" is unavailable. '
+            "Open the step in the workflow builder, choose another model and save the workflow."
+        )
+    if isinstance(error, SoftTimeLimitExceeded):
+        return _TIMED_OUT_STEP
+    return str(error)
+
+
+def _is_ai_decision(node: WorkflowNode) -> bool:
+    """Whether a node is an If / Else node in ``ai`` mode, which the decision model routes."""
+    if node.type != NodeType.CONDITION:
+        return False
+    config = node.config.get("config", node.config)
+    return isinstance(config, dict) and config.get("mode") == "ai"
 
 
 def _event_bytes(value: Any) -> int:
@@ -214,6 +400,24 @@ def _stream_output_mode(node: WorkflowNode) -> str:
     config = node.config.get("config", node.config) if isinstance(node.config, dict) else {}
     mode = config.get("stream_output") if isinstance(config, dict) else None
     return mode if mode in _STREAM_OUTPUT_MODES else _DEFAULT_STREAM_OUTPUT
+
+
+def _failed_item_line(index: int, count: int, reason: str) -> str:
+    """The markdown line that marks a loop item whose text was cut by its failure.
+
+    Args:
+        index: The item's place in the list, from 0.
+        count: How many items the list has.
+        reason: The item's public error, shown as plain text on one line.
+
+    Returns:
+        The line, in italics.
+    """
+    text = " ".join(reason.split()) or "An error occurred."
+    if len(text) > _ITEM_REASON_MAX_CHARS:
+        text = text[: _ITEM_REASON_MAX_CHARS - 1].rstrip() + "…"
+    text = _MARKDOWN_SPECIAL_RE.sub(r"\\\1", text)
+    return f"*Item {index + 1} of {count} failed: {text}*"
 
 
 def _answer_chunks(text: str) -> List[str]:
@@ -282,7 +486,7 @@ def _fit_text(event: Dict[str, Any]) -> Dict[str, Any]:
 
 
 class WorkflowEngine:
-    MAX_EXECUTION_STEPS = 50
+    MAX_EXECUTION_STEPS = WORKFLOW_MAX_VISITS
 
     def __init__(
         self,
@@ -307,6 +511,11 @@ class WorkflowEngine:
         # embedded draft), so run-scoped artifacts must NOT be persisted as orphans.
         # Defaults True; WorkflowAgent flips it off on the draft path.
         self.run_persisted: bool = True
+        # True only for the workflow builder's Preview, whose caller wrote the
+        # graph: a failed step may then name its prompt's line and error.
+        # WorkflowAgent sets it on a new Preview run, never on a resume; it is
+        # never saved with the run, and loop items inherit it.
+        self.show_prompt_detail: bool = False
         # Transient, in-memory ``artifact_id -> text`` for input documents whose text
         # was already extracted when the attachment was stored, so a node reuses it
         # instead of re-parsing (re-OCRing) the same bytes. Deliberately NOT part of
@@ -336,6 +545,12 @@ class WorkflowEngine:
         # that stops the item between nodes once another item failed the loop.
         self._loop_item: Optional[Dict[str, Any]] = None
         self._loop_cancel: Optional[threading.Event] = None
+        # Whether that item's steps may write to the chat: its loop is set to
+        # one item at a time, so their text can't interleave.
+        self._loop_streams: bool = False
+        # Whether the run has sent answer text, so the next text starts a new
+        # paragraph. A loop item starts from its run's value.
+        self._has_streamed: bool = False
         # A loop item's own retrieved documents. Items run side by side, so
         # they keep these here rather than on the shared ``self.agent``.
         self._item_docs: Optional[List[Dict[str, Any]]] = None
@@ -612,7 +827,17 @@ class WorkflowEngine:
             except Exception as e:
                 logger.error(f"Error executing node {node.id}: {e}", exc_info=True)
                 log_entry["status"] = ExecutionStatus.FAILED.value
-                log_entry["error"] = _TIMED_OUT_STEP if isinstance(e, SoftTimeLimitExceeded) else str(e)
+                log_entry["error"] = _step_error_text(node, e)
+                # A prompt that failed to render: ``error`` is the short reason
+                # any reader of the run gets, the detail is kept for its author,
+                # with the saved prompt it describes, if any, so a reader also
+                # needs that prompt's text to get it.
+                prompt_detail = e.detail if isinstance(e, WorkflowPromptError) else None
+                prompt_id = e.prompt_id if isinstance(e, WorkflowPromptError) else None
+                if prompt_detail is not None:
+                    log_entry["error_detail"] = prompt_detail
+                    if prompt_id is not None:
+                        log_entry["error_prompt_id"] = prompt_id
                 self._finalize_log_entry(log_entry, pre_state)
                 self.execution_log.append(log_entry)
 
@@ -631,42 +856,64 @@ class WorkflowEngine:
                         CelEvaluationError,
                         WorkflowLoopError,
                         WorkflowDocumentError,
+                        WorkflowDecisionError,
+                        DecisionUnavailableError,
                         WorkflowToolPauseError,
                         WorkflowAskPersonError,
+                        WorkflowPromptError,
                     ),
                 )
-                user_friendly_error = (
-                    f"{node.title or node.type.value}: {e}"
-                    if is_config_error
-                    else sanitize_api_error(e)
-                )
-                # A turn too big for the model's window gets the curated
-                # message, with the code and sizes the client words it from.
                 curated: Dict[str, Any] = {}
-                if not is_config_error and is_context_length_error(e):
+                model_step = None
+                if isinstance(e, WorkflowStepBlockedError):
+                    user_friendly_error = str(e)
+                    curated = {"guardrail": e.guardrail}
+                elif isinstance(e, ModelNotAvailableError):
+                    # Digits in a model UUID can look like an HTTP status to the sanitizer.
+                    user_friendly_error = log_entry["error"]
+                    model_step = node.title or node.type.value
+                    curated = {"code": "workflow_model_unavailable", "params": {"step": model_step}}
+                elif isinstance(e, WorkflowLoopError) and e.model_params:
+                    user_friendly_error = str(e)
+                    curated = {"code": "workflow_model_unavailable", "params": e.model_params}
+                elif is_config_error:
+                    user_friendly_error = f"{node.title or node.type.value}: {e}"
+                elif is_context_length_error(e):
                     public = user_facing_error(e)
                     user_friendly_error = public.message
                     curated = {"code": public.code}
                     if public.params:
                         curated["params"] = public.params
-                if isinstance(e, SoftTimeLimitExceeded):
+                elif isinstance(e, SoftTimeLimitExceeded):
                     user_friendly_error = _TIMED_OUT_STEP
+                else:
+                    user_friendly_error = sanitize_api_error(e)
+                # The builder's Preview gets a failed prompt's detail instead of
+                # the short reason; it names the step itself, so no title prefix.
+                shown_error = (
+                    prompt_detail
+                    if prompt_detail is not None and self._preview_shows_detail(prompt_id)
+                    else user_friendly_error
+                )
                 yield self._finished_step_event(
                     node,
                     "failed",
                     step_index,
                     log_entry["state_delta"],
-                    error=user_friendly_error,
+                    error=shown_error,
                     **self._attempts_field(),
                 )
                 if isinstance(e, SoftTimeLimitExceeded):
                     # The task's time limit: the step is recorded failed, and the run's task ends it as timed out.
                     raise
                 if self._loop_item is not None:
-                    raise _LoopItemFailed(user_friendly_error) from e
+                    raise _LoopItemFailed(
+                        user_friendly_error, detail=prompt_detail, prompt_id=prompt_id, model_step=model_step,
+                        guardrail=curated.get("guardrail"),
+                    ) from e
                 yield {
                     "type": "error",
-                    "error": user_friendly_error,
+                    "error": shown_error,
                     "user_facing": is_config_error or bool(curated),
                     **curated,
                 }
@@ -694,8 +941,8 @@ class WorkflowEngine:
                 # Like any failure in a loop body, this goes to the loop, which
                 # applies ``on_item_error``; the run's error event is not yielded.
                 raise _LoopItemFailed(
-                    f"The loop body stopped after {self.MAX_EXECUTION_STEPS} steps without finishing. "
-                    "A cycle in the body, such as a condition that keeps routing back, is the usual cause."
+                    f"This Loop item stopped after {self.MAX_EXECUTION_STEPS} node visits. "
+                    "Shorten the path inside the Loop or check for a condition that keeps routing back."
                 )
             # A loop that never converges would otherwise be finalized as a
             # completed run with a truncated (often empty) answer.
@@ -703,9 +950,9 @@ class WorkflowEngine:
             yield {
                 "type": "error",
                 "error": (
-                    f"The workflow stopped after {self.MAX_EXECUTION_STEPS} steps without "
-                    "reaching an end node. A loop in the graph, such as a condition that "
-                    "keeps routing back, is the usual cause."
+                    f"The workflow stopped after {self.MAX_EXECUTION_STEPS} node visits. "
+                    "Start, End and repeat visits count. Shorten the path or check for a condition "
+                    "that keeps routing back."
                 ),
                 "user_facing": True,
             }
@@ -841,12 +1088,27 @@ class WorkflowEngine:
             ]
 
     def _state_delta(self, previous: Dict[str, Any]) -> Dict[str, Any]:
-        """Keys this node added or changed. Deleted keys are not tracked; nothing deletes state today."""
-        return {
+        """Keys this node added, changed or removed.
+
+        A removed key is recorded as None, so merging the steps' deltas in
+        order still leaves no value for it; templates then see the key as
+        missing in live state, not as None.
+
+        Args:
+            previous: The state before the node ran.
+
+        Returns:
+            Each added or changed key with its snapshot value, and each removed key with None.
+        """
+        delta = {
             key: self._snapshot_value(key, value)
             for key, value in self.state.items()
             if key not in previous or previous[key] != value
         }
+        for key in previous:
+            if key not in self.state:
+                delta[key] = None
+        return delta
 
     def snapshot_state(self) -> Dict[str, Any]:
         """The state as the run record keeps it: the documents' text is left out.
@@ -939,13 +1201,13 @@ class WorkflowEngine:
             streamed = False
             try:
                 for event in handler(node):
-                    streamed = streamed or "answer" in event
+                    streamed = streamed or bool(str(event.get("answer") or "").strip())
                     yield event
             except Exception as exc:
                 if isinstance(exc, _LoopItemCancelled):
                     raise
                 reason = classify_failure(exc, node.type.value)
-                self._record_attempt(started_at, ExecutionStatus.FAILED, str(exc), reason)
+                self._record_attempt(started_at, ExecutionStatus.FAILED, _step_error_text(node, exc), reason)
                 delay = self._retry_delay(exc, reason, streamed)
                 if delay is None:
                     raise
@@ -978,7 +1240,7 @@ class WorkflowEngine:
         """The node's retry policy: its own ``retry`` over the workflow's ``retry_defaults``."""
         from docsgpt.core.settings import settings
 
-        if node.type.value not in RETRYABLE_NODE_TYPES:
+        if node.type.value not in RETRYABLE_NODE_TYPES and not _is_ai_decision(node):
             return RetryPolicy()
         config = node.config.get("config", node.config)
         return resolve_retry_policy(
@@ -1079,6 +1341,7 @@ class WorkflowEngine:
         )
 
         from docsgpt.api.answer.services.prompt_renderer import (
+            fill_legacy_marker,
             prompt_embeds_documents as _prompt_embeds_documents,
             prompt_requests_citations as _prompt_requests_citations,
         )
@@ -1107,7 +1370,7 @@ class WorkflowEngine:
         )
 
         if node_config.prompt_template:
-            formatted_prompt = self._format_template(node_config.prompt_template)
+            formatted_prompt = self._format_template(fill_legacy_marker(node_config.prompt_template))
         else:
             formatted_prompt = self.state.get("query", "")
         node_json_schema = self._normalize_node_json_schema(
@@ -1158,9 +1421,8 @@ class WorkflowEngine:
         # A saved prompt wins over the step's own text. Either is rendered like
         # a chat prompt once the step's tools are known (below); text without
         # template syntax is sent as typed.
-        raw_system_prompt = self._node_system_prompt(node_config)
+        raw_system_prompt, saved_prompt_id = self._node_system_prompt(node_config)
         renders_system_prompt = _uses_template_syntax(raw_system_prompt)
-        template_embeds_documents = _prompt_embeds_documents(node_config.prompt_template)
         doc_manifest = self._node_document_manifest(node_config)
 
         def _with_notes(prompt: str) -> str:
@@ -1173,11 +1435,9 @@ class WorkflowEngine:
 
         node_prompt = _with_notes(raw_system_prompt)
 
-        # No ``agent_config`` here, deliberately: per-agent guardrails are not
-        # wired through workflows yet, so a node runs the instance floor (which
-        # ``resolve_config(None)`` still applies) but none of the parent
-        # agent's own controls. Passing it would need an aggregate output guard
-        # in WorkflowAgent to be meaningful.
+        # No ``agent_config`` here, deliberately: a node would take the agent's
+        # tool rounds, deadline and search limits with it. The agent's
+        # guardrails that apply in a node are set below (``step_config``).
         factory_kwargs = {
             "agent_type": node_config.agent_type,
             "endpoint": self.agent.endpoint,
@@ -1196,11 +1456,13 @@ class WorkflowEngine:
             "agent_id": getattr(self.agent, "agent_id", None),
             "json_schema": node_json_schema,
             "retrieved_docs": node_docs,
-            # A template (the message, or a rendered system prompt) that
-            # interpolates the documents itself already carries them; suppress
-            # the user-turn block so they are not sent twice.
-            "prompt_embeds_documents": template_embeds_documents or (
-                renders_system_prompt and _prompt_embeds_documents(raw_system_prompt)
+            # A template (the message or the system prompt) that interpolates
+            # the documents itself already carries them; suppress the user-turn
+            # block so they are not sent twice. Text without template syntax is
+            # sent as typed, ``{summaries}`` included, so it carries none.
+            "prompt_embeds_documents": any(
+                _uses_template_syntax(text) and _prompt_embeds_documents(text)
+                for text in (node_config.prompt_template, raw_system_prompt)
             ),
             # A system prompt with ``{{ source.citation_rules }}`` asks for
             # ``[n]`` citations itself, as in chat.
@@ -1213,6 +1475,12 @@ class WorkflowEngine:
             # still budgets against that model's own window.
             "context_window_limit": getattr(self.agent, "context_window_limit", None),
         }
+
+        # Not beside a JSON schema: some models refuse the two together, and the
+        # request that follows a tool call carries no schema.
+        wiki_config = None if node_json_schema else self._node_wiki_config(_node_sources())
+        if wiki_config:
+            factory_kwargs["wiki_config"] = wiki_config
 
         # Agentic/research agents need retriever_config for on-demand search
         if node_config.agent_type in (AgentType.AGENTIC, AgentType.RESEARCH):
@@ -1233,6 +1501,10 @@ class WorkflowEngine:
 
         node_agent = WorkflowNodeAgentFactory.create(**factory_kwargs)
         self._share_run_request_id(node_agent)
+        # Set before anything reads it: the first read builds the node's checks.
+        # Only when the run has any: step_config adds the instance floor, which GUARDRAILS_ENABLED=false turns off.
+        if self.agent.guardrails_config.enabled:
+            node_agent.guardrails_config = step_config(self.agent.guardrails_config)
         # Attribute this node's tool calls to the run's message and, crucially,
         # namespace their durability journal keys by it: node executors are built
         # without a message_id, so providers that reuse deterministic call ids
@@ -1243,6 +1515,7 @@ class WorkflowEngine:
             run_executor = getattr(self.agent, "tool_executor", None)
             node_executor.message_id = getattr(run_executor, "message_id", None)
             self._inherit_caller_policy(node_executor, run_executor)
+            node_agent.bind_guardrail_message_id(node_executor.message_id)
         # Run-scope the node agent's tools so artifact_generator / code_executor
         # address artifacts by this workflow run: a short ref (A1) created by one
         # node resolves for edit_artifact in a later node within the same run. Only
@@ -1268,14 +1541,11 @@ class WorkflowEngine:
                 node_docs,
                 self._node_enabled_tool_names(node_agent),
                 node_attachments,
+                step_title=node.title or node.type.value,
+                prompt_id=saved_prompt_id,
             )
-            if rendered is not None:
-                node_prompt = _with_notes(rendered)
-                node_agent.prompt = node_prompt
-            else:
-                # Sent raw: it no longer carries the documents or the citation rule.
-                node_agent.prompt_embeds_documents = template_embeds_documents
-                node_agent.prompt_cites_sources = False
+            node_prompt = _with_notes(rendered)
+            node_agent.prompt = node_prompt
         if node_attachments:
             if node_config.file_passing == "lines":
                 self._check_documents_fit(
@@ -1283,8 +1553,8 @@ class WorkflowEngine:
                 )
             node_agent.attachments = node_attachments
 
-        # Loop items run side by side; their text would interleave in the answer.
-        streams_to_user = node_config.stream_to_user and self._loop_item is None
+        # Items running side by side would interleave their text in the answer.
+        streams_to_user = node_config.stream_to_user and (self._loop_item is None or self._loop_streams)
         # Text on the wire can't be taken back, so a reply that may be rejected
         # and retried as invalid output is held until it validates.
         hold_stream = (
@@ -1294,7 +1564,23 @@ class WorkflowEngine:
         full_response_parts: List[str] = []
         structured_response_parts: List[str] = []
         has_structured_response = False
-        first_chunk = True
+        step_has_streamed = False
+        opening_space = ""
+
+        def send(event: Dict[str, Any]) -> Generator[Dict[str, Any], None, None]:
+            """Stream one answer event; white space before the step's first text waits for that text.
+
+            So a reply without text shows nothing, and an attempt that gave one can still be retried.
+            """
+            nonlocal step_has_streamed, opening_space
+            if not step_has_streamed:
+                opening_space += str(event["answer"])
+                if not opening_space.strip():
+                    return
+                event = {**event, "answer": opening_space}
+            yield from self._stream_answer(event, new_paragraph=not step_has_streamed)
+            step_has_streamed = True
+
         # The text after the node's last tool call: its model's final round.
         last_round_parts: List[str] = []
         node_events = node_agent.gen(formatted_prompt)
@@ -1309,6 +1595,9 @@ class WorkflowEngine:
                     raise WorkflowToolPauseError(
                         tool_pause_message((event.get("data") or {}).get("pending_tool_calls"))
                     )
+                # A guardrail's block, the one error a step's agent yields.
+                if event.get("type") == "error":
+                    raise WorkflowStepBlockedError(str(event.get("error")), event.get("guardrail"))
                 if event.get("type") == "tool_call":
                     last_round_parts = []
                 if "answer" in event:
@@ -1321,13 +1610,11 @@ class WorkflowEngine:
                     if hold_stream:
                         held_events.append(event)
                     elif streams_to_user:
-                        if first_chunk and hasattr(self, "_has_streamed"):
-                            yield {"answer": "\n\n"}
-                            first_chunk = False
-                        yield event
+                        yield from send(event)
         finally:
             # Counted however the node ends: a failed or retried attempt spent its tokens too.
             self._add_node_token_usage(node_agent, node_events)
+            node_agent.flush_guardrail_audit()
 
         self._last_node_tool_calls = self._summarize_tool_calls(node_agent)
         full_response = "".join(full_response_parts).strip()
@@ -1364,17 +1651,29 @@ class WorkflowEngine:
 
         if streams_to_user:
             for event in held_events:
-                if first_chunk and hasattr(self, "_has_streamed"):
-                    yield {"answer": "\n\n"}
-                    first_chunk = False
-                yield event
-            self._has_streamed = True
+                yield from send(event)
 
         default_output_key = f"node_{node.id}_output"
         self.state[default_output_key] = output_value
 
         if node_config.output_variable:
             self.state[node_config.output_variable] = output_value
+
+    def _stream_answer(self, event: Dict[str, Any], *, new_paragraph: bool) -> Generator[Dict[str, Any], None, None]:
+        """Send one ``answer`` event, after a paragraph break when it follows other text.
+
+        Args:
+            event: The event; one without text is sent as it is and never causes a break.
+            new_paragraph: Whether the event opens a new part of the answer.
+
+        Yields:
+            The break, if one is due, then the event.
+        """
+        if event["answer"]:
+            if new_paragraph and self._has_streamed:
+                yield {"answer": "\n\n"}
+            self._has_streamed = True
+        yield event
 
     def _share_run_request_id(self, node_agent: Any) -> None:
         """Give a step the request id of the run it belongs to.
@@ -2138,6 +2437,37 @@ class WorkflowEngine:
             projection[normalized_key] = value
         return projection
 
+    def _preview_shows_detail(self, prompt_id: Optional[str]) -> bool:
+        """Whether this run's stream may show a failed step prompt's detail rather than its short reason.
+
+        Only the builder's Preview does, and for a saved prompt only when its
+        caller may read that prompt's text (``may_read_prompt_text``): a
+        workflow's editor previews as its owner, so a step can render a prompt
+        the editor is not allowed to open. A check that fails withholds it.
+
+        Args:
+            prompt_id: The saved prompt the detail describes, or None for the
+                step's own text or a preset.
+
+        Returns:
+            True to show the detail.
+        """
+        if not self.show_prompt_detail:
+            return False
+        if prompt_id is None:
+            return True
+        from docsgpt.api.user.workflow_runs.access import may_read_prompt_text
+        from docsgpt.storage.db.session import db_readonly
+
+        token = getattr(self.agent, "decoded_token", None)
+        caller = token.get("sub") if isinstance(token, dict) else None
+        try:
+            with db_readonly() as conn:
+                return may_read_prompt_text(conn, SimpleNamespace(decoded_token=token), prompt_id, caller)
+        except Exception:
+            logger.warning("Could not check access to workflow step prompt %s; showing its short reason", prompt_id)
+            return False
+
     def _resolve_user_id(self) -> Optional[str]:
         """Resolve the run's owner for artifact ownership/quota accounting."""
         user_id = getattr(self.agent, "user", None)
@@ -2149,17 +2479,29 @@ class WorkflowEngine:
         return None
 
     def _resolve_code_timeout(self, requested: Optional[int]) -> float:
-        """Return the stricter of the node's requested timeout and the sandbox cap."""
+        """Return the wall-clock cap a Code node's run gets.
+
+        The node takes the same bounds as the Code Executor tool: no timeout, or one that is not a positive
+        whole number, gets ``SANDBOX_EXEC_TIMEOUT``; an explicit one is honoured up to
+        ``SANDBOX_EXEC_MAX_TIMEOUT`` (never below the default).
+
+        Args:
+            requested: The node's ``timeout`` setting, or None.
+
+        Returns:
+            The cap in seconds.
+        """
         from docsgpt.core.settings import settings
 
-        cap = float(settings.SANDBOX_EXEC_TIMEOUT)
+        default = float(settings.SANDBOX_EXEC_TIMEOUT)
+        most = max(float(settings.SANDBOX_EXEC_MAX_TIMEOUT), default)
         if requested is None:
-            return cap
+            return default
         try:
             parsed = int(requested)
         except (TypeError, ValueError):
-            return cap
-        return float(min(parsed, cap)) if parsed > 0 else cap
+            return default
+        return float(min(parsed, most)) if parsed > 0 else default
 
     def _execute_state_node(
         self, node: WorkflowNode
@@ -2176,20 +2518,136 @@ class WorkflowEngine:
         self, node: WorkflowNode
     ) -> Generator[Dict[str, str], None, None]:
         config = ConditionNodeConfig(**node.config.get("config", node.config))
+        if config.mode == "ai":
+            self._condition_result = self._decide_branch(node, config)
+            return
         matched_handle = None
+        matched_label = "else"
+        failed_cases: List[Dict[str, str]] = []
 
-        for case in config.cases:
+        for index, case in enumerate(config.cases):
             if not case.expression.strip():
                 continue
+            # The builder labels an unnamed case by its row: "Condition 2".
+            label = (case.name or "").strip() or f"Condition {index + 1}"
             try:
                 if evaluate_cel(case.expression, self.state):
                     matched_handle = case.source_handle
+                    matched_label = label
                     break
-            except CelEvaluationError:
-                continue
+            except CelEvaluationError as exc:
+                # Still treated as not matching ("missing variable means else"), but no longer silently.
+                logger.warning(
+                    'Workflow condition "%s" (%s): case "%s" failed and was skipped: %s',
+                    node.title, node.id, label, exc,
+                )
+                failed_cases.append({"case": label, "error": str(exc)})
 
+        output_key = f"node_{node.id}_output"
+        if failed_cases:
+            self.state[output_key] = {"branch": matched_label, "failed_cases": failed_cases}
+        else:
+            # A node visited again (a cycle) must not show an earlier pass's failures. The step's delta
+            # records the removal as None (``_state_delta``); live state has no output, as on a first clean pass.
+            self.state.pop(output_key, None)
         self._condition_result = matched_handle or "else"
         yield from ()
+
+    def _decide_branch(self, node: WorkflowNode, config: ConditionNodeConfig) -> str:
+        """Ask the decision model which branch fits the input.
+
+        A model that reads each option on its own pass (v0.3) gives every branch its own probability of fitting
+        (``fits``), so it is asked about the branches alone: a built-in ``other`` would be judged without seeing
+        the branches it stands against, and fit almost any input. A model without ``fits`` (v0.2, v0.1), and a
+        node with a single branch, still get ``other``.
+
+        Returns:
+            The chosen branch's handle, or ``else`` when the model picks ``other``, is less sure than
+            ``min_confidence`` (compared with the chosen branch's calibrated probability), or, with the node's
+            ``else_when_no_fit`` on and a model that gives ``fits``, when the chosen branch's ``fits`` is under
+            ``fit_threshold``.
+        """
+        from docsgpt import decisions
+
+        handles: Dict[str, str] = {}
+        criteria: Dict[str, str] = {}
+        seen: set = set()
+        for case in config.cases:
+            name = (case.name or "").strip()
+            if not name:
+                continue
+            key = branch_key(name)
+            if key == AI_DECISION_NO_MATCH or key in seen:
+                raise WorkflowDecisionError(f'AI decision has a branch named "{name}" twice or "other".')
+            seen.add(key)
+            handles[name] = case.source_handle
+            criteria[name] = (case.description or "").strip() or name
+        if not handles:
+            raise WorkflowDecisionError("AI decision needs at least one branch with a name.")
+        if len(handles) > AI_DECISION_MAX_BRANCHES:
+            raise WorkflowDecisionError(f"AI decision has more than {AI_DECISION_MAX_BRANCHES} branches.")
+        with_other = len(handles) == 1 or not decisions.gives_fits()
+        text = self._format_template(config.prompt_template) if config.prompt_template else self.state.get("query", "")
+        instructions = config.instructions.strip() or _DECISION_QUESTION
+        started = time.monotonic()
+        decision = self._ask_branch(str(text), instructions, criteria, with_other, started)
+        if not with_other and decision.fits("branch") is None:
+            # The server turned out to run a model without ``fits`` (``gives_fits`` assumed one before its first
+            # probe): ask again with ``other``, the no-match option that model reads.
+            decision = self._ask_branch(str(text), instructions, criteria, True, started)
+
+        chosen, confidence = decision.top("branch")
+        fits = decision.fits("branch")
+        fitting = not (config.else_when_no_fit and fits is not None) or fits.get(chosen, 0.0) >= config.fit_threshold
+        taken = chosen if chosen in handles and fitting and confidence >= config.min_confidence else None
+        output: Dict[str, Any] = {
+            "branch": taken,
+            "confidence": round(confidence, 4),
+            "probabilities": {name: round(p, 4) for name, p in decision.probs("branch").items()},
+        }
+        if fits is not None:
+            output["fits"] = {name: round(p, 4) for name, p in fits.items()}
+        if decision.truncated:
+            output["truncated"] = True
+        self.state[f"node_{node.id}_output"] = output
+        if config.output_variable:
+            self.state[config.output_variable] = output
+        return handles[taken] if taken else "else"
+
+    def _ask_branch(self, text: str, instructions: str, branches: Dict[str, str], with_other: bool,
+                    started: float):
+        """One AI decision call, within what is left of ``_DECISION_TIMEOUT_SECONDS`` since ``started``.
+
+        Raises:
+            WorkflowDecisionError: The decision model is off.
+            DecisionUnavailableError: It did not answer in time.
+        """
+        from docsgpt import decisions
+        from docsgpt.decisions.features import WORKFLOW_DECISION
+
+        criteria = {**branches, AI_DECISION_NO_MATCH: _DECISION_NO_MATCH_TEXT} if with_other else dict(branches)
+        question = {"type": "choice", "instructions": instructions, "criteria": criteria}
+        request = decisions.Request(decisions.states.text(text), {"branch": question})
+        scheduled = getattr(self.agent, "endpoint", None) == "schedule"
+        left = _DECISION_TIMEOUT_SECONDS - (time.monotonic() - started)
+        result = decisions.decide_batch(
+            [request],
+            feature=WORKFLOW_DECISION,
+            budget=decisions.Budget.background(left) if scheduled else decisions.Budget.hot(left),
+        )
+        left = _DECISION_TIMEOUT_SECONDS - (time.monotonic() - started)
+        if result[0] is None and result.reasons[0] == "loading" and left > 0:
+            # A hot call never waits for the model to load; the background lane waits for the rest of the window.
+            result = decisions.decide_batch(
+                [request], feature=WORKFLOW_DECISION, budget=decisions.Budget.background(left)
+            )
+        decision = result[0]
+        if decision is None:
+            reason = result.reasons[0] or result.status
+            if reason == "off":
+                raise WorkflowDecisionError("AI decision needs the decision model, which is off here.")
+            raise DecisionUnavailableError(f"The decision model did not answer ({reason}).")
+        return decision
 
     def _execute_end_node(
         self, node: WorkflowNode
@@ -2202,13 +2660,11 @@ class WorkflowEngine:
             # end-node output ("...enterprise growth.Sales analysis complete");
             # insert the same paragraph break streamed nodes use between each
             # other so the segments stay readable.
-            if getattr(self, "_has_streamed", False):
-                yield {"answer": "\n\n"}
+            #
             # In pieces under the event limit: one event per template would
             # put a whole rendered document on a single stream line.
-            for chunk in _answer_chunks(formatted_output):
-                yield {"answer": chunk}
-            self._has_streamed = True
+            for index, chunk in enumerate(_answer_chunks(formatted_output)):
+                yield from self._stream_answer({"answer": chunk}, new_paragraph=index == 0)
 
     def _execute_ask_person_node(
         self, node: WorkflowNode
@@ -2338,8 +2794,14 @@ class WorkflowEngine:
             # Name the item that failed, not one the failure only stopped.
             causes = [i for i, message in failures.items() if message != _ITEM_STOPPED_MESSAGE]
             index = min(causes or failures)
+            guardrail = (item_logs[index] or {}).get("guardrail")
+            if guardrail:
+                raise WorkflowStepBlockedError(failures[index], guardrail)
+            model_step = (item_logs[index] or {}).get("model_step")
             raise WorkflowLoopError(
-                f'Loop "{title}": item {index + 1} of {len(items)} failed: {failures[index]}'
+                f'Loop "{title}": item {index + 1} of {len(items)} failed: {failures[index]}',
+                model_params={"step": model_step, "loop": title, "item": index + 1, "total": len(items)}
+                if model_step else None,
             )
         if config.on_item_error == "skip":
             output: List[Any] = [result for index, result in enumerate(results) if index not in failures]
@@ -2368,10 +2830,15 @@ class WorkflowEngine:
         Fills ``results``, ``failures`` and ``item_logs`` by item index. With
         ``on_item_error: fail`` the first failure stops the items not yet
         started and the running ones at their next node.
+
+        A loop set to one item at a time lets its steps write to the chat. Its
+        own setting decides, not the number that ends up running at once, so
+        the length of a list or the instance's cap never changes what a chat shows.
         """
         from docsgpt.core.settings import settings
 
         count = len(items)
+        streams = config.concurrency == 1
         concurrency = max(1, min(config.concurrency, int(settings.WORKFLOW_LOOP_MAX_CONCURRENCY), count))
         cancel = threading.Event()
         events: "queue.Queue[Any]" = queue.Queue()
@@ -2381,16 +2848,22 @@ class WorkflowEngine:
         def run_item(index: int, item: Any) -> None:
             started = datetime.now(timezone.utc)
             status, error, result = ExecutionStatus.COMPLETED, None, None
+            error_detail: Optional[str] = None
+            error_prompt_id: Optional[str] = None
+            model_step: Optional[str] = None
+            guardrail: Optional[Dict[str, Any]] = None
             child: Optional[WorkflowEngine] = None
             try:
                 events.put(self._loop_item_event(node, index, count, "running"))
-                child = self._loop_child(node, index, count, cancel)
+                child = self._loop_child(node, index, count, cancel, streams=streams)
                 child.state[item_variable] = copy.deepcopy(item)
                 for event in child._walk(entry.id, dict(child.state)):
                     events.put(event)
                 result = child._loop_item_result(config.result_variable)
             except _LoopItemFailed as exc:
                 status, error = ExecutionStatus.FAILED, exc.message
+                error_detail, error_prompt_id = exc.detail, exc.prompt_id
+                model_step, guardrail = exc.model_step, exc.guardrail
                 if config.on_item_error == "fail":
                     # At once, not when the relay reaches this item's marker:
                     # an earlier success marker would otherwise start a new item.
@@ -2414,6 +2887,14 @@ class WorkflowEngine:
                     "duration_ms": int((completed - started).total_seconds() * 1000),
                     "steps": child.execution_log if child is not None else [],
                 }
+                if error_detail is not None:
+                    log["error_detail"] = error_detail
+                    if error_prompt_id is not None:
+                        log["error_prompt_id"] = error_prompt_id
+                if model_step is not None:
+                    log["model_step"] = model_step
+                if guardrail is not None:
+                    log["guardrail"] = guardrail
                 if child is not None and child._item_docs:
                     item_docs[index] = child._item_docs
                 events.put((done_marker, index, status, error, result, log))
@@ -2422,6 +2903,8 @@ class WorkflowEngine:
         pending = iter(enumerate(items))
         running = 0
         finished = False
+        # Whether the running item sent text, in a loop that streams.
+        item_has_text = False
 
         def submit_next() -> bool:
             nonlocal running
@@ -2443,6 +2926,11 @@ class WorkflowEngine:
             while running:
                 message = events.get()
                 if not (isinstance(message, tuple) and message and message[0] is done_marker):
+                    if message.get("answer"):
+                        # The next item, and whatever follows the loop, starts a new paragraph.
+                        self._has_streamed = True
+                        if str(message["answer"]).strip():
+                            item_has_text = True
                     yield message
                     continue
                 _, index, status, error, result, log = message
@@ -2454,7 +2942,16 @@ class WorkflowEngine:
                         cancel.set()
                 else:
                     results[index] = result
-                yield self._loop_item_event(node, index, count, status.value, error)
+                if item_has_text and status == ExecutionStatus.FAILED and config.on_item_error != "fail":
+                    # The run goes on, so the answer itself says that this item's text was cut.
+                    # Plain text whatever the step wrote: beside it, JSON is no longer the whole answer.
+                    yield {"answer": "\n\n"}
+                    yield {"answer": _failed_item_line(index, count, error)}
+                item_has_text = False
+                # The loop's output and its own error keep the short reason; the
+                # Preview's item event shows a failed prompt's detail.
+                shown = log.get("error_detail") if self._preview_shows_detail(log.get("error_prompt_id")) else None
+                yield self._loop_item_event(node, index, count, status.value, shown or error)
                 if not cancel.is_set():
                     submit_next()
             finished = True
@@ -2487,17 +2984,31 @@ class WorkflowEngine:
         return event
 
     def _loop_child(
-        self, node: WorkflowNode, index: int, count: int, cancel: threading.Event
+        self, node: WorkflowNode, index: int, count: int, cancel: threading.Event, *, streams: bool = False
     ) -> "WorkflowEngine":
-        """An engine for one loop item: this run's ids and sandbox, a copy of its state."""
+        """An engine for one loop item: this run's ids and sandbox, a copy of its state.
+
+        Args:
+            node: The loop.
+            index: The item's place in the list.
+            count: How many items the list has.
+            cancel: Set to stop the item at its next node.
+            streams: Whether the item's steps may write to the chat.
+
+        Returns:
+            The item's engine.
+        """
         child = WorkflowEngine(self.graph, self.agent, workflow_run_id=self.workflow_run_id)
         child.run_persisted = self.run_persisted
+        child.show_prompt_detail = self.show_prompt_detail
         child.preextracted_text = self.preextracted_text
         child._sandbox_lock = self._sandbox_lock
         child.node_token_usage = self.node_token_usage
         child._token_usage_lock = self._token_usage_lock
         child._loop_item = {"parent_node_id": node.id, "item_index": index, "item_count": count}
         child._loop_cancel = cancel
+        child._loop_streams = streams
+        child._has_streamed = self._has_streamed
         # Deep: a template can mutate a nested value in place (``append``),
         # which would otherwise reach the parent and the other items.
         child.state = copy.deepcopy(self.state)
@@ -2510,14 +3021,27 @@ class WorkflowEngine:
         return child
 
     def _loop_item_result(self, result_variable: Optional[str]) -> Any:
-        """An item's result: ``result_variable`` if set, else the last body node's output."""
+        """An item's result: ``result_variable`` if set, else the last body node's output.
+
+        A rule-based If / Else step's output only reports cases that failed, so it is never the result.
+        """
         if result_variable:
             return self.state.get(result_variable)
         for log in reversed(self.execution_log):
+            if log.get("node_type") == NodeType.CONDITION.value and not self._is_ai_condition(log["node_id"]):
+                continue
             key = f"node_{log['node_id']}_output"
             if key in self.state:
                 return self.state[key]
         return None
+
+    def _is_ai_condition(self, node_id: str) -> bool:
+        """Whether the If / Else step ``node_id`` runs in AI mode, where its output is the decision."""
+        node = self.graph.get_node_by_id(node_id)
+        if node is None:
+            return False
+        config = node.config.get("config", node.config)
+        return isinstance(config, dict) and config.get("mode") == "ai"
 
     def _loop_items(self, path: str, title: str) -> List[Any]:
         """Resolve a loop's ``items`` state path to its list.
@@ -2643,7 +3167,7 @@ class WorkflowEngine:
             )
             return template
 
-    def _node_system_prompt(self, node_config: AgentNodeConfig) -> str:
+    def _node_system_prompt(self, node_config: AgentNodeConfig) -> tuple[str, Optional[str]]:
         """The unrendered system prompt a step runs: its saved prompt, else its own text.
 
         A saved prompt (``prompt_id``) resolves as the workflow's owner, like an
@@ -2656,11 +3180,13 @@ class WorkflowEngine:
             node_config: The step's configuration.
 
         Returns:
-            The prompt text, before rendering.
+            The prompt text, before rendering, and the id of the saved prompt it
+            is: None for the step's own text or a preset, whose text anyone who
+            may open the workflow may read.
         """
         prompt_id = (node_config.prompt_id or "").strip()
         if not prompt_id:
-            return node_config.system_prompt
+            return node_config.system_prompt, None
         # Lazy: the chat service pulls in the API package.
         from docsgpt.api.answer.services import stream_processor
 
@@ -2668,10 +3194,11 @@ class WorkflowEngine:
             prompt_id, self._workflow_owner_id(), getattr(self.agent, "workflow_row", None), holder_type="workflow",
         )
         try:
-            return stream_processor.get_prompt(resolved)
+            text = stream_processor.get_prompt(resolved)
         except Exception:
             logger.warning("Workflow step prompt %s could not be read; using the default prompt", resolved)
-            return stream_processor.get_prompt("default")
+            return stream_processor.get_prompt("default"), None
+        return text, None if stream_processor.is_preset_prompt_id(resolved) else str(resolved)
 
     @staticmethod
     def _node_enabled_tool_names(node_agent: Any) -> Optional[set]:
@@ -2703,7 +3230,10 @@ class WorkflowEngine:
         node_docs: list,
         enabled_tools: Optional[set],
         attachments: Optional[list],
-    ) -> Optional[str]:
+        *,
+        step_title: str = "Step",
+        prompt_id: Optional[str] = None,
+    ) -> str:
         """Render a step's system prompt through the chat prompt namespaces.
 
         The context is a chat prompt's (``source.*`` from the step's own
@@ -2716,13 +3246,23 @@ class WorkflowEngine:
             node_docs: The documents the step retrieved.
             enabled_tools: The step's tool names, or None to fail open.
             attachments: The step's documents, as passed to its model.
+            step_title: The step's title, which the error's detail names.
+            prompt_id: The saved prompt ``prompt`` is, which the error records;
+                None for the step's own text or a preset.
 
         Returns:
-            The rendered prompt, or None when it fails to render (the caller
-            then sends the raw text, as :meth:`_format_template` does).
-        """
-        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+            The rendered prompt.
 
+        Raises:
+            WorkflowPromptError: If it fails to render. The step fails, as a chat
+                turn does, rather than sending the author's template source. The
+                error says only what the template source shows (see
+                ``TemplateEngine.diagnose``); the render error's own text, which
+                can quote a run value, stays in the server log.
+        """
+        from docsgpt.api.answer.services.prompt_renderer import fill_legacy_marker, format_docs_for_prompt
+
+        prompt = fill_legacy_marker(prompt)
         if self._template_engine.references_variable(prompt, DOCUMENTS_STATE_KEY, via={"agent"}):
             self._load_all_documents()
         context = self._build_template_context(
@@ -2735,8 +3275,8 @@ class WorkflowEngine:
         try:
             return self._template_engine.render(prompt, context)
         except TemplateRenderError as e:
-            logger.warning("Workflow step prompt rendering failed, using the raw prompt: %s", str(e))
-            return None
+            diagnosis = self._template_engine.diagnose(e, prompt, context)
+            raise WorkflowPromptError.from_diagnosis(diagnosis, step_title, prompt_id=prompt_id) from e
 
     def _build_template_context(
         self,
@@ -2785,6 +3325,7 @@ class WorkflowEngine:
             enabled_tools=enabled_tools,
             sources_attached=sources_attached,
             attachments=attachments,
+            local_timezone=getattr(self.agent, "local_timezone", None),
         )
 
         agent_context: Dict[str, Any] = {}
@@ -2831,9 +3372,10 @@ class WorkflowEngine:
             if not isinstance(text, str):
                 continue
 
-            filename = doc.get("filename") or doc.get("title") or doc.get("source")
-            if isinstance(filename, str) and filename.strip():
-                docs_together_parts.append(f"{filename}\n{text}")
+            # The title first, as in a chat's prompt: a control that blocks reads it, not the file name beside it.
+            name = doc.get("title") or doc.get("filename") or doc.get("source")
+            if isinstance(name, str) and name.strip():
+                docs_together_parts.append(f"{name}\n{text}")
             else:
                 docs_together_parts.append(text)
 
@@ -2972,6 +3514,39 @@ class WorkflowEngine:
             logger.exception("Workflow node source authorization failed; dropping all.")
             return []
 
+    def _node_wiki_config(self, source_ids: list) -> Optional[Dict[str, Any]]:
+        """The Wiki tool's config for a step whose sources hold a wiki its run may use, or None.
+
+        A step can't stop to ask, so its edits follow the rule of a headless
+        run (``unattended_wiki_config``) in a chat too. A failed lookup is
+        logged and leaves the step without the tool.
+
+        Args:
+            source_ids: The step's sources, its knowledge folders' included.
+
+        Returns:
+            The ``wiki_config`` of the step's agent, or None.
+        """
+        if not source_ids:
+            return None
+        from docsgpt.api.answer.services.stream_processor import unattended_wiki_config
+        from docsgpt.storage.db.session import db_readonly
+
+        executor = getattr(self.agent, "tool_executor", None)
+        try:
+            with db_readonly() as conn:
+                return unattended_wiki_config(
+                    conn,
+                    source_ids,
+                    getattr(self.agent, "wiki_user_id", None) or self._resolve_user_id(),
+                    endpoint=self.agent.endpoint,
+                    external_caller=getattr(executor, "external_caller", False),
+                    public_link_caller=getattr(executor, "public_link_caller", False),
+                )
+        except Exception:
+            logger.exception("Failed to resolve the wiki tool config of a workflow step")
+            return None
+
     def _retrieve_node_sources(
         self, node_config: AgentNodeConfig, source_ids: Optional[Callable[[], list]] = None
     ) -> list:
@@ -2990,6 +3565,7 @@ class WorkflowEngine:
             list: Retrieved documents, empty when there was nothing to fetch.
         """
         from docsgpt.retriever.base import SearchOutcome, search_outcome_of
+        from docsgpt.retriever.labels import without_withheld_fields
         from docsgpt.retriever.retriever_creator import RetrieverCreator
         from docsgpt.retriever.stages.relevance import apply_relevance
 
@@ -3010,6 +3586,8 @@ class WorkflowEngine:
                 chat_history=[],
                 prompt="",
                 chunks=int(node_config.chunks) if node_config.chunks else 6,
+                model_id=node_config.model_id or self.agent.model_id,
+                model_user_id=self._node_model_user_id(node_config),
                 decoded_token=self.agent.decoded_token,
             )
             docs = retriever.search(query)
@@ -3029,6 +3607,11 @@ class WorkflowEngine:
                     or getattr(self.agent, "request_id", None),
                 )
             if docs:
+                # Screened here, so whatever prints them (the message, the system
+                # prompt, a later step) has the withheld or redacted text. Labels
+                # are read whole, since a template prints them uncut.
+                docs = self.agent._screen_tool_hits(docs, whole_labels=True)
+                docs = [without_withheld_fields(doc) for doc in docs]
                 # The parent copy still backs ``{{ source.* }}`` template
                 # resolution; the return value is what reaches the node agent.
                 if self._loop_item is not None:
@@ -3088,6 +3671,8 @@ class WorkflowEngine:
             completed_at=log.get("completed_at"),
             duration_ms=log.get("duration_ms"),
             error=log.get("error"),
+            error_detail=log.get("error_detail"),
+            error_prompt_id=log.get("error_prompt_id"),
             state_delta=log.get("state_delta", {}),
             tool_calls=log.get("tool_calls", []),
             attempts=[NodeAttemptLog(**attempt) for attempt in log.get("attempts", [])],
@@ -3099,6 +3684,8 @@ class WorkflowEngine:
                     completed_at=item.get("completed_at"),
                     duration_ms=item.get("duration_ms"),
                     error=item.get("error"),
+                    error_detail=item.get("error_detail"),
+                    error_prompt_id=item.get("error_prompt_id"),
                     steps=[cls._summary_entry(step) for step in item.get("steps", [])],
                 )
                 for item in log.get("items", [])

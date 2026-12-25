@@ -1,8 +1,9 @@
+import { ACTIONS } from '@/components/ui/actions';
 import { envVar } from '@/env';
 import type { TFunction } from 'i18next';
 import { focusRing } from '@/lib/utils';
 import { ExternalLink, Wallet } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
@@ -24,6 +25,7 @@ import {
 } from '../connectors/connectionErrors';
 import { Alert, AlertAction, AlertDescription } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
+import { ActionMenu } from '../components/ui/dropdown-menu';
 import { Modal } from '../components/ui/modal';
 import { SectionHeader } from '../components/ui/section-header';
 import { ActiveState } from '../models/misc';
@@ -149,13 +151,13 @@ function OutsidePayer({
           </p>
           {outside.can_take_over ? (
             <Button
+              place="row"
               type="button"
               variant="outline"
-              size="sm"
-              shape="pill"
               className="shrink-0"
               onClick={openTakeOver}
             >
+              <ACTIONS.takeOver.icon />
               {takeOverLabel}
             </Button>
           ) : null}
@@ -187,9 +189,14 @@ type AgentDetailsModalProps = {
   openApiWrites?: boolean;
 };
 
-export default function AgentDetailsModal({
+export default function AgentDetailsModal(props: AgentDetailsModalProps) {
+  // Keep local changes across openings, never across agents. Late responses
+  // then belong to the previous instance, including its URLs and confirms.
+  return <AgentDetails key={props.agent.id} {...props} />;
+}
+
+function AgentDetails({
   agent,
-  mode,
   modalState,
   setModalState,
   onKeyRegenerated,
@@ -219,9 +226,17 @@ export default function AgentDetailsModal({
 
   // Who pays for the key, link and webhook, and why they are paused: only
   // for a reader who manages them (the server leaves it out otherwise).
-  const [outside, setOutside] = useState<OutsideAccess | null>(
+  const [access, setAccess] = useState<OutsideAccess | null>(
     agent.outside_access ?? null,
   );
+  // Generate works before a newly published agent has a payer record. Keep
+  // it on until Turn off or an empty URL read. Until either source tells us,
+  // leave the state unknown so the modal doesn't claim the webhook is off.
+  const [localWebhook, setLocalWebhook] = useState<boolean>();
+  const outside =
+    access && localWebhook ? { ...access, webhook: true } : access;
+  const webhookOn = outside?.webhook ?? localWebhook;
+  const pendingOutside = useRef<{ webhookOff: boolean } | null>(null);
 
   const [sharedToken, setSharedToken] = useState<string | null>(
     agent.shared_token ?? null,
@@ -230,22 +245,47 @@ export default function AgentDetailsModal({
   const [webhookUrl, setWebhookUrl] = useState<string | null>(null);
   const [resetKeyConfirmState, setResetKeyConfirmState] =
     useState<ActiveState>('INACTIVE');
+  const [resetUrlConfirmState, setResetUrlConfirmState] =
+    useState<ActiveState>('INACTIVE');
+  const [turnOffConfirmState, setTurnOffConfirmState] =
+    useState<ActiveState>('INACTIVE');
   // A failed generate, shown in the modal until the next attempt.
   const [error, setError] = useState<string | null>(null);
   // A failed key reset, shown in its confirm.
   const [resetKeyError, setResetKeyError] = useState<string>();
+  // A failed webhook reset or turn off, shown in its confirm.
+  const [resetUrlError, setResetUrlError] = useState<string>();
+  const [turnOffError, setTurnOffError] = useState<string>();
   const [loadingStates, setLoadingStates] = useState({
     publicLink: false,
     apiKey: false,
     webhook: false,
+    webhookRead: false,
   });
 
-  const setLoading = (
-    key: 'publicLink' | 'apiKey' | 'webhook',
-    state: boolean,
-  ) => {
+  const setLoading = (key: keyof typeof loadingStates, state: boolean) => {
     setLoadingStates((prev) => ({ ...prev, [key]: state }));
   };
+  // The newest call of each key: only it ends the spinner, so an earlier
+  // opening's read that lands late doesn't stop this opening's wait.
+  const latestRun = useRef({
+    publicLink: 0,
+    apiKey: 0,
+    webhook: 0,
+    webhookRead: 0,
+  });
+  // Counts closings: a URL made or reset in an earlier opening that lands
+  // after closing isn't shown, so the next opening reads it again.
+  const opening = useRef(0);
+  // An operation that completes after switching agents must not start a
+  // payer refresh or forward a regenerated key to the new form.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+    };
+  }, []);
 
   /**
    * Runs one of the modal's calls and reports its failure.
@@ -256,27 +296,31 @@ export default function AgentDetailsModal({
    * @param onFailure Receives the failure message; the modal's Alert by default.
    */
   const run = async (
-    key: 'publicLink' | 'apiKey' | 'webhook',
+    key: keyof typeof loadingStates,
     request: () => Promise<Response>,
     onSuccess: (data: Record<string, string>) => void,
     onFailure: (message: string) => void = setError,
   ) => {
+    const call = ++latestRun.current[key];
     setLoading(key, true);
     setError(null);
     let failure: string | null = null;
     try {
       const response = await request();
-      if (response.ok) onSuccess(await response.json());
-      else
+      if (response.ok) {
+        const data = await response.json();
+        if (mounted.current) onSuccess(data);
+      } else
         failure =
           (await errorMessage(response, t)) ??
           t('modals.agentDetails.actionFailed');
     } catch {
       failure = t('modals.agentDetails.actionFailed');
     } finally {
-      setLoading(key, false);
+      if (mounted.current && latestRun.current[key] === call)
+        setLoading(key, false);
     }
-    if (failure !== null) onFailure(failure);
+    if (mounted.current && failure !== null) onFailure(failure);
   };
 
   /**
@@ -284,17 +328,23 @@ export default function AgentDetailsModal({
    * Admin who turns it on pays for it, which may end a pause.
    */
   const refreshOutside = async () => {
-    if (!outside || !agent.id) return;
+    if (!agent.id) return;
+    const read = { webhookOff: false };
+    pendingOutside.current = read;
     try {
       const response = await userService.getAgent(agent.id, token);
       if (!response.ok) return;
       const body = (await response.json()) as Partial<Agent>;
-      if (body.outside_access) {
-        setOutside(body.outside_access);
-        rememberOutsideAccess(agent.id, body.outside_access);
-      }
+      if (read !== pendingOutside.current || !body.outside_access) return;
+      const refreshed = read.webhookOff
+        ? { ...body.outside_access, webhook: false }
+        : body.outside_access;
+      setAccess(refreshed);
+      rememberOutsideAccess(agent.id, refreshed);
     } catch {
-      // The line keeps what it said; the next open reads it again.
+      // Keep the last known payer. The webhook's own response still applies.
+    } finally {
+      if (pendingOutside.current === read) pendingOutside.current = null;
     }
   };
 
@@ -308,15 +358,18 @@ export default function AgentDetailsModal({
       },
     );
 
-  const handleGenerateWebhook = () =>
-    run(
+  const handleGenerateWebhook = () => {
+    const at = opening.current;
+    return run(
       'webhook',
       () => userService.getAgentWebhook(agent.id ?? '', token),
       (data) => {
-        setWebhookUrl(data.webhook_url);
+        if (opening.current === at) setWebhookUrl(data.webhook_url);
+        setLocalWebhook(true);
         void refreshOutside();
       },
     );
+  };
 
   const handleRegenerateKey = () =>
     run(
@@ -334,11 +387,113 @@ export default function AgentDetailsModal({
       },
     );
 
+  /**
+   * Replaces the webhook URL; the old one stops working. A failure stays in
+   * the confirm, as a key reset's does.
+   */
+  const handleRegenerateWebhook = () => {
+    const at = opening.current;
+    return run(
+      'webhook',
+      () => userService.regenerateAgentWebhook(agent.id ?? '', token),
+      (data) => {
+        if (opening.current === at) setWebhookUrl(data.webhook_url);
+        setLocalWebhook(true);
+        void refreshOutside();
+      },
+      (message) => {
+        setResetUrlError(message);
+        throw new Error(message);
+      },
+    );
+  };
+
+  // A pending payer read may predate the removal. Only its webhook flag is
+  // stale. A public link or API key still needs the rest of the response.
+  const forgetWebhook = () => {
+    if (pendingOutside.current) pendingOutside.current.webhookOff = true;
+    setWebhookUrl(null);
+    setLocalWebhook(false);
+    setAccess((prev) => (prev ? { ...prev, webhook: false } : prev));
+  };
+
+  /**
+   * Turns the webhook off: its URL stops working and the section is back to
+   * Generate, which makes a new one.
+   */
+  const handleTurnOffWebhook = () =>
+    run(
+      'webhook',
+      () => userService.turnOffAgentWebhook(agent.id ?? '', token),
+      () => {
+        forgetWebhook();
+        // What is still on, and so who pays and whether it is paused.
+        void refreshOutside();
+      },
+      (message) => {
+        setTurnOffError(message);
+        throw new Error(message);
+      },
+    );
+
+  // A webhook that is on shows its URL from the start, so it can be copied,
+  // reset or turned off. The read never makes a URL: `webhook: true` may be
+  // stale (the page keeps the agent it loaded), and Generate's call would
+  // turn a webhook that is off by now back on.
+  useEffect(() => {
+    // A reset may still be in flight from the last opening. Read only
+    // once the write has settled, so the old URL cannot win that race.
+    if (
+      modalState !== 'ACTIVE' ||
+      !webhookOn ||
+      webhookUrl ||
+      loadingStates.webhook ||
+      !agent.id
+    )
+      return;
+    // A read that lands after closing, or after a turn off, says nothing
+    // about the URL now.
+    let live = true;
+    void run(
+      'webhookRead',
+      () => userService.readAgentWebhook(agent.id ?? '', token),
+      (data) => {
+        if (!live) return;
+        if (data.webhook_url) setWebhookUrl(data.webhook_url);
+        else forgetWebhook();
+      },
+      (message) => {
+        if (live) setError(message);
+      },
+    );
+    return () => {
+      live = false;
+    };
+  }, [modalState, webhookOn, webhookUrl, loadingStates.webhook, agent.id]);
+
+  // The modal stays mounted between openings, and the URL may be reset or
+  // turned off elsewhere meanwhile: closing forgets it, so the next opening
+  // reads it again.
+  useEffect(() => {
+    if (modalState === 'ACTIVE') return;
+    opening.current += 1;
+    setWebhookUrl(null);
+  }, [modalState]);
+
+  // Each follows its own field: the page hands down a new copy of the agent
+  // on every form edit, and what the modal turned on since isn't in it.
   useEffect(() => {
     setSharedToken(agent.shared_token ?? null);
+  }, [agent.id, agent.shared_token]);
+  useEffect(() => {
     setApiKey(agent.key ?? null);
-    setOutside(agent.outside_access ?? null);
-  }, [agent]);
+  }, [agent.id, agent.key]);
+  useEffect(() => {
+    setAccess(agent.outside_access ?? null);
+    return () => {
+      pendingOutside.current = null;
+    };
+  }, [agent.id, agent.outside_access]);
 
   // A locked team's agents are reached from nowhere outside it: nothing can
   // be turned on, and what is on is paused (the payer notice says so then).
@@ -381,20 +536,38 @@ export default function AgentDetailsModal({
               <OutsidePayer
                 agent={agent}
                 outside={outside}
-                onChange={setOutside}
+                onChange={(next) => {
+                  // A successful Take over supersedes an earlier payer read.
+                  pendingOutside.current = null;
+                  setAccess(next);
+                }}
               />
             ) : null}
             <div className="flex flex-col gap-3">
-              <div className="flex items-center gap-2">
+              <div>
                 <SectionHeader
                   as="h3"
                   size="xs"
+                  actions={
+                    !sharedToken && !teamLocked ? (
+                      <Button
+                        place="row"
+                        type="button"
+                        variant="outline"
+                        onClick={handleGeneratePublicLink}
+                        loading={loadingStates.publicLink}
+                      >
+                        <ACTIONS.generate.icon />
+                        {t('modals.agentDetails.generate')}
+                      </Button>
+                    ) : undefined
+                  }
                   title={t('modals.agentDetails.publicLink')}
                 />
               </div>
               {sharedToken ? (
                 <div className="flex flex-col gap-2">
-                  <p className="text-foreground inline text-sm leading-normal font-medium wrap-anywhere">
+                  <p className="text-foreground flex min-w-0 items-center gap-2 text-sm leading-normal font-medium wrap-anywhere">
                     <a
                       href={`${baseURL}/shared/agent/${sharedToken}`}
                       target="_blank"
@@ -405,8 +578,7 @@ export default function AgentDetailsModal({
                     </a>
                     <CopyButton
                       textToCopy={`${baseURL}/shared/agent/${sharedToken}`}
-                      size="xs"
-                      className="absolute -mt-0.5 ml-1 inline-flex"
+                      className="shrink-0"
                     />
                   </p>
                   <Button
@@ -425,16 +597,10 @@ export default function AgentDetailsModal({
                     </a>
                   </Button>
                 </div>
-              ) : teamLocked ? null : (
-                <Button
-                  type="button"
-                  variant="outline-primary"
-                  shape="pill"
-                  onClick={handleGeneratePublicLink}
-                  loading={loadingStates.publicLink}
-                >
-                  {t('modals.agentDetails.generate')}
-                </Button>
+              ) : (
+                <p className="text-muted-foreground text-sm">
+                  {t('modals.agentDetails.notGenerated')}
+                </p>
               )}
             </div>
             <div className="flex flex-col gap-3">
@@ -442,83 +608,108 @@ export default function AgentDetailsModal({
                 as="h3"
                 size="xs"
                 title={t('modals.agentDetails.apiKey')}
+                actions={
+                  apiKey && !apiKey.includes('...') ? (
+                    <Button size="inline" asChild variant="link">
+                      <a
+                        href={`https://widget.docsgpt.cloud/?api-key=${apiKey}`}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                      >
+                        {t('modals.agentDetails.test')}
+                        <ExternalLink />
+                      </a>
+                    </Button>
+                  ) : !teamLocked && (apiKey || agent.status !== 'draft') ? (
+                    <Button
+                      type="button"
+                      place="row"
+                      variant={apiKey ? 'ghost-destructive' : 'outline'}
+                      onClick={() => setResetKeyConfirmState('ACTIVE')}
+                      loading={loadingStates.apiKey}
+                    >
+                      {apiKey ? (
+                        <>
+                          <ACTIONS.reset.icon />
+                          {t('modals.agentDetails.resetKey')}
+                        </>
+                      ) : (
+                        <>
+                          <ACTIONS.generate.icon />
+                          {t('modals.agentDetails.generate')}
+                        </>
+                      )}
+                    </Button>
+                  ) : undefined
+                }
               />
               {apiKey ? (
-                <div className="flex flex-col gap-2">
-                  <div className="flex items-center gap-2">
-                    <div className="text-foreground text-sm leading-normal font-medium wrap-anywhere">
-                      {apiKey}
-                      {!apiKey.includes('...') && (
-                        <CopyButton
-                          textToCopy={apiKey}
-                          size="xs"
-                          className="absolute -mt-0.5 ml-1 inline-flex"
-                        />
-                      )}
-                    </div>
-                    {!apiKey.includes('...') && (
-                      <Button
-                        asChild
-                        variant="outline-primary"
-                        size="sm"
-                        shape="pill"
-                        className="group ml-8 w-[101px]"
-                      >
-                        <a
-                          href={`https://widget.docsgpt.cloud/?api-key=${apiKey}`}
-                          target="_blank"
-                          rel="noopener noreferrer"
-                        >
-                          {t('modals.agentDetails.test')}
-                          <ExternalLink />
-                        </a>
-                      </Button>
-                    )}
-                    {apiKey.includes('...') && !teamLocked && (
-                      <Button
-                        type="button"
-                        onClick={() => setResetKeyConfirmState('ACTIVE')}
-                        loading={loadingStates.apiKey}
-                        variant="outline-primary"
-                        size="sm"
-                        shape="pill"
-                        className="ml-8"
-                      >
-                        {t('modals.agentDetails.resetKey')}
-                      </Button>
-                    )}
-                  </div>
+                <div className="text-foreground flex min-w-0 items-center gap-2 text-sm font-medium wrap-anywhere">
+                  {apiKey}
+                  {!apiKey.includes('...') && (
+                    <CopyButton textToCopy={apiKey} />
+                  )}
                 </div>
-              ) : teamLocked ? null : agent.status === 'draft' ? (
-                // A draft has no key yet: the first one is minted on publish.
-                <p className="text-muted-foreground text-sm">
-                  {t('modals.agentDetails.apiKeyAfterPublish')}
-                </p>
               ) : (
-                // No key shown on a published agent: minting one replaces
-                // any key it has, so it goes through the reset confirmation.
-                <Button
-                  type="button"
-                  variant="outline-primary"
-                  shape="pill"
-                  onClick={() => setResetKeyConfirmState('ACTIVE')}
-                  loading={loadingStates.apiKey}
-                >
-                  {t('modals.agentDetails.generate')}
-                </Button>
+                <p className="text-muted-foreground text-sm">
+                  {agent.status === 'draft'
+                    ? t('modals.agentDetails.apiKeyAfterPublish')
+                    : t('modals.agentDetails.notGenerated')}
+                </p>
               )}
             </div>
             <div className="flex flex-col gap-3">
-              <div className="flex items-center gap-2">
+              <div>
                 <SectionHeader
                   as="h3"
                   size="xs"
+                  actions={
+                    teamLocked ? undefined : !webhookUrl ? (
+                      <Button
+                        place="row"
+                        type="button"
+                        variant="outline"
+                        onClick={handleGenerateWebhook}
+                        loading={
+                          loadingStates.webhook || loadingStates.webhookRead
+                        }
+                      >
+                        <ACTIONS.generate.icon />
+                        {t('modals.agentDetails.generate')}
+                      </Button>
+                    ) : (
+                      <>
+                        <Button
+                          type="button"
+                          place="row"
+                          variant="ghost-destructive"
+                          onClick={() => setResetUrlConfirmState('ACTIVE')}
+                          loading={loadingStates.webhook}
+                        >
+                          <ACTIONS.reset.icon />
+                          {t('modals.agentDetails.resetUrl')}
+                        </Button>
+                        <ActionMenu
+                          size="panel"
+                          triggerLabel={t('modals.agentDetails.webhookActions')}
+                          options={[
+                            {
+                              icon: ACTIONS.turnOff.icon,
+                              label: t('modals.agentDetails.turnOffWebhook'),
+                              variant: 'destructive',
+                              onClick: () => setTurnOffConfirmState('ACTIVE'),
+                            },
+                          ]}
+                        />
+                      </>
+                    )
+                  }
                   title={t('modals.agentDetails.webhookUrl')}
                 />
               </div>
               {webhookUrl ? (
                 <div className="flex flex-col gap-2">
-                  <p className="text-foreground text-sm leading-normal font-medium wrap-anywhere">
+                  <p className="text-foreground flex min-w-0 items-center gap-2 text-sm leading-normal font-medium wrap-anywhere">
                     <a
                       href={webhookUrl}
                       target="_blank"
@@ -527,11 +718,7 @@ export default function AgentDetailsModal({
                     >
                       {webhookUrl}
                     </a>
-                    <CopyButton
-                      textToCopy={webhookUrl}
-                      size="xs"
-                      className="absolute -mt-0.5 ml-1 inline-flex"
-                    />
+                    <CopyButton textToCopy={webhookUrl} className="shrink-0" />
                   </p>
                   <Button
                     variant="link"
@@ -549,17 +736,11 @@ export default function AgentDetailsModal({
                     </a>
                   </Button>
                 </div>
-              ) : teamLocked ? null : (
-                <Button
-                  type="button"
-                  variant="outline-primary"
-                  shape="pill"
-                  onClick={handleGenerateWebhook}
-                  loading={loadingStates.webhook}
-                >
-                  {t('modals.agentDetails.generate')}
-                </Button>
-              )}
+              ) : webhookOn === false ? (
+                <p className="text-muted-foreground text-sm">
+                  {t('modals.agentDetails.notGenerated')}
+                </p>
+              ) : null}
             </div>
             {/* Changes others can make as the owner, through the API, the
                 widget and the public link alike: the modal's last group. It
@@ -588,6 +769,32 @@ export default function AgentDetailsModal({
         submitLabel={t('modals.agentDetails.reset')}
         handleSubmit={handleRegenerateKey}
         error={resetKeyError}
+        variant="destructive"
+      />
+      <ConfirmationModal
+        message={t('modals.agentDetails.resetWebhookConfirm', {
+          interpolation: { escapeValue: false },
+          name: agent.name,
+        })}
+        description={t('modals.agentDetails.resetWebhookConsequence')}
+        modalState={resetUrlConfirmState}
+        setModalState={setResetUrlConfirmState}
+        submitLabel={t('modals.agentDetails.reset')}
+        handleSubmit={handleRegenerateWebhook}
+        error={resetUrlError}
+        variant="destructive"
+      />
+      <ConfirmationModal
+        message={t('modals.agentDetails.turnOffWebhookConfirm', {
+          interpolation: { escapeValue: false },
+          name: agent.name,
+        })}
+        description={t('modals.agentDetails.turnOffWebhookConsequence')}
+        modalState={turnOffConfirmState}
+        setModalState={setTurnOffConfirmState}
+        submitLabel={t('modals.agentDetails.turnOff')}
+        handleSubmit={handleTurnOffWebhook}
+        error={turnOffError}
         variant="destructive"
       />
     </>

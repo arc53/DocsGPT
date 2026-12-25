@@ -17,7 +17,7 @@ from docsgpt.core.settings import settings
 from docsgpt.decisions import Budget, Request, record, usage
 from docsgpt.decisions.backends.http import DecideBackend
 from docsgpt.decisions.latency import SpeedProfile
-from docsgpt.decisions.models import V02, version
+from docsgpt.decisions.models import V03, version
 from docsgpt.guardrails.config import GuardrailsConfig
 from docsgpt.guardrails.engine import GuardrailEngine
 from docsgpt.guardrails.types import Stage
@@ -62,10 +62,10 @@ class TestSpan:
         assert span.kind == tracing.KIND_DECISION == "decision" and span.name == "decision injection_input"
         assert span.parent_id == guardrail.id and span.status == tracing.STATUS_OK
         a = span.attributes
-        assert a["gen_ai.operation.name"] == "decide" and a["gen_ai.request.model"] == V02.id
+        assert a["gen_ai.operation.name"] == "decide" and a["gen_ai.request.model"] == V03.id
         assert (a["docsgpt.decision.feature"], a["docsgpt.decision.mode"], a["docsgpt.decision.lane"]) == (
             "injection_input", "local", "hot")
-        assert (a["docsgpt.decision.runtime"], a["docsgpt.decision.version"]) == ("onnx-int8", version(V02))
+        assert (a["docsgpt.decision.runtime"], a["docsgpt.decision.version"]) == ("onnx-int8", version(V03))
         assert (a["docsgpt.decision.states"], a["docsgpt.decision.questions"], a["docsgpt.decision.answered"]) == (
             2, 3, 2)
         assert a["docsgpt.decision.status"] == "ok" and "docsgpt.decision.reason" not in a
@@ -139,9 +139,9 @@ class TestUsage:
         decisions.decide("c", {"q": NOUL}, feature="rag_rerank")
         decisions.decide("d", {"q": NOUL}, feature="injection_input")
         counts = _counts()
-        calls, states, answered, ms, queue_ms = counts[("rag_rerank", "local", version(V02), "ok")]
+        calls, states, answered, ms, queue_ms = counts[("rag_rerank", "local", version(V03), "ok")]
         assert (calls, states, answered) == (2, 3, 3) and ms > 0 and queue_ms >= 0
-        assert counts[("injection_input", "local", version(V02), "ok")][:3] == [1, 1, 1]
+        assert counts[("injection_input", "local", version(V03), "ok")][:3] == [1, 1, 1]
 
     def test_an_unavailable_call_is_counted_as_one(self, monkeypatch):
         monkeypatch.setattr(settings, "DECISION_MODE", "api")
@@ -191,7 +191,7 @@ class TestOtel:
         monkeypatch.setattr(settings, "TRACES_OTEL_EXPORT", True)
         reader = InMemoryMetricReader()
         provider = MeterProvider(metric_readers=[reader])
-        trace_otel.record_decision_metrics(feature="injection_input", status="ok", model=V02.id, input_tokens=170,
+        trace_otel.record_decision_metrics(feature="injection_input", status="ok", model=V03.id, input_tokens=170,
                                            duration_s=0.2, error_type=None, meter_provider=provider)
         metrics = {m.name: m for rm in reader.get_metrics_data().resource_metrics
                    for sm in rm.scope_metrics for m in sm.metrics}

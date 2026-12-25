@@ -1,4 +1,5 @@
-import { FolderInput, Pencil, Trash2 } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { FolderInput } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -101,7 +102,7 @@ export function useFolderMenu(
     if (!canEdit) return moveOut ? [moveOut] : [];
     return [
       {
-        icon: Pencil,
+        icon: ACTIONS.edit.icon,
         label: t('folders.rename'),
         onClick: () => setDialog({ mode: 'rename', folder }),
       },
@@ -112,11 +113,10 @@ export function useFolderMenu(
       },
       ...(moveOut ? [moveOut] : []),
       {
-        icon: Trash2,
+        icon: ACTIONS.delete.icon,
         label: t('folders.delete'),
         onClick: () => setDialog({ mode: 'delete', folder }),
         variant: 'destructive',
-        separatorBefore: true,
       },
     ];
   };

@@ -442,8 +442,9 @@ describe('Teams page', () => {
   it('swaps the list toolbar for the crumb row and tabs when a team is open', async () => {
     await render();
     expect(body().querySelector('[data-slot="page-toolbar"]')).toBeNull();
-    // Editing and deleting the team moved to its Settings tab.
-    expect(body().querySelector('[data-testid="team-menu"]')).toBeNull();
+    const actions = body().querySelector('[data-testid="team-menu"]');
+    expect(actions?.textContent).toContain('settings.teams.transfer.title');
+    expect(actions?.textContent).toContain('settings.teams.deleteTeam');
     expect(
       body().querySelector('nav[aria-label="settings.teams.tabs.label"]'),
     ).not.toBeNull();

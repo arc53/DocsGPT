@@ -1,3 +1,5 @@
+import { scheduleStatusLevel } from '@/agents/schedules/scheduleStatusLevel';
+import { worstStatus } from '@/components/ui/status-level';
 import { dayKey, hourOf } from './dates';
 import type { CalendarEvent, EventState, ScheduleEvent } from './types';
 
@@ -45,7 +47,14 @@ export const SYNC_CLASS =
 
 /** An event's look: a sync's, else its state's. */
 export function eventClass(event: CalendarEvent): string {
-  return event.kind === 'sync' ? SYNC_CLASS : STATE_CLASS[event.state];
+  if (event.kind === 'sync') return SYNC_CLASS;
+  if (event.state === 'paused' && event.autopaused) return STATE_CLASS.failed;
+  if (event.state === 'failed') {
+    const { level } = scheduleStatusLevel(event.state, event);
+    if (level === 'neutral') return STATE_CLASS.skipped;
+    if (level === 'warning') return STATE_CLASS.missed;
+  }
+  return STATE_CLASS[event.state];
 }
 
 /** How many slots an event stands for: a summed-up day's count, else one. */
@@ -54,6 +63,25 @@ export const eventCount = (event: CalendarEvent): number => event.count ?? 1;
 /** How many slots a frequent block's day has. */
 export const blockCount = (block: FrequentBlock): number =>
   block.events.reduce((sum, event) => sum + eventCount(event), 0);
+
+// Keep the context of the slot that represents the day, for example
+// a payer skip among overlaps or a failure among declined requests.
+export function blockEvent(events: ScheduleEvent[]): ScheduleEvent {
+  const pause = events.find(
+    (slot) => slot.state === 'paused' && slot.autopaused,
+  );
+  if (pause) return pause;
+  const state = blockState(events);
+  const slots = events.filter(
+    (slot) =>
+      slot.state === state || (state === 'failed' && slot.state === 'timeout'),
+  );
+  const levels = slots.map(
+    (slot) => scheduleStatusLevel(slot.state, slot).level,
+  );
+  const worst = worstStatus(levels);
+  return slots.find((_, index) => levels[index] === worst) ?? events[0];
+}
 
 /** The worst state among a block's runs, which colours the block. */
 export function blockState(events: CalendarEvent[]): EventState {

@@ -1,3 +1,4 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import { createPortal } from 'react-dom';
 import React, {
   useCallback,
@@ -127,6 +128,8 @@ export interface TreeBrowserProps {
   sortEntries?: boolean;
   /** Top-right action area (e.g. Add File button, Sync button). */
   topRightAction: React.ReactNode;
+  /** Whether the source has its own primary action above Add chunk. */
+  hasPrimaryAction?: boolean;
   /**
    * The source's ⋯, last in the title row (PathHeader's `menu`). Never
    * portalled: an embedded tree's host draws its own.
@@ -316,6 +319,7 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
   columnOrder = 'size-first',
   sortEntries = false,
   topRightAction,
+  hasPrimaryAction = false,
   headerMenu,
   statusLabel,
   getRowMenuOptions,
@@ -987,8 +991,8 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
 
   const headerActions = (
     <>
-      {statusLabel && (
-        <div className="text-muted-foreground text-sm">{statusLabel}</div>
+      {embedded && statusLabel && (
+        <StatusTag level="progress" label={statusLabel} />
       )}
       {topRightAction}
     </>
@@ -1008,7 +1012,16 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
         }
         parents={embedded ? [] : undefined}
         segments={embedded ? rest : treeCrumbs}
-        badge={embedded ? undefined : badge}
+        badge={
+          embedded ? undefined : (
+            <>
+              {badge}
+              {statusLabel && (
+                <StatusTag level="progress" label={statusLabel} />
+              )}
+            </>
+          )
+        }
         byline={byline}
         actions={headerActions}
         menu={embedded ? undefined : headerMenu}
@@ -1150,6 +1163,7 @@ const TreeBrowser: React.FC<TreeBrowserProps> = ({
       <Chunks
         key={file.id}
         embedded
+        secondaryAdd={hasPrimaryAction}
         documentId={docId}
         documentName={sourceName}
         handleGoBack={() => setSelectedFile(null)}

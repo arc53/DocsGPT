@@ -423,6 +423,89 @@ def sent_check(sent_texts: Iterable[Any]) -> Callable[[Dict[str, Any]], bool]:
     return is_sent
 
 
+@dataclass
+class ExcerptCandidates:
+    """The chunks :func:`excerpts_for_source` chooses from.
+
+    Attributes:
+        chunks: ``{"doc_id", "text", "metadata"}`` rows in document order.
+        chosen: The documents :func:`choose_documents` picks, when they were
+            picked before the read (only their chunks were read); None when
+            every candidate's chunks were.
+    """
+
+    chunks: List[Dict[str, Any]]
+    chosen: Optional[List[str]] = None
+
+
+def excerpt_candidate_chunks(store: Any, report: Any) -> ExcerptCandidates:
+    """Read the chunks the excerpts of a ranked source choose from (the documents of step 1).
+
+    On a store with the narrow reads (``excerpt_chunks``, pgvector), only the
+    documents :func:`choose_documents` can pick are read: the first
+    :data:`EXCERPT_FILES` when the question names no code, else those whose
+    names (their first chunk's) hold one. The rows are those the full read
+    returns for them, without ``parent_text``. Choosing by text needs every
+    candidate's text, and a candidate without a chunk inside the read's limit
+    changes the pick, so either reads every candidate, as does a document
+    filter or another store.
+
+    Args:
+        store: The source's store.
+        report: The source's ``lexical_rank.LexicalReport``.
+
+    Returns:
+        ExcerptCandidates: The chunks, and the documents picked when they were.
+    """
+    ranked = list(report.ranked_documents[:CANDIDATE_FILES])
+    if not ranked:
+        return ExcerptCandidates([])
+    if getattr(report, "doc_ids", None) is not None or not callable(getattr(store, "excerpt_chunks", None)):
+        return ExcerptCandidates(store.chunks_of_documents(ranked))
+    identifiers = report.analysis.identifiers
+    if identifiers:
+        firsts = store.document_first_chunks(ranked)
+        codes = set(identifiers)
+        keep = [key for key in ranked if key in firsts and codes & _document_names([firsts[key]])][:EXCERPT_FILES]
+        if not keep:
+            return ExcerptCandidates(store.chunks_of_documents(ranked))
+    else:
+        keep = ranked[:EXCERPT_FILES]
+    chunks = store.excerpt_chunks(ranked, keep)
+    if {document_key(chunk.get("metadata") or {}) for chunk in chunks} != set(keep):
+        return ExcerptCandidates(store.chunks_of_documents(ranked))
+    return ExcerptCandidates(chunks, keep)
+
+
+#: The offsets a lean row was read with, together with its text: they stay those of that read, as
+#: the excerpt assembly joins overlapping chunks by them.
+_POSITION_FIELDS = ("char_start", "char_end")
+
+
+def _read_metadata(store: Any, chunks: Sequence[Dict[str, Any]]) -> None:
+    """Give the lean rows among ``chunks`` (``"_lean"``, text and position only) their metadata, in one read.
+
+    The metadata is read after the text, so a chunk edited in between would
+    pair its old text with its new offsets (an edit of the text clears
+    them); the offsets stay those read with the text, and only the rest
+    (names, labels) comes from the later read.
+    """
+    lean = [chunk for chunk in chunks if chunk.get("_lean")]
+    if not lean:
+        return
+    found = store.metadata_by_ids(chunk["doc_id"] for chunk in lean)
+    for chunk in lean:
+        metadata = found.get(str(chunk["doc_id"]))
+        if metadata is None:
+            continue
+        if isinstance(metadata, dict):
+            read_with_text = chunk.get("metadata") or {}
+            metadata = {key: value for key, value in metadata.items() if key not in _POSITION_FIELDS}
+            metadata.update({key: read_with_text[key] for key in _POSITION_FIELDS if key in read_with_text})
+        chunk["metadata"] = metadata
+        chunk.pop("_lean", None)
+
+
 def excerpts_for_source(
     store: Any,
     report: Any,
@@ -431,6 +514,12 @@ def excerpts_for_source(
     limit: int = MAX_EXCERPTS,
 ) -> List[Excerpt]:
     """The excerpt windows of one source ranked with its word-rarity index.
+
+    The chunks are those of :func:`excerpt_candidate_chunks`, read beside the
+    rest of the retrieval when the ranking started it
+    (``report.excerpt_prefetch``). Rows read with their position only get
+    their metadata where it is used: each chosen document's first chunk (its
+    names) and each excerpt's chunk (its labels).
 
     Args:
         store: The source's store (``chunks_of_documents``).
@@ -442,22 +531,37 @@ def excerpts_for_source(
     Returns:
         list: The excerpts, best first; empty when nothing beyond what was sent matches.
     """
+    prefetch = getattr(report, "excerpt_prefetch", None)
+    if prefetch is not None:
+        report.excerpt_prefetch = None
+        try:
+            candidates = prefetch.result_or(lambda: excerpt_candidate_chunks(store, report))
+        finally:
+            prefetch.close()
+    else:
+        candidates = excerpt_candidate_chunks(store, report)
     ranked = list(report.ranked_documents[:CANDIDATE_FILES])
     if not ranked:
         return []
     chunks_by_document: Dict[str, List[Dict[str, Any]]] = {}
     allowed = set(report.doc_ids) if getattr(report, "doc_ids", None) is not None else None
-    for chunk in store.chunks_of_documents(ranked):
+    for chunk in candidates.chunks:
         metadata = chunk.get("metadata") or {}
         # Under a document filter, only chunks of the filtered documents (by their own doc_id).
         if allowed is not None and metadata.get("doc_id") not in allowed:
             continue
         chunks_by_document.setdefault(document_key(metadata), []).append(chunk)
-    chosen = choose_documents(ranked, chunks_by_document, report.analysis.identifiers)
+    chosen = candidates.chosen
+    if chosen is None:
+        chosen = choose_documents(ranked, chunks_by_document, report.analysis.identifiers)
     documents = [
-        (key, _limit_long(sorted(chunks_by_document[key], key=_location), report.stage_scores)) for key in chosen
+        (key, _limit_long(sorted(chunks_by_document[key], key=_location), report.stage_scores))
+        for key in chosen if chunks_by_document.get(key)
     ]
-    return best_excerpts(question, documents, is_sent, limit=limit)
+    _read_metadata(store, [chunks[0] for _, chunks in documents if chunks])
+    found = best_excerpts(question, documents, is_sent, limit=limit)
+    _read_metadata(store, [excerpt.chunk for excerpt in found])
+    return found
 
 
 #: Characters a search tool's hit is cut to; a passage up to :data:`HIT_SLACK` longer is shown whole.

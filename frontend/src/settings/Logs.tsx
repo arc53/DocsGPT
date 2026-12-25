@@ -1,10 +1,12 @@
+import { StatusMark } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
+import RowAction from '../activity/RowAction';
 import {
-  Activity,
-  ChevronRight,
-  ThumbsDown,
-  ThumbsUp,
-  WandSparkles,
-} from 'lucide-react';
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '@/components/ui/tooltip';
+import { ChevronRight, ThumbsDown, ThumbsUp, WandSparkles } from 'lucide-react';
 import React, { useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -59,7 +61,12 @@ import {
 import LabelChips from './LabelChips';
 import TraceChips from './traces/TraceChips';
 import TraceSheet from './traces/TraceSheet';
-import { isLogLabel, LOG_LABELS, revealElement } from './logsLinks';
+import {
+  isLogLabel,
+  LOG_LABELS,
+  logsDrilldownPath,
+  revealElement,
+} from './logsLinks';
 import {
   mergeLoadedPages,
   newestFirst,
@@ -176,15 +183,21 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
   // Chip names of the agent's overlapping topics (`tag:<id>`), then from
   // each page's `tag_names`.
   const [pageTagNames, setPageTagNames] = useState<Record<string, string>>({});
-  const agentTopics = analytics?.topics ?? [];
-  const tagNames = {
-    ...pageTagNames,
-    ...Object.fromEntries(
-      agentTopics
-        .filter((topic) => topic.label.startsWith('tag:'))
-        .map((topic) => [topic.label.slice('tag:'.length), topic.name]),
-    ),
-  };
+  const agentTopics = React.useMemo(
+    () => analytics?.topics ?? [],
+    [analytics?.topics],
+  );
+  const tagNames = React.useMemo(
+    () => ({
+      ...pageTagNames,
+      ...Object.fromEntries(
+        agentTopics
+          .filter((topic) => topic.label.startsWith('tag:'))
+          .map((topic) => [topic.label.slice('tag:'.length), topic.name]),
+      ),
+    }),
+    [agentTopics, pageTagNames],
+  );
   const [logsByPage, setLogsByPage] = useState<Record<number, LogData[]>>({});
   const [page, setPage] = useState(1);
   const [hasMore, setHasMore] = useState(true);
@@ -674,6 +687,8 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
           targetMessageId={messageTarget}
           tagNames={tagNames}
           improvePathOf={improvePathOf}
+          agentId={agentId}
+          conversationFilter={conversationFilter}
         />
       </div>
       <TraceSheet
@@ -714,6 +729,10 @@ type LogsTableProps = {
   tagNames: Record<string, string>;
   /** Where a row's "Improve the agent" goes; null offers none. */
   improvePathOf: (log: LogData) => string | null;
+  /** The agent whose Logs these are; left out on the account's. */
+  agentId?: string;
+  /** The conversation the list is narrowed to. */
+  conversationFilter: string | null;
 };
 function LogsTable({
   logs,
@@ -727,6 +746,8 @@ function LogsTable({
   targetMessageId,
   tagNames,
   improvePathOf,
+  agentId,
+  conversationFilter,
 }: LogsTableProps) {
   const { t } = useTranslation();
   const [openLogId, setOpenLogId] = useState<string | null>(null);
@@ -766,13 +787,9 @@ function LogsTable({
     revealElement(row, 'nearest');
   }, [logs, targetMessageId, loading, failed, hasMore, setPage]);
 
-  const handleLogToggle = (logId: string) => {
-    if (openLogId === logId) {
-      setOpenLogId(null);
-    } else {
-      setOpenLogId(logId);
-    }
-  };
+  const handleLogToggle = React.useCallback((logId: string) => {
+    setOpenLogId((current) => (current === logId ? null : logId));
+  }, []);
 
   // Loads the next page as the end of the list nears the screen.
   const sentinelRef = useScrollSentinel(
@@ -814,6 +831,8 @@ function LogsTable({
             onViewTrace={onViewTrace}
             tagNames={tagNames}
             improvePath={improvePathOf(log)}
+            agentId={agentId}
+            conversationFilter={conversationFilter}
           />
         ))}
         <div ref={sentinelRef} aria-hidden="true" className="h-px w-full" />
@@ -839,13 +858,16 @@ function formatDuration(start?: string, end?: string): string | null {
   return formatDurationMs(ms);
 }
 
-function Log({
+// Appending a page or opening a row leaves the other rows unchanged.
+const Log = React.memo(function Log({
   log,
   isOpen,
   onToggle,
   onViewTrace,
   tagNames,
   improvePath,
+  agentId,
+  conversationFilter,
 }: {
   log: LogData;
   isOpen: boolean;
@@ -854,6 +876,8 @@ function Log({
   tagNames: Record<string, string>;
   /** The agent form's drawer on this conversation; null offers none. */
   improvePath: string | null;
+  agentId?: string;
+  conversationFilter: string | null;
 }) {
   const { t } = useTranslation();
   const bodyId = useId();
@@ -869,19 +893,60 @@ function Log({
   // closing can animate.
   const [opened, setOpened] = useState(isOpen);
   if (isOpen && !opened) setOpened(true);
-  const logLevelColor = {
-    info: 'text-success',
-    error: 'text-destructive',
-    warning: 'text-warning',
-  };
+  const failureLabel = failedStep
+    ? failedStep.total
+      ? t('settings.logs.failedAtStepOf', {
+          step: failedStep.step,
+          total: failedStep.total,
+        })
+      : t('settings.logs.failedAtStep', { step: failedStep.step })
+    : null;
+  const signal =
+    log.level === 'error' || failureLabel
+      ? {
+          level: 'danger' as const,
+          label: failureLabel || t('settings.logs.levels.error'),
+        }
+      : log.running || log.waiting
+        ? {
+            level: 'progress' as const,
+            label: t(
+              log.running ? 'settings.logs.running' : 'settings.logs.waiting',
+            ),
+          }
+        : log.level === 'warning'
+          ? {
+              level: 'warning' as const,
+              label: t('settings.logs.levels.warning'),
+            }
+          : null;
   const filteredLog = Object.fromEntries(
     Object.entries(log).filter(([key]) => !COPY_OMITS.includes(key)),
   );
 
-  const detailRows: [string, string][] = [];
+  const detailRows: [string, React.ReactNode][] = [];
+  // The conversation's id leads to all of its rows, unless the list shows
+  // those already or the filter would not take the id.
+  const conversationId = log.conversation_id;
+  const conversationRow: [string, React.ReactNode] | null = conversationId
+    ? [
+        t('settings.logs.detail.conversation'),
+        isUuid(conversationId) &&
+        conversationId.toLowerCase() !== conversationFilter?.toLowerCase() ? (
+          <Button variant="link" size="text" asChild>
+            <Link to={logsDrilldownPath({ agentId, conversationId })}>
+              {conversationId}
+            </Link>
+          </Button>
+        ) : (
+          conversationId
+        ),
+      ]
+    : null;
   if (log.event_type === 'chat') {
     if (log.agent_id)
       detailRows.push([t('settings.logs.detail.agent'), log.agent_id]);
+    if (conversationRow) detailRows.push(conversationRow);
     if (log.tool_calls?.length)
       detailRows.push([
         t('settings.logs.detail.toolCalls'),
@@ -918,11 +983,7 @@ function Log({
     const duration = formatDuration(log.started_at, log.finished_at);
     if (duration)
       detailRows.push([t('settings.logs.detail.duration'), duration]);
-    if (log.conversation_id)
-      detailRows.push([
-        t('settings.logs.detail.conversation'),
-        log.conversation_id,
-      ]);
+    if (conversationRow) detailRows.push(conversationRow);
   } else if (log.event_type === 'workflow') {
     if (log.workflow_name)
       detailRows.push([t('settings.logs.detail.workflow'), log.workflow_name]);
@@ -1035,6 +1096,22 @@ function Log({
             isOpen && 'rotate-90',
           )}
         />
+        <span
+          className="mt-px grid size-4 shrink-0 place-items-center"
+          data-slot="log-status"
+        >
+          {signal && (
+            <StatusMark
+              {...signal}
+              focusable={false}
+              hint={
+                failedStep?.title
+                  ? `${signal.label} · ${failedStep.title}`
+                  : undefined
+              }
+            />
+          )}
+        </span>
         <span className="flex min-w-0 flex-1 flex-col gap-1">
           <span className="flex flex-row flex-wrap gap-2">
             <span className="text-muted-foreground text-xs">{`${log.timestamp}`}</span>
@@ -1048,15 +1125,15 @@ function Log({
                 {t(`settings.logs.origin.${log.origin}`)}
               </span>
             )}
-            <span className="text-warning text-xs">{`[${log.action}]`}</span>
+            <span className="text-muted-foreground text-xs">{`[${log.action}]`}</span>
             {(log.running || log.waiting) && (
               <>
                 {log.running ? (
-                  <span className="text-info text-xs">
+                  <span className="text-muted-foreground text-xs">
                     {t('settings.logs.running')}
                   </span>
                 ) : (
-                  <span className="text-warning text-xs">
+                  <span className="text-muted-foreground text-xs">
                     {t('settings.logs.waiting')}
                   </span>
                 )}
@@ -1084,15 +1161,8 @@ function Log({
             )}
             {failedStep && (
               <>
-                <span className="text-destructive text-xs">
-                  {failedStep.total
-                    ? t('settings.logs.failedAtStepOf', {
-                        step: failedStep.step,
-                        total: failedStep.total,
-                      })
-                    : t('settings.logs.failedAtStep', {
-                        step: failedStep.step,
-                      })}
+                <span className="text-muted-foreground text-xs">
+                  {failureLabel}
                 </span>
                 {failedStep.title && (
                   <span className="text-muted-foreground text-xs">
@@ -1118,12 +1188,7 @@ function Log({
                 {formatDurationMs(log.trace.duration_ms)}
               </span>
             )}
-            <span
-              className={cn(
-                'min-w-0 flex-1 basis-60 font-sans text-xs wrap-break-word',
-                logLevelColor[log.level],
-              )}
-            >
+            <span className="text-foreground min-w-0 flex-1 basis-60 font-sans text-xs wrap-break-word">
               {`${log.question}`.length > 250
                 ? `${log.question.substring(0, 250)}...`
                 : log.question}
@@ -1136,38 +1201,46 @@ function Log({
       <Collapsible open={isOpen} id={bodyId}>
         {opened && (
           <div className="bg-secondary rounded-b-xl px-4 py-3">
-            {(log.trace || improvePath) && (
-              <div className="flex flex-wrap items-center gap-2 px-2 pb-3">
-                {log.trace && (
-                  <Button
-                    variant="outline"
-                    size="sm"
-                    onClick={() => log.trace && onViewTrace(log.trace.ref)}
-                  >
-                    <Activity />
-                    {log.trace.count > 1
+            <div className="flex flex-wrap items-center gap-2 px-2 pb-3 font-sans">
+              {log.trace && (
+                <RowAction
+                  icon={ACTIONS.viewTrace.icon}
+                  label={
+                    log.trace.count > 1
                       ? t('settings.logs.trace.viewRounds', {
                           count: log.trace.count,
                         })
-                      : t('settings.logs.trace.view')}
-                  </Button>
-                )}
-                {improvePath && (
-                  <Button variant="outline" size="sm" asChild>
-                    <Link to={improvePath} data-slot="improve-agent">
-                      <WandSparkles />
-                      {t('drafter.agent.insights.improveAgent')}
-                    </Link>
-                  </Button>
-                )}
-                {log.trace && (
-                  <TraceChips
-                    durationMs={log.trace.duration_ms}
-                    counts={log.trace.summary}
-                  />
-                )}
-              </div>
-            )}
+                      : t('settings.logs.trace.view')
+                  }
+                  onClick={() => log.trace && onViewTrace(log.trace.ref)}
+                />
+              )}
+              {improvePath && (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <Button place="row" variant="ghost-muted" iconOnly asChild>
+                      <Link
+                        to={improvePath}
+                        data-slot="improve-agent"
+                        aria-label={t('drafter.agent.insights.improveAgent')}
+                      >
+                        <WandSparkles aria-hidden className="text-primary" />
+                      </Link>
+                    </Button>
+                  </TooltipTrigger>
+                  <TooltipContent>
+                    {t('drafter.agent.insights.improveAgent')}
+                  </TooltipContent>
+                </Tooltip>
+              )}
+              <CopyButton textToCopy={JSON.stringify(filteredLog)} />
+              {log.trace && (
+                <TraceChips
+                  durationMs={log.trace.duration_ms}
+                  counts={log.trace.summary}
+                />
+              )}
+            </div>
             {detailRows.length > 0 && (
               <DescriptionList size="xs" className="mx-2 mb-2">
                 {detailRows.map(([label, value]) => (
@@ -1196,15 +1269,9 @@ function Log({
                 </CodeBlock>
               </div>
             ))}
-            <div className="my-px w-fit">
-              <CopyButton
-                textToCopy={JSON.stringify(filteredLog)}
-                showText={true}
-              />
-            </div>
           </div>
         )}
       </Collapsible>
     </div>
   );
-}
+});

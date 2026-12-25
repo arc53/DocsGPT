@@ -18,12 +18,7 @@ import {
  * showing the signed-in name/email and a sign-out action. Renders nothing for
  * other auth modes, which carry no user identity.
  */
-export default function ProfileButton({
-  size = 'sm',
-}: {
-  /** Trigger avatar: `sm` (32px) in the desktop corner, `xs` (28px) in the mobile bar. */
-  size?: 'xs' | 'sm';
-} = {}) {
+export default function ProfileButton() {
   const { t } = useTranslation();
   const { authType, userName, userEmail, userPicture, logout } = useTokenAuth();
 
@@ -33,7 +28,7 @@ export default function ProfileButton({
   // `sm` is size-8/text-sm, `lg` is size-10/text-base; the size variant
   // also brings the flex centring and the overflow-hidden that clips both the
   // photo and the initials to the circle.
-  const renderAvatar = (avatarSize: 'xs' | 'sm' | 'lg') =>
+  const renderAvatar = (avatarSize: 'sm' | 'lg') =>
     userPicture ? (
       <Avatar
         size={avatarSize}
@@ -51,16 +46,14 @@ export default function ProfileButton({
   return (
     <DropdownMenu>
       <DropdownMenuTrigger asChild>
-        {/* inline + pill: the avatar sets the size and the Button brings
-            only the round focus ring; ghost's hover fill sits under it. */}
         <Button
+          place="row"
+          iconOnly
           type="button"
           variant="ghost"
-          size="inline"
-          shape="pill"
           aria-label={t('auth.account')}
         >
-          {renderAvatar(size)}
+          {renderAvatar('sm')}
         </Button>
       </DropdownMenuTrigger>
       <DropdownMenuContent align="end" sideOffset={8} className="w-64">

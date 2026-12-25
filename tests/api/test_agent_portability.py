@@ -11,6 +11,7 @@ from unittest.mock import Mock
 
 import pytest
 from flask import Flask
+from sqlalchemy import Connection
 
 from docsgpt.agents.default_tools import default_tool_id
 from docsgpt.api.user.agents.portability import (
@@ -49,6 +50,13 @@ def _doc(**spec):
         "metadata": {"slug": spec.pop("_slug", "imported")},
         "spec": spec,
     }
+
+
+def _apply_confirmed(conn: Connection, user: str, doc: dict) -> dict:
+    """Explicitly accept the dependency changes in tests of an intentional clear or replacement."""
+    review = plan_import(conn, user, doc)["review"]
+    assert review["removals"]
+    return apply_import(conn, user, doc, {"confirm_removals": review["token"]})
 
 
 def test_serialize_redacts_tool_secret(pg_conn):
@@ -232,6 +240,97 @@ def test_import_matches_existing_source_by_name(pg_conn):
     agent = AgentsRepository(pg_conn).get(result["agent_id"], user)
     assert [str(s) for s in agent["extra_source_ids"]] == [str(src["id"])]
     assert result["warnings"] == []
+
+
+@pytest.mark.parametrize(("destination_count", "picked"), [(1, 1), (2, 0), (2, 2)])
+def test_same_named_sources_need_individual_matches(pg_conn: Connection, destination_count: int, picked: int) -> None:
+    """Two exported sources must never silently become one, even with only one local match."""
+    repo = SourcesRepository(pg_conn)
+    original = [str(repo.create("Handbook", user_id="author", type="file")["id"]) for _ in range(2)]
+    agent = _make_agent(pg_conn, "author", source_id=original[0], extra_source_ids=[original[1]])
+    doc = parse_agent_yaml(agent_to_yaml(serialize_agent(pg_conn, agent, "author")))
+    keys = ["source-0", "source-1"]
+    assert [src["key"] for src in doc["spec"]["sources"]] == keys
+    exact = plan_import(pg_conn, "author", doc)
+    assert [src["target_id"] for src in exact["sources"]] == original
+    assert not exact["warnings"] and not exact["review"]["removals"]
+
+    targets = [str(repo.create("Handbook", user_id="reader", type="file")["id"]) for _ in range(destination_count)]
+    plan = plan_import(pg_conn, "reader", doc)
+    assert [src["key"] for src in plan["sources"]] == keys
+    assert all(src["status"] == "missing" and src["target_id"] is None for src in plan["sources"])
+    assert all(src["reason"] == "ambiguous" for src in plan["sources"])
+    assert [src["warning"] for src in plan["sources"]] == plan["warnings"]
+    assert all(any(key in warning and "Handbook" in warning for warning in plan["warnings"]) for key in keys)
+
+    picks = {"sources": dict(zip(keys, targets[:picked]))}
+    mapped = plan_import(pg_conn, "reader", doc, picks)
+    assert [src["target_id"] for src in mapped["sources"]] == targets[:picked] + [None] * (2 - picked)
+    result = apply_import(pg_conn, "reader", doc, picks)
+    imported = AgentsRepository(pg_conn).get(result["agent_id"], "reader")
+    assert imported["extra_source_ids"] == targets[:picked]
+    assert result["warnings"] == mapped["warnings"]
+    assert len(result["warnings"]) == 2 - picked
+    assert all(key in warning for key, warning in zip(keys[picked:], result["warnings"]))
+
+
+def test_single_file_source_does_not_choose_between_local_namesakes(pg_conn: Connection) -> None:
+    """Destination matching ignores case, respects the workspace and accepts a checked explicit pick."""
+    repo = SourcesRepository(pg_conn)
+    first = str(repo.create("Handbook", user_id="reader")["id"])
+    foreign = str(repo.create("handbook", user_id="author")["id"])
+    doc = _doc(sources=[{"name": "HANDBOOK", "ref": foreign}])
+    assert plan_import(pg_conn, "reader", doc)["sources"][0]["target_id"] == first
+    second = str(repo.create("handbook", user_id="reader")["id"])
+    plan = plan_import(pg_conn, "reader", doc)
+    assert plan["sources"][0]["target_id"] is None
+    assert plan["sources"][0]["reason"] == "ambiguous"
+    assert "HANDBOOK" in plan["warnings"][0]
+    assert plan_import(pg_conn, "reader", doc, {"sources": {"HANDBOOK": foreign}})["sources"][0]["target_id"] is None
+    result = apply_import(pg_conn, "reader", doc, {"sources": {"HANDBOOK": second}})
+    assert not result["warnings"]
+    assert AgentsRepository(pg_conn).get(result["agent_id"], "reader")["extra_source_ids"] == [second]
+
+
+def test_legacy_duplicate_source_names_get_stable_noncolliding_keys(pg_conn: Connection) -> None:
+    """Plan and apply agree on keys for old files, including literal names that look like keys."""
+    repo = SourcesRepository(pg_conn)
+    picks = [str(repo.create(name, user_id="reader")["id"]) for name in ("One", "Two", "source-0")]
+    doc = _doc(sources=[{"name": "Handbook"}, {"name": "Handbook"}, {"name": "source-0"}])
+    plan = plan_import(pg_conn, "reader", doc, {"sources": {"Handbook": picks[0]}})
+    assert [src.get("key", src["name"]) for src in plan["sources"]] == ["source-1", "source-2", "source-0"]
+    assert [src["target_id"] for src in plan["sources"]] == [None, None, picks[2]]
+    mapped = {"sources": {"source-1": picks[0], "source-2": picks[1]}}
+    result = apply_import(pg_conn, "reader", doc, mapped)
+    assert not result["warnings"]
+    assert AgentsRepository(pg_conn).get(result["agent_id"], "reader")["extra_source_ids"] == picks
+
+
+def test_case_variants_in_the_file_cannot_merge_onto_one_source(pg_conn: Connection) -> None:
+    """The file must use the same case-insensitive name comparison as the destination."""
+    SourcesRepository(pg_conn).create("Handbook", user_id="reader")
+    doc = _doc(sources=[{"name": "Handbook"}, {"name": "handbook"}])
+    plan = plan_import(pg_conn, "reader", doc)
+    assert [src["target_id"] for src in plan["sources"]] == [None, None]
+    assert all(src["reason"] == "ambiguous" for src in plan["sources"])
+
+
+def test_exact_sources_with_no_recorded_type_survive_a_round_trip(pg_conn: Connection) -> None:
+    """The empty type in an export represents a source whose stored type is null."""
+    repo = SourcesRepository(pg_conn)
+    ids = [str(repo.create("Handbook", user_id="author")["id"]) for _ in range(2)]
+    agent = _make_agent(pg_conn, "author", extra_source_ids=ids)
+    doc = serialize_agent(pg_conn, agent, "author")
+    assert [src["target_id"] for src in plan_import(pg_conn, "author", doc)["sources"]] == ids
+    assert not apply_import(pg_conn, "author", doc)["warnings"]
+
+
+def test_invalid_source_entries_fail_review_and_apply_cleanly(pg_conn: Connection) -> None:
+    """Only a source mapping can supply a name and a stable key."""
+    doc = _doc(sources=["Handbook"])
+    for operation in (plan_import, apply_import):
+        with pytest.raises(AgentImportError, match="spec.sources"):
+            operation(pg_conn, "reader", doc)
 
 
 def test_plan_classifies_references(pg_conn):
@@ -590,7 +689,7 @@ def test_update_clears_models_and_resets_prompt(pg_conn):
         },
     }
 
-    apply_import(pg_conn, user, doc)
+    _apply_confirmed(pg_conn, user, doc)
 
     updated = AgentsRepository(pg_conn).get(str(agent["id"]), user)
     assert not updated["models"]
@@ -634,7 +733,7 @@ def test_a_prompt_another_agent_uses_is_left_alone(pg_conn):
     other = AgentsRepository(pg_conn).create(user, "Other", "published", prompt_id=str(prompt["id"]))
 
     assert plan_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))["prompt"]["status"] == "create"
-    apply_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))
+    _apply_confirmed(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))
 
     repo = PromptsRepository(pg_conn)
     assert repo.get(str(prompt["id"]), user)["content"] == "Be terse"
@@ -656,7 +755,7 @@ def test_a_prompt_a_workflow_step_uses_is_left_alone(pg_conn):
     )
 
     assert plan_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))["prompt"]["status"] == "create"
-    apply_import(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))
+    _apply_confirmed(pg_conn, user, _prompt_doc(slug, "Sys", "Be brief"))
 
     repo = PromptsRepository(pg_conn)
     assert repo.get(str(prompt["id"]), user)["content"] == "Be terse"
@@ -670,7 +769,7 @@ def test_a_renamed_prompt_is_a_different_prompt(pg_conn):
     user = "u_prompt_rename"
     agent, prompt, slug = _agent_with_prompt(pg_conn, user)
 
-    apply_import(pg_conn, user, _prompt_doc(slug, "Other name", "Be brief"))
+    _apply_confirmed(pg_conn, user, _prompt_doc(slug, "Other name", "Be brief"))
 
     assert PromptsRepository(pg_conn).get(str(prompt["id"]), user)["content"] == "Be terse"
     assert str(AgentsRepository(pg_conn).get(str(agent["id"]), user)["prompt_id"]) != str(prompt["id"])
@@ -1072,16 +1171,27 @@ def _stored_api_tool_config():
     }
 
 
-def test_api_tool_actions_round_trip_redacted(pg_conn, monkeypatch):
+@pytest.mark.parametrize("sealed", [False, True])
+def test_api_tool_actions_round_trip_redacted(
+    pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, sealed: bool
+) -> None:
     """api_tool actions live in config, not the actions column — they must
     travel (redacted) or the imported tool is dead (executor resolves calls
     exclusively through ``config["actions"]``)."""
+    from docsgpt.api.user.tools.routes import _seal_api_tool_secrets
+
     user = "u_api_tool"
     _fake_api_tool(monkeypatch)
+    config = _stored_api_tool_config()
+    config["actions"]["get_pet"]["parameters"] = {
+        "properties": {"limit": {"type": "integer", "filled_by_llm": False, "value": 5}}
+    }
+    if sealed:
+        config = _seal_api_tool_secrets(config, {}, user)
     tool = UserToolsRepository(pg_conn).create(
         user,
         "api_tool",
-        config=_stored_api_tool_config(),
+        config=config,
         custom_name="Petstore",
         display_name="Petstore",
         description="pets",
@@ -1101,6 +1211,8 @@ def test_api_tool_actions_round_trip_redacted(pg_conn, monkeypatch):
     assert exported["url"] == "https://api.example.com/pets/{petId}"
     auth = exported["headers"]["properties"]["Authorization"]
     assert auth["filled_by_llm"] is False and auth["value"] == ""
+    assert "has_value" not in auth
+    assert "has_value" not in exported["query_params"]["properties"]["petId"]
     assert exported["query_params"]["properties"]["petId"]["filled_by_llm"] is True
 
     doc = parse_agent_yaml(text)
@@ -1116,9 +1228,33 @@ def test_api_tool_actions_round_trip_redacted(pg_conn, monkeypatch):
     action = row["config"]["actions"]["get_pet"]
     assert action["url"] == "https://api.example.com/pets/{petId}"
     assert action["method"] == "GET"
+    assert action["parameters"]["properties"]["limit"]["value"] == 5
     # The blanked pinned header is called out — the request would silently
     # omit it until the importer sets a value in the tool's settings.
     assert any("Authorization" in w for w in result["warnings"])
+
+
+def test_api_tool_import_ignores_saved_secret_markers_from_old_exports(
+    pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A file from a different workspace cannot refer to its saved secrets."""
+    _fake_api_tool(monkeypatch)
+    config = _stored_api_tool_config()
+    action = config["actions"]["get_pet"]
+    action["url"] = "https://api.example.com/pets"
+    fields = (("headers", "Authorization"), ("query_params", "petId"))
+    for section, name in fields:
+        action[section]["properties"][name].update(value="", has_value=True, filled_by_llm=False)
+    doc = _doc(tools=[{"type": "api_tool", "name": "Petstore", "config": config}])
+    user = "importer"
+    result = apply_import(pg_conn, user, parse_agent_yaml(agent_to_yaml(doc)), resolution={})
+    agent = AgentsRepository(pg_conn).get(result["agent_id"], user)
+    row = UserToolsRepository(pg_conn).get_any(agent["tools"][0], user)
+    imported = row["config"]["actions"]["get_pet"]
+    for section, name in fields:
+        param = imported[section]["properties"][name]
+        assert param["has_value"] is False and param["value"] == ""
+        assert any(f"{section}.{name}" in warning for warning in result["warnings"])
 
 
 def test_api_tool_without_actions_imports_with_warning(pg_conn, monkeypatch):

@@ -186,6 +186,7 @@ function Pagination({
                     key={slot}
                     variant={slot === current ? 'outline' : 'ghost'}
                     size="icon-sm"
+                    shape="pill"
                     className="tabular-nums"
                     aria-current={slot === current ? 'page' : undefined}
                     aria-label={t('pagination.goToPage', { page: slot })}

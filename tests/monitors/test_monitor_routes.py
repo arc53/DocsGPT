@@ -100,11 +100,18 @@ class TestActions:
             paused = client.post(f"/api/monitors/{polled_id}/pause")
             assert paused.status_code == 200 and paused.get_json()["monitor"]["status"] == "paused"
             assert paused.get_json()["monitor"]["paused_reason"] == "paused by the user"
+            assert paused.get_json()["monitor"]["paused_kind"] == "user"
+            assert events[-1]["payload"]["paused_kind"] == "user"
+            assert client.get(f"/api/monitors/{polled_id}").get_json()["monitor"]["paused_kind"] == "user"
+            listed = client.get("/api/monitors").get_json()["monitors"]
+            assert next(row for row in listed if row["monitor_id"] == polled_id)["paused_kind"] == "user"
             assert client.post(f"/api/monitors/{polled_id}/pause").status_code == 409
             resumed = client.post(f"/api/monitors/{polled_id}/resume").get_json()["monitor"]
             assert resumed["status"] == "active" and resumed["next_check_at"] is not None
+            assert resumed["paused_kind"] is None and events[-1]["payload"]["paused_kind"] is None
             cancelled = client.post(f"/api/monitors/{polled_id}/cancel").get_json()["monitor"]
             assert cancelled["status"] == "cancelled"
+            assert cancelled["paused_kind"] is None and cancelled["paused_reason"] == "cancelled by the user"
             assert client.post(f"/api/monitors/{polled_id}/resume").status_code == 409
         assert any(e["payload"]["status"] == "cancelled" for e in events)
 

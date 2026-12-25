@@ -6,6 +6,7 @@ import type { Mock } from 'vitest';
 
 import type { Folder } from '../../../components/folders/types';
 import type { Doc } from '../../../models/misc';
+import type { Model } from '../../../models/types';
 import type { UserTool } from '../workflowHelpers';
 
 const media = vi.hoisted(() => ({ isMobile: false, isDesktop: true }));
@@ -150,6 +151,7 @@ describe('AgentPanel knowledge and tool pickers', () => {
   const render = async (
     node: Node,
     {
+      models = [],
       tools = TOOLS,
       attachedTools = [],
       attachedSources = [],
@@ -159,6 +161,7 @@ describe('AgentPanel knowledge and tool pickers', () => {
       onLeaveTo,
       onReconnect,
     }: {
+      models?: Model[];
       tools?: UserTool[];
       attachedTools?: { id: string; label: string }[];
       attachedSources?: { id: string; label: string }[];
@@ -177,7 +180,7 @@ describe('AgentPanel knowledge and tool pickers', () => {
             onUpdate={onUpdate}
             nodes={[node]}
             edges={[]}
-            availableModels={[]}
+            availableModels={models}
             availableTools={tools}
             attachedTools={attachedTools}
             attachedSources={attachedSources}
@@ -227,6 +230,63 @@ describe('AgentPanel knowledge and tool pickers', () => {
     Array.from(popover().querySelectorAll('[cmdk-group-heading]')).map(
       (el) => el.textContent,
     );
+
+  it('lets an unavailable model be replaced by explicit inheritance', async () => {
+    const onUpdate = vi.fn<UpdateFn>();
+    await render(makeNode({ model_id: 'gone', llm_name: 'old' }), { onUpdate });
+    const label = 'modals.importAgent.inheritModel';
+    const trigger = [
+      ...container.querySelectorAll<HTMLElement>('[role="combobox"]'),
+    ].find((el) =>
+      el.textContent?.includes('agents.form.modelsPopup.unavailableLabel'),
+    );
+    expect(trigger).toBeDefined();
+    await open(trigger!);
+    const option = [
+      ...document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ].find((el) => el.textContent === label);
+    expect(option).toBeDefined();
+    await act(async () => option!.click());
+    const { config } = onUpdate.mock.calls.at(-1)![0] as {
+      config: Record<string, unknown>;
+    };
+    expect(config.model_id).toBeNull();
+    expect(config.llm_name).toBeFalsy();
+    await render(makeNode(config));
+    expect(container.textContent).toContain(label);
+    expect(container.textContent).not.toContain(
+      'agents.workflow.builder.modelUnavailable',
+    );
+  });
+
+  it('names a saved hidden model without a warning, and offers it nowhere else', async () => {
+    const models = [
+      { id: 'acme-2', display_name: 'Acme 2' },
+      { id: 'acme-1', display_name: 'Acme 1', hidden: true },
+    ] as Model[];
+    const modelTrigger = () =>
+      [...container.querySelectorAll<HTMLElement>('[role="combobox"]')].find(
+        (el) => /Acme|modelPlaceholder/.test(el.textContent ?? ''),
+      )!;
+    const options = () =>
+      [...document.querySelectorAll('[role="option"]')].map(
+        (el) => el.textContent,
+      );
+    await render(makeNode({ model_id: 'acme-1' }), { models });
+    expect(modelTrigger().textContent).toBe('Acme 1');
+    expect(container.textContent).not.toContain(
+      'agents.workflow.builder.modelUnavailable',
+    );
+    await open(modelTrigger());
+    expect(options()).toContain('Acme 1');
+    await act(async () => root.unmount());
+    root = createRoot(container);
+
+    await render(makeNode({ model_id: 'acme-2' }), { models });
+    await open(modelTrigger());
+    expect(options()).toContain('Acme 2');
+    expect(options()).not.toContain('Acme 1');
+  });
 
   it('keeps the combobox field trigger, showing the picked names', async () => {
     await render(makeNode({ sources: ['own-1'], tools: ['jira', 'brave'] }));
@@ -395,7 +455,7 @@ describe('AgentPanel knowledge and tool pickers', () => {
     expect(onLeaveTo).toHaveBeenCalledWith('/settings/connectors');
   });
 
-  it("shows a device's Online or Offline, as the other tool pickers do", async () => {
+  it("omits a device's Online tag, as the other tool pickers do", async () => {
     devices.list.mockResolvedValue({
       devices: [{ id: 'dev-1', last_seen_at: new Date().toISOString() }],
     });
@@ -408,7 +468,7 @@ describe('AgentPanel knowledge and tool pickers', () => {
     await render(makeNode(), { tools: [...TOOLS, device] });
     await open(toolsTrigger());
     expect(devices.list).toHaveBeenCalledWith('tok');
-    expect(row('Laptop').textContent).toContain('settings.devices.online');
+    expect(row('Laptop').textContent).not.toContain('settings.devices.online');
   });
 
   it('saves the picked tools as ids, as before', async () => {

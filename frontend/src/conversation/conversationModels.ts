@@ -48,6 +48,11 @@ export interface ConversationState {
   queries: Query[];
   status: Status;
   conversationId: string | null;
+  /**
+   * The open chat's name, as its load returned it: the title for a chat the
+   * sidebar's loaded page doesn't hold. Dropped when the chat changes.
+   */
+  conversationName?: string | null;
 }
 
 export interface Answer {
@@ -122,7 +127,8 @@ export interface Query {
   // Non-fatal notice (e.g. some workflow input documents were dropped). Shown
   // alongside the answer; unlike ``error`` it does not fail the turn or end the stream.
   notice?: string;
-  attachments?: { id: string; fileName: string }[];
+  // A shared chat's files are names only: the id is the owner's to use.
+  attachments?: { id?: string; fileName: string }[];
   // Set once a failed turn's files were turned into Knowledge: a retry or an
   // edit then asks through the selected Knowledge, without the files.
   attachmentsInKnowledge?: boolean;
@@ -166,6 +172,8 @@ export interface RetrievalPayload {
   active_folders?: string[];
   retriever?: string;
   conversation_id: string | null;
+  /** Original deadline of the pause the user confirmed skipping. */
+  skip_pause_expires_at?: string;
   prompt_id?: string | null;
   isNoneDoc: boolean;
   index?: number;

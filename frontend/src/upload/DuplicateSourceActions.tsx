@@ -1,3 +1,5 @@
+import { ACTIONS } from '@/components/ui/actions';
+import { ArrowRight } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -84,16 +86,18 @@ export default function DuplicateSourceActions({
 
   return (
     <div className="flex flex-wrap gap-2" data-duplicate-source={source.id}>
-      <Button type="button" size="sm" variant="outline" onClick={open}>
+      <Button type="button" variant="link" size="inline" onClick={open}>
         {t('settings.sources.duplicate.open')}
+        <ArrowRight />
       </Button>
       <Button
+        place="row"
         type="button"
-        size="sm"
         variant="outline"
         disabled={syncing}
         onClick={() => void sync()}
       >
+        <ACTIONS.syncNow.icon />
         {t('settings.sources.syncNow')}
       </Button>
     </div>

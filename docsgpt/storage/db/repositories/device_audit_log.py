@@ -63,6 +63,44 @@ class DeviceAuditLogRepository:
         ).fetchone()
         return row_to_dict(row)
 
+    def record_decision(self, invocation_id: str, decision: str) -> bool:
+        """Replace ``dispatched`` with the device's answer to the command.
+
+        The answer is stored as the device sends it (``accepted``, ``denied``
+        or ``auto_approved``), with one exception: the device accepts every
+        command it doesn't block, so an ``accepted`` command the server ran
+        without asking anyone (``approval_mode = 'full'``: full access or a
+        "don't ask again" pattern) is stored as ``auto_approved``.
+        ``decision_reason`` keeps the server's own reason.
+
+        The first answer wins: the row changes only while it still reads
+        ``dispatched``, so a second answer for the same invocation (a buggy or
+        compromised device sending ``denied`` and then ``accepted``) changes
+        nothing.
+
+        Args:
+            invocation_id: The invocation the device answered.
+            decision: The device's answer.
+
+        Returns:
+            Whether a row was updated: False for an unknown invocation or one
+            that was already answered.
+        """
+        result = self._conn.execute(
+            text(
+                """
+                UPDATE device_audit_log
+                SET decision = CASE
+                    WHEN :decision = 'accepted' AND approval_mode = 'full' THEN 'auto_approved'
+                    ELSE :decision
+                END
+                WHERE invocation_id = :invocation_id AND decision = 'dispatched'
+                """
+            ),
+            {"invocation_id": invocation_id, "decision": decision},
+        )
+        return result.rowcount > 0
+
     def record_result(
         self,
         invocation_id: str,
@@ -71,13 +109,25 @@ class DeviceAuditLogRepository:
         finished_at: Optional[datetime] = None,
         exit_code: Optional[int] = None,
         duration_ms: Optional[int] = None,
-        stdout_sha256: Optional[str] = None,
-        stderr_sha256: Optional[str] = None,
         stdout_bytes: Optional[int] = None,
         stderr_bytes: Optional[int] = None,
         error: Optional[str] = None,
     ) -> bool:
-        """Update the dispatched row with execution outcome."""
+        """Record the reported outcome, leaving earlier fields intact on partial updates.
+
+        Args:
+            invocation_id: Command invocation to update.
+            started_at: When execution started.
+            finished_at: When execution ended.
+            exit_code: Process exit status.
+            duration_ms: Elapsed time in milliseconds.
+            stdout_bytes: Number of bytes of standard output.
+            stderr_bytes: Number of bytes of standard error.
+            error: Dispatch or execution error.
+
+        Returns:
+            Whether an audit row matched the invocation.
+        """
         result = self._conn.execute(
             text(
                 """
@@ -86,8 +136,6 @@ class DeviceAuditLogRepository:
                     finished_at   = COALESCE(:finished_at, finished_at),
                     exit_code     = COALESCE(:exit_code, exit_code),
                     duration_ms   = COALESCE(:duration_ms, duration_ms),
-                    stdout_sha256 = COALESCE(:stdout_sha256, stdout_sha256),
-                    stderr_sha256 = COALESCE(:stderr_sha256, stderr_sha256),
                     stdout_bytes  = COALESCE(:stdout_bytes, stdout_bytes),
                     stderr_bytes  = COALESCE(:stderr_bytes, stderr_bytes),
                     error         = COALESCE(:error, error)
@@ -100,8 +148,6 @@ class DeviceAuditLogRepository:
                 "finished_at": finished_at,
                 "exit_code": exit_code,
                 "duration_ms": duration_ms,
-                "stdout_sha256": stdout_sha256,
-                "stderr_sha256": stderr_sha256,
                 "stdout_bytes": stdout_bytes,
                 "stderr_bytes": stderr_bytes,
                 "error": error,

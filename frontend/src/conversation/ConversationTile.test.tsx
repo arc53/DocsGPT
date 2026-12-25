@@ -136,6 +136,56 @@ describe('ConversationTile', () => {
     expect(link.contains(menu)).toBe(false);
   });
 
+  it('labels the rename field and restores focus to the menu on Escape', () => {
+    const select = vi.fn();
+    render('c1', select);
+    const trigger = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="convTile.menu"]',
+      )!;
+    act(() => {
+      trigger().dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const rename = Array.from(
+      document.querySelectorAll<HTMLElement>('[role=menuitem]'),
+    ).find((el) => el.textContent === 'convTile.rename');
+    act(() => rename!.click());
+    const input = container.querySelector<HTMLInputElement>(
+      'input[aria-label="convTile.rename"]',
+    )!;
+    expect(document.activeElement).toBe(input);
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(document.activeElement).toBe(trigger());
+    expect(select).not.toHaveBeenCalled();
+  });
+
+  it('mounts the menu on a row that is not open and not hovered', () => {
+    render('other');
+    const menu = container.querySelector('button[aria-label="convTile.menu"]');
+    expect(menu).not.toBeNull();
+    // Hidden by opacity, so Tab still reaches it and touch shows it.
+    const slot = menu!.closest('.absolute') as HTMLElement;
+    expect(slot.className).toContain('opacity-0');
+    expect(slot.className).toContain('group-hover:opacity-100');
+    expect(slot.className).toContain('group-focus-within:opacity-100');
+    expect(slot.className).toContain('pointer-coarse:opacity-100');
+    expect(slot.className).not.toContain('invisible');
+  });
+
+  it('always shows the menu on the open conversation', () => {
+    render('c1');
+    const menu = container.querySelector('button[aria-label="convTile.menu"]');
+    const slot = menu!.closest('.absolute') as HTMLElement;
+    expect(slot.className).toContain('opacity-100');
+    expect(slot.className).not.toMatch(/(^|\s)opacity-0(\s|$)/);
+  });
+
   it('selects another conversation on click', () => {
     const select = vi.fn();
     const link = render('other', select);

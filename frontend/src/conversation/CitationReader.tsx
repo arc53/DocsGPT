@@ -1,3 +1,5 @@
+import { StatusTag } from '@/components/ui/status-mark';
+import { ArrowRight } from 'lucide-react';
 import { ExternalLink } from 'lucide-react';
 import { useCallback, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -30,7 +32,12 @@ import { wikiLinkTarget } from '../components/wikiViewerUtils';
 import { selectSourceDocs, selectToken } from '../preferences/preferenceSlice';
 import { SEARCH_LENGTH, knowledgeLink } from '../settings/knowledgeLink';
 import { formatDateOnly } from '../utils/dateTimeUtils';
-import { type AnswerSource, sourceExcerpt, sourceHref } from './chatCompanion';
+import {
+  type AnswerSource,
+  isWebAddress,
+  sourceExcerpt,
+  sourceHref,
+} from './chatCompanion';
 import SourceRelevance from './SourceRelevance';
 
 type Chunk = {
@@ -201,16 +208,18 @@ export default function CitationReader({
     ready?.source?.kind ??
     (listed?.type === 'wiki' ? 'wiki' : listed?.config?.kind);
   const metadata = ready?.chunk.metadata ?? {};
-  // The document's path in its source, else the stored `source` older
-  // chunks carry. The answer's own names the cited document, not another's.
-  const path =
-    typeof metadata.path === 'string' && metadata.path
-      ? metadata.path
-      : typeof metadata.source === 'string'
-        ? metadata.source
-        : otherDocument
-          ? undefined
-          : source.source;
+  // A live chunk can still carry its web address when the answer omitted
+  // links. Keep that address out of the file row as well.
+  const path = [
+    metadata.path,
+    metadata.source,
+    otherDocument ? undefined : source.source,
+  ].find(
+    (value): value is string =>
+      typeof value === 'string' &&
+      !!value.trim() &&
+      !isWebAddress(value.trim()),
+  );
   // A passage found only by the answer's excerpt is today's text, not the
   // one the answer read: its facts come from today's chunk first.
   const changed = !otherDocument && ready?.matched === 'excerpt';
@@ -427,12 +436,13 @@ export default function CitationReader({
       <PanelHeader
         title={source.title}
         description={knowledgeName}
-        actions={
+        metadata={
           <>
             {withheld ? (
-              <Badge variant="warning">
-                {t('conversation.sources.withheld')}
-              </Badge>
+              <StatusTag
+                level="warning"
+                label={t('conversation.sources.withheld')}
+              />
             ) : (
               <SourceRelevance relevance={source.relevance} />
             )}
@@ -446,17 +456,18 @@ export default function CitationReader({
       {href || inKnowledge ? (
         <PanelFooter>
           {href ? (
-            <Button variant="outline" size="lg" shape="pill" asChild>
+            <Button variant="link" size="inline" asChild>
               <a href={href} target="_blank" rel="noopener noreferrer">
-                <ExternalLink />
                 {t('conversation.sources.reader.openLink')}
+                <ExternalLink aria-hidden />
               </a>
             </Button>
           ) : null}
           {inKnowledge ? (
-            <Button size="lg" shape="pill" asChild>
+            <Button variant="link" size="inline" asChild>
               <Link to={inKnowledge}>
                 {t('conversation.sources.reader.openInKnowledge')}
+                <ArrowRight aria-hidden />
               </Link>
             </Button>
           ) : null}

@@ -86,19 +86,38 @@ class DevicesRepository:
         result = self._conn.execute(text(sql), {"user_id": user_id})
         return [row_to_dict(r) for r in result.fetchall()]
 
-    def update(self, device_id: str, user_id: str, fields: dict) -> bool:
-        """Update name/description/approval_mode (and cli/host metadata)."""
+    def update(
+        self, device_id: str, user_id: str, fields: dict, *, expected_revision: int | None = None,
+    ) -> bool:
+        """Apply a settings edit only if its snapshot is still current.
+
+        Args:
+            device_id: The paired device to edit.
+            user_id: The device owner.
+            fields: Settings or CLI metadata to change.
+            expected_revision: The editor's last confirmed revision, omitted by legacy clients.
+
+        Returns:
+            Whether the edit was applied. Even a no-op reversal must advance the
+            revision so an earlier request still in flight cannot undo it.
+        """
         filtered = {k: v for k, v in fields.items() if k in _ALLOWED_UPDATES}
         if not filtered:
             return False
         set_clauses = [f"{col} = :{col}" for col in filtered]
+        if filtered.keys() & {"name", "description", "approval_mode"}:
+            set_clauses.append("settings_revision = settings_revision + 1")
         params = {**filtered, "id": device_id, "user_id": user_id}
+        condition = ""
+        if expected_revision is not None:
+            condition = "AND settings_revision = :expected_revision"
+            params["expected_revision"] = expected_revision
         result = self._conn.execute(
             text(
                 f"""
                 UPDATE devices
                 SET {', '.join(set_clauses)}
-                WHERE id = :id AND user_id = :user_id
+                WHERE id = :id AND user_id = :user_id {condition}
                 """
             ),
             params,

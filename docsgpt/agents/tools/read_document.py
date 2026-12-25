@@ -95,8 +95,13 @@ class ReadDocumentTool(Tool):
                     "chunks_truncated": scalar("boolean"),
                     "total_chunks": scalar("integer"),
                     "ocr_skipped": obj(
-                        {"reason": scalar("string"), "pages": arr(scalar("integer"))},
-                        description="Pages read without the OCR they need; the text is not the whole document.",
+                        {
+                            "reason": scalar("string"),
+                            "pages": scalar("integer"),
+                            "unavailable": arr(scalar("string")),
+                            "unverified": arr(scalar("string")),
+                        },
+                        description="The document is incomplete because some OCR pages or languages were skipped.",
                     ),
                     "note": scalar("string"),
                     "code": scalar("string", "Why parsing failed, as a code."),

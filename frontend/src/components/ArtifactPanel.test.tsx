@@ -57,7 +57,7 @@ describe('ArtifactPanel', () => {
       root.render(
         <SidePanel
           variant="docked"
-          expandable="artifact"
+          surface="artifact"
           open
           onOpenChange={vi.fn()}
         >
@@ -97,22 +97,38 @@ describe('ArtifactPanel', () => {
     documentMock.mockResolvedValue({ ok: true, json: async () => doc });
     const restore = () =>
       Array.from(container.querySelectorAll('button')).find(
-        (b) => b.textContent === 'components.artifact.restore',
+        (b) => b.getAttribute('aria-label') === 'components.artifact.restore',
       );
 
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <ArtifactPanel artifactId="a1" version={1} conversationId="c1" />
         </SidePanel>,
       );
     });
+    const header = container.querySelector('[data-slot="panel-header"]')!;
+    expect(header.querySelector('[role="combobox"]')).not.toBeNull();
+    expect(
+      header.querySelector('[aria-label="components.artifact.download"]'),
+    ).not.toBeNull();
+    expect(header.contains(restore()!)).toBe(true);
     // Restore shows only while an older version is selected.
     expect(restore()).toBeDefined();
 
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <ArtifactPanel artifactId="a1" version={9} conversationId="c1" />
         </SidePanel>,
       );
@@ -145,17 +161,34 @@ describe('ArtifactPanel', () => {
     restoreMock.mockResolvedValue({ ok: true });
     const restore = () =>
       Array.from(container.querySelectorAll('button')).find(
-        (b) => b.textContent === 'components.artifact.restore',
+        (b) => b.getAttribute('aria-label') === 'components.artifact.restore',
       );
 
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <ArtifactPanel artifactId="a1" version={1} conversationId="c1" />
         </SidePanel>,
       );
     });
-    await act(async () => restore()!.click());
+    await act(async () => {
+      restore()!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    await act(async () =>
+      document.querySelector<HTMLElement>('[role=menuitem]')!.click(),
+    );
+    expect(restoreMock).not.toHaveBeenCalled();
+    const confirm = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role=dialog] button'),
+    ).find((button) => button.textContent === 'components.artifact.restore');
+    await act(async () => confirm!.click());
     expect(restoreMock).toHaveBeenCalledWith('a1', 1, null);
     expect(documentMock).toHaveBeenCalledTimes(2);
     // v3 (the restored copy) is current and showing, so there is no Restore.
@@ -165,7 +198,12 @@ describe('ArtifactPanel', () => {
   it('says an artifact it cannot show is not found, as an EmptyState', async () => {
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <ArtifactPanel artifactId={null} conversationId="c1" />
         </SidePanel>,
       );
@@ -194,7 +232,12 @@ describe('ArtifactPanel', () => {
     });
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <ArtifactPanel artifactId="a1" conversationId="c1" />
         </SidePanel>,
       );
@@ -210,7 +253,12 @@ describe('ArtifactPanel', () => {
 
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <ArtifactPanel artifactId="a1" conversationId="c1" />
         </SidePanel>,
       );
@@ -239,7 +287,12 @@ describe('ArtifactPanel', () => {
 
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <ArtifactPanel artifactId="a2" conversationId="c1" />
         </SidePanel>,
       );
@@ -279,14 +332,7 @@ describe('ArtifactPanel', () => {
       },
     };
     documentMock.mockResolvedValue({ ok: true, json: async () => doc });
-    restoreMock.mockResolvedValue({
-      ok: true,
-      json: async () => ({ success: true, version: 4 }),
-    });
-    // jsdom has neither, and Radix calls both when the list opens.
-    HTMLElement.prototype.hasPointerCapture ??= () => false;
-    HTMLElement.prototype.scrollIntoView ??= () => undefined;
-    localStorage.setItem('docsgpt-side-panel:artifact', 'full');
+    restoreMock.mockResolvedValue({ ok: true });
     const onScrollToPrompt = vi.fn();
     const pick = async (version: number) => {
       await act(async () =>
@@ -304,49 +350,55 @@ describe('ArtifactPanel', () => {
       );
     };
 
-    try {
-      await act(async () => {
-        root.render(
-          <SidePanel
-            variant="docked"
-            expandable="artifact"
-            open
-            onOpenChange={vi.fn()}
-          >
-            <ArtifactPanel
-              artifactId="a1"
-              version={3}
-              conversationId="c1"
-              promptIndexForVersion={(_, version) =>
-                version === 1 ? null : version + 10
-              }
-              onScrollToPrompt={onScrollToPrompt}
-            />
-          </SidePanel>,
-        );
-      });
-      // Opening the artifact leaves the chat where it is.
-      expect(onScrollToPrompt).not.toHaveBeenCalled();
+    await act(async () => {
+      root.render(
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
+          <ArtifactPanel
+            artifactId="a1"
+            version={3}
+            conversationId="c1"
+            promptIndexForVersion={(_, version) =>
+              version === 1 ? null : version + 10
+            }
+            onScrollToPrompt={onScrollToPrompt}
+          />
+        </SidePanel>,
+      );
+    });
+    // Opening the artifact leaves the chat where it is.
+    expect(onScrollToPrompt).not.toHaveBeenCalled();
 
-      await pick(2);
-      expect(onScrollToPrompt).toHaveBeenCalledTimes(1);
-      expect(onScrollToPrompt).toHaveBeenCalledWith(12);
-      expect(localStorage.getItem('docsgpt-side-panel:artifact')).toBe('full');
+    await pick(2);
+    expect(onScrollToPrompt).toHaveBeenCalledTimes(1);
+    expect(onScrollToPrompt).toHaveBeenCalledWith(12);
 
-      // No turn in this chat made version 1.
-      await pick(1);
-      expect(onScrollToPrompt).toHaveBeenCalledTimes(1);
+    // No turn in this chat made version 1.
+    await pick(1);
+    expect(onScrollToPrompt).toHaveBeenCalledTimes(1);
 
-      // A restore reloads the panel on another version by itself.
-      const loads = documentMock.mock.calls.length;
-      const restore = Array.from(container.querySelectorAll('button')).find(
-        (b) => b.textContent?.includes('components.artifact.restore'),
-      )!;
-      await act(async () => restore.click());
-      expect(documentMock.mock.calls.length).toBeGreaterThan(loads);
-      expect(onScrollToPrompt).toHaveBeenCalledTimes(1);
-    } finally {
-      localStorage.removeItem('docsgpt-side-panel:artifact');
-    }
+    // A restore reloads the panel on another version by itself.
+    const loads = documentMock.mock.calls.length;
+    const restore = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.getAttribute('aria-label') === 'components.artifact.restore',
+    );
+    await act(async () =>
+      restore!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      ),
+    );
+    await act(async () =>
+      document.querySelector<HTMLElement>('[role=menuitem]')!.click(),
+    );
+    const confirm = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role=dialog] button'),
+    ).find((button) => button.textContent === 'components.artifact.restore');
+    await act(async () => confirm!.click());
+    expect(documentMock.mock.calls.length).toBeGreaterThan(loads);
+    expect(onScrollToPrompt).toHaveBeenCalledTimes(1);
   });
 });

@@ -28,8 +28,8 @@ import threading
 import time
 import uuid
 from collections import Counter, OrderedDict
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
 from docsgpt.retriever.filters import (
     MAX_NAME_WORDS,
@@ -41,18 +41,23 @@ from docsgpt.retriever.filters import (
     name_clause,
     name_has_words,
 )
+from docsgpt.retriever.labels import web_link
 from docsgpt.vectorstore.lexical import query_terms, tokenize
+
+if TYPE_CHECKING:
+    from docsgpt.connectors.attribution import ConnectorLabelCache
 
 logger = logging.getLogger(__name__)
 
-#: A question that asks for a list, a count or a table (English only).
+#: A question that asks for a list, a count or a table (English only). The things it asks
+#: for are plural: "What version of X supports Y?" asks for one.
 LIST_QUESTION = re.compile(
     r"\b("
     r"list (out|all|of all|every)|(a|the|full|complete) list of|"
-    r"(which|what) (\w+ ){0,3}(models?|products?|documents?|files?|reports?|certificates?|versions?|labs?|tests?)\b|"
+    r"(which|what) (\w+ ){0,3}(models|products|documents|files|reports|certificates|versions|labs|tests)\b|"
     r"how many|"
-    r"all (the |of the )?(\w+ ){0,2}(models?|products?|documents?|files?|reports?|tests?|labs?|laborator\w*|"
-    r"certificates?|versions?)|"
+    r"all (the |of the )?(\w+ ){0,2}(models|products|documents|files|reports|tests|labs|laboratories|"
+    r"certificates|versions)\b|"
     r"table of|tabular|in a table"
     r")",
     re.IGNORECASE,
@@ -423,6 +428,39 @@ def select_rows(words: Sequence[str], rows: Sequence[CatalogueRow]) -> List[Cata
     return [rows[i] for i in chosen[:MAX_SELECTED]]
 
 
+def rows_for_prompt(
+    rows: Sequence[CatalogueRow], links: Optional[ConnectorLabelCache] = None,
+) -> Sequence[CatalogueRow]:
+    """Apply each source's citation title fallback after matching, leaving cached rows intact.
+
+    Args:
+        rows: Documents about to be listed for the model.
+        links: The retriever's attribution cache, or None for a standalone listing.
+
+    Returns:
+        The rows with hidden URL titles replaced by a file name or the untitled label.
+    """
+    linked = [i for i, row in enumerate(rows) if web_link(row.title)]
+    if not linked:
+        return rows
+    if links is None:
+        from docsgpt.connectors.attribution import ConnectorLabelCache
+
+        links = ConnectorLabelCache()
+    links.prefetch([rows[i].source_id for i in linked])
+    shown = list(rows)
+    for i in linked:
+        row = rows[i]
+        title = links.for_source(row.source_id, vars(row)).get("title")
+        if title:
+            # With no file name or path, the title also supplied the name and its pattern groups.
+            if web_link(row.name):
+                shown[i] = replace(row, title=title, filename=title, fields={})
+            else:
+                shown[i] = replace(row, title=title)
+    return shown
+
+
 def _row_line(row: CatalogueRow, group_key: Optional[str]) -> str:
     """One file of the list: its name, its other fields, its date."""
     extras = [f"{key}: {value}" for key, value in row.fields.items() if key != group_key]
@@ -434,7 +472,10 @@ def _row_line(row: CatalogueRow, group_key: Optional[str]) -> str:
     return row.name + (f" ({', '.join(extras)})" if extras else "")
 
 
-def render(selected: Sequence[CatalogueRow], total: int, budget: int = TOKEN_BUDGET) -> str:
+def render(
+    selected: Sequence[CatalogueRow], total: int, budget: int = TOKEN_BUDGET, *,
+    links: Optional[ConnectorLabelCache] = None,
+) -> str:
     """The list as the model reads it: files grouped, a count per group, within ``budget`` tokens.
 
     Files are grouped by the first ``name_pattern`` group when the source has
@@ -444,12 +485,14 @@ def render(selected: Sequence[CatalogueRow], total: int, budget: int = TOKEN_BUD
         selected: The rows, best first.
         total: The source's document count.
         budget: Most tokens.
+        links: The retriever's per-search attribution cache.
 
     Returns:
         str: The list, ending with how many files it leaves out when they don't fit.
     """
     from docsgpt.utils import num_tokens_from_string
 
+    selected = rows_for_prompt(selected, links)
     group_key = next((key for row in selected for key in row.fields), None)
     groups: "OrderedDict[str, List[CatalogueRow]]" = OrderedDict()
     for row in sorted(selected, key=lambda r: ((r.fields.get(group_key) if group_key else r.folder) or "", r.name)):
@@ -490,7 +533,9 @@ def render(selected: Sequence[CatalogueRow], total: int, budget: int = TOKEN_BUD
     return "\n".join(lines)
 
 
-def catalogue_text(source_id: str, question: str, name_pattern: Optional[str] = None) -> Optional[str]:
+def catalogue_text(
+    source_id: str, question: str, name_pattern: Optional[str] = None, *, links: Optional[ConnectorLabelCache] = None,
+) -> Optional[str]:
     """The list of matching files for a list question about one source, or None when there is none to give.
 
     None when the question is no list question, the source's catalog is not
@@ -501,6 +546,7 @@ def catalogue_text(source_id: str, question: str, name_pattern: Optional[str] = 
         source_id: The source.
         question: The query the source was searched with.
         name_pattern: The source's ``retrieval.name_pattern``.
+        links: The retriever's per-search attribution cache.
 
     Returns:
         str | None: The rendered list.
@@ -527,7 +573,7 @@ def catalogue_text(source_id: str, question: str, name_pattern: Optional[str] = 
     selected = select_rows(words, rows)
     if not selected:
         return None
-    return render(selected, total)
+    return render(selected, total, links=links)
 
 
 def _matches_type(row: CatalogueRow, doc_type: str) -> bool:

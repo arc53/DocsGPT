@@ -10,6 +10,7 @@ from typing import Any, Optional, Sequence
 from sqlalchemy import and_, case, Connection, func, or_, select, text
 
 from docsgpt.graphrag.schema import source_lock_key
+from docsgpt.storage.db import request_memo
 from docsgpt.storage.db.base_repository import like_escape, looks_like_uuid, row_to_dict
 from docsgpt.storage.db.models import ingest_chunk_progress_table, sources_table
 from docsgpt.storage.db.source_config import SourceConfig
@@ -50,6 +51,14 @@ _ATTEMPTS_USED_SQL = (
     "COALESCE(metadata -> :key ->> 'attempts_version' = :version AND CASE "
     "WHEN jsonb_typeof(metadata -> :key -> 'attempts') = 'number' "
     "THEN (metadata -> :key ->> 'attempts')::numeric >= :max_attempts ELSE false END, false)"
+)
+
+# Paused sources keep their visit time. Sort them behind eligible work before
+# limiting the batch. The worker rechecks source_store.mismatch under the lock.
+_STAMP_STORE_ORDER_SQL = (
+    "(type = 'wiki' OR config ->> 'kind' = 'wiki' OR COALESCE("
+    "CASE WHEN jsonb_typeof(metadata -> 'vector_store') = 'string' THEN NULLIF(metadata ->> 'vector_store', '') END, "
+    ":baseline, :store) = :store) DESC NULLS LAST, "
 )
 
 
@@ -168,6 +177,7 @@ class SourcesRepository:
     def __init__(self, conn: Connection) -> None:
         self._conn = conn
 
+    @request_memo.writes("sources")
     def create(
         self,
         name: str,
@@ -258,12 +268,15 @@ class SourcesRepository:
         return row_to_dict(result.fetchone())
 
     def get(self, source_id: str, user_id: str) -> Optional[dict]:
-        result = self._conn.execute(
-            text(_ROW_SELECT + " WHERE id = CAST(:id AS uuid) AND user_id = :user_id"),
-            {"id": source_id, "user_id": user_id},
-        )
-        row = result.fetchone()
-        return row_to_dict(row) if row is not None else None
+        def load() -> Optional[dict]:
+            result = self._conn.execute(
+                text(_ROW_SELECT + " WHERE id = CAST(:id AS uuid) AND user_id = :user_id"),
+                {"id": source_id, "user_id": user_id},
+            )
+            row = result.fetchone()
+            return row_to_dict(row) if row is not None else None
+
+        return request_memo.memoized("sources", f"get:{source_id}:{user_id}", load, also=lambda row: [f"id:{source_id}"])
 
     def get_for_update(self, source_id: str, user_id: Optional[str] = None) -> Optional[dict]:
         """Read a source and lock its row until the transaction ends.
@@ -310,14 +323,17 @@ class SourcesRepository:
         Used ONLY after a team-grant authorization check (team sharing). Never
         call on a raw user-supplied id without that check.
         """
-        if not looks_like_uuid(source_id):
-            return None
-        result = self._conn.execute(
-            text(_ROW_SELECT + " WHERE id = CAST(:id AS uuid)"),
-            {"id": source_id},
-        )
-        row = result.fetchone()
-        return row_to_dict(row) if row is not None else None
+        def load() -> Optional[dict]:
+            if not looks_like_uuid(source_id):
+                return None
+            result = self._conn.execute(
+                text(_ROW_SELECT + " WHERE id = CAST(:id AS uuid)"),
+                {"id": source_id},
+            )
+            row = result.fetchone()
+            return row_to_dict(row) if row is not None else None
+
+        return request_memo.memoized("sources", f"id:{source_id}", load)
 
     def list_by_ids(self, source_ids) -> list[dict]:
         """Fetch sources whose id is in ``source_ids`` (team-shared listing path)."""
@@ -361,6 +377,7 @@ class SourcesRepository:
                 allowed[str(row.id)] = hashes
         return allowed
 
+    @request_memo.writes("sources")
     def review_injection(self, source_id: str, content_hash: str, allow: bool, cap: int) -> Optional[list[str]]:
         """Add a text hash to the source's owner allowlist, or take it out.
 
@@ -408,24 +425,19 @@ class SourcesRepository:
         )
         return allowed
 
-    def find_by_name(self, user_id: str, name: str) -> Optional[dict]:
-        """Return a user's source whose name matches ``name`` (case-insensitive).
+    def matching_ids_by_name(self, user_id: str, name: str) -> list[str]:
+        """Find up to two owned sources with this name, ignoring case.
 
-        Used by agent YAML import to map a portable source name back to a
-        concrete source id. Returns the oldest match when names collide.
+        Agent import needs to distinguish no match, a unique match and an
+        ambiguous name without loading any source content.
         """
         if not name:
-            return None
+            return []
         result = self._conn.execute(
-            text(
-                _ROW_SELECT + " "
-                "WHERE user_id = :user_id AND lower(name) = lower(:name) "
-                "ORDER BY created_at LIMIT 1"
-            ),
+            text("SELECT id FROM sources WHERE user_id = :user_id AND lower(name) = lower(:name) LIMIT 2"),
             {"user_id": user_id, "name": name},
         )
-        row = result.fetchone()
-        return row_to_dict(row) if row is not None else None
+        return [str(sid) for sid in result.scalars()]
 
     def list_for_user(
         self,
@@ -674,6 +686,7 @@ class SourcesRepository:
             stmt = stmt.where(search)
         return [row_to_dict(r) for r in self._conn.execute(stmt).fetchall()]
 
+    @request_memo.writes("sources")
     def update(self, source_id: str, user_id: str, fields: dict) -> None:
         filtered = {k: v for k, v in fields.items() if k in _ALLOWED_COLUMNS}
         if not filtered:
@@ -700,6 +713,7 @@ class SourcesRepository:
         )
         self._conn.execute(stmt)
 
+    @request_memo.writes("sources")
     def adjust_counts(self, source_id: str, *, tokens: int = 0, chunks: int = 0, byte_size: int = 0) -> bool:
         """Move a source's index totals by a chunk write's difference.
 
@@ -734,6 +748,7 @@ class SourcesRepository:
         )
         return result.rowcount > 0
 
+    @request_memo.writes("sources")
     def mark_sync_indexed(self, source_id: str, generation: Optional[str]) -> bool:
         """Record that the index was built from the files of ``generation``.
 
@@ -763,6 +778,7 @@ class SourcesRepository:
         )
         return result.rowcount > 0
 
+    @request_memo.writes("sources")
     def clear_sync_indexed(self, source_id: str) -> None:
         """Forget that the index was built from any generation of the files.
 
@@ -783,6 +799,7 @@ class SourcesRepository:
             {"sid": str(source_id)},
         )
 
+    @request_memo.writes("sources")
     def set_metadata_key(self, source_id: str, user_id: str, key: str, value: Any) -> bool:
         """Set one top-level key of ``metadata``, keeping the others.
 
@@ -808,6 +825,7 @@ class SourcesRepository:
         )
         return result.rowcount > 0
 
+    @request_memo.writes("sources")
     def add_manual_chunk_entry(self, source_id: str, user_id: str, entry: dict[str, Any]) -> bool:
         """Append one chunk added by hand to ``metadata.manual_chunks``, in one statement.
 
@@ -837,6 +855,7 @@ class SourcesRepository:
         )
         return result.rowcount > 0
 
+    @request_memo.writes("sources")
     def request_documents_repair(self, source_id: str) -> bool:
         """Mark a source's document catalog as out of step with its index, for the stamp pass to repair.
 
@@ -864,6 +883,7 @@ class SourcesRepository:
         )
         return result.rowcount > 0
 
+    @request_memo.writes("sources")
     def mark_documents_writing(self, source_id: str) -> bool:
         """Mark a source whose chunks a job is about to change: its catalog may lag them until the job ends.
 
@@ -899,6 +919,7 @@ class SourcesRepository:
         )
         return result.rowcount > 0
 
+    @request_memo.writes("sources")
     def clear_documents_writing(self, source_id: str) -> bool:
         """End a :meth:`mark_documents_writing`, once the job that set it ended cleanly.
 
@@ -925,6 +946,7 @@ class SourcesRepository:
 
     def list_documents_repairs(
         self, limit: int, version: Optional[int] = None, max_attempts: Optional[int] = None,
+        *, store: Optional[str] = None, baseline: Optional[str] = None,
     ) -> list[str]:
         """Ids of the sources whose catalog waits for a repair, the ones not visited the longest first.
 
@@ -940,6 +962,8 @@ class SourcesRepository:
             version: The pass's current version, which ``max_attempts`` counts at.
             max_attempts: Leave out a source whose visits at ``version`` began
                 this many times and never reported (:meth:`begin_stamp_visit`).
+            store: Prefer repairs on this worker's backend before limiting the batch.
+            baseline: The assumed store of an unmarked source.
 
         Returns:
             Source ids, as strings.
@@ -951,10 +975,11 @@ class SourcesRepository:
                 "AND (metadata -> 'documents_stamped' ->> 'repair' = 'true' "
                 "OR metadata -> 'documents_stamped' ->> 'writing' = 'true') "
                 + (f"AND NOT {_ATTEMPTS_USED_SQL} " if capped else "")
-                + "ORDER BY metadata -> 'documents_stamped' ->> 'at' NULLS FIRST, created_at, id LIMIT :limit"
+                + f"ORDER BY {_STAMP_STORE_ORDER_SQL if store else ''}"
+                "metadata -> 'documents_stamped' ->> 'at' NULLS FIRST, created_at, id LIMIT :limit"
             ),
             {
-                "limit": int(limit),
+                "limit": int(limit), "store": store, "baseline": baseline,
                 **(
                     {"key": "documents_stamped", "version": str(version), "max_attempts": max_attempts}
                     if capped else {}
@@ -963,6 +988,7 @@ class SourcesRepository:
         )
         return [str(row[0]) for row in rows]
 
+    @request_memo.writes("sources")
     def begin_stamp_visit(self, source_id: str, version: int) -> bool:
         """Record that the stamp pass starts a visit, before it reads the chunks.
 
@@ -1008,6 +1034,7 @@ class SourcesRepository:
 
     def list_to_stamp(
         self, key: str, version: int, limit: int, skip_types: Sequence[str] = (), max_attempts: Optional[int] = None,
+        *, store: Optional[str] = None, baseline: Optional[str] = None,
     ) -> list[str]:
         """Ids of the sources a pass versioned in ``metadata[key]`` has not finished at ``version``.
 
@@ -1031,6 +1058,8 @@ class SourcesRepository:
             skip_types: Source types the pass leaves alone.
             max_attempts: Leave out a source whose visits at ``version`` began
                 this many times and never reported; ``None`` lists it.
+            store: Prefer sources on this worker's backend before limiting the batch.
+            baseline: The assumed store of an unmarked source.
 
         Returns:
             Source ids, as strings.
@@ -1042,17 +1071,20 @@ class SourcesRepository:
                 "AND (NOT COALESCE(metadata -> :key ->> 'version' = :version AND metadata -> :key ->> 'done' = 'true', false) "
                 "OR metadata -> :key ->> 'writing' = 'true') "
                 + (f"AND NOT {_ATTEMPTS_USED_SQL} " if max_attempts is not None else "")
-                + "ORDER BY COALESCE(metadata -> :key ->> 'writing' = 'true' "
+                + f"ORDER BY {_STAMP_STORE_ORDER_SQL if store else ''}"
+                "COALESCE(metadata -> :key ->> 'writing' = 'true' "
                 "OR metadata -> :key ->> 'repair' = 'true', false) DESC, "
                 "metadata -> :key ->> 'at' NULLS FIRST, created_at, id LIMIT :limit"
             ),
             {
                 "skip": list(skip_types), "key": key, "version": str(version), "limit": int(limit),
+                "store": store, "baseline": baseline,
                 **({"max_attempts": max_attempts} if max_attempts is not None else {}),
             },
         )
         return [str(row[0]) for row in rows]
 
+    @request_memo.writes("sources")
     def move_sync_slot(self, source_id: str, slot: Optional[str], previous: Optional[str]) -> bool:
         """Set ``metadata.sync_scheduled_at`` to ``slot`` only while it still is ``previous``.
 
@@ -1085,6 +1117,7 @@ class SourcesRepository:
             params = {"sid": str(source_id), "slot": slot, "previous": previous}
         return self._conn.execute(text(statement), params).rowcount > 0
 
+    @request_memo.writes("sources")
     def remove_metadata_key(self, source_id: str, user_id: str, key: str) -> bool:
         """Drop one top-level key of ``metadata``, keeping the others.
 
@@ -1123,6 +1156,7 @@ class SourcesRepository:
         ).fetchall()
         return [(row[0], row[1]) for row in rows]
 
+    @request_memo.writes("sources")
     def set_wiki_outside_edits(self, source_id: str, user_id: str, allowed: bool) -> bool:
         """Record whether API-key and widget runs may edit this wiki.
 
@@ -1160,6 +1194,7 @@ class SourcesRepository:
         row = result.fetchone()
         return row_to_dict(row) if row is not None else None
 
+    @request_memo.writes("sources")
     def update_by_legacy_id(
         self, legacy_mongo_id: str, user_id: str, fields: dict,
     ) -> bool:
@@ -1176,6 +1211,7 @@ class SourcesRepository:
         self.update(str(row["id"]), user_id, fields)
         return True
 
+    @request_memo.writes("sources")
     def delete(self, source_id: str, user_id: str) -> bool:
         """Delete a source row; where the graph shares this database, its graph goes with it.
 

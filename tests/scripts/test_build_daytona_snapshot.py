@@ -12,7 +12,7 @@ import importlib.util
 import re
 import shlex
 from pathlib import Path
-from types import SimpleNamespace
+from types import ModuleType, SimpleNamespace
 
 import pytest
 
@@ -62,14 +62,13 @@ def test_image_runs_the_system_install_as_one_layer(snap):
     assert dockerfile.index("apt-get install -y --no-install-recommends") < dockerfile.index("python -m pip install")
 
 
-def test_image_pip_installs_every_sandbox_pin_without_cache(snap):
+def test_image_pip_installs_every_sandbox_pin_without_cache(snap: ModuleType) -> None:
+    """Check pip options before Daytona's -- separator and the exact sandbox pins after it."""
     dockerfile = snap.build_image("3.12").dockerfile()
     line = next(x for x in dockerfile.splitlines() if x.startswith("RUN python -m pip install"))
-    assert line.endswith("--no-cache-dir")
-    for spec in manifest.pip_specs():
-        assert spec in line
-    for runner_only in manifest.RUNNER_PIP_PACKAGES:
-        assert runner_only["spec"] not in line
+    options, _, packages = line.partition(" -- ")
+    assert "--no-cache-dir" in shlex.split(options)
+    assert sorted(shlex.split(packages)) == sorted(manifest.pip_specs())
 
 
 def test_image_bakes_the_helpers_smoke_test_and_manifest(snap):

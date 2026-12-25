@@ -12,7 +12,9 @@ source's ``retrieval.show_links`` is on, whether or not the source still has a
 connection: the link is read from the chunk, not the connection. While it is
 off the chunk carries no address at all: a chunk whose ``source`` is its
 address (a web page, a GitHub file, a Reddit post, a Linear issue) carries its
-document's path there instead (:func:`linkless_source`).
+document's path there instead (:func:`linkless_source`). This decision is
+made when the chunk is retrieved. A saved citation, including one in a
+paused turn, keeps the labels it was given.
 """
 
 from __future__ import annotations
@@ -22,7 +24,15 @@ from typing import Any, Optional
 
 from sqlalchemy import text
 
-from docsgpt.retriever.labels import WITHHELD_FIELDS_KEY, display_title, document_path, location_text
+from docsgpt.retriever.labels import (
+    UNTITLED,
+    WITHHELD_FIELDS_KEY,
+    display_title,
+    document_path,
+    file_label,
+    location_text,
+    web_link,
+)
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.session import db_readonly
 from docsgpt.storage.db.source_config import SourceConfig
@@ -38,16 +48,34 @@ def connector_labels(source_ids: list[str]) -> dict[str, dict]:
     Never raises: attribution is decoration, and a lookup failure must not
     break an answer.
     """
+    return connector_labels_and_names(source_ids, names_on_failure=False)[0]
+
+
+def connector_labels_and_names(
+    source_ids: list[str], names_on_failure: bool = True,
+) -> tuple[dict[str, dict], dict[str, str]]:
+    """:func:`connector_labels` and :func:`source_names` of the same sources, read in one query.
+
+    Never raises; when the lookup fails the labels are empty and the names are
+    read on their own (:func:`source_names`).
+
+    Args:
+        source_ids: The sources.
+        names_on_failure: Read the names on their own when the lookup fails.
+
+    Returns:
+        tuple: ``(labels, names)``, as the two functions return them.
+    """
     from docsgpt.connectors import service
 
     ids = [str(i) for i in source_ids if i and looks_like_uuid(str(i))]
     if not ids:
-        return {}
+        return {}, {}
     try:
         with db_readonly() as conn:
             rows = conn.execute(
                 text(
-                    "SELECT s.id AS source_id, s.config AS source_config, cs.* FROM sources s "
+                    "SELECT s.id AS source_id, s.name AS source_name, s.config AS source_config, cs.* FROM sources s "
                     "LEFT JOIN connector_sessions cs ON cs.id = s.connection_id "
                     "WHERE s.id = ANY(CAST(:ids AS uuid[]))"
                 ),
@@ -55,16 +83,20 @@ def connector_labels(source_ids: list[str]) -> dict[str, dict]:
             ).fetchall()
     except Exception:
         logger.warning("connector attribution lookup failed", exc_info=True)
-        return {}
-    labels = {}
+        # The names still help the model match a source; their own query never raises.
+        return {}, source_names(ids) if names_on_failure else {}
+    labels, names = {}, {}
     for row in rows:
         data = dict(row._mapping)
+        name = data.pop("source_name", None)
+        if name:
+            names[str(data["source_id"])] = name
         found = {"show_links": SourceConfig.parse(data.get("source_config")).retrieval.show_links}
         if data.get("id") is not None:
             public = service.serialize_connection({**data, "id": data["id"]})
             found = {"connector_key": public["connector_key"], "connector_name": public["name"], **found}
         labels[str(data["source_id"])] = found
-    return labels
+    return labels, names
 
 
 def source_names(source_ids: list[str]) -> dict[str, str]:
@@ -153,13 +185,6 @@ def client_sources(docs: Any) -> Any:
     return client_docs
 
 
-def _web_link(value: Any) -> Optional[str]:
-    """``value`` when it is an http(s) address, else ``None``."""
-    if isinstance(value, str) and value.startswith(("https://", "http://")):
-        return value
-    return None
-
-
 def chunk_link(metadata: Optional[dict]) -> Optional[str]:
     """A chunk's link: its ``url``, else (a page crawled before chunks carried one) a web ``source``.
 
@@ -169,8 +194,22 @@ def chunk_link(metadata: Optional[dict]) -> Optional[str]:
     Returns:
         str | None: An http(s) address, or ``None``.
     """
-    metadata = metadata or {}
-    return _web_link(metadata.get("url")) or _web_link(metadata.get("source"))
+    metadata = metadata if isinstance(metadata, dict) else {}
+    return web_link(metadata.get("url")) or web_link(metadata.get("source"))
+
+
+def _replacement_title(metadata: dict) -> Optional[str]:
+    """Choose a label for a page whose title is its address.
+
+    Args:
+        metadata: The chunk's original metadata.
+
+    Returns:
+        The file name or the usual untitled label for a URL, otherwise None.
+    """
+    if web_link(display_title(metadata)):
+        return file_label(metadata) or UNTITLED
+    return None
 
 
 def linkless_source(metadata: Optional[dict]) -> Optional[str]:
@@ -180,8 +219,8 @@ def linkless_source(metadata: Optional[dict]) -> Optional[str]:
     its address. In its place goes its document's path in the source
     (:func:`~docsgpt.retriever.labels.document_path`), the name the knowledge
     tree and the citation reader give it; a page stored before chunks carried
-    a path gets its title, which both clients already show and which is never
-    empty. Any other ``source`` (a file path, an ``s3://`` key, a source id) is
+    a path gets its title, or the file name when the title is a URL.
+    Any other ``source`` (a file path, an ``s3://`` key, a source id) is
     no link and is kept.
 
     The swap is made where a retriever labels the chunk, so every copy of it
@@ -196,9 +235,9 @@ def linkless_source(metadata: Optional[dict]) -> Optional[str]:
         str | None: The path or title, or ``None`` when ``source`` is not an address.
     """
     metadata = metadata if isinstance(metadata, dict) else {}
-    if not _web_link(metadata.get("source")):
+    if not web_link(metadata.get("source")):
         return None
-    return document_path(metadata) or display_title(metadata)
+    return document_path(metadata) or _replacement_title(metadata) or display_title(metadata)
 
 
 class ConnectorLabelCache:
@@ -215,9 +254,8 @@ class ConnectorLabelCache:
         return self._labels[key]
 
     def _look_up(self, keys: list[str]) -> None:
-        """Fetch the labels and names of ``keys`` with one query each and cache them."""
-        labels = connector_labels(keys)
-        names = source_names(keys)
+        """Fetch the labels and names of ``keys`` in one query and cache them."""
+        labels, names = connector_labels_and_names(keys)
         for key in keys:
             found = dict(labels.get(key, {}))
             if names.get(key):
@@ -247,39 +285,29 @@ class ConnectorLabelCache:
 
         The link is the chunk's own (:func:`chunk_link`), shown while the
         source's ``show_links`` is on, for any source. While it is off (or the
-        source could not be looked up) there is no ``url``, and a ``source``
-        that is the chunk's address is replaced (:func:`linkless_source`): a
-        retriever merges these labels over the chunk's own.
+        source could not be looked up) there is no ``url``, and addresses in
+        ``source`` and ``title`` are replaced. Raw metadata, including legacy
+        ``link``, stays out of the retriever's allowlisted labels.
+
+        Args:
+            source_id: The store the chunk was retrieved from.
+            metadata: The chunk's original metadata.
+
+        Returns:
+            Labels to merge over the chunk's own when generating a citation.
         """
-        if not source_id:
-            return {}
-        found = self._found(source_id)
+        found = self._found(source_id) if source_id else {}
         labels = {k: v for k, v in found.items() if k != "show_links"}
         if found.get("show_links"):
             url = chunk_link(metadata)
             if url:
                 labels["url"] = url
-        else:
+        elif isinstance(metadata, dict):
             source = linkless_source(metadata)
             if source:
                 labels["source"] = source
+            # The model also sees the title, and a missing filename repeats it.
+            title = _replacement_title(metadata)
+            if title:
+                labels["title"] = labels["filename"] = title
         return labels
-
-    def hidden_link_source(self, source_id: Optional[str], metadata: Optional[dict]) -> Optional[str]:
-        """The ``source`` a chunk carries in place of its address while ``source_id`` hides links.
-
-        For a caller that labels chunks without the rest of :meth:`for_source`
-        (``/api/search``). The source is looked up only for a
-        chunk whose ``source`` is an address.
-
-        Args:
-            source_id: The source the chunk was retrieved from.
-            metadata: The chunk's metadata.
-
-        Returns:
-            str | None: :func:`linkless_source`'s value, or ``None`` to keep ``source``.
-        """
-        source = linkless_source(metadata)
-        if source is None or not source_id or self._found(source_id).get("show_links"):
-            return None
-        return source

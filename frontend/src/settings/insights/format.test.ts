@@ -378,6 +378,8 @@ describe('gapChange', () => {
 
   it('has no change while the previous period was not labelled', () => {
     expect(gapChange(3.2, 0, false)).toEqual({ kind: 'noEarlier' });
+    // Nor once the server no longer keeps it (L54).
+    expect(gapChange(3.2, null)).toEqual({ kind: 'noEarlier' });
     expect(gapChange(6.2, 4, false)).toEqual({ kind: 'noEarlier' });
     expect(gapChange(3.2, 0, true)).toEqual({ kind: 'new' });
   });

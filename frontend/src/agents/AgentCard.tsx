@@ -1,17 +1,16 @@
+import { StatusTag } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
 import { useState } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 import { useNavigate } from 'react-router-dom';
 import { useTranslation } from 'react-i18next';
 import {
   Activity,
-  Download,
   Eye,
   Folder,
   FolderInput,
-  Pencil,
   Pin,
   PinOff,
-  Trash2,
   Users,
 } from 'lucide-react';
 
@@ -24,7 +23,6 @@ import { selectFoldersInTeam as selectInTeam } from '../components/folders/folde
 import MoveToFolderModal from '../components/folders/MoveToFolderModal';
 import { MetaItem, MetaLine } from '../components/ui/meta-line';
 import { Avatar } from '../components/ui/avatar';
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import {
   Card,
@@ -38,7 +36,11 @@ import ConfirmationModal from '../modals/ConfirmationModal';
 import { ActiveState } from '../models/misc';
 import { useSidebarLevel } from '../navigation/SidebarLevelProvider';
 import ShareToTeamModal from '../teams/ShareToTeamModal';
-import { selectToken, setSelectedAgent } from '../preferences/preferenceSlice';
+import {
+  selectToken,
+  selectWorkflowLimits,
+  setSelectedAgent,
+} from '../preferences/preferenceSlice';
 import {
   agentChatPath,
   agentEditPath,
@@ -52,7 +54,9 @@ import CreatorMeta, { showsCreator } from '../workspace/CreatorMeta';
 import SharedFromMeta, { showsSharedFrom } from '../workspace/SharedFromMeta';
 import { useMoveToWorkspace } from '../workspace/move/useMoveToWorkspace';
 import { canAgent } from './agentAccess';
+import { exportAccessLines } from './exportRefusal';
 import { Agent } from './types';
+import { fileLimitMessage, fileLimitRefusal } from './workflow/limits';
 
 type AgentCardProps = {
   agent: Agent;
@@ -91,6 +95,7 @@ export default function AgentCard({
   const { goToLevel } = useSidebarLevel();
   const dispatch = useDispatch();
   const token = useSelector(selectToken);
+  const limits = useSelector(selectWorkflowLimits);
   const inTeam = useSelector(selectInTeam);
   const moveToWorkspace = useMoveToWorkspace('agent');
 
@@ -137,14 +142,18 @@ export default function AgentCard({
     ...(can(agent, 'view')
       ? [
           can(agent, 'edit')
-            ? { icon: Pencil, label: t('agents.edit'), onClick: openEditor }
+            ? {
+                icon: ACTIONS.edit.icon,
+                label: t('agents.edit'),
+                onClick: openEditor,
+              }
             : { icon: Eye, label: t('agents.view'), onClick: openEditor },
         ]
       : []),
     ...(can(agent, 'export')
       ? [
           {
-            icon: Download,
+            icon: ACTIONS.download.icon,
             label: t('agents.exportAgent'),
             onClick: () => handleExport(),
           },
@@ -174,11 +183,10 @@ export default function AgentCard({
     ...(can(agent, 'delete')
       ? [
           {
-            icon: Trash2,
+            icon: ACTIONS.delete.icon,
             label: t('agents.form.buttons.delete'),
             onClick: () => setDeleteConfirmation('ACTIVE'),
             variant: 'destructive' as const,
-            separatorBefore: true,
           },
         ]
       : []),
@@ -198,7 +206,7 @@ export default function AgentCard({
     shared: [
       pinOption,
       {
-        icon: Trash2,
+        icon: ACTIONS.delete.icon,
         label: t('agents.card.remove'),
         onClick: () => handleHideSharedAgent(),
         variant: 'destructive',
@@ -261,16 +269,37 @@ export default function AgentCard({
 
   const handleExport = async () => {
     try {
+      if (agent.agent_type === 'workflow' && agent.workflow) {
+        const check = await userService.getWorkflowNodeCount(
+          agent.workflow,
+          token,
+        );
+        if (check.ok) {
+          // Older APIs ignore the query and return the whole workflow.
+          const { data } = await check.json();
+          const count = data?.node_count ?? data?.nodes?.length;
+          const problem = fileLimitMessage(
+            t,
+            count,
+            data?.file_node_limit ?? limits.fileNodes,
+          );
+          if (problem) {
+            setExportError(problem);
+            return;
+          }
+        }
+      }
       const response = await userService.exportAgent(agent.id ?? '', token);
       if (!response.ok) {
         const message = await response
           .json()
-          .then((data) =>
-            // A locked team's agents stay in; say so in the app's words.
-            data?.error === 'team_locked'
-              ? t(TEAM_ERROR_KEYS.team_locked)
-              : data?.message,
-          )
+          .then((data) => {
+            if (data?.error === 'team_locked')
+              return t(TEAM_ERROR_KEYS.team_locked);
+            if (data?.error === 'export_access_required')
+              return exportAccessLines(t, data.items).join('\n');
+            return fileLimitRefusal(t, data) ?? data?.message;
+          })
           .catch(() => null);
         // Server-side refusals (e.g. a workflow referencing too many
         // resources) carry an actionable message; flag it so the catch can
@@ -358,7 +387,7 @@ export default function AgentCard({
         />
         {/* A state, so a pill (the workflow builder's Draft is the same). */}
         {agent.status === 'draft' && (
-          <Badge variant="neutral">{t('agents.card.draft')}</Badge>
+          <StatusTag level="neutral" label={t('agents.card.draft')} />
         )}
       </div>
       {canOpen ? (
@@ -429,16 +458,17 @@ export default function AgentCard({
         size="sm"
         footer={
           <Button
+            place="footer"
             type="button"
             onClick={() => setExportError(null)}
-            size="lg"
-            shape="pill"
           >
             {t('agents.close')}
           </Button>
         }
       >
-        <p className="text-muted-foreground text-sm">{exportError}</p>
+        <p className="text-muted-foreground text-sm wrap-break-word whitespace-pre-line">
+          {exportError}
+        </p>
       </Modal>
       {moveOpen && agent.id ? (
         <MoveToFolderModal

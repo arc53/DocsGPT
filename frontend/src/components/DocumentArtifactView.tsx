@@ -1,4 +1,8 @@
-import { Download, FileText, History, RotateCcw } from 'lucide-react';
+import { IconButton } from '@/components/ui/icon-button';
+import { ActionMenu } from '@/components/ui/dropdown-menu';
+import ConfirmationModal from '../modals/ConfirmationModal';
+import { ACTIONS } from '@/components/ui/actions';
+import { FileText, History } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -23,7 +27,6 @@ import {
   type DocumentArtifact,
 } from './artifactViewUtils';
 import { Alert, AlertDescription } from './ui/alert';
-import { Button } from './ui/button';
 import { CodeBlock } from './ui/code-block';
 import { useArtifactBytes } from './useArtifactBytes';
 import {
@@ -137,16 +140,14 @@ function DownloadCard({
             <p className="text-muted-foreground text-xs">{formatBytes(size)}</p>
           )}
         </div>
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={onDownload}
+        <IconButton
+          place="row"
+          variant="ghost-muted"
+          label={t('components.artifact.download')}
+          icon={ACTIONS.download.icon}
           loading={downloading}
-        >
-          <Download />
-          {t('components.artifact.download')}
-        </Button>
+          onClick={onDownload}
+        />
       </div>
     </div>
   );
@@ -218,6 +219,7 @@ export default function DocumentArtifactView({
   initialVersion,
   onRefresh,
   onVersionSelect,
+  renderPanel,
 }: {
   artifact: DocumentArtifact;
   /** The version to show first (a card's); the current one when unset or gone. */
@@ -225,6 +227,11 @@ export default function DocumentArtifactView({
   onRefresh: () => void;
   /** The user picked a version; not called for the one shown on open. */
   onVersionSelect?: (version: number) => void;
+  renderPanel?: (
+    body: ReactNode,
+    picker: ReactNode,
+    actions: ReactNode,
+  ) => ReactNode;
 }) {
   const { t } = useTranslation();
   const token = useSelector(selectToken);
@@ -307,6 +314,7 @@ export default function DocumentArtifactView({
     }
   };
 
+  const [restoreOpen, setRestoreOpen] = useState(false);
   const handleRestore = async () => {
     setActionError(null);
     setRestoring(true);
@@ -388,58 +396,74 @@ export default function DocumentArtifactView({
     );
   };
 
-  return (
+  const picker = (
+    <Select
+      value={String(selectedVersion)}
+      onValueChange={(v) => {
+        setSelectedVersion(Number(v));
+        onVersionSelect?.(Number(v));
+      }}
+    >
+      <SelectTrigger size="sm" className="w-auto">
+        <History className="size-3.5" />
+        <SelectValue />
+      </SelectTrigger>
+      <SelectContent>
+        {versionsDesc.map((v) => (
+          <SelectItem key={v.version} value={String(v.version)}>
+            {v.version === artifact.current_version
+              ? t('components.artifact.versionCurrent', {
+                  version: v.version,
+                })
+              : t('components.artifact.version', { version: v.version })}
+          </SelectItem>
+        ))}
+      </SelectContent>
+    </Select>
+  );
+  const actions = (
+    <>
+      <IconButton
+        place="row"
+        variant="ghost-muted"
+        label={t('components.artifact.download')}
+        icon={ACTIONS.download.icon}
+        loading={downloading}
+        onClick={handleDownload}
+      />
+
+      {!isCurrent && (
+        <ActionMenu
+          size="panel"
+          disabled={restoring}
+          triggerLabel={t('components.artifact.restore')}
+          options={[
+            {
+              icon: ACTIONS.reset.icon,
+              label: t('components.artifact.restore'),
+              onClick: () => setRestoreOpen(true),
+            },
+          ]}
+        />
+      )}
+    </>
+  );
+  const body = (
     <div className="flex h-full w-full flex-col gap-3 overflow-hidden">
-      <div className="flex flex-wrap items-center gap-2">
-        <Select
-          value={String(selectedVersion)}
-          onValueChange={(v) => {
-            setSelectedVersion(Number(v));
-            onVersionSelect?.(Number(v));
-          }}
-        >
-          <SelectTrigger size="sm" className="w-auto">
-            <History className="size-3.5" />
-            <SelectValue />
-          </SelectTrigger>
-          <SelectContent>
-            {versionsDesc.map((v) => (
-              <SelectItem key={v.version} value={String(v.version)}>
-                {v.version === artifact.current_version
-                  ? t('components.artifact.versionCurrent', {
-                      version: v.version,
-                    })
-                  : t('components.artifact.version', { version: v.version })}
-              </SelectItem>
-            ))}
-          </SelectContent>
-        </Select>
-
-        <Button
-          type="button"
-          variant="outline"
-          size="sm"
-          onClick={handleDownload}
-          loading={downloading}
-        >
-          <Download />
-          {t('components.artifact.download')}
-        </Button>
-
-        {!isCurrent && (
-          <Button
-            type="button"
-            variant="ghost"
-            size="sm"
-            onClick={handleRestore}
-            loading={restoring}
-          >
-            <RotateCcw />
-            {t('components.artifact.restore')}
-          </Button>
-        )}
-      </div>
-
+      {!renderPanel && (
+        <div className="flex flex-wrap items-center gap-2">
+          {picker}
+          {actions}
+        </div>
+      )}
+      <ConfirmationModal
+        message={t('components.artifact.restoreConfirm')}
+        modalState={restoreOpen ? 'ACTIVE' : 'INACTIVE'}
+        setModalState={(v) => setRestoreOpen(v === 'ACTIVE')}
+        submitLabel={t('components.artifact.restore')}
+        handleSubmit={handleRestore}
+        cancelLabel={t('actions.cancel')}
+      />
       {actionError && (
         <Alert variant="destructive">
           <AlertDescription>{actionError}</AlertDescription>
@@ -449,4 +473,5 @@ export default function DocumentArtifactView({
       <div className="min-h-0 flex-1 overflow-hidden">{renderPreview()}</div>
     </div>
   );
+  return renderPanel ? renderPanel(body, picker, actions) : body;
 }

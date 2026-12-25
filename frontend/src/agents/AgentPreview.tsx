@@ -7,6 +7,7 @@ import { EmptyState } from '@/components/ui/empty-state';
 import MessageInput from '../components/MessageInput';
 import { getSendReadiness } from '../components/message-input/armedSend';
 import AgentStarters from '../hero/AgentStarters';
+import { useToolPauseExpiry } from '../conversation/useToolPauseExpiry';
 import ConversationMessages from '../conversation/ConversationMessages';
 import { Query } from '../conversation/conversationModels';
 import {
@@ -21,6 +22,7 @@ import {
 } from '../upload/uploadSlice';
 import {
   addQuery,
+  expireToolPause,
   fetchPreviewAnswer,
   handlePreviewAbort,
   resendQuery,
@@ -35,6 +37,7 @@ export default function AgentPreview() {
 
   const queries = useSelector(selectPreviewQueries);
   const status = useSelector(selectPreviewStatus);
+  useToolPauseExpiry(queries, status, expireToolPause);
   const selectedAgent = useSelector(selectSelectedAgent);
   const attachments = useSelector(selectAttachments);
   const sendableAttachments = useSelector(selectSendableAttachments);

@@ -256,6 +256,17 @@ class TestElasticsearchStoreAddTexts:
 
 @pytest.mark.unit
 class TestElasticsearchStoreDeleteIndex:
+    def test_verify_complete_count_in_this_source(self):
+        store, client, _ = _make_es_store()
+        client.count.return_value = {"count": 2}
+        assert store.has_expected_rows(["a", "b"])
+        client.count.assert_called_once_with(
+            index="test_index", query={"term": {"metadata.source_id.keyword": "test-source"}},
+        )
+        client.count.return_value = {"count": 2, "_shards": {"failed": 1}}
+        with pytest.raises(RuntimeError, match="shards"):
+            store.has_expected_rows(["a", "b"])
+
     def test_delete_index_calls_delete_by_query(self):
         store, mock_es, _ = _make_es_store(source_id="src1")
 
@@ -264,7 +275,26 @@ class TestElasticsearchStoreDeleteIndex:
         mock_es.delete_by_query.assert_called_once_with(
             index="test_index",
             query={"match": {"metadata.source_id.keyword": "src1"}},
+            # The rebuild lists the source's chunks right after: unrefreshed, it would still find these.
+            refresh=True,
         )
+
+
+    def test_a_scan_right_after_finds_none_of_the_source(self, monkeypatch):
+        from docsgpt.vectorstore.elasticsearch import ElasticsearchStore
+        from tests.vectorstore.contract.fakes import FakeElasticsearch, elasticsearch_modules
+
+        client = FakeElasticsearch()
+        client._create("chunks")
+        for name in ("src1", "src2"):
+            client.docs[name] = {"text": name, "vector": [1.0], "metadata": {"source_id": name}}
+        monkeypatch.setattr(ElasticsearchStore, "_es_connection", client)
+        store = ElasticsearchStore("src1", "key", "chunks")
+        with elasticsearch_modules(client):
+            store.delete_index()
+
+            assert store._scan_chunks() == []
+        assert set(client.docs) == {"src2"}
 
 
 @pytest.mark.unit

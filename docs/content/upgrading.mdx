@@ -2,7 +2,7 @@
 title: Upgrading DocsGPT
 sidebarTitle: Upgrading
 description: "Upgrade DocsGPT installed with the installer, pip, Docker Compose or Kubernetes: back up, run database migrations, roll back, and read each release's notes."
-lastUpdated: 2026-12-08
+lastUpdated: 2026-12-16
 ---
 
 # Upgrading DocsGPT
@@ -29,11 +29,16 @@ Release notes: [changelog](/changelog). Tags: [GitHub releases](https://github.c
 
 ## Installer or `docsgpt up`
 
+For a Docker install on 1.0.0 or later, finish the backup while PostgreSQL is running. Use this
+sequence when [upgrading across 1.4.0](#upgrade-chat-apis-and-workers-together). For other upgrades
+you can omit `docsgpt down`. On 0.21.0 or a native install, replace `docsgpt backup` with the manual
+backup described below.
+
 ```bash
-docsgpt backup                     # 1.0.0 and later; see below for 0.21.0
-docsgpt upgrade                    # the latest release; --version <version> for another
-docsgpt status
+docsgpt backup && docsgpt down && docsgpt upgrade && docsgpt status
 ```
+
+`docsgpt upgrade` installs the latest release. To choose another, use `docsgpt upgrade --version <version>`.
 
 For a `uv tool` install, which is what the installer sets up, `docsgpt upgrade` installs the new package and runs its `docsgpt up`, which moves the stack to that release's images and keeps `.env` and the data. Running the install command again does the same; `DOCSGPT_VERSION=<version>` picks a release. With pipx or pip, `docsgpt upgrade` prints the command to run instead (`pipx install --force docsgpt` or `pip install -U docsgpt`); run it, then `docsgpt up`.
 
@@ -127,6 +132,9 @@ Swap `git pull` for `git checkout <tag>` if you want to pin a specific release. 
 
 ## Kubernetes
 
+Before the commands below, stop the old API and worker pods when crossing
+[1.3.0](#kubernetes-stop-the-api-and-the-worker-first) or [1.4.0](#upgrade-chat-apis-and-workers-together).
+
 The Kubernetes pods don't migrate the database when they start; the `postgres-init` Job does. Change every `arc53/docsgpt:<version>` image in `deployment/k8s/deployments/docsgpt-deploy.yaml` and `deployment/k8s/jobs/postgres-init-job.yaml` to the new release, and `arc53/docsgpt-sandbox:<version>` in `deployment/k8s/deployments/sandbox-deploy.yaml` if you run the opt-in sandbox. Then:
 
 ```bash
@@ -153,6 +161,9 @@ The image has no `docsgpt` console script, so containers run `python -m docsgpt`
 
 ## Rollback
 
+Before rolling back across 1.4.0, [check for outstanding chat pauses](#upgrade-chat-apis-and-workers-together)
+even if the database schema stayed the same.
+
 If the newer release ran no migrations, set the image tag (or package version) back and start it again. If it did, the older release may not work against the upgraded schema, and the realistic way back is the backup you took before upgrading. Go back to the older version first, then restore it with that version, so the older images start on the restored database. For a `docsgpt up` Docker install, `docsgpt upgrade --version <old>` moves back; it may report that DocsGPT does not answer, because the older release can't start on the newer schema. Then run `docsgpt restore <archive>`, or on 0.21.0, which has no `restore`, [restore by hand](#back-up-and-restore-by-hand-0210).
 
 Alembic can also undo migrations, but many downgrades drop the data the newer release added. Run the downgrade from the **newer** image, the one that knows the newer revisions, with the API and the worker stopped: with `AUTO_MIGRATE` on, a running or restarted container migrates straight back up. From the stack directory (from a checkout, add `--env-file .env -f deployment/docker-compose-hub.yaml` after `docker compose`):
@@ -168,9 +179,481 @@ docker compose run --rm backend alembic -c docsgpt/alembic.ini downgrade <revisi
 
 Newest first. Each note says what an existing deployment has to do.
 
+### Upgrading to 1.4.0
+
+These apply to the release after 1.3.0.
+
+#### Upgrade chat APIs and workers together
+
+**Plan a short interruption when moving from 1.3.0 or earlier to 1.4.0.** An older API cannot load a
+configured tool from the reference a new API saves. An older cleanup worker can reopen an accepted
+approval and later discard the answer or result, even if the action already ran.
+
+Let active requests finish. Stop all old API replicas and workers sharing the database, including
+separate workers that run cleanup or reconciliation. Wait for them to exit before starting the new
+version.
+
+- **Installer or `docsgpt up`** — Complete `docsgpt backup` first. It uses the running PostgreSQL
+  container and restarts the API and worker when it finishes. After a successful backup, run
+  `docsgpt down`, then go straight to `docsgpt upgrade`. For a native install or 0.21.0, use the
+  [manual backup instructions](#installer-or-docsgpt-up) before `docsgpt down`.
+- **Docker Compose** — Run `docker compose stop backend worker` with your usual Compose file and
+  options, then follow the upgrade steps for your Compose file.
+- **pip** — Stop the API and worker services before the [pip upgrade](#pip-install).
+
+On Kubernetes, run these commands before the [usual upgrade](#kubernetes). Stop any additional worker
+deployments too.
+
+```sh
+kubectl scale deployment/docsgpt-api deployment/docsgpt-worker --replicas=0
+kubectl wait --for=delete pod -l 'app in (docsgpt-api,docsgpt-worker)' --timeout=180s
+```
+
+**Before rolling back**, keep the new API and workers available for users to resolve outstanding pauses
+and for cleanup to finish expired or interrupted turns. Stop new traffic, let active requests finish,
+then stop the API and workers. Keep PostgreSQL running for the check. For an installer stack using
+Docker, run `docker compose stop backend worker` in the stack directory. Run this check in PostgreSQL
+before starting an older version.
+
+```sql
+SELECT count(*) AS incompatible_pauses
+FROM pending_tool_state
+WHERE agent_config->'chat_pause' IS NOT NULL
+   OR agent_config->'accepted_calls' IS NOT NULL;
+```
+
+If the count is above zero, run the newer version again to finish those turns and repeat the check.
+Once it reaches zero, follow the [rollback steps](#rollback). Restoring a pre-upgrade backup instead
+discards later changes and can bring back approvals for actions that already ran. Verify external
+results before approving them again.
+
+An older version doesn't know a website source's **Respect robots.txt** setting: its syncs fetch the pages a
+site disallows, and saving the source's settings there turns the switch off. Turn it on again once you are back
+on 1.4.0.
+
+An older version also skips the guardrails' pattern checks on **Attached files** and runs the other checks. They
+run again once you are back on 1.4.0.
+
+#### Chat approvals and questions wait three days
+
+New tool approvals and clarifying questions in the web app now wait **3 days (72 hours)** instead of
+30 minutes. The server keeps the paused turn in PostgreSQL for the longer wait. Turns already waiting
+when you upgrade keep their original deadline. You can return to them from
+[Activity → Now → Needs you](/Using/activity#chat-approvals-and-questions). At expiry the turn ends, keeping
+the partial answer and completed calls. Unapproved calls never run.
+
+DocsGPT checks access to the workspace, agent, tool and action again before running an approved call.
+If the account, destination or arguments changed, request fresh approval. A call that was already waiting
+when you upgraded may also need fresh approval if DocsGPT can't verify which account it would have used.
+
+[Client-side results and account connections](/API/agent-api#when-a-pause-ends) still have 30 minutes
+when they're the only thing the turn needs. Pauses through a personal agent's API key or the widget also
+keep the 30-minute limit. Workflow steps and unattended runs keep their **Wait up to** settings.
+Unattended runs still default to **Deny the action**.
+
+#### MCP Auto tries Streamable HTTP first
+
+MCP servers set to **Auto** now negotiate the transport when connecting. The server address no longer
+selects SSE. Existing explicit choices stay in effect. If a legacy server stops connecting, open
+**Advanced settings** on its server form, select **SSE (legacy)** under **Transport**, then click
+**Test** and **Save**. See [Choosing a transport](/Tools/mcp-tools#choosing-a-transport).
+
+A tool error such as “session expired” can arrive after a write. DocsGPT now retries only a request
+the server refused before execution. Check the service for the change before repeating an action
+whose outcome is unclear. This change needs no database migration.
+
+#### Review hosted model choices
+
+A stock installation still uses **DocsGPT (hosted)**, model ID `docsgpt-local`. Despite its ID, this model
+sends requests to `https://oai.arc53.com`. If you configured another provider, model or inference server,
+hosted DocsGPT is now off by default. This also applies to previously saved selections and backups.
+
+An older picker could save the first model automatically. That entry looks exactly like a deliberate
+choice. Before enabling hosted DocsGPT again, review where prompts and retrieved text may go.
+
+1. Check `LLM_PROVIDER`, `LLM_NAME`, `OPENAI_BASE_URL` and the keys on the API and every worker.
+   Check `FALLBACK_LLM_NAME` and any task, title, compression, judge and graph extraction overrides.
+   If you copied an older template and then changed providers, remove `LLM_NAME=docsgpt` or replace it
+   with the intended model ID.
+2. Review the model in **New Chat** in each browser and workspace, and **Settings → General → Models**.
+   Ask owners to review their agents' defaults and backups, workflow **AI Agent** steps, scheduled
+   model overrides and **LLM screening** in source settings. Replace stale choices and save the changes.
+   A paused chat keeps its original model. Restore that model to continue it or start a new turn.
+3. To allow hosted requests, set `ENABLE_HOSTED_DOCSGPT=true` explicitly. Otherwise leave it off.
+   Restart the API and workers with the same settings. This routing change needs no database migration.
+4. Run `docsgpt doctor`. If the default is missing, the API and worker still start, and the model list can
+   contain alternatives. Pick an enabled model or [repair the default](/Models/local-inference#default-model-selection).
+   For several compatible endpoints, set `LLM_NAME` to the model at the intended destination.
+
+New [one-time tasks set in a regular chat](/Agents/schedules#schedule-from-a-chat) save the model that
+scheduled them. Older tasks with no saved model still use the instance default. If their chat history
+should go to a different model, cancel them under **Activity → Schedules → Created in chat** and
+schedule them again with the intended model.
+
+#### An `LLM_NAME` outside the model catalog leaves no default
+
+An `LLM_NAME` that isn't in the model catalog no longer falls back to the provider's first model. The
+instance then has no default model: a chat that doesn't name a model fails with `model_unavailable`, and
+so does a scheduled run. Names served by your own `OPENAI_BASE_URL` server are not affected.
+
+The 0.21.0 `setup.sh` wrote three IDs that are no longer in the catalog: `gpt-4o` for OpenAI,
+`gemini-2.0-flash` for Google and `claude-3-5-sonnet-latest` for Anthropic. If your `.env` still has one
+of them, or another ID the catalog doesn't list:
+
+1. Run `docsgpt doctor`. While the default is missing, it lists model IDs you can use.
+2. Set `LLM_NAME` to one of them and restart the API and workers.
+3. Run `docsgpt doctor` again to confirm the default.
+
+#### A search whose query can't be embedded fails
+
+When the query can't be embedded, for example because no worker consumes the `embeddings` queue,
+`POST /api/search` now answers `500` and the MCP server's `search_docs` tool returns a tool error. Both
+returned an empty list before, so the search widget said nothing matched; it now says the search failed. A
+search over a source with no index yet still returns no results. If searches start failing after the upgrade,
+start a worker that consumes `embeddings`, or set `EMBEDDINGS_DELEGATE_TO_WORKER=false` or
+`EMBEDDINGS_BASE_URL`; see [Where the model runs](/Models/embeddings#where-the-model-runs).
+
+#### Loops that run one item at a time write to the chat
+
+Loops with **Items at once** set to 1 now show the text of AI Agent steps inside them in the chat. API replies
+(`/stream`, `/api/answer`, `/v1/chat/completions`), webhook results and scheduled runs start with the same text, so
+a workflow that returned only JSON no longer does. A step that has started to write is also no longer retried when
+it fails. To keep the earlier behavior, turn off the step's **Stream output to user**. See
+[Loop Node](/Agents/nodes#loop-node).
+
+#### Saved citations keep their original links
+
+With [Link to the original files](/Sources/Per-source-configuration#link-to-the-original-files) off, new
+answers and search results now also hide addresses with uppercase schemes such as `HTTPS://` and use a
+file name or `Untitled` for titles that are web addresses. Upgrading leaves earlier citations intact.
+Review links in existing answers before sharing them publicly.
+
+#### OIDC renewals keep verified access when the provider omits groups
+
+No schema change is required. Upgrade the web app with the API so tabs share renewals
+and users return to the page they opened after signing in again.
+
+With `OIDC_ALLOWED_GROUPS` or `OIDC_ADMIN_GROUPS` set, sessions issued before the upgrade may need a
+fresh sign-in. If a refresh returns no ID token, DocsGPT can renew silently only with a group decision
+verified for that session under the current rules. With neither rule set, renewal stays silent.
+A changed provider subject or DocsGPT user ID requires a fresh sign-in.
+
+Before rollout, check that a manual admin can meet the [sign-in allowlist](/Deploying/OIDC-SSO#restricting-sign-in-by-group).
+Test what your provider sends when someone leaves their last group. An explicit empty list (`[]`)
+removes group-derived admin and, with an allowlist, revokes the user's OIDC sessions across devices.
+Manual grants survive. If the provider omits groups, an allowlisted session can keep renewing for
+`OIDC_GROUPS_REUSE_MAX_AGE_SECONDS` (24 hours by default) after its last explicit list. Then the user
+must sign in again, and is refused if the provider still omits groups. Before rollout, lower the
+setting if a removal must be noticed sooner, or set it to `0` to require an explicit list at every
+renewal. See [When the provider omits groups](/Deploying/OIDC-SSO#when-the-provider-omits-groups).
+To cut off access immediately, deactivate the account through **Admin → Users** or
+[SCIM](/Deploying/OIDC-SSO#scim-user-provisioning).
+
+#### Linear syncs keep the newest items across all selections
+
+On the next sync, a Linear source at its limit may replace older issues or project documents with newer
+ones from another selected team or project. The order of the selections no longer decides which items
+fit. The defaults remain 500 issues and 100 project documents per source, with up to 100 comments per
+issue. No configuration change is required.
+
+If a listing stops before DocsGPT can verify the selection, the sync now fails and leaves the previous
+index in place. Retry or select smaller teams or projects. See [Linear sync limits](/Sources/Connectors/linear#limits).
+A sync now reads the whole list of each team or project, up to 250 pages of 100 items. If one has more than
+25,000 unarchived issues, raise `LINEAR_MAX_PAGES`.
+
+If a selected team or project had indexed items and now lists none, the sync removes them only when the
+connected account can still see that team or project. Otherwise it fails, names it and keeps the index.
+
+#### S3 syncs now enforce the file size and type limits
+
+Review `INGEST_MAX_FILE_BYTES` (50 MiB by default, `0` for unlimited) and `INGEST_EXCLUDE_TYPES` before the
+first S3 sync after upgrading. The worker checks the rules even on existing sources. Changing either setting
+makes the next sync check again, so raising the limit can pick up a file without a change in S3.
+
+That first sync downloads and parses every eligible object in each S3 source again, even if nothing changed in
+the bucket. Files whose text is the same are not embedded again. Plan for the extra S3 traffic and parsing time,
+including OCR.
+
+**Previously indexed copies stay searchable when a replacement is skipped for its size or type.** They may contain outdated text.
+Open the source in **Knowledge** to review [skipped files and older copies](/Sources/Connectors/s3#skipped-files-and-older-copies).
+Use **Remove copy** to remove an older version from DocsGPT while leaving the S3 object intact. Reingesting
+the source keeps the copy. A sync that confirms deletion from S3 removes it. If the worker cannot safely
+preserve the indexed text or fit it within the source's token limit, it stops before replacing the index.
+
+Files with no readable text, and text files that are not valid UTF-8, are now listed as skipped too. As before,
+they keep no indexed copy. Empty files are left out without a warning.
+
+#### S3 sources read PNG and JPEG files when OCR is on
+
+With `OCR_ENABLED` on and **Read scanned pages and images** on for the source, an S3 source now reads `.png`,
+`.jpg` and `.jpeg` files, as Google Drive and SharePoint sources already did. Existing sources start at their
+next sync, even if nothing changed in the bucket. On a paid OCR engine those images are billed.
+
+Images now count toward `INGEST_MAX_FILES`, and their text toward the source's token limit, so a sync can stop
+at a limit it stayed under before. To leave images out, add `.png`, `.jpg` and `.jpeg` to `INGEST_EXCLUDE_TYPES`,
+which applies to every connector, or turn the source's switch off, which leaves its scanned PDFs unread too. With
+OCR off, images are listed as [skipped files](/Sources/Connectors/s3#skipped-files-and-older-copies).
+
+#### Delete all conversations is a `DELETE` and keeps agent chats
+
+`/api/delete_all_conversations` now takes `DELETE`; a `GET` answers `405` and deletes nothing. It also deletes
+only the chats in the caller's chat list in the current workspace: conversations made through an agent's API
+key, widget or share link are kept, with their traces and artifacts, in that agent's **Logs**. A script or
+personal access token client that called it with `GET` must switch to `DELETE`; one that relied on it to clear
+an agent's conversations as well has to delete those one at a time with `POST /api/delete_conversation`.
+
+#### An API key continues only its own agent's conversations
+
+On `/stream` and `/api/answer`, a request with an agent's API key and a `conversation_id` is now refused with
+`404` and `code: "conversation_not_found"` unless the conversation belongs to that agent, as
+`/v1/chat/completions` already did with a `400`. While a [promptable share link](/Using/sharing) uses the key,
+the conversation must also be hidden, so an integration that continues conversations it created with
+`visibility: "listed"` needs an agent whose key no promptable link uses. A turn waiting on a tool decision in
+such a conversation can't be answered with the key either.
+
+The same rule covers reading a conversation's artifacts with the key, and it applies to rating one
+(`/api/feedback`) on top of the earlier rule that the conversation was started with that key. While a
+promptable link uses the key, a request also can't use a file that was sent anywhere outside that agent's
+hidden conversations: its attachment ID is treated as a file that isn't there. A file sent only in that agent's
+hidden conversations stays usable with the key, whichever of them it was sent in. The public
+`GET /api/shared_conversation/<id>` now returns only the names of attached files, without their IDs.
+
+#### Only a conversation's owner can create its share link
+
+`POST /api/share` now answers `403` with `error: "not_owner"` unless the caller owns the conversation. Before, a
+person the conversation was shared with could create a public link to it. Links they already created keep
+working, and the owner can revoke them in the [share dialog](/Using/sharing#stop-a-link).
+
+#### Check Tesseract packs before reprocessing scans
+
+If you use Tesseract, run `docsgpt ocr-check --engine tesseract --file scan.pdf` on the worker
+with a representative scan. Both native OCR and Docling now use only requested languages that
+load. If a pack is missing or damaged, DocsGPT keeps readable text and warns about incomplete
+extraction. Docling no longer switches engines or substitutes English when Tesseract fails.
+An empty `OCR_LANGS` no longer means English: Tesseract then reads nothing, so set `OCR_LANGS=eng`
+or remove the line to use the default.
+For local Docker builds, keep `INSTALL_TESSERACT=true` and set `TESSERACT_LANGS` to the packs
+you request at runtime in `OCR_LANGS`. See [repair steps](/Sources/ocr#missing-or-damaged-language-packs).
+
+Upgrading leaves existing indexes alone. To recover text missed before the upgrade, reprocess the
+affected files. An ordinary reingest or sync can skip unchanged files from an old index. You can
+import the originals into a new source or rebuild the index after a chunking change. The updated
+PDF and image parsers ignore their older cached results. Allow for a fresh OCR charge if you use
+a paid engine. For new incomplete reads, retry after repair with **Reingest**, **Sync now** or
+by attaching the original again in chat.
+
+#### `openai_text-embedding-3-small` is a built-in model
+
+With `EMBEDDINGS_BASE_URL` set, `EMBEDDINGS_NAME=openai_text-embedding-3-small` now takes the vector width, 1536,
+from DocsGPT's model list instead of asking the server. If your server answers another width under that name, set
+`EMBEDDINGS_NAME` to another name the server answers to (its own id for the model, or a new alias you add on the
+server) and run `python -m docsgpt.scripts.reembed`; see
+[Using OpenAI Embeddings](/Models/embeddings#using-openai-embeddings).
+
+#### Changing `VECTOR_STORE` pauses affected sources
+
+Start the upgraded API and workers with the store that holds your existing indexes. DocsGPT records
+that store once and assumes sources without a publication record used it. A switch made before the
+first upgraded boot, or a different database or collection under the same store name, can't be detected.
+Older ingest checkpoints without a destination restart from the first chunk. Finish upgrading the API
+and every worker before confirming a rebuild. Older workers can't process the confirmation.
+
+If a process with the wrong `VECTOR_STORE` started first, older sources show **Sync paused** even after
+you fix the setting. Don't rebuild them. Correct the saved name with
+[`docsgpt vector-store-baseline --set <store>`](/Deploying/Vector-Stores#correct-the-store-docsgpt-saved),
+then restart the API and every worker.
+
+Changing stores later pauses affected syncs. No index moves or rebuilds automatically. Restore the
+old configuration or [rebuild each source from its settings](/Deploying/Vector-Stores#rebuild-a-source-after-changing-stores).
+Change a chunking setting, save and confirm **Reingest**. Ordinary **Reingest** can skip unchanged
+files. Budget for OCR and embedding, and back up manual edits and any S3 content retained only in the
+old index before switching.
+
+#### The API Tool refuses a response over 8 MB and gives a request 90 seconds in all
+
+The API Tool now reads at most 8,000,000 bytes of a response body, counted after decompression. It read the
+whole body before, however large. A successful response over that fails the action with
+`Response too large: the API's response is over the 8000000-byte limit (API_TOOL_MAX_RESPONSE_BYTES).`, and
+the model gets that error instead of the data. An error response's body is cut at the same size, so its status
+code still reaches the model. The 90-second timeout, which bounded the connect and each wait for the next part
+of the response, now bounds the whole request too: an API that sends its response slowly, over more than 90
+seconds, now times out. If an API you call answers with more, raise `API_TOOL_MAX_RESPONSE_BYTES`; for a slow
+one, raise `API_TOOL_TIMEOUT_SECONDS`. Both settings are new.
+
+#### A prompt that fails to render fails an unattended run
+
+When an agent's prompt fails to render (an unknown filter, a syntax error, a render over its size limit), a
+scheduled or webhook run now fails with the render error, as a chat turn already did, and so does a
+[continuation turn](/Tools/background-jobs), the turn an agent takes on its own when a background job finishes.
+Before, the run went on with the template's source as its system prompt, and for an agent with a plain-text
+prompt that was the built-in prompt's skeleton without the agent's own text.
+
+A workflow's AI Agent step now fails if its system prompt can't render. Previously it sent the prompt
+unrendered. The workflow stops by default.
+A [Loop node](/Agents/nodes#loop-node) can instead skip the failed item or keep its error and continue.
+Chat and the other callers see a short reason for the step, such as "This step failed because its prompt uses a
+filter that does not exist." The builder's **Preview** names the step, the prompt line and the error without
+showing the run's values. For a saved prompt, you need to be able to read it to see that detail.
+
+A schedule that "worked" with such a prompt now records failed runs, and a recurring one pauses itself after
+`SCHEDULE_AUTOPAUSE_FAILURES` (default 3) of them in a row; a webhook run ends `FAILURE`; a continuation posts
+nothing, and the job's result waits for the user's next message or `check_job`. The rest of a run that paused
+for a tool approval still carries on once the call is decided: it goes on with the system prompt it started
+with. Fix the prompt: the prompt page shows the syntax faults it can find.
+
+#### Prompts no longer run a tool's write actions
+
+A prompt that prints a tool's result used to run every action its variable covers, including those that write:
+`{{ tools.notes }}` printed the note and deleted it. A prompt now runs an action only when the tool's code marks
+it read-only, it is switched on and it isn't set to ask first. It runs none on a tool with a connected account.
+Everything else renders empty, in the owner's own chats too. See
+[Tool Pre-Fetching](/Agents/prompts#tool-pre-fetching).
+
+This lists the saved prompts to check:
+
+```sql
+SELECT id, user_id, name FROM prompts
+WHERE content LIKE '%{{%' AND content LIKE '%tools%';
+```
+
+- Where a prompt relied on a write, or on a tool with a connected account, take the variable out and let the
+  agent call the tool.
+- For a reading action of your own tool, mark it as
+  [read-only in the code](/Tools/creating-a-tool#describing-results-and-read-only-actions). A name such as
+  `get_report` isn't enough.
+
+#### Scheduled, webhook and follow-up runs print tool values
+
+`{{ tools… }}` variables rendered empty in scheduled and webhook runs, and in the turn that follows a
+[background job](/Tools/background-jobs). They now print there as in a chat. The built-in prompts list the files
+in the agent's memory this way, so these runs use a few more tokens, and a webhook's answer can draw on the
+owner's memory, as an API or widget answer already could. A schedule or a follow-up turn that belongs to someone
+other than the agent's owner still prints none.
+
+`ENABLE_TOOL_PREFETCH=false` turns these values off, but in chats too. To keep them out of one agent, give it a
+saved prompt without the variable.
+
+#### `{summaries}` works beside `{{ }}` variables
+
+A prompt with both the older `{summaries}` marker and a `{{ }}` variable sent the marker as typed and left the
+documents out, so the model answered without them. The marker now prints the documents, in chats, unattended runs
+and a workflow step's system prompt and **Message**. `{{summaries}}`, with double braces, still prints nothing,
+but the documents now come with the question.
+
+If someone added `{{ source.summaries }}` or `{{ source.content }}` beside the marker to get around this, remove
+one of the two, or the documents are sent twice.
+
+In a step's **Message**, `{{ source.content }}` now heads each document with its title instead of its file name.
+Check steps that read the file name from there.
+
+#### A workflow step that a guardrail blocks fails the run
+
+When a blocking rule of the [instance floor](/Agents/guardrails#the-instance-floor) stopped an AI Agent step's
+message or answer, the step ended as completed, empty or cut short, and the run went on. The step now fails with
+the block message and isn't retried, and the run ends there. A webhook run reports `failed`. A scheduled run
+counts as failed, and a recurring schedule pauses itself after `SCHEDULE_AUTOPAUSE_FAILURES` (default 3) of them
+in a row.
+
+If **Admin → Guardrails** has rules that block on **User input** or **Answer**, watch the **Guardrail activity** of
+your workflow agents after the upgrade: what a rule finds in a step's answer is now recorded there. Inside a
+[Loop node](/Agents/nodes#loop-node), set **When an item fails** to leave the item out or keep its error, so the
+rest of the loop goes on.
+
+#### An agent's guardrails apply in its workflow steps
+
+A workflow agent's own guardrails used to read only the message it was sent. They now also check the files
+attached to the run, the documents its steps find and the results of its steps' tools, and the floor's rules for
+attached files apply in workflows too. A workflow whose agent enforces its guardrails can now lose a file, a
+document or a tool result it used to get. The agent's mode applies in its steps as well: when it enforces, the
+floor's rules are enforced there, even with a floor that only monitors.
+
+- To see the effect first, set the workflow agent to **Monitor only**, read its **Guardrail activity** after some
+  real runs, then enforce again. A floor that enforces overrides **Monitor only**.
+- A `policy` rule on **Retrieved sources** costs two model calls for each step that retrieves documents.
+- The agent's own rules on **Answer** still don't run in a workflow. Use the floor for those.
+
+In every agent, a withheld file now also takes the zip it came in and its earlier copies in the conversation with
+it. Research agents, which ignored the rules for attached files, now follow them. See
+[Guardrails in a workflow](/Agents/guardrails#guardrails-in-a-workflow) and
+[Attached files](/Agents/guardrails#attached-files).
+
+#### Workflow steps can edit the wikis in their knowledge
+
+An AI Agent step whose own **Knowledge** holds a wiki could only search it. It now gets the Wiki tool, with no
+setting to turn on, in published workflows too. In a chat it edits with the rights of the person chatting, and a
+schedule set in the app edits as the agent's owner. API, widget, webhook and public-link runs can at most read
+it, unless the wiki's owner allows outside edits. See [In a workflow](/Sources/Wiki-sources#in-a-workflow).
+
+- To keep a step from editing a wiki, take the wiki out of the step's **Knowledge**. The step can't search it then.
+- The tool adds about 830 input tokens to each model call of the step, or about 140 where it only reads.
+- A step with a JSON schema doesn't get the tool. It searches the wiki as before.
+- Each edit by a step takes one of the 50 versions a page keeps. Write to a page after a loop, not inside it.
+
+#### A follow-up turn edits a wiki as the person chatting
+
+The turn that follows a [background job](/Tools/background-jobs) used to edit wikis with the rights of the agent's
+owner, in anyone's chat. It now has the rights of the person chatting. In the chat of someone who can only view
+the wiki, that turn no longer edits it. To allow it, share the wiki with them as an editor.
+
+#### Review agent exports and imports
+
+The person exporting now needs **Editor** access or higher on the agent and everything it uses,
+including shared items, folder contents and workflow steps. Check the permissions of any account
+that exports agents for deployment. An inaccessible item stops the entire export,
+and the `403` response names it. Deleted items and an adopted template's own items are left out.
+
+Imports no longer choose the oldest source when names collide. Check `plan.sources` for
+`reason: ambiguous` and [map each source by its plan key](/API/agent-api#the-resolution),
+or by name if it has no key. Unresolved sources stay unattached with a warning.
+
+Update clients that [apply agent YAML](/API/agent-api#review-an-update) to handle `409`. Review
+removals and mismatched agent IDs that resolve by slug before confirming. Choose a replacement
+or explicitly use the run's model for a workflow step whose model is missing. The checks also
+apply to older files and direct API requests. No database migration is needed for these changes.
+
+#### A webhook run that failed inside the agent reports `failed`
+
+A [webhook](/API/webhooks#step-2-poll-for-the-result) run whose model or workflow step reported an error, or that
+needed a tool the run refused, used to end with `"status": "success"` and an empty or partial answer. Its task
+result now has `"status": "failed"`, with `error_type` and `error`, and keeps what the run produced under
+`result`. The task itself still ends `SUCCESS`. A caller that reads `result.status` sees these runs as failed now;
+one that read only `result.result.answer` gets the same answer as before.
+
+#### A Code node's Timeout above 60 seconds now takes effect
+
+A workflow Code node's **Timeout** used to be cut to `SANDBOX_EXEC_TIMEOUT` (60 seconds by default). It now
+takes the same maximum as the Code Executor tool, `SANDBOX_EXEC_MAX_TIMEOUT` (1000 seconds by default). A node
+without a timeout still gets 60 seconds, but a saved node that asked for more now gets it, so its runs can take
+longer and hold a sandbox session for that time. Scheduled and webhook runs are still stopped at their own limits
+(`SCHEDULE_RUN_TIMEOUT`, `WEBHOOK_RUN_TIMEOUT`, 600 seconds by default). To keep the old cap, lower the node's
+timeout or set `SANDBOX_EXEC_MAX_TIMEOUT` (which also limits the tool).
+
+#### Workflow files default to 50 nodes
+
+Import and export now allow **50 nodes per agent file** by default, down from 200.
+The count includes every branch, Note and Loop body. Stored workflows stay in place.
+There is no database migration or change to the YAML format.
+
+To move workflows with **51–200 nodes**, including older exports, set
+`AGENT_IMPORT_MAX_WORKFLOW_NODES=200` on the API instances that export and import
+them and restart those instances. An explicit value you already set stays in effect.
+The builder shows the file limit and current node count in the node palette.
+
+The [execution limit](/Agents/nodes#node-visits-and-file-size) stays at 50 visits per path,
+including Start, End and repeats. Each Loop item has its own count. A large file with
+short branches can still run. You can import a longer path into a new draft with the
+higher file limit, then shorten the path before preview or publication. Updating
+a published or otherwise runnable agent also checks its paths and leaves the current
+graph in place if the update fails.
+
+If a published or otherwise runnable agent already has a longer path, you can still save
+edits that leave the path as it is, and the builder shows a warning. An edit that changes
+the path must bring it within the limit. The agent can't get a new webhook URL, schedule or
+public link until then.
+
 ### Upgrading to 1.3.0
 
-These apply to the release after 1.2.0.
+These apply to 1.3.0.
 
 #### Kubernetes: stop the API and the worker first
 
@@ -472,6 +955,48 @@ CREATE INDEX CONCURRENTLY IF NOT EXISTS source_documents_name_trgm_idx ON source
 
 The index must be written exactly like this, or searches don't use it.
 
+#### Insights discovers topics, which needs pgvector
+
+<Callout type="warning">
+  **Check where questions will go before upgrading.** With conversation analytics enabled and pgvector
+  available, topic discovery turns on by default for agents with **Collect insights** on. Even if the
+  decision model runs locally, discovery can send question text to other services and incur model charges.
+  Set `ANALYTICS_DISCOVERY_ENABLED=false` before upgrading to keep Insights running without automatic
+  discovery.
+</Callout>
+
+Migration `0077_discovered_topics` enables the `vector` extension (pgvector) in the DocsGPT database and adds
+three tables, so Insights can group an agent's questions into
+[discovered topics](/Using/analytics-and-logs#discovered-topics). `arc53/docsgpt-postgres`, the image the Compose files and the
+Kubernetes manifests run, ships pgvector, and so do most managed services.
+
+- **Embedding.** The hourly job can read previously analyzed questions going back 63 days by default.
+  It uses `ANALYTICS_DISCOVERY_MODEL` independently of `EMBEDDINGS_NAME`. The default local model,
+  Granite, uses about 800 MB more on the `analytics` worker during a run. If you set `EMBEDDINGS_BASE_URL`,
+  that server must serve the discovery model and receives question text before any group meets the
+  conversation minimum.
+- **Naming.** The agent owner's [task model](/Using/web-app#task-model) can receive example questions
+  from groups spanning at least 10 distinct conversations by default. Naming counts against the
+  `direct` allowance of the owner or, for a team agent, its published-access payer. DocsGPT defers
+  naming when nobody is eligible to pay or the allowance runs out. See
+  [Labels and privacy](/Using/analytics-and-logs#labels-and-privacy) for the data sent to each model.
+
+Where the extension can't be enabled (the server has no pgvector, or the role may not create it), the upgrade
+still succeeds without the tables and logs a warning. Insights works as before, without discovered topics. To
+add them later, install pgvector on the server, then run, from the `docsgpt` directory:
+
+```bash
+alembic downgrade 0076_monitor_paused_kind
+alembic upgrade head
+```
+
+#### The weekly digest names new and rising topics and reaches editors
+
+The weekly docs-gap notification is now a weekly Insights summary: new discovered topics, topics rising or
+falling against the eight weeks before, and the topics with the most docs gaps. It goes to the agent's owner and
+to everyone who may edit the agent. An agent whose analytics settings were never saved now gets it; one saved
+with the summary off still doesn't.
+
 #### The model sees each passage's document path
 
 Retrieved passages now carry their document's path in its source (`<path>` in the documents sent with the
@@ -613,6 +1138,52 @@ folders and dates) and `read_document` (the passages inside one document that ma
   it. See [Exposure](/Sources/Per-source-configuration#exposure-prefetch-vs-agentic-tool).
 
 See [Limits on a turn's tool calls](/Agents/basics#tool-call-limits).
+
+#### PostgreSQL connections require TLS and a public host
+
+The PostgreSQL connector and tool now read a connection the same way when it is added, reconnected, edited
+and queried, and the rules apply to saved connections too:
+
+- **TLS is required.** A connection without it fails. Set `POSTGRES_TOOL_REQUIRE_TLS=false` on the API and
+  the workers to allow unencrypted connections.
+- **A private host must be listed.** Add each private database host to `POSTGRES_TOOL_ALLOWED_HOSTS` on the
+  API and the workers, in the format of the [HTTP host list](/Deploying/Security#allowing-private-hosts).
+- **The connection string names a user and one TCP host.** The database defaults to the user name and the
+  port to `5432`; a value the API or worker took from `PGDATABASE` or `PGPORT` must now be in the string.
+
+Check saved connections before upgrading, and use **Reconnect** to change one. See
+[PostgreSQL connection settings](/Sources/Connectors#postgresql-connection-settings).
+
+#### Connector ingests skip large, media and build files, and remote OCR is billed
+
+- **Listing filter.** Connector ingests and syncs skip files over 50 MB (`INGEST_MAX_FILE_BYTES`), video,
+  audio and archive files, and folders named `node_modules`, `.git`, `__pycache__`, `.venv`, `venv`,
+  `dist`, `build`, `.next`, `vendor`, `Pods` or `.cache` (`INGEST_EXCLUDE_DIRS`), before downloading them.
+  Set `INGEST_MAX_FILE_BYTES=0` and `INGEST_EXCLUDE_DIRS=none` to keep reading them. A source with no
+  manifest whose selection held such files is rebuilt in full once.
+- **Limits apply before the work.** `/api/remote` and connector setup can answer `413` with code
+  `too_many_files` or `too_big_estimated` before anything is queued. A connector source over
+  `INGEST_MAX_TOKENS` indexes the files that fit and records the rest, instead of failing.
+- **Scheduled syncs move.** Each source syncs at a slot of its own within its period, so its first scheduled
+  sync after the upgrade can come one to two periods later. See
+  [When a source syncs](/Deploying/Background-Jobs#when-a-source-syncs).
+- **Remote OCR counts against allowances.** A request to a priced OCR model is recorded as usage of whoever
+  pays for the run and stops when their allowance is used up. Tesseract, docling and unpriced local
+  endpoints stay free. See [How OCR is priced](/Sources/ocr#how-ocr-is-priced).
+
+#### MCP actions follow the server's read-only hints
+
+MCP and connector actions take their **Read** or **Write** default from the server's `readOnlyHint` and
+`destructiveHint` when the tool is saved or refreshed. These were ignored before, since the MCP SDK renamed
+the fields. After a refresh, an action the server marks as a write starts as **Needs approval**. See
+[Read and write actions](/Tools/mcp-tools#read-and-write-actions).
+
+#### The decision model is arc-decide v0.3
+
+The default decision model is now `arc53/arc-decide-0.4b-v0.3`. With a decision feature on, it is downloaded
+the first time it is used; an air-gapped install prefetches it again (`docsgpt decisions prefetch`). Stored
+scores and labels are keyed by the model, so recent conversations are labelled again. `DECISION_MODEL` keeps
+v0.2 or v0.1. See [Decision model](/Models/decision-model).
 
 ### Upgrading to 1.2.0
 
@@ -757,7 +1328,7 @@ The default model, the one that answers when a request names none, is now the fi
 - **Only a provider key set**, for example `LLM_PROVIDER=anthropic` with `ANTHROPIC_API_KEY`: chats used to go to the public DocsGPT API. They now go to that provider, billed to your key.
 - **`LLM_PROVIDER=openai` with the key in `API_KEY`**: the key used to register no OpenAI model, so chats silently used the hosted DocsGPT API. They now go to OpenAI.
 
-To keep using the hosted model, set `LLM_NAME=docsgpt-local`. To pick a specific model of your provider, set `LLM_NAME` to its id. The API and the worker log an `ERROR` at startup when `LLM_PROVIDER` names a provider but the default is still the hosted model. See [Default model selection](/Models/local-inference#default-model-selection).
+In 1.0.0, `LLM_NAME=docsgpt-local` selects the hosted model. Set `LLM_NAME` to your provider's model ID to choose a different model. If you're upgrading to 1.4.0 or later, [review the hosted model opt-in](#review-hosted-model-choices) and the current [default selection rules](/Models/local-inference#default-model-selection).
 
 #### API keys stay with their provider
 

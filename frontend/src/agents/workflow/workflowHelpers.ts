@@ -12,7 +12,8 @@ export const NO_ESCAPE = { interpolation: { escapeValue: false } } as const;
 export interface AgentNodeConfig {
   agent_type: 'classic' | 'research';
   llm_name?: string;
-  model_id?: string;
+  /** Null explicitly inherits the run's model. An empty picker still needs a choice. */
+  model_id?: string | null;
   /** The step's own prompt text, run while `prompt_id` is unset. */
   system_prompt: string;
   /**
@@ -225,6 +226,106 @@ export function findFreePosition(
     y = blocker.position.y + (blocker.height ?? DEFAULT_NODE_HEIGHT) + NODE_GAP;
   }
   return { x: wanted.x, y };
+}
+
+/** The option the decision model picks when no branch fits; it can't be a branch name. */
+export const AI_DECISION_NO_MATCH = 'other';
+/** Most branches an AI decision may have: the model takes 2 to 16 options, one of them `other`. */
+export const AI_DECISION_MAX_BRANCHES = 15;
+
+/**
+ * An AI decision branch name as compared for repeats; the server's
+ * `branch_key` folds the same way.
+ *
+ * Plain lowercasing, which Python's `str.lower()` matches, with final sigma
+ * made `σ` because `toLowerCase()` lowercases a word-final `Σ` to `ς`.
+ */
+export function branchKey(name: string): string {
+  return name.toLowerCase().replace(/ς/g, 'σ');
+}
+
+/**
+ * What is wrong with an AI decision's branch names, confidence floor and fit
+ * threshold.
+ *
+ * Args:
+ *   t: The i18next translate function.
+ *   title: The node's title.
+ *   cases: The node's branches.
+ *   minConfidence: The node's `min_confidence`, if set.
+ *   fitThreshold: The node's `fit_threshold`, if set.
+ *
+ * Returns:
+ *   The translated errors; empty when there are none.
+ */
+export function aiDecisionErrors(
+  t: TFunction,
+  title: string,
+  cases: ConditionCase[],
+  minConfidence?: unknown,
+  fitThreshold?: unknown,
+): string[] {
+  const errors: string[] = [];
+  const seen = new Set<string>();
+  cases.forEach((conditionCase) => {
+    const branch = (conditionCase.name || '').trim();
+    if (!branch) return;
+    const key = branchKey(branch);
+    if (key === AI_DECISION_NO_MATCH) {
+      errors.push(
+        t('agents.workflow.validation.aiReservedName', {
+          ...NO_ESCAPE,
+          name: title,
+          branch,
+        }),
+      );
+    } else if (seen.has(key)) {
+      errors.push(
+        t('agents.workflow.validation.aiDuplicateName', {
+          ...NO_ESCAPE,
+          name: title,
+          branch,
+        }),
+      );
+    }
+    seen.add(key);
+  });
+  if (seen.size > AI_DECISION_MAX_BRANCHES) {
+    errors.push(
+      t('agents.workflow.validation.aiTooManyBranches', {
+        ...NO_ESCAPE,
+        name: title,
+        max: AI_DECISION_MAX_BRANCHES,
+      }),
+    );
+  }
+  if (
+    minConfidence !== undefined &&
+    minConfidence !== null &&
+    (typeof minConfidence !== 'number' ||
+      !(minConfidence >= 0 && minConfidence <= 1))
+  ) {
+    errors.push(
+      t('agents.workflow.validation.aiMinConfidence', {
+        ...NO_ESCAPE,
+        name: title,
+      }),
+    );
+  }
+  if (
+    fitThreshold !== undefined &&
+    fitThreshold !== null &&
+    (typeof fitThreshold !== 'number' ||
+      !(fitThreshold >= 0 && fitThreshold <= 1))
+  ) {
+    errors.push(
+      t('agents.workflow.validation.aiFitThreshold', {
+        ...NO_ESCAPE,
+        name: title,
+      }),
+    );
+  }
+  return errors;
 }
 
 /** A React Flow viewport: the canvas's pan in screen pixels and its zoom. */

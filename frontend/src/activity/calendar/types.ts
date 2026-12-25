@@ -41,6 +41,9 @@ export type ScheduleEvent = EventCommon & {
   run_id?: string;
   trigger_source?: string;
   error_type?: string | null;
+  /** Paused slots carry the schedule's automatic-pause decision and streak. */
+  autopaused?: boolean;
+  consecutive_failure_count?: number;
   conversation_id?: string | null;
 };
 

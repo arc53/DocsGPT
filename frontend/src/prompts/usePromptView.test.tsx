@@ -19,10 +19,12 @@ vi.mock('../api/services/userService', () => ({ default: service }));
 
 import type { Prompt } from '../models/misc';
 import actionToastReducer from '../notifications/actionToastSlice';
+import { initChatPrompt } from '../preferences/chatPrompt';
 import preferenceReducer, {
   setPrompts,
   setToken,
 } from '../preferences/preferenceSlice';
+import { setRequestWorkspace } from '../workspace/requestWorkspace';
 import {
   type PromptViewOptions,
   type PromptViewRenderOptions,
@@ -111,6 +113,7 @@ describe('usePromptView', () => {
   });
   afterEach(async () => {
     await act(async () => root.unmount());
+    setRequestWorkspace('personal', 0);
     container.remove();
     document.body.innerHTML = '';
   });
@@ -213,7 +216,7 @@ describe('usePromptView', () => {
     expect(left).toBe(false);
     expect(view().open).toBe(true);
     expect(document.body.textContent).toContain(
-      'settings.prompts.leaveWithoutSaving',
+      'components.unsavedChanges.dontSave',
     );
 
     await mount({ onLeave: () => true });
@@ -256,7 +259,7 @@ describe('usePromptView', () => {
       );
     });
     expect(document.body.textContent).not.toContain(
-      'settings.prompts.leaveWithoutSaving',
+      'components.unsavedChanges.dontSave',
     );
     expect(view().open).toBe(true);
     await act(async () => {
@@ -276,17 +279,19 @@ describe('usePromptView', () => {
     });
     const dialog = document.body.querySelector('[role="dialog"]')!;
     expect(dialog.querySelector('h2')?.textContent).toBe(
-      'agents.form.leave.title',
+      'components.unsavedChanges.saveTitle',
     );
-    expect(dialog.textContent).toContain('settings.prompts.unsavedChanges');
+    expect(dialog.textContent).toContain(
+      'components.unsavedChanges.saveDescriptionNamed',
+    );
     const buttons = Array.from(dialog.querySelectorAll('button')).map(
       (button) => button.textContent,
     );
     expect(buttons).toEqual(
       expect.arrayContaining([
-        'settings.prompts.leaveWithoutSaving',
+        'components.unsavedChanges.dontSave',
         'cancel',
-        'settings.prompts.saveAndLeave',
+        'components.unsavedChanges.save',
       ]),
     );
     const cancel = Array.from(dialog.querySelectorAll('button')).find(
@@ -299,7 +304,7 @@ describe('usePromptView', () => {
     expect(next).not.toHaveBeenCalled();
   });
 
-  it('goes on after Leave without saving', async () => {
+  it("goes on after Don't save", async () => {
     await mount();
     const next = vi.fn();
     await act(async () => view().openPrompt(own));
@@ -308,7 +313,7 @@ describe('usePromptView', () => {
       view().leave(false, next);
     });
     const discard = Array.from(document.body.querySelectorAll('button')).find(
-      (button) => button.textContent === 'settings.prompts.leaveWithoutSaving',
+      (button) => button.textContent === 'components.unsavedChanges.dontSave',
     )!;
     await act(async () => discard.click());
     expect(view().open).toBe(false);
@@ -494,6 +499,114 @@ describe('usePromptView', () => {
     expect(service.getPrompts).toHaveBeenCalledTimes(1);
   });
 
+  // A save sent in Personal lands after a switch to a team: the list it
+  // would write is Personal's, and the team's list (and through it the
+  // team's chat prompt) must stay.
+  it("keeps another workspace's list when a save lands after a switch", async () => {
+    const pending = deferred<unknown>();
+    service.updatePrompt.mockImplementation(() => pending.promise);
+    service.getPrompts.mockImplementation(() => new Promise(() => undefined));
+    await mount();
+    await act(async () => view().openPrompt(own));
+    await act(async () => view().detail.setName('Support reply v2'));
+    let saving!: Promise<unknown>;
+    await act(async () => {
+      saving = view().detail.save();
+    });
+    const teamPrompt: Prompt = {
+      id: 't1-p',
+      name: 'Team reply',
+      type: 'private',
+    };
+    setRequestWorkspace('t1', 1);
+    await act(async () => {
+      store.dispatch(setPrompts([teamPrompt]));
+    });
+    await act(async () => {
+      pending.resolve(okResponse({ success: true, updated_at: 'v2' }));
+      await saving;
+    });
+    expect(store.getState().preference.prompts).toEqual([teamPrompt]);
+  });
+
+  // Two saves inside one round trip: the first save's reload answers last,
+  // with the list from before the second save. The later read wins.
+  it('keeps the newer list when reloads answer out of order', async () => {
+    service.updatePrompt.mockImplementation(() =>
+      response({ success: true, updated_at: 'v2' }),
+    );
+    const reloads: ReturnType<typeof deferred<unknown>>[] = [];
+    service.getPrompts.mockImplementation(() => {
+      const reload = deferred<unknown>();
+      reloads.push(reload);
+      return reload.promise;
+    });
+    await mount({ prompts: [own, other] });
+    await act(async () => view().openPrompt(own));
+    await act(async () => view().detail.setName('Support reply v2'));
+    await act(async () => {
+      await view().detail.save();
+    });
+    await act(async () => view().openPrompt(other));
+    await act(async () => view().detail.setName('Escalation v2'));
+    await act(async () => {
+      await view().detail.save();
+    });
+    expect(reloads).toHaveLength(2);
+    const older = [{ ...own, name: 'Support reply v2' }, other];
+    const newer = [
+      { ...own, name: 'Support reply v2' },
+      { ...other, name: 'Escalation v2' },
+    ];
+    await act(async () => reloads[1].resolve(okResponse(newer)));
+    await act(async () => reloads[0].resolve(okResponse(older)));
+    expect(
+      store.getState().preference.prompts.map((prompt) => prompt.name),
+    ).toEqual(['Support reply v2', 'Escalation v2']);
+  });
+
+  // The start-up load and a save's reload answer in the same tick: the
+  // start-up load reaches the store a step later, with the older list.
+  it("keeps a save's reload over a start-up load that answers alongside it", async () => {
+    service.updatePrompt.mockImplementation(() =>
+      response({ success: true, updated_at: 'v2' }),
+    );
+    const loads: ReturnType<typeof deferred<unknown>>[] = [];
+    service.getPrompts.mockImplementation(() => {
+      const load = deferred<unknown>();
+      loads.push(load);
+      return load.promise;
+    });
+    await mount();
+    const start = store.dispatch(
+      initChatPrompt('tok', { signedOut: true, cancelled: () => false }),
+    );
+    await act(async () => view().openPrompt(own));
+    await act(async () => view().detail.setName('Support reply v2'));
+    await act(async () => {
+      await view().detail.save();
+    });
+    expect(loads).toHaveLength(2);
+    // Both bodies are read once the gate opens, in one microtask.
+    const gate = deferred<void>();
+    const reply = (list: Prompt[]) => ({
+      ok: true,
+      status: 200,
+      json: () => gate.promise.then(() => list),
+    });
+    await act(async () => {
+      loads[0].resolve(reply([own]));
+      loads[1].resolve(reply([{ ...own, name: 'Support reply v2' }]));
+    });
+    await act(async () => {
+      gate.resolve();
+      await start;
+    });
+    expect(
+      store.getState().preference.prompts.map((prompt) => prompt.name),
+    ).toEqual(['Support reply v2']);
+  });
+
   // Save and leave runs to its end: staying (Cancel, Escape) or leaving
   // without saving can't be chosen meanwhile, as the save then leaves.
   it('holds the leave question while Save and leave runs', async () => {
@@ -507,10 +620,10 @@ describe('usePromptView', () => {
       Array.from(document.body.querySelectorAll('button')).find(
         (b) => b.textContent === label,
       )!;
-    await act(async () => button('settings.prompts.saveAndLeave').click());
+    await act(async () => button('components.unsavedChanges.save').click());
     expect(view().detail.saving).toBe(true);
     expect(button('cancel').disabled).toBe(true);
-    expect(button('settings.prompts.leaveWithoutSaving').disabled).toBe(true);
+    expect(button('components.unsavedChanges.dontSave').disabled).toBe(true);
     await act(async () => {
       document.body.dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),

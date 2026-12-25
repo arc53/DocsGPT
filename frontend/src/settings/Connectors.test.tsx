@@ -6,8 +6,20 @@ import { Link, MemoryRouter, useLocation } from 'react-router-dom';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string, opts?: { defaultValue?: string; count?: number }) =>
-      opts?.count !== undefined ? `${key}:${opts.count}` : key,
+    t: (
+      key: string,
+      opts?: {
+        defaultValue?: string;
+        count?: number;
+        connected?: string;
+        formatted?: string;
+      },
+    ) =>
+      opts?.connected !== undefined
+        ? `${key}:${opts.connected}/${opts.formatted}`
+        : opts?.count !== undefined
+          ? `${key}:${opts.count}`
+          : key,
   }),
 }));
 
@@ -198,9 +210,9 @@ describe('Connectors page', () => {
       'settings.connectors.status.connectedCount:2·settings.connectors.capabilityShort.sync',
     );
     expect(badges('confluence')[0].textContent).toBe(
-      'settings.connectors.status.reconnect',
+      'settings.connectors.status.needsReconnecting',
     );
-    expect(badges('confluence')[0].dataset.variant).toBe('warning');
+    expect(badges('confluence')[0].dataset.statusLevel).toBe('warning');
     // A custom entry makes a new tool on each click: no state pill.
     expect(badges('custom_mcp')).toHaveLength(0);
     expect(card('share_point')!.textContent).toContain(
@@ -213,6 +225,48 @@ describe('Connectors page', () => {
     // No publisher jargon ("Preset", "Built in") on cards.
     expect(card('custom_mcp')!.textContent).not.toContain(
       'settings.connectors.publisher',
+    );
+  });
+
+  it.each([
+    [1, 'connectedOfTotal:1/2'],
+    [0, 'connectedOfTotal:0/2'],
+    [2, 'connectedCount:2'],
+    [undefined, 'accountCount:2'],
+  ] as const)(
+    'uses the paired catalog counts with %s working accounts and missing details',
+    async (working, expected) => {
+      service.getCatalog.mockResolvedValue({
+        success: true,
+        connectors: [
+          definition({
+            state: working === 2 ? 'connected' : 'reconnect',
+            connected_count: working,
+            connection_count: 2,
+          }),
+        ],
+      });
+      await render();
+      expect(footer('telegram')!.textContent).toContain(
+        `settings.connectors.status.${expected}`,
+      );
+    },
+  );
+
+  it('counts only working accounts when the complete list has outgrown the catalog', async () => {
+    service.listConnections.mockResolvedValue({
+      success: true,
+      connections: ['connected', 'reconnect_needed', 'paused'].map(
+        (status, i) => ({
+          id: String(i),
+          connector_key: 'google_drive',
+          status,
+        }),
+      ),
+    });
+    await render();
+    expect(footer('google_drive')!.textContent).toContain(
+      'settings.connectors.status.connectedOfTotal:1/3',
     );
   });
 
@@ -513,6 +567,25 @@ describe('Connectors page', () => {
     capabilities: ['read', 'write'],
     publisher: 'preset',
     part_of: 'confluence',
+  });
+
+  it('combines both counts across Confluence and its tool part', async () => {
+    service.getCatalog.mockResolvedValue({
+      success: true,
+      connectors: [
+        ...CATALOG,
+        {
+          ...ATLASSIAN,
+          state: 'connected',
+          connection_count: 1,
+          connected_count: 1,
+        },
+      ],
+    });
+    await render();
+    expect(footer('confluence')!.textContent).toContain(
+      'settings.connectors.status.connectedOfTotal:1/2',
+    );
   });
 
   it('shows one Confluence card that also does what its MCP part does', async () => {

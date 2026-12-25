@@ -151,16 +151,16 @@ export default function TraceWaterfall({ trace }: { trace: Trace }) {
           >
             <div
               className={cn(
-                'grid grid-cols-9 items-center gap-3 rounded-md',
+                'grid grid-cols-9 items-center gap-3 rounded-full',
                 selected && 'bg-secondary',
               )}
             >
               <div className="col-span-5 flex min-w-0 items-center pl-(--trace-indent)">
                 {hasChildren ? (
                   <IconButton
+                    place="row"
                     label={t('settings.logs.trace.toggleChildren')}
                     variant="ghost"
-                    size="icon-sm"
                     aria-expanded={!isCollapsed}
                     onClick={() => toggleCollapsed(span.id)}
                   >
@@ -177,7 +177,7 @@ export default function TraceWaterfall({ trace }: { trace: Trace }) {
                 )}
                 <Button
                   variant="ghost"
-                  size="sm"
+                  place="row"
                   className="min-w-0 flex-1 justify-start"
                   aria-pressed={selected}
                   onClick={() => toggleSelected(span.id)}

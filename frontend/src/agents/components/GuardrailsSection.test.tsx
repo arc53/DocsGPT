@@ -251,11 +251,16 @@ describe('GuardrailsSection', () => {
 
   it('renders the header pills as badges in their status roles', async () => {
     await render();
-    expect(q('guardrails-active-badge')?.dataset.slot).toBe('badge');
-    expect(q('guardrails-active-badge')?.dataset.variant).toBe('success');
-    expect(q('guardrails-incomplete-badge')?.dataset.variant).toBe(
-      'destructive',
-    );
+    expect(
+      q('guardrails-active-badge')?.querySelector(
+        '[data-status-level="success"]',
+      ),
+    ).not.toBeNull();
+    expect(
+      q('guardrails-incomplete-badge')?.querySelector(
+        '[data-status-level="danger"]',
+      ),
+    ).not.toBeNull();
     expect(q('guardrail-latency-pii')?.dataset.variant).toBe('neutral');
     expect(q('guardrail-latency-pii')?.title).toBe(
       'agents.form.guardrails.latencyHint',
@@ -375,15 +380,14 @@ describe('GuardrailsSection', () => {
     expect(pii?.settings.entities).toEqual(['EMAIL', 'PHONE']);
   });
 
-  it('renders remove actions as ghost-destructive xs buttons', async () => {
+  it('frames the destructive Remove action only on the tinted card', async () => {
     await render();
     const remove = q('guardrail-remove-pii-input');
     expect(remove?.dataset.variant).toBe('ghost-destructive');
-    expect(remove?.dataset.size).toBe('xs');
+    expect(remove?.dataset.size).toBe('sm');
     const orphan = q('guardrail-orphan-gone')?.querySelector('button');
-    // On the tinted orphan row the hover is a destructive tint, not grey.
-    expect(orphan?.dataset.variant).toBe('ghost-destructive-on-accent');
-    expect(orphan?.dataset.size).toBe('xs');
+    expect(orphan?.dataset.variant).toBe('destructive-outline');
+    expect(orphan?.dataset.size).toBe('sm');
   });
 
   it('draws the orphan-guardrail row as a small destructive Card', async () => {
@@ -470,6 +474,23 @@ describe('GuardrailsSection', () => {
     expect(setup.dataset.tone).toBe('destructive');
   });
 
+  // Audit 8: on the red needs-setup panel Remove takes the tinted surface's
+  // own look (destructive-outline), not red text on the red tint; a
+  // configured panel keeps the labelled ghost-destructive.
+  it('draws Remove as destructive-outline on a needs-setup panel', async () => {
+    await render();
+    const setup = q('guardrail-remove-policy-input')!;
+    expect(setup.dataset.variant).toBe('destructive-outline');
+    expect(setup.dataset.size).toBe('sm');
+    const ready = q('guardrail-remove-pii-input')!;
+    for (const control of [setup, ready]) {
+      expect(control.querySelector('svg.lucide-x')).toBeTruthy();
+      expect(control.parentElement?.classList.contains('flex-wrap')).toBe(true);
+    }
+    expect(ready.dataset.variant).toBe('ghost-destructive');
+    expect(ready.dataset.size).toBe('sm');
+  });
+
   it('puts the stage settings fields on the background surface', async () => {
     await render({
       value: {
@@ -531,6 +552,39 @@ describe('GuardrailsSection', () => {
     );
     expect(q('guardrail-pii-EMAIL')?.dataset.slot).toBe('toggle-chip');
     expect(q('guardrail-pii-EMAIL')?.dataset.size).toBe('xs');
+  });
+
+  it('says block withholds only the file for a pattern check on attached files', async () => {
+    getGuardrailCatalog.mockResolvedValue({
+      json: async () => ({
+        success: true,
+        ...catalog,
+        checks: [
+          {
+            ...catalog.checks[0],
+            stages: ['attachment', 'input', 'retrieval'],
+            item_level: false,
+            available: true,
+          },
+        ],
+        floor: null,
+      }),
+    });
+    const control = (stage: GuardrailStage) => ({
+      ...config.controls[0],
+      stage,
+      action: 'block' as const,
+    });
+    await render({
+      value: {
+        ...config,
+        controls: [control('attachment'), control('retrieval')],
+      },
+    });
+    expect(q('guardrail-item-level-pii-attachment')?.textContent).toBe(
+      'agents.form.guardrails.itemLevelHint',
+    );
+    expect(q('guardrail-item-level-pii-retrieval')).toBeNull();
   });
 
   it('shows a failed catalog load as a destructive empty state with Retry', async () => {

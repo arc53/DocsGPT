@@ -312,6 +312,32 @@ describe('NewAgent in a workspace', () => {
     expect(pickerIds('settings.tools.label')).toEqual([]);
   });
 
+  it.each([
+    ['a team agent before the app switches workspaces', team],
+    ["another person's shared agent", personal],
+  ])('keeps an unlisted owner model on %s', async (_case, workspace) => {
+    const ownerModel = '5a4f3d21-4277-4af3-80b8-98c3fa6f4c02';
+    server.agent = {
+      id: 'agent-1',
+      name: 'Ops agent',
+      agent_type: 'classic',
+      access: 'editor',
+      workspace,
+      models: [ownerModel],
+      default_model_id: ownerModel,
+    };
+    await mountEdit();
+    expect(container.textContent).toContain(
+      'agents.form.refusedModels.unlisted',
+    );
+    expect(container.textContent).not.toContain(
+      'agents.form.modelsPopup.unavailable',
+    );
+    expect(container.textContent).not.toContain(
+      'agents.form.refusedModels.remove',
+    );
+  });
+
   it("lists the agent's folder first in the knowledge and tools pickers", async () => {
     mockState.folders.tree.items = [
       { id: 'f1', name: 'Carriers', parent_id: null, counts: { source: 1 } },

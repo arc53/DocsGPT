@@ -1,9 +1,10 @@
+import { ModalActions } from '@/components/ui/modal';
+import { PickerButton } from '@/components/ui/button';
 import { CalendarIcon } from 'lucide-react';
 import { useMemo, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Button } from '@/components/ui/button';
 import { Calendar } from '@/components/ui/calendar';
 import { calendarLocale } from '@/components/ui/calendar-locale';
 import { Card } from '@/components/ui/card';
@@ -25,9 +26,10 @@ import {
 import { Textarea } from '@/components/ui/textarea';
 import { TimePicker } from '@/components/ui/time-picker';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import type { TFunction } from 'i18next';
 
 import { Modal } from '../../components/ui/modal';
-import { formatDateOnly } from '../../utils/dateTimeUtils';
+import { formatCount, formatDateOnly } from '../../utils/dateTimeUtils';
 import type { Schedule, ScheduleCreatePayload } from '../types/schedule';
 import {
   browserTimezone,
@@ -62,9 +64,12 @@ export type ScheduleFormModalProps = {
   submitDisabled?: boolean;
 };
 
+// Ordered by how often each runs.
 const FREQUENCIES: ScheduleFrequency[] = [
   'once',
+  'hourly',
   'daily',
+  'weekdays',
   'weekly',
   'monthly',
   'yearly',
@@ -113,6 +118,44 @@ const dateToDateString = (d: Date): string => {
 const formatDateLabel = (value: string): string => {
   return formatDateOnly(value);
 };
+
+/**
+ * What to say under "Couldn't save" for a refused save. A cron that runs more
+ * often than the instance allows (`schedule_too_frequent`) is worded from its
+ * minimum: in hours when that is whole hours, else in whole minutes, rounded
+ * up (a cron's runs are whole minutes apart, so a 90-second minimum lets
+ * every 2 minutes through). Anything else shows the server's message.
+ *
+ * Args:
+ *   err: What the save rejected with (a serialized thunk error).
+ *   t: The translate function.
+ *
+ * Returns:
+ *   The detail line, or an empty string for none.
+ */
+function saveErrorDetail(err: unknown, t: TFunction): string {
+  const e = err as {
+    message?: unknown;
+    code?: unknown;
+    min_interval_seconds?: unknown;
+  } | null;
+  const minimum = e?.min_interval_seconds;
+  if (
+    e?.code === 'schedule_too_frequent' &&
+    typeof minimum === 'number' &&
+    minimum > 0
+  ) {
+    const hours = minimum % 3600 === 0;
+    const count = hours ? minimum / 3600 : Math.ceil(minimum / 60);
+    return t(
+      hours
+        ? 'agents.schedules.modal.errors.tooFrequentHours'
+        : 'agents.schedules.modal.errors.tooFrequentMinutes',
+      { count, formatted: formatCount(count) },
+    );
+  }
+  return typeof e?.message === 'string' ? e.message : '';
+}
 
 /** Whether two ISO timestamps fall in the same minute. */
 const sameMinute = (a: string, b: string): boolean =>
@@ -208,7 +251,7 @@ export default function ScheduleFormModal({
 
   const isEdit = Boolean(initial?.id);
   const editsRecurring = isEdit && initial?.trigger_type === 'recurring';
-  // A saved timing the form can't show (an API cron such as weekdays at 9)
+  // A saved timing the form can't show (an API cron such as Mon, Wed, Fri at 9)
   // loads as the form's fallback; it is kept until a timing field changes.
   const customCron =
     editsRecurring && initial?.cron && !parseCron(initial.cron)
@@ -280,14 +323,14 @@ export default function ScheduleFormModal({
       await onSubmit(payload);
     } catch (err) {
       // A thunk's unwrap() rejects with a serialized error: a plain object
-      // with the message, not an Error instance.
-      const message = (err as { message?: unknown } | null)?.message;
-      setSaveError(typeof message === 'string' ? message : '');
+      // with the message (and the server's code), not an Error instance.
+      setSaveError(saveErrorDetail(err, t));
     }
   };
 
   return (
     <Modal
+      longForm
       open={open}
       onOpenChange={(o) => !o && onClose()}
       hideTitle
@@ -297,18 +340,18 @@ export default function ScheduleFormModal({
           : t('agents.schedules.modal.create')
       }
       footer={
-        <Button
-          type="button"
-          size="lg"
-          shape="pill"
-          loading={submitting}
+        <ModalActions
+          cancelLabel={t('actions.cancel')}
+          onCancel={onClose}
+          submitLabel={
+            isEdit
+              ? t('agents.schedules.modal.save')
+              : t('agents.schedules.modal.create')
+          }
+          onSubmit={submit}
+          pending={submitting}
           disabled={submitDisabled}
-          onClick={submit}
-        >
-          {isEdit
-            ? t('agents.schedules.modal.save')
-            : t('agents.schedules.modal.create')}
-        </Button>
+        />
       }
     >
       <div className="flex flex-col gap-5">
@@ -329,7 +372,7 @@ export default function ScheduleFormModal({
 
         {agentField}
 
-        <FrequencyTabs
+        <FrequencySelect
           frequency={values.frequency}
           onChange={setFrequency}
           lockedKind={
@@ -341,12 +384,14 @@ export default function ScheduleFormModal({
           }
           labels={{
             once: t('agents.schedules.modal.frequency.once'),
+            hourly: t('agents.schedules.modal.frequency.hourly'),
             daily: t('agents.schedules.modal.frequency.daily'),
+            weekdays: t('agents.schedules.modal.frequency.weekdays'),
             weekly: t('agents.schedules.modal.frequency.weekly'),
             monthly: t('agents.schedules.modal.frequency.monthly'),
             yearly: t('agents.schedules.modal.frequency.yearly'),
           }}
-          ariaLabel={t('agents.schedules.modal.frequencyLabel')}
+          label={t('agents.schedules.modal.frequencyLabel')}
         />
 
         {customCron && timingUnchanged && (
@@ -495,40 +540,48 @@ function ApprovalToolsPicker({
   );
 }
 
-type FrequencyTabsProps = {
+type FrequencySelectProps = {
   frequency: ScheduleFrequency;
   onChange: (f: ScheduleFrequency) => void;
   labels: Record<ScheduleFrequency, string>;
-  ariaLabel: string;
-  /** When editing, the saved kind; tabs of the other kind are disabled. */
+  label: string;
+  /** When editing, the saved kind; the other kind's items are disabled. */
   lockedKind?: 'once' | 'recurring';
 };
 
-function FrequencyTabs({
+/**
+ * The frequency as one Select at every width: seven choices don't fit a
+ * segmented row in the dialog, nor on a phone.
+ */
+function FrequencySelect({
   frequency,
   onChange,
   labels,
-  ariaLabel,
+  label,
   lockedKind,
-}: FrequencyTabsProps) {
+}: FrequencySelectProps) {
   // A saved schedule can't change between one-time and recurring: the API
-  // keeps its trigger type, so the other kind's tabs are disabled.
+  // keeps its trigger type, so the other kind's items are disabled.
   const isDisabled = (f: ScheduleFrequency) =>
     lockedKind !== undefined && (f === 'once') !== (lockedKind === 'once');
   return (
-    <ToggleGroup
-      type="single"
-      fill
-      value={frequency}
-      onValueChange={(f) => f && onChange(f as ScheduleFrequency)}
-      aria-label={ariaLabel}
-    >
-      {FREQUENCIES.map((f) => (
-        <ToggleGroupItem key={f} value={f} disabled={isDisabled(f)}>
-          {labels[f]}
-        </ToggleGroupItem>
-      ))}
-    </ToggleGroup>
+    <FormField label={label}>
+      <Select
+        value={frequency}
+        onValueChange={(f) => onChange(f as ScheduleFrequency)}
+      >
+        <SelectTrigger className="w-full">
+          <SelectValue />
+        </SelectTrigger>
+        <SelectContent>
+          {FREQUENCIES.map((f) => (
+            <SelectItem key={f} value={f} disabled={isDisabled(f)}>
+              {labels[f]}
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+    </FormField>
   );
 }
 
@@ -566,7 +619,22 @@ function OnPicker({ values, onChange, tDay, tMonth, labels }: OnPickerProps) {
         </div>
       )}
 
-      {values.frequency === 'daily' && (
+      {values.frequency === 'hourly' && (
+        <div className="flex items-center justify-between gap-2">
+          <span className="text-foreground text-sm font-medium">
+            {labels.at}
+          </span>
+          {/* A minute past every hour: the hour isn't asked. */}
+          <TimeInput
+            value={values.time}
+            onChange={(time) => set({ time })}
+            ariaLabel={labels.at}
+            minutesOnly
+          />
+        </div>
+      )}
+
+      {(values.frequency === 'daily' || values.frequency === 'weekdays') && (
         <div className="flex items-center justify-between gap-2">
           <span className="text-foreground text-sm font-medium">
             {labels.at}
@@ -671,17 +739,16 @@ function DatePicker({ value, onChange, placeholder }: DatePickerProps) {
     // `modal`: it opens inside the schedule Modal (see multi-select.tsx).
     <Popover open={open} onOpenChange={setOpen} modal>
       <PopoverTrigger asChild>
-        <Button
+        <PickerButton
+          place="form"
           type="button"
-          variant="combobox"
-          size="field"
           aria-label={placeholder}
           data-placeholder={value ? undefined : ''}
           className="justify-start"
         >
           <CalendarIcon className="opacity-70" />
           {value ? formatDateLabel(value) : placeholder}
-        </Button>
+        </PickerButton>
       </PopoverTrigger>
       <PopoverContent className="w-auto p-0" align="start">
         <Calendar
@@ -704,11 +771,25 @@ type TimeInputProps = {
   value: string;
   onChange: (next: string) => void;
   ariaLabel: string;
+  /** Only the minutes (Hourly). */
+  minutesOnly?: boolean;
 };
 
 // Theme-aware replacement for <input type="time"> (clock icon + hours/minutes selects).
-function TimeInput({ value, onChange, ariaLabel }: TimeInputProps) {
-  return <TimePicker value={value} onChange={onChange} ariaLabel={ariaLabel} />;
+function TimeInput({
+  value,
+  onChange,
+  ariaLabel,
+  minutesOnly,
+}: TimeInputProps) {
+  return (
+    <TimePicker
+      value={value}
+      onChange={onChange}
+      ariaLabel={ariaLabel}
+      minutesOnly={minutesOnly}
+    />
+  );
 }
 
 type DayOfMonthSelectProps = {

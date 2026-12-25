@@ -2,7 +2,7 @@
 title: Wiki Sources
 sidebarTitle: 📖 Wiki Sources
 description: Create a knowledge source that the agent can read and write — a living wiki it keeps up to date, with human edits, provenance stamps, and version safety.
-lastUpdated: 2026-12-08
+lastUpdated: 2026-12-09
 ---
 
 # Wiki Sources
@@ -105,7 +105,7 @@ A page in these responses also has `created_by`, `updated_agent` (the `id` and `
 
 ## Page history
 
-Every change to a page keeps a revision with the page's full text and title: creating, editing, renaming, deleting and restoring it. Deleting a page keeps its last text as a final revision, so a deleted page can be restored. Each revision names who made it (`actor`, empty for a widget or API-key edit, and `actor_name`, their email when one is on file; someone the wiki is shared with, or a member of a team it is shared with, is shown only themself, the wiki's owner and their own teammates, and gets both fields empty for anyone else), the `channel`, and for an agent's change its `agent`, `conversation_id` and `message_id`; a converted page's revisions also carry its `origin_documents`. Each page keeps its last 50 revisions. When an agent edits the same page several times in a row in one conversation, those edits are kept as one revision with the final text, so a busy agent doesn't push older human edits out of the history. Another change to the page in between, such as a person's edit, ends that revision: the agent's next edit starts a new one. A move to another path always starts a new revision, so the history of the old path still finds the page; the agent's edits that follow the move in the same conversation are kept in that revision.
+Every change to a page keeps a revision with the page's full text and title: creating, editing, renaming, deleting and restoring it. Deleting a page keeps its last text as a final revision, so a deleted page can be restored. Each revision names who made it (`actor`, empty for a widget or API-key edit, and `actor_name`, their email when one is on file; someone the wiki is shared with, or a member of a team it is shared with, is shown only themself, the wiki's owner and their own teammates, and gets both fields empty for anyone else), the `channel`, and for an agent's change its `agent`, `conversation_id` and `message_id`; a converted page's revisions also carry its `origin_documents`. Each page keeps its last 50 revisions. When an agent edits the same page several times in a row in one conversation, those edits are kept as one revision with the final text, so a busy agent doesn't push older human edits out of the history. Another change to the page in between, such as a person's edit, ends that revision: the agent's next edit starts a new one. A move to another path always starts a new revision, so the history of the old path still finds the page; the agent's edits that follow the move in the same conversation are kept in that revision. In a workflow, every edit an AI Agent step makes is a revision of its own.
 
 In the wiki viewer, open a page's **⋯** menu and choose **Page history**. The panel lists the page's versions, newest first, with who made each one. Open a version to see how the page changed since then: text the page has lost is struck through, and text added since is highlighted. Owners and team editors can then choose **Restore this version**. A restore saves the old text as a new version, so the current text stays in the history. If someone changed the page after you opened it, nothing is restored: the page reloads, the version is shown against its latest text, and you can restore again. If it was deleted meanwhile, the panel says so and shows the version's text, and restoring brings the page back at that version's path. For owners and team editors, **Deleted pages** in the same menu lists the pages deleted from the wiki and brings one back at its old path. Viewers can read the history but not restore, and don't get **Deleted pages**.
 
@@ -127,7 +127,7 @@ An agent called with its API key (the website widget, the API) runs as its owner
 
 The wiki's owner can allow such edits. On **Settings → Knowledge**, open the wiki's menu, choose **Settings**, and turn on **Let API and widget users edit this wiki**. The change applies from the next message, including in chats that are already open. Only the owner sees it; team editors can't change it. You and the wiki's editors can always edit it in DocsGPT, and so can agents you or they use there.
 
-The switch doesn't cover public links. People who open an agent from its public link run it as themselves, so they can only edit wikis they could edit anyway (their own, or ones shared with them as an editor). Because the agent's prompt and sources belong to someone else, each of their wiki edits waits for their approval in the chat before it runs. A research agent can't stop to ask, so in a public-link chat it reads the wiki but doesn't edit it.
+In an agent's own chat, the switch doesn't cover public links. People who open an agent from its public link run it as themselves, so they can only edit wikis they could edit anyway (their own, or ones shared with them as an editor). Because the agent's prompt and sources belong to someone else, each of their wiki edits waits for their approval in the chat before it runs. A research agent can't stop to ask, so in a public-link chat it reads the wiki but doesn't edit it.
 
 Scheduled and webhook runs get the Wiki tool too, and run as the agent's owner:
 
@@ -136,6 +136,21 @@ Scheduled and webhook runs get the Wiki tool too, and run as the agent's owner:
 - A **schedule set in the app** (the agent's Schedules tab, or a task the owner or a teammate set from chat) is the owner's own automation, so it edits the wiki as the agent's owner can.
 
 Nobody is there to approve anything in these runs, so no wiki edit waits for approval. An agent whose owner can only view the wiki gets no Wiki tool, as in a chat.
+
+The turn that follows a [background job](/Tools/background-jobs) carries on someone's chat, so it edits the wiki only as that person may, and its edits are saved as theirs. Someone who can only view the wiki has nothing edited for them there.
+
+### In a workflow
+
+An AI Agent step of a [workflow](/Agents/nodes#ai-agent-node) gets the Wiki tool when its own **Knowledge** holds a wiki, directly or in a folder. There is no setting for it. A step with a [JSON schema](/Agents/nodes#settings) doesn't get the tool: it searches the wiki, but can't edit it. To edit a wiki and return JSON, use two steps. Who started the run decides what the step may do:
+
+| The run was started by | What the step may do |
+| --- | --- |
+| Someone chatting in DocsGPT | Edit, as that person, if they can edit the wiki. Otherwise it gets no Wiki tool |
+| A schedule set in the app | Edit, as the agent's owner, if the owner can edit the wiki |
+| An API key, the widget, a webhook, or a schedule set through the API or a public link | Read, and edit once the switch above is on |
+| Someone who opened the agent from its public link | The same, if they can edit the wiki. Otherwise it gets no Wiki tool |
+
+A step can't stop to ask, so here the switch does cover public links: a visitor's edits don't wait for approval, and don't happen until the owner allows them. When a run waits at an [Ask a Person](/Agents/nodes#ask-a-person-node) step, the steps after the answer keep the rights the run started with. Edits by API, widget, webhook and public-link runs are all recorded as `api_key` in the page history.
 
 <Callout type="warning">
 With authentication off (`AUTH_TYPE=None`, the default), every request, including one from the widget or the API, runs as the same `local` user who owns the agents. The switch then can't tell outside callers from you and has no effect, so turn authentication on if others can reach the widget or the API.

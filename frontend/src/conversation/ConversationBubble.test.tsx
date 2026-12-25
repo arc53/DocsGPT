@@ -7,6 +7,7 @@ import en from '../locale/en.json';
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
+    i18n: { language: 'en' },
     t: (key: string, opts?: Record<string, unknown>) => {
       const text =
         (key
@@ -41,6 +42,7 @@ import type { ArtifactCardItem } from './artifactCards';
 import { ChatCompanionContext } from './chatCompanion';
 import ConversationBubble from './ConversationBubble';
 import conversationReducer, {
+  resumeQuestion,
   setConversation,
   setToolDecision,
 } from './conversationSlice';
@@ -102,6 +104,31 @@ describe('ConversationBubble', () => {
       (b) => b.textContent?.trim() === text,
     ) as HTMLButtonElement;
 
+  it('shows the exact local deadline for an approval and omits missing dates', async () => {
+    const expires_at = '2027-03-11T14:32:00Z';
+    const localTime = new Intl.DateTimeFormat('en', {
+      year: 'numeric',
+      month: 'short',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: '2-digit',
+      timeZoneName: 'short',
+    }).format(new Date(expires_at));
+    await render(
+      <ConversationBubble
+        type="ANSWER"
+        toolCalls={[
+          { ...pendingCall, expires_at },
+          { ...pendingCall, call_id: 'legacy' },
+        ]}
+        onToolAction={() => {}}
+      />,
+    );
+    expect(container.querySelectorAll('time')).toHaveLength(1);
+    expect(container.querySelector('time')?.dateTime).toBe(expires_at);
+    expect(container.textContent).toContain(`Answer by ${localTime}`);
+  });
+
   it('shows the fixed values a call will send, not what the model asked', async () => {
     await render(
       <ConversationBubble
@@ -138,17 +165,17 @@ describe('ConversationBubble', () => {
     const approve = buttonByText(tr('conversation.toolApproval.approve'));
     const deny = buttonByText(tr('conversation.toolApproval.deny'));
     expect(approve.dataset.variant).toBe('default');
-    expect(approve.dataset.size).toBe('xs');
+    expect(approve.dataset.size).toBe('sm');
     expect(approve.dataset.shape).toBe('pill');
     expect(approve.disabled).toBe(false);
-    expect(deny.dataset.variant).toBe('outline');
-    expect(deny.dataset.size).toBe('xs');
+    expect(deny.dataset.variant).toBe('ghost');
+    expect(deny.dataset.size).toBe('sm');
 
     const details = container.querySelector(
       `button[aria-label="${tr('conversation.toolApproval.details')}"]`,
     ) as HTMLButtonElement;
     expect(details.dataset.variant).toBe('ghost-muted');
-    expect(details.dataset.size).toBe('icon-xs');
+    expect(details.dataset.size).toBe('icon-sm');
     expect(details.hasAttribute('title')).toBe(false);
     expect(details.getAttribute('aria-expanded')).toBe('false');
 
@@ -169,7 +196,7 @@ describe('ConversationBubble', () => {
     );
     expect(
       buttonByText(tr('conversation.toolApproval.deny')).dataset.variant,
-    ).toBe('destructive-outline');
+    ).toBe('ghost');
   });
 
   // L9: the arguments block sits on the muted approval card, so it is a
@@ -532,8 +559,24 @@ describe('ConversationBubble', () => {
     const edit = container.querySelector(
       `button[aria-label="${tr('conversation.edit.label')}"]`,
     ) as HTMLButtonElement;
-    expect(edit.dataset.size).toBe('icon-xs');
-    expect(edit.dataset.shape).toBe('pill');
+    const copy = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Copy"]',
+    )!;
+    for (const action of [edit, copy]) {
+      expect(action.dataset.size).toBe('icon-sm');
+      expect(action.dataset.variant).toBe('ghost-muted');
+      expect(action.dataset.shape).toBe('pill');
+    }
+    // Hidden by opacity, not visibility: Tab reaches it, focus and touch show it.
+    // The classes sit on its wrapper (IconButton owns its effects).
+    const reveal = edit.parentElement as HTMLElement;
+    expect(edit.classList.contains('invisible')).toBe(false);
+    expect(reveal.classList.contains('invisible')).toBe(false);
+    expect(reveal.classList.contains('opacity-0')).toBe(true);
+    expect(reveal.classList.contains('group-focus-within:opacity-100')).toBe(
+      true,
+    );
+    expect(reveal.classList.contains('pointer-coarse:opacity-100')).toBe(true);
     await act(async () => edit.click());
 
     const cancel = buttonByText(en.conversation.edit.cancel);
@@ -575,7 +618,7 @@ describe('ConversationBubble', () => {
     expect(submit).not.toHaveBeenCalled();
   });
 
-  it('renders the question on the secondary tint with a foreground chevron', async () => {
+  it('renders the question on the secondary tint with a muted row chevron', async () => {
     const scrollHeight = vi
       .spyOn(HTMLElement.prototype, 'scrollHeight', 'get')
       .mockReturnValue(200);
@@ -592,7 +635,9 @@ describe('ConversationBubble', () => {
     const toggle = bubble.querySelector<HTMLButtonElement>(
       `button[aria-label="${tr('conversation.question.expand')}"]`,
     )!;
-    expect(toggle.dataset.variant).toBe('ghost');
+    expect(toggle.dataset.variant).toBe('ghost-muted');
+    expect(toggle.dataset.size).toBe('icon-sm');
+    expect(toggle.dataset.shape).toBe('pill');
     expect(toggle.className).not.toContain('white/20');
     expect(toggle.querySelector('img')).toBeNull();
     expect(toggle.querySelector('svg')).not.toBeNull();
@@ -643,7 +688,49 @@ describe('ConversationBubble', () => {
             '2',
           ),
       );
-      expect(approveAll).toHaveLength(2);
+      expect(approveAll).toHaveLength(1);
+    });
+
+    it('shows a held answer with Undo while an approval is still open', async () => {
+      const store = chatStore();
+      store.dispatch(
+        setConversation([
+          {
+            prompt: 'q',
+            tool_calls: [
+              ...calls,
+              {
+                tool_name: 'ask_user',
+                action_name: 'ask_user',
+                call_id: 'ask',
+                arguments: {},
+                questions: [{ text: 'Which quarter?' }],
+                status: 'awaiting_answer',
+              },
+            ],
+          },
+        ]),
+      );
+      await store.dispatch(
+        resumeQuestion({ callId: 'ask', action: { answer: 'Q3' } }),
+      );
+      await renderTurn(store);
+      expect(container.textContent).toContain('Q3');
+      expect(container.textContent).toContain(
+        tr('conversation.toolApproval.waitingForOthers'),
+      );
+      expect(container.textContent).toContain(
+        tr('conversation.toolApproval.approveAll').replace(
+          '{{formatted}}',
+          '2',
+        ),
+      );
+      await act(async () =>
+        buttonByText(tr('conversation.toolApproval.undo')).click(),
+      );
+      expect(
+        store.getState().conversation.queries[0].tool_calls?.[2].local_decision,
+      ).toBeUndefined();
     });
 
     it('offers no Undo once the decisions are sent', async () => {
@@ -732,8 +819,10 @@ describe('ConversationBubble', () => {
         ),
       );
       expect(
-        buttonByText(tr('conversation.toolApproval.approveAlways')),
-      ).toBeUndefined();
+        container.querySelector(
+          '[data-slot=split-button] [aria-haspopup=menu]',
+        ),
+      ).toBeNull();
 
       // Named by its monitor when the server knows it.
       await render(
@@ -772,8 +861,10 @@ describe('ConversationBubble', () => {
         container.querySelector('[data-testid="approval-secret-refs"]'),
       ).toBeNull();
       expect(
-        buttonByText(tr('conversation.toolApproval.approveAlways')),
-      ).toBeDefined();
+        container.querySelector(
+          '[data-slot=split-button] [aria-haspopup=menu]',
+        ),
+      ).toBeTruthy();
     });
 
     it('names the connector and its action, not the raw tool name', async () => {
@@ -862,6 +953,27 @@ describe('ConversationBubble', () => {
       );
     const cardButton = (i: number) =>
       cards()[i].querySelector<HTMLButtonElement>(':scope > button')!;
+
+    it('opens saved web and legacy links but never infers a link from a title', async () => {
+      const web = 'HTTPS://example.com/Guide';
+      const legacy = 'https://example.com/Old';
+      await render(
+        <ConversationBubble
+          type="ANSWER"
+          message="See [1], [2] and [3]."
+          sources={[
+            { title: 'Guide', text: 'First', source: web },
+            { title: 'Guide', text: 'Second', link: legacy },
+            { title: web, text: 'Third', source: 'guide.md' },
+          ]}
+        />,
+      );
+      expect(
+        cards().map((card) => card.querySelector('a')?.getAttribute('href')),
+      ).toEqual([web, legacy, undefined]);
+      expect(cards()[2].textContent).toContain(web);
+      expect(cardButton(2).textContent).toBe('Third');
+    });
 
     it("opens that card's source in the sheet when a card is clicked", async () => {
       await render(

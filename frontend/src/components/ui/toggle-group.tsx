@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { ToggleGroup as ToggleGroupPrimitive } from 'radix-ui';
 
-import { buttonVariants } from '@/components/ui/button';
+import { toggleStyles } from './toggle-styles';
 import { cn } from '@/lib/utils';
 import { formatCount } from '@/utils/dateTimeUtils';
 
@@ -92,7 +92,7 @@ function ToggleGroupItem({
     <ToggleGroupPrimitive.Item
       data-slot="toggle-group-item"
       className={cn(
-        buttonVariants({ variant: 'ghost-muted', size, shape: 'pill' }),
+        toggleStyles(size),
         'data-[state=on]:border-muted-foreground data-[state=on]:bg-background data-[state=on]:text-foreground data-[state=on]:dark:bg-input/30 data-[state=on]:dark:hover:bg-input/50 border border-transparent data-[state=on]:shadow-xs',
         fill === true && 'min-w-0 flex-1 px-1',
         fill === 'grow' && 'flex-1',

@@ -43,31 +43,23 @@ export const MOBILE_QUERY = '(max-width: 1023.98px)';
  * below it the shell is the phone layout, so JS and classes always agree.
  */
 export function useMediaQuery() {
-  const mobileQuery = MOBILE_QUERY;
-  const desktopQuery = '(min-width: 1024px)';
-  const [isMobile, setIsMobile] = useState(false);
-  const [isDesktop, setIsDesktop] = useState(false);
-
+  // An already-open modal must mount the correct Radix content on its
+  // first render. Switching after mount moves focus and replays the entry.
+  const [isMobile, setIsMobile] = useState(
+    () =>
+      typeof window !== 'undefined' &&
+      !!window.matchMedia?.(MOBILE_QUERY).matches,
+  );
   useEffect(() => {
-    const mobileMedia = window.matchMedia(mobileQuery);
-    const desktopMedia = window.matchMedia(desktopQuery);
+    const media = window.matchMedia?.(MOBILE_QUERY);
+    if (!media) return;
+    const update = () => setIsMobile(media.matches);
+    update();
+    media.addEventListener?.('change', update);
+    return () => media.removeEventListener?.('change', update);
+  }, []);
 
-    const updateMediaQueries = () => {
-      setIsMobile(mobileMedia.matches);
-      setIsDesktop(desktopMedia.matches);
-    };
-
-    updateMediaQueries();
-
-    const listener = () => updateMediaQueries();
-    window.addEventListener('resize', listener);
-
-    return () => {
-      window.removeEventListener('resize', listener);
-    };
-  }, [mobileQuery, desktopQuery]);
-
-  return { isMobile, isDesktop };
+  return { isMobile, isDesktop: !isMobile };
 }
 
 /**

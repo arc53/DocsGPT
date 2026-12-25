@@ -203,20 +203,26 @@ const mount = async (doc: Doc) => {
   await act(async () => undefined);
 };
 
+async function hint(selector = '[data-sync-paused]') {
+  const tag = card()?.querySelector<HTMLElement>(
+    selector + ' [data-status-level]',
+  );
+  expect(tag?.tabIndex).toBe(0);
+  await act(async () => tag?.focus());
+  return document.querySelector('[role="tooltip"]')?.textContent;
+}
 const card = () =>
   container
     .querySelector<HTMLElement>('button[aria-label="Carrier onboarding pack"]')
     ?.closest<HTMLElement>('[data-slot="card"]');
 const reconnectBadge = () =>
   Array.from(card()?.querySelectorAll('[data-slot="badge"]') ?? []).find(
-    (b) => b.textContent === 'settings.connectors.status.reconnect',
+    (b) => b.textContent === 'settings.connectors.status.needsReconnecting',
   );
 const reconnectButton = () =>
   Array.from(card()?.querySelectorAll('button') ?? []).find(
     (b) => b.textContent === 'settings.connectors.status.reconnect',
   );
-const pausedLine = () =>
-  card()?.querySelector('[data-sync-paused]')?.textContent ?? null;
 
 describe("a team source on the team's account", () => {
   it("names the team's account on its card and in its view", async () => {
@@ -277,7 +283,7 @@ describe("a team source on the team's account", () => {
       }),
     ];
     await mount(teamDoc());
-    expect(pausedLine()).toBe(
+    expect(await hint()).toBe(
       'settings.connectors.team.paused(reason=payer.common.pause.payerLeftTeam(name=Lena,team=Operations))',
     );
     expect(reconnectBadge()).toBeUndefined();
@@ -300,7 +306,7 @@ describe("a team source on the team's account", () => {
         },
       } as Partial<Doc>),
     );
-    expect(pausedLine()).toBe(
+    expect(await hint()).toBe(
       'settings.sources.syncPaused.account(reason=payer.common.pause.payerLeftTeam(name=Lena,team=Operations))',
     );
   });

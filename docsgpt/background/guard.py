@@ -18,14 +18,14 @@ the foreground, a control that raises during the scan lets the text through
 and logs. With ``GUARDRAILS_ENABLED`` off no row is read and nothing is
 scanned. The agent row is read again after a short pause when the read
 fails, so a database hiccup does not cost a job its result; an engine that
-still cannot be built for a job's texts withholds them (each becomes the
-"withheld" note) and logs: a failed build cannot tell whether the agent has
-controls at all, and a foreground turn fails there.
+still cannot be built for a job's texts or a wake's data withholds them (each
+becomes the "withheld" note) and logs: a failed build cannot tell whether the
+agent has controls at all, and a foreground turn fails there.
 
-A judge check calls a model. It bills the payer of the run the data belongs
-to: the run in progress when it set one, else the person the data belongs to,
-and for data of a team agent's outside traffic (owned by the team's
-principal) whoever pays for that agent's published access.
+Unless configured explicitly, a judge uses the model that started a job or
+the model a wake's continuation would use. It bills the current run's payer
+when set, otherwise the person the data belongs to. For a team agent's
+outside traffic, it bills whoever pays for that agent's published access.
 """
 
 from __future__ import annotations
@@ -34,6 +34,7 @@ import json
 import logging
 import time
 from contextlib import nullcontext
+from dataclasses import dataclass
 from typing import Any, Callable, ContextManager, Dict, Optional, Tuple, TypeVar
 
 from sqlalchemy import text as sql_text
@@ -41,7 +42,7 @@ from sqlalchemy import text as sql_text
 from docsgpt.core.settings import settings
 from docsgpt.guardrails.types import TOOL_RESULT_BLOCKED_NOTE, Stage, resolve_tool_result
 from docsgpt.quotas.payer import billed_to, current_run_billing, published_access_payer
-from docsgpt.workspaces.principal import is_principal_id
+from docsgpt.workspaces.principal import is_principal_id, principal_id
 
 logger = logging.getLogger(__name__)
 
@@ -75,6 +76,58 @@ def read_retried(read: Callable[[], _T], what: str) -> _T:
             attempt += 1
 
 
+@dataclass(frozen=True)
+class _ChatTurn:
+    """The turn whose model a policy judge inherits. A wake has no fixed origin."""
+
+    conversation_id: str
+    origin_message_id: Optional[str] = None
+    origin_model_id: Optional[str] = None
+    is_wake: bool = False
+
+    def model(self, user_id: str) -> Optional[Tuple[Optional[str], Optional[str]]]:
+        """Read the turn's model and team principal without pulling any message text.
+
+        For a job, use its saved id or look up its exact message, even if a
+        later turn chose another model. For a wake, match continuation._last_model.
+
+        Args:
+            user_id: The caller who must still have access to the chat.
+
+        Returns:
+            The model id and workspace principal, or None if the chat is no longer accessible.
+        """
+        from docsgpt.storage.db.repositories.conversations import team_visible_sql
+        from docsgpt.storage.db.session import db_readonly
+
+        with db_readonly() as conn:
+            row = conn.execute(
+                sql_text(
+                    f"""
+                    SELECT c.team_id, COALESCE(:model_id, (
+                        SELECT m.model_id FROM conversation_messages m
+                        WHERE m.conversation_id = c.id AND m.model_id <> ''
+                          AND (:wake OR m.id = CAST(:mid AS uuid))
+                        ORDER BY m.position DESC LIMIT 1
+                    )) AS model_id
+                    FROM conversations c WHERE c.id = CAST(:cid AS uuid)
+                      AND (c.user_id = :user_id OR :user_id = ANY(c.shared_with))
+                      AND {team_visible_sql("c")}
+                    """
+                ),
+                {
+                    "cid": self.conversation_id,
+                    "user_id": user_id,
+                    "mid": self.origin_message_id,
+                    "model_id": self.origin_model_id,
+                    "wake": self.is_wake,
+                },
+            ).fetchone()
+        if row is None:
+            return None
+        return row.model_id, principal_id(row.team_id) if row.team_id else None
+
+
 class _EngineOwner:
     """The agent attributes ``build_engine`` and its judge factory read, for a run with no agent object.
 
@@ -83,7 +136,10 @@ class _EngineOwner:
     call no model never depends on that lookup.
     """
 
-    def __init__(self, *, user_id: str, agent_id: Optional[str], agent_row: Optional[Dict[str, Any]], config: Any):
+    def __init__(
+        self, *, user_id: str, agent_id: Optional[str], agent_row: Optional[Dict[str, Any]], config: Any,
+        turn: Optional[_ChatTurn] = None,
+    ) -> None:
         self.guardrails_config = config
         self.user = user_id
         self.agent_id = agent_id
@@ -92,36 +148,39 @@ class _EngineOwner:
         self.retrieved_docs: list = []
         self.decoded_token = {"sub": user_id}
         self._agent_row = agent_row
-        self._model: Optional[Tuple[str, Optional[str], Optional[str], Any]] = None
+        self._turn = turn
+        self._model: Optional[Tuple[Optional[str], str, Optional[str], Any]] = None
 
-    def _resolved(self) -> Tuple[str, Optional[str], Optional[str], Any]:
+    def _resolved(self) -> Tuple[Optional[str], str, Optional[str], Any]:
         """``(model_id, model_user_id, llm_name, api_key)`` of the judge, looked up once."""
         if self._model is None:
             from docsgpt.core.model_utils import (
                 get_api_key_for_provider,
                 get_default_model_id,
                 get_provider_from_model_id,
-                validate_model_id,
             )
-            from docsgpt.core.settings import settings
 
-            user_id = self.user
-            # A judge check calls a model: the agent's default one, as a headless run of this agent would.
-            candidate = (self._agent_row or {}).get("default_model_id") or ""
-            model_user_id: Optional[str] = None
-            if candidate and validate_model_id(candidate, user_id=user_id):
-                model_id = candidate
-                model_user_id = user_id
-            else:
-                model_id = get_default_model_id()
-            llm_name = (
-                get_provider_from_model_id(model_id, user_id=user_id) if model_id else None
-            ) or settings.LLM_PROVIDER
-            self._model = (model_id, model_user_id, llm_name, get_api_key_for_provider(llm_name))
+            # A shared agent keeps its owner's models even in another team's workspace.
+            # Leave an unavailable id intact for dispatch to refuse or an explicit judge to override.
+            if self.agent_id and self._agent_row is None:
+                raise LookupError("The agent no longer exists")
+            row = self._agent_row or {}
+            model_id, workspace_owner = None, None
+            if self._turn:
+                selection = read_retried(lambda: self._turn.model(self.user), "the turn's model")
+                if selection is None:
+                    raise LookupError("The conversation is no longer accessible")
+                model_id, workspace_owner = selection
+            owner = row.get("user_id") or workspace_owner or self.user
+            # An older job whose origin is gone cannot safely inherit a newer turn or default.
+            if not self._turn or self._turn.is_wake:
+                model_id = model_id or row.get("default_model_id") or get_default_model_id()
+            llm_name = get_provider_from_model_id(model_id, user_id=owner) if model_id else None
+            self._model = (model_id, owner, llm_name, get_api_key_for_provider(llm_name))
         return self._model
 
     @property
-    def model_id(self) -> str:
+    def model_id(self) -> Optional[str]:
         return self._resolved()[0]
 
     @property
@@ -169,7 +228,8 @@ def conversation_agent(conversation_id: Optional[str]) -> Optional[str]:
 
 
 def engine_for(
-    *, user_id: Optional[str], agent_id: Optional[str], tool_name: str = "", action_name: str = ""
+    *, user_id: Optional[str], agent_id: Optional[str], tool_name: str = "", action_name: str = "",
+    turn: Optional[_ChatTurn] = None,
 ) -> Any:
     """The guardrail engine a turn of this agent runs with, or None when no control applies to the data.
 
@@ -178,6 +238,7 @@ def engine_for(
         agent_id: The agent, or None for an agentless chat (the instance floor still applies).
         tool_name: The tool the data came from, when it came from one.
         action_name: Its action.
+        turn: The job's origin or the conversation a wake resumes.
 
     Returns:
         A ``GuardrailEngine`` with a ``tool_result`` stage or, for a search
@@ -194,11 +255,12 @@ def engine_for(
         config.has_any(Stage.TOOL_RESULT) or search_result_controls(config, tool_name, action_name)
     ):
         return None
-    return engine_for_row(row, config, user_id=user_id, agent_id=agent_id)
+    return engine_for_row(row, config, user_id=user_id, agent_id=agent_id, turn=turn)
 
 
 def engine_for_row(
-    row: Optional[Dict[str, Any]], config: Any, *, user_id: Optional[str], agent_id: Optional[str]
+    row: Optional[Dict[str, Any]], config: Any, *, user_id: Optional[str], agent_id: Optional[str],
+    turn: Optional[_ChatTurn] = None,
 ) -> Any:
     """The guardrail engine a turn of the agent in ``row`` runs with, for work done with no agent object.
 
@@ -209,6 +271,7 @@ def engine_for_row(
             merged with the instance floor).
         user_id: Who the work runs as.
         agent_id: The agent.
+        turn: The chat whose model the judge inherits, if this is a chat.
 
     Returns:
         A ``GuardrailEngine`` whose judge bills :func:`_judge_payer` (as
@@ -216,7 +279,7 @@ def engine_for_row(
     """
     from docsgpt.guardrails.runtime import build_engine
 
-    owner = _EngineOwner(user_id=str(user_id or ""), agent_id=agent_id, agent_row=row, config=config)
+    owner = _EngineOwner(user_id=str(user_id or ""), agent_id=agent_id, agent_row=row, config=config, turn=turn)
     engine = build_engine(owner)
     if engine is None:
         return None
@@ -314,17 +377,25 @@ def guard_job_texts(job: Dict[str, Any], *values: Optional[str]) -> Tuple[Option
     """
     if not any(isinstance(v, str) and v for v in values):
         return values
+    message_id = str(job["origin_message_id"]) if job.get("origin_message_id") else None
     try:
+        turn = None
+        if job.get("conversation_id"):
+            turn = _ChatTurn(
+                conversation_id=str(job["conversation_id"]),
+                origin_message_id=message_id,
+                origin_model_id=(job.get("external") or {}).get("origin_model_id"),
+            )
         engine = engine_for(
             user_id=job.get("user_id"),
             agent_id=job.get("agent_id"),
+            turn=turn,
             tool_name=str(job.get("tool_name") or ""),
             action_name=str(job.get("action_name") or ""),
         )
     except Exception:
         logger.exception("background job %s: building the guardrail engine failed", job.get("id"))
         return withheld(*values)
-    message_id = str(job["origin_message_id"]) if job.get("origin_message_id") else None
     return tuple(
         scan(
             engine,
@@ -363,7 +434,10 @@ def guard_payload(
     The payload is scanned once, as the JSON the model is shown. A redaction
     keeps the payload's shape when the scrubbed JSON still parses, else the
     payload becomes ``{"data": <scrubbed text>}``; a block replaces it with
-    ``{"withheld": <note>}``.
+    ``{"withheld": <note>}``. So does a scan that cannot be prepared (the
+    conversation's agent can't be read, or its engine can't be built), as a
+    job's texts are withheld then: a failed build cannot tell whether the agent
+    has controls at all.
 
     Args:
         user_id: The conversation's owner.
@@ -374,14 +448,15 @@ def guard_payload(
     Returns:
         The payload to queue.
     """
-    if not payload:
+    if not payload or not settings.GUARDRAILS_ENABLED:
         return payload
     try:
         rendered = json.dumps(payload, ensure_ascii=False, default=str)
-        engine = engine_for(user_id=user_id, agent_id=conversation_agent(conversation_id))
+        agent_id = read_retried(lambda: conversation_agent(conversation_id), "the conversation's agent")
+        engine = engine_for(user_id=user_id, agent_id=agent_id, turn=_ChatTurn(conversation_id, is_wake=True))
     except Exception:
         logger.exception("wake: preparing the guardrail scan failed (%s)", conversation_id)
-        return payload
+        return {"withheld": TOOL_RESULT_BLOCKED_NOTE}
     if engine is None:
         return payload
     guarded = scan(engine, rendered, tool_name="background_event", action_name=source)

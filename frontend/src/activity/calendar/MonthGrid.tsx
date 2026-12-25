@@ -11,12 +11,11 @@ import {
 } from '../../utils/dateTimeUtils';
 import { dayKey, sameDay } from './dates';
 import {
-  blockState,
+  blockEvent,
   byDay,
   eventClass,
   layoutDay,
   blockCount,
-  STATE_CLASS,
   type FrequentBlock,
 } from './layout';
 import { eventTitle } from './labels';
@@ -164,7 +163,7 @@ export default function MonthGrid({
                       title={blockLabel(item.block)}
                       className={cn(
                         focusRing,
-                        STATE_CLASS[blockState(item.block.events)],
+                        eventClass(blockEvent(item.block.events)),
                         'truncate rounded-sm px-1.5 py-0.5 text-left text-xs outline-none hover:brightness-95',
                       )}
                     >

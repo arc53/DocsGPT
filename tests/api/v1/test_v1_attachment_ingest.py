@@ -281,3 +281,23 @@ class TestOcrBilling:
             converted = ingest.ingest_inline_files([pdf], "owner")
         task.assert_called_once()
         assert converted[pdf.content_hash] != "row-1"
+
+
+@pytest.mark.parametrize("metadata", [
+    {"ocr_language_warning": {"unavailable": ["chi_sim"]}},
+    {"ocr_pages_failed": 1},
+    {"extraction": {"status": "ok", "partial": True}},
+    {"extraction": {"status": "no_text"}},
+    {"extraction": {"status": "ok", "ocr_key": "different-language"}},
+    {"extraction": {"status": "ok"}},  # before language verification
+])
+def test_inline_upload_retries_incomplete_or_incompatible_ocr(
+    metadata: dict, storage: MagicMock, task: MagicMock, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Do not bypass the worker's repair checks when the client resends a file."""
+    monkeypatch.setattr(ingest.settings, "OCR_ATTACHMENTS_ENABLED", True)
+    pdf = _file(b"%PDF-1.4 a scan")
+    with patch.object(ingest, "_find_parsed", return_value={"id": "earlier", "metadata": metadata}):
+        converted = ingest.ingest_inline_files([pdf], "owner")
+    assert converted[pdf.content_hash] != "earlier"
+    task.assert_called_once()

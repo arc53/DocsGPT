@@ -118,6 +118,24 @@ class WorkflowNodesRepository:
         )
         return [row_to_dict(r) for r in result.fetchall()]
 
+    def count_by_version(self, workflow_id: str, graph_version: int) -> int:
+        """Count all nodes in one saved graph without loading their configs.
+
+        Args:
+            workflow_id: The resolved workflow UUID.
+            graph_version: The version that would be exported.
+
+        Returns:
+            The number of nodes across every branch, including Loop bodies.
+        """
+        return self._conn.execute(
+            text(
+                "SELECT count(*) FROM workflow_nodes "
+                "WHERE workflow_id = CAST(:wf_id AS uuid) AND graph_version = :ver"
+            ),
+            {"wf_id": workflow_id, "ver": graph_version},
+        ).scalar_one()
+
     def find_node(
         self, workflow_id: str, graph_version: int, node_id: str,
     ) -> Optional[dict]:

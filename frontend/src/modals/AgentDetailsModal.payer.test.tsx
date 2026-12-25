@@ -24,6 +24,7 @@ const mocks = vi.hoisted(() => ({
   getAgent: vi.fn(),
   shareAgent: vi.fn(),
   getAgentWebhook: vi.fn(),
+  readAgentWebhook: vi.fn(),
   regenerateAgentKey: vi.fn(),
 }));
 
@@ -44,6 +45,7 @@ vi.mock('../api/services/userService', () => ({
     getAgent: mocks.getAgent,
     shareAgent: mocks.shareAgent,
     getAgentWebhook: mocks.getAgentWebhook,
+    readAgentWebhook: mocks.readAgentWebhook,
     regenerateAgentKey: mocks.regenerateAgentKey,
   },
 }));
@@ -90,6 +92,7 @@ vi.mock('../payer/TakeOverModal', async () => {
   };
 });
 
+import * as notices from '../agents/OwnerInactiveNotice';
 import type { Agent } from '../agents/types';
 import { PayerApiError } from '../api/services/payerService';
 import type { OutsideAccess } from '../payer/types';
@@ -134,6 +137,7 @@ beforeEach(() => {
 
 afterEach(async () => {
   await act(async () => root.unmount());
+  vi.restoreAllMocks();
   container.remove();
   document.body.innerHTML = '';
   Object.values(mocks).forEach((m) => m.mockReset());
@@ -153,6 +157,12 @@ const render = async (agent: Agent) => {
 };
 
 const text = () => document.body.textContent ?? '';
+const generateNext = () =>
+  act(async () =>
+    [...document.querySelectorAll('button')]
+      .find((b) => b.textContent === 'modals.agentDetails.generate')!
+      .click(),
+  );
 const takeOver = () =>
   [...document.querySelectorAll('button')].find(
     (b) => b.textContent === 'payer.common.takeOver.submit',
@@ -165,6 +175,32 @@ const confirm = () =>
   );
 
 describe('AgentDetailsModal: who pays for outside access', () => {
+  it.each([true, false, undefined])(
+    'only marks a webhook as missing when confirmed by the server (webhook: %s)',
+    async (webhook) => {
+      mocks.readAgentWebhook.mockReturnValue(
+        Promise.resolve({
+          ok: true,
+          json: () => Promise.resolve({ webhook_url: 'http://x/wh/tok' }),
+        }),
+      );
+      // The other two sections have values, so only the webhook can be empty.
+      await render({
+        ...teamAgent(webhook === undefined ? null : { webhook }),
+        shared_token: 'shared',
+      });
+      expect(text().includes('modals.agentDetails.notGenerated')).toBe(
+        webhook === false,
+      );
+      // A webhook the server says is on has its URL read on open, by the
+      // read that makes nothing; one that is off or unknown is left alone.
+      expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(
+        webhook === true ? 1 : 0,
+      );
+      expect(mocks.getAgentWebhook).not.toHaveBeenCalled();
+    },
+  );
+
   it('says who pays on a team agent', async () => {
     await render(teamAgent({ can_take_over: false }));
     expect(text()).toContain('payer.common.paidBy(name=dana@meridian.example)');
@@ -282,6 +318,43 @@ describe('AgentDetailsModal: who pays for outside access', () => {
     );
   });
 
+  it('keeps a successful Take over when an earlier webhook payer read finishes late', async () => {
+    const remember = vi.spyOn(notices, 'rememberOutsideAccess');
+    const payer = Promise.withResolvers<Response>();
+    mocks.shareAgent.mockResolvedValue(Response.json({ shared_token: 'link' }));
+    mocks.getAgentWebhook.mockResolvedValue(
+      Response.json({ webhook_url: 'http://x/wh/tok' }),
+    );
+    mocks.getAgent
+      .mockResolvedValueOnce(Response.json(teamAgent({})))
+      .mockReturnValueOnce(payer.promise);
+
+    // The first refresh supplies the missing payer. Generate the webhook
+    // while Dana still pays, then take over before the second read returns.
+    await render(teamAgent(null));
+    await generateNext();
+    expect(text()).toContain('payer.common.paidBy(name=dana@meridian.example)');
+    await generateNext();
+    expect(mocks.getAgentWebhook).toHaveBeenCalledWith('a1', TOKEN);
+    expect(mocks.getAgent).toHaveBeenCalledTimes(2);
+    const mine = teamAgent({
+      webhook: true,
+      paid_by: { user_id: 'u1', label: 'lena@meridian.example' },
+      can_take_over: false,
+    }).outside_access!;
+    mocks.takeOver.mockResolvedValue({ changed: true, outside_access: mine });
+    await act(async () => takeOver()!.click());
+    await confirm();
+    expect(text()).toContain('payer.common.paidByYou');
+
+    await act(async () =>
+      payer.resolve(Response.json(teamAgent({ webhook: true }))),
+    );
+    expect(text()).toContain('payer.common.paidByYou');
+    expect(takeOver()).toBeUndefined();
+    expect(remember).toHaveBeenLastCalledWith('a1', mine);
+  });
+
   it('keeps the dialog open and the notice on a refusal', async () => {
     mocks.takeOver.mockRejectedValue(
       new PayerApiError(409, 'no', 'no_outside_access'),
@@ -295,6 +368,46 @@ describe('AgentDetailsModal: who pays for outside access', () => {
     expect(text()).toContain('payer.access.notice');
     expect(mocks.dispatch).not.toHaveBeenCalled();
   });
+
+  it.each([false, true])(
+    "keeps a new public link's payer after an empty URL read (refresh reports webhook: %s)",
+    async (webhook) => {
+      const remember = vi.spyOn(notices, 'rememberOutsideAccess');
+      const url = Promise.withResolvers<Response>();
+      const payer = Promise.withResolvers<Response>();
+      mocks.readAgentWebhook.mockReturnValue(url.promise);
+      mocks.shareAgent.mockResolvedValue(
+        Response.json({ shared_token: 'new-link' }),
+      );
+      mocks.getAgent.mockReturnValue(payer.promise);
+      await render({
+        ...teamAgent({ api_key: false, public_link: false, webhook: true }),
+        key: undefined,
+      });
+      await generateNext();
+      expect(text()).toContain('new-link');
+      await act(async () => url.resolve(Response.json({ webhook_url: null })));
+      const access = {
+        api_key: false,
+        public_link: true,
+        webhook: false,
+        paid_by: { user_id: 'u1', label: 'lena@meridian.example' },
+        paused_for: null,
+        can_take_over: false,
+      };
+      await act(async () =>
+        payer.resolve(
+          Response.json({
+            outside_access: { ...access, webhook },
+          }),
+        ),
+      );
+      expect(text()).toContain('payer.common.paidByYou');
+      expect(remember).toHaveBeenLastCalledWith('a1', access);
+      expect(mocks.readAgentWebhook).toHaveBeenCalledTimes(1);
+      expect(mocks.getAgentWebhook).not.toHaveBeenCalled();
+    },
+  );
 
   it('reads who pays again after turning something on', async () => {
     mocks.shareAgent.mockResolvedValue({
@@ -318,10 +431,7 @@ describe('AgentDetailsModal: who pays for outside access', () => {
     await render(
       teamAgent({ public_link: false, paused_for: { reason: 'no_payer' } }),
     );
-    const generate = [...document.querySelectorAll('button')].find(
-      (b) => b.textContent === 'modals.agentDetails.generate',
-    )!;
-    await act(async () => generate.click());
+    await generateNext();
     expect(mocks.getAgent).toHaveBeenCalledWith('a1', TOKEN);
     expect(text()).toContain('payer.common.paidByYou');
     expect(text()).not.toContain('payer.access.notice');

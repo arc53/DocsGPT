@@ -64,7 +64,8 @@ describe('AttachmentChipList failed chip', () => {
     await render([att()]);
 
     expect(container.querySelector('[role="alert"]')).toBeNull();
-    expect(container.querySelector('.text-destructive')).toBeNull();
+    expect(container.querySelector('[data-level=danger]')).toBeTruthy();
+    expect(container.querySelector('p.text-destructive')).toBeNull();
   });
 
   it('shows the reason in a tooltip when the chip is hovered', async () => {
@@ -301,6 +302,41 @@ describe('AttachmentChipList OCR that was not run', () => {
       { name: 'Q&A <draft>.pdf', interpolation: { escapeValue: false } },
     );
   });
+
+  it.each([
+    ['ok', 'ocrLanguageWarning.incomplete'],
+    ['no_text', 'ocrLanguageWarning.originalKept'],
+  ])(
+    'explains a pack issue for %s without treating the attachment as failed',
+    async (extractionStatus, key) => {
+      await render([
+        att({
+          status: 'completed',
+          fileName: 'A&B.pdf',
+          errorMessage: undefined,
+          extractionStatus,
+          ocrLanguageWarning: { unavailable: ['chi_sim'], unverified: ['deu'] },
+        }),
+      ]);
+      expect(line()?.textContent).toContain(key);
+      expect(line()?.textContent).toContain(
+        'ocrLanguageWarning.retryAttachment',
+      );
+      expect(translate).toHaveBeenCalledWith(
+        key,
+        expect.objectContaining({ files: 'A&B.pdf' }),
+      );
+      expect(translate).toHaveBeenCalledWith(
+        'ocrLanguageWarning.unavailable',
+        expect.objectContaining({ languages: 'chi_sim' }),
+      );
+      expect(translate).toHaveBeenCalledWith(
+        'ocrLanguageWarning.unverified',
+        expect.objectContaining({ languages: 'deu' }),
+      );
+      expect(container.querySelector('[data-level=danger]')).toBeNull();
+    },
+  );
 
   it('says nothing for a file read whole, or one still processing', async () => {
     await render([

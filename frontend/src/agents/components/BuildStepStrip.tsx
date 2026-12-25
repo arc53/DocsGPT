@@ -1,4 +1,3 @@
-import { ArrowRight } from 'lucide-react';
 import { useRef } from 'react';
 
 import { BottomTintReset } from '@/components/ui/bar-tint-reset';
@@ -60,9 +59,8 @@ export function BuildStepStrip({
       {/* Lifted over the stretched button, and out of the strip's focus
           ring, which follows the stretched button alone. */}
       <div className="relative z-10 shrink-0">
-        <Button type="button" size="sm" shape="pill" onClick={handOff(onNext)}>
+        <Button place="row" type="button" onClick={handOff(onNext)}>
           {nextLabel}
-          <ArrowRight />
         </Button>
       </div>
     </div>
