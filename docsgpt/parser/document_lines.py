@@ -316,12 +316,15 @@ def _pdf_lines(data: bytes, safe_name: str) -> Dict[str, Any]:
     missing = [
         index for index, page in enumerate(pages) if not page.strip() and _pdf_page_may_have_content(reader.pages[index])
     ]
-    if missing:
-        for index, text in _ocr_missing_pdf_pages(data, safe_name, missing).items():
-            pages[index] = text
+    ocr_pages = _ocr_missing_pdf_pages(data, safe_name, missing) if missing else {}
+    for index, text in ocr_pages.items():
+        pages[index] = text
     out = _Lines()
     for page_number, page_text in enumerate(pages, start=1):
-        out.text(page_text, f"p.{page_number}")
+        if page_number - 1 in ocr_pages:
+            _text_lines(page_text, f"p.{page_number}", out)
+        else:
+            out.text(page_text, f"p.{page_number}")
     return out.result()
 
 
@@ -331,7 +334,10 @@ def _pdf_page_may_have_content(page: Any) -> bool:
         stream = page.get_contents()
         if stream is None:
             return False
-        state_ops = {b"q", b"Q", b"cm", b"BT", b"ET", b"Tf", b"TL", b"Tm", b"Td", b"TD", b"T*"}
+        # Graphics/text state, path construction and clipping do not paint by themselves.
+        state_ops = set(b"q Q cm w J j M d ri i gs CS cs SC SCN sc scn G g RG rg K k "
+                        b"BT ET Tf Tc Tw Tz TL Tr Ts Tm Td TD T* m l c v y h re n W W* "
+                        b"BMC BDC EMC MP DP BX EX".split())
         return any(operator not in state_ops for _, operator in stream.operations)
     except Exception:  # An unreadable stream must still be offered to OCR.
         return True

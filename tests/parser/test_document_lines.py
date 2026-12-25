@@ -93,6 +93,57 @@ def mixed_ocr_enabled(monkeypatch):
 
 
 @pytest.mark.unit
+def test_selective_ocr_markdown_table_keeps_page_markers_and_spans(monkeypatch):
+    monkeypatch.setattr(
+        document_lines, "_ocr_missing_pdf_pages",
+        lambda data, name, indices: {1: "Heading\n| Item | Qty |\n| --- | ---: |\n| Bolt | 10 |\nEnd"},
+    )
+    out = extract_document_lines(_mixed_pdf_bytes(), "mixed.pdf")
+    assert out["lines"] == [
+        "(p.1) First text", "(p.2) Heading", "(p.2) Item | Qty", "(p.2) Bolt | 10", "(p.2) End", "(p.3) Last text",
+    ]
+    assert out["tables"] == [{"first_line": 3, "last_line": 4, "header": ["Item", "Qty"]}]
+
+
+@pytest.mark.unit
+def test_state_only_pdf_page_does_not_trigger_ocr(monkeypatch):
+    pytest.importorskip("reportlab")
+    from reportlab.pdfgen import canvas
+
+    buf = io.BytesIO()
+    pdf = canvas.Canvas(buf)
+    pdf.drawString(72, 750, "Text")
+    pdf.showPage()
+    pdf.addLiteral("q 1 0 0 rg 0.5 w 0 0 1 RG 2 J 1 j Q")
+    pdf.showPage()
+    pdf.save()
+
+    def unexpected_ocr(*args):
+        pytest.fail("Graphics-state changes must not trigger OCR")
+
+    monkeypatch.setattr(document_lines, "_ocr_missing_pdf_pages", unexpected_ocr)
+    assert extract_document_lines(buf.getvalue(), "blank.pdf") == {"lines": ["(p.1) Text"], "tables": []}
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("operator", [b"Do", b"Tj", b"S", b"f", b"sh", b"INLINE IMAGE", b"unknown"])
+def test_pdf_page_content_operators_are_conservative(operator):
+    from types import SimpleNamespace
+
+    page = SimpleNamespace(get_contents=lambda: SimpleNamespace(operations=[([], operator)]))
+    assert document_lines._pdf_page_may_have_content(page)
+
+
+@pytest.mark.unit
+def test_unreadable_pdf_stream_is_offered_to_ocr():
+    class _Page:
+        def get_contents(self):
+            raise ValueError("unreadable")
+
+    assert document_lines._pdf_page_may_have_content(_Page())
+
+
+@pytest.mark.unit
 def test_mixed_pdf_ocr_is_inserted_at_its_original_page(monkeypatch, mixed_ocr_enabled):
     from docsgpt.parser import document_reader
 
