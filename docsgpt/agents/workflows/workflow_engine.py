@@ -3608,8 +3608,10 @@ class WorkflowEngine:
                 )
             if docs:
                 # Screened here, so whatever prints them (the message, the system
-                # prompt, a later step) has the withheld or redacted text.
-                docs = [without_withheld_fields(doc) for doc in self.agent._screen_tool_hits(docs)]
+                # prompt, a later step) has the withheld or redacted text. Labels
+                # are read whole, since a template prints them uncut.
+                docs = self.agent._screen_tool_hits(docs, whole_labels=True)
+                docs = [without_withheld_fields(doc) for doc in docs]
                 # The parent copy still backs ``{{ source.* }}`` template
                 # resolution; the return value is what reaches the node agent.
                 if self._loop_item is not None:

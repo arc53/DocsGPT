@@ -386,6 +386,10 @@ class TestTheDocumentsAStepFinds:
             "location": f"{TERM}/hours.md", "loc": {"key": f"{TERM}/hours.md"}, "path": f"{TERM}/hours.md",
             "source": f"s3://b/{TERM}/hours.md",
         }, id="s3-key"),
+        # The prompt hides a path that is the file name.
+        pytest.param({"path": f"{TERM}.md", "filename": f"{TERM}.md", "source": f"{TERM}.md"}, id="file-name"),
+        # The prompt cuts a title at 300 characters.
+        pytest.param({"title": f"{'long ' * 60}{TERM}"}, id="long-title"),
     ])
     def test_a_withheld_label_is_printed_under_no_key(self, monkeypatch, model, decoded_token, documents, labels):
         config = _rules(monkeypatch, "agent", "retrieval")

@@ -2477,7 +2477,7 @@ class BaseAgent(ABC):
         self.retrieved_docs = screened
         return sum(1 for before, after in zip(docs, screened) if after is not before)
 
-    def _screen_tool_hits(self, docs: List[Dict]) -> List[Dict]:
+    def _screen_tool_hits(self, docs: List[Dict], *, whole_labels: bool = False) -> List[Dict]:
         """Screen a search tool's hits as this turn's documents are screened; the tools' ``retrieval_screen``.
 
         Each hit is withheld or stripped of a blocked name or field by the
@@ -2496,6 +2496,8 @@ class BaseAgent(ABC):
 
         Args:
             docs: The hits.
+            whole_labels: Read each label as stored, for a reader that gets it
+                so (``hits.screen_hits``).
 
         Returns:
             The hits as they may reach the model, the client and the stored turn.
@@ -2506,7 +2508,7 @@ class BaseAgent(ABC):
         engine = self.guardrails
         if engine is None:
             return screened
-        screened = hits.screen_hits(engine, self._guardrail_cache, screened)
+        screened = hits.screen_hits(engine, self._guardrail_cache, screened, whole_labels=whole_labels)
         executor = getattr(self, "tool_executor", None)
         if executor is not None:
             executor.screened_hit_texts.update(

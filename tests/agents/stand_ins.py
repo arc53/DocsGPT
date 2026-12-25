@@ -20,5 +20,5 @@ class StandInRunAgent(SimpleNamespace):
 
     guardrails_config = GuardrailsConfig()
 
-    def _screen_tool_hits(self, docs):
+    def _screen_tool_hits(self, docs, *, whole_labels=False):
         return docs
