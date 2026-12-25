@@ -151,3 +151,10 @@ def test_json_parser_unserializable_rows_raise_document_parse_error(tmp_path):
     parser = JSONParser(json_config={"object_pairs_hook": lambda pairs: {(k,): v for k, v in pairs}})
     with pytest.raises(DocumentParseError, match="tuple_keys.json"):
         parser.parse_file(path)
+
+
+def test_json_parser_default_json_config_is_not_shared():
+    first = JSONParser()
+    second = JSONParser()
+    first._json_config["parse_float"] = Decimal
+    assert second._json_config == {}
