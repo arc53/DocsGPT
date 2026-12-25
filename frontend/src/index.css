@@ -439,6 +439,11 @@
   --color-chart-3: var(--chart-3);
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
+  --color-chart-6: var(--chart-6);
+  --color-chart-7: var(--chart-7);
+  --color-chart-8: var(--chart-8);
+  --color-chart-other: var(--chart-other);
+  --color-chart-quiet: var(--chart-quiet);
   --color-sidebar: var(--sidebar);
   --color-sidebar-accent: var(--sidebar-accent);
   --color-answer-surface: var(--answer-surface);
@@ -494,6 +499,14 @@
   --chart-3: var(--success);
   --chart-4: var(--warning);
   --chart-5: var(--destructive);
+  /* The sixth to eighth name: chart-1, 3 and 2 at 60%, the rest foreground.
+     Hex, because a canvas can't read color-mix() everywhere. */
+  --chart-6: #513c81;
+  --chart-7: #215e3c;
+  --chart-8: #22458f;
+  --chart-other: var(--muted-foreground);
+  /* The bars beside the one that matters: chart-1 at 55% on the background. */
+  --chart-quiet: #b3a3e9;
   --sidebar: #fbfbfb;
   --sidebar-accent: #ececec;
   --answer-surface: #f6f6f6;
@@ -542,6 +555,12 @@
   --chart-3: var(--success);
   --chart-4: var(--warning);
   --chart-5: var(--destructive);
+  /* chart-1 at 50% on foreground; chart-3 and 2 at 70% on the background. */
+  --chart-6: #bdacfa;
+  --chart-7: #45a165;
+  --chart-8: #4e7bb5;
+  --chart-other: var(--muted-foreground);
+  --chart-quiet: #5d459b; /* chart-1 at 60% on the background */
   --sidebar: #161616;
   --sidebar-accent: #222327;
   --answer-surface: #2e303e;

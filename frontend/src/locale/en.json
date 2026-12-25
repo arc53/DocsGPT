@@ -3930,7 +3930,6 @@
           "shareOfMessages_one": "Share of {{formatted}} message",
           "shareOfMessages_other": "Share of {{formatted}} messages",
           "tone": "Sentiment",
-          "tooltipItem": "{{name}}: {{value}}",
           "topics": "Topics",
           "whyNot": "Why not fully answered"
         },

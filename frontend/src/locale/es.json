@@ -4053,7 +4053,6 @@
           "shareOfMessages_one": "Porcentaje de {{formatted}} mensaje",
           "shareOfMessages_other": "Porcentaje de {{formatted}} mensajes",
           "tone": "Sentimiento",
-          "tooltipItem": "{{name}}: {{value}}",
           "topics": "Temas",
           "whyNot": "Por qué no se respondió del todo"
         },

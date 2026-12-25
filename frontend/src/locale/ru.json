@@ -4197,7 +4197,6 @@
           "shareOfMessages_one": "Доля от {{formatted}} сообщения",
           "shareOfMessages_other": "Доля от {{formatted}} сообщения",
           "tone": "Настроение",
-          "tooltipItem": "{{name}}: {{value}}",
           "topics": "Темы",
           "whyNot": "Почему ответ неполный"
         },

@@ -52,7 +52,8 @@ through `@theme inline`, so `bg-`, `text-`, `border-`, `ring-`, `fill-` and
 | `warning`, `warning-foreground`         | paused, pending review, degraded                                                                                                                             | `text-amber-*`, `text-yellow-*`, `text-orange-*`, `bg-amber-50/100` |
 | `info`, `info-foreground`               | running, informational                                                                                                                                       | `text-blue-*`, `bg-blue-50/100`                                     |
 | `sidebar`, `sidebar-accent`             | the navigation rail and its hover / current-row fill                                                                                                         |                                                                     |
-| `chart-1` to `chart-5`                  | data series only, never UI chrome (see below)                                                                                                                |                                                                     |
+| `chart-1` to `chart-8`                  | data series only, never UI chrome (see below)                                                                                                                |                                                                     |
+| `chart-other`, `chart-quiet`            | the "Other" series; the bars beside the one that matters (see below)                                                                                         |                                                                     |
 | `answer-surface`                        | every panel under an answer: source cards, View more, the wiki path chip, the code-block and Mermaid headers (`CodeFrame`), the attachment chip, `CodePanel` |                                                                     |
 
 The shadcn twins are aliases in `src/index.css`, not values of their own:
@@ -89,21 +90,45 @@ and its hover underline. `ring` and `secondary` keep the lighter #976af3.
 Chart colours are not a separate palette. `chart-1` to `chart-5` alias
 `primary`, `info`, `success`, `warning` and `destructive`, in that order,
 so the charts use the same colours as the rest of the app in both themes.
-A single series uses `chart-1`, the brand colour. When a series has a
+`chart-6`, `chart-7` and `chart-8` are shades of `chart-1`, `chart-3` and
+`chart-2`, for the sixth to eighth name.
+A single series uses `chart-1`, the brand colour. When one bar of it is the
+point, that bar keeps `chart-1` and the rest take `chart-quiet`, a pale
+purple. When a series has a
 meaning, use the token for that meaning, not the next one in order:
 failed tool calls use `destructive`, succeeded ones `success`, pending
 ones `warning`. A series that is neither good nor bad is `muted-foreground`,
 not a status hue: Neutral sentiment, a reply that Moved on and Answer status'
 "Said it didn't know" (declining when the docs have nothing is no failure). Series with no meaning (models, agents, sources) take
-`chart-1` to `chart-5` in order. When there are more than five, the four
-largest keep `chart-1` to `chart-4` and the rest are summed into one
-"Other" series in `chart-5`, so no colour repeats (`settings/foldSeries.ts`).
-`secondary` is never a chart colour. The knowledge graph is the one
-place Other is not `chart-5`: its entity types have no meaning to map, and
-half a graph often folds into Other, so red would read as "these failed".
-There the four largest types take `chart-1` to `chart-4` and Other is
-`muted-foreground` (`foldGraphTypes`, `readGraphPalette` in
-`components/graphViewUtils.ts`).
+`chart-1` to `chart-8` in order. When there are more than eight, the eight
+largest keep a colour and the rest are summed into one "Other" series, last,
+in `chart-other` (`settings/foldSeries.ts`): the grey of `muted-foreground`,
+never red, which would read as "these failed".
+`secondary` is never a chart colour. The knowledge graph gives only its four
+largest types a colour, `chart-1` to `chart-4`, because any two of its dots
+can meet and the shades are too close for that; the rest is the same grey
+(`foldGraphTypes`, `readGraphPalette` in `components/graphViewUtils.ts`).
+The trace waterfall colours its steps by kind with the same tokens, but not
+`chart-5`: red there is a failed step.
+
+Every bar chart is `settings/AnalyticsChart` (Admin usage through
+`admin/UsageChart`, for its short axis numbers), so they all look the same:
+
+- Square bars as wide as their slot allows, with a 2px gap between the parts
+  of a stack. The gap is cut out, so it is the colour of the surface. A part
+  up to 3px high and columns narrower than 4px have none.
+- Lines across only, 1px, `border` at 60%; the zero line is the full
+  `border`. At most six numbers on the axis, in the app font, 12px
+  `muted-foreground`, written with `formatCount`. Dates on the x axis stay
+  level and are thinned out; names (Tool usage) may turn first.
+- The highest column (the highest bar, side by side) has its number above it,
+  12px medium in `foreground`. No other bar has one.
+- The legend is under the title, on the left: 8px dots, `text-xs`
+  `muted-foreground`, each name a toggle for its series. One series has no
+  legend, the title names it.
+- The tooltip lists the whole column, on `popover` with a `border`: the
+  column's name, then a dot, the name and the value at the right for each
+  series that isn't zero. It stands beside the column, not on it.
 
 The status set is `success | warning | destructive | info`. `default` is the
 component's own base tone (brand on a Badge or Button, quiet on a Toast).
@@ -675,11 +700,10 @@ Recipes by role:
 - Tiles are `filled`, `lg` (a folder tile `default`, see Folders), `interactive` only when a
   click navigates (a draft agent is not). The Add tool picker tiles are
   choices: `outline interactive lg` with `asChild` around a `<button>`.
-- Chart panels are `subtle lg` with fixed heights passed as layout; a chart
-  panel inside a modal is `outline` (the modal is already `bg-card`). On
-  Analytics and Insights every one is `settings/insights/ChartPanel` (title,
-  `actions`, `loading`, `error` with `onRetry`, `empty`; see PATTERNS.md ›
-  Monitoring pages).
+- Chart panels are `subtle lg`; a chart panel inside a modal is `outline`
+  (the modal is already `bg-card`). On Analytics, Insights and Admin usage
+  every one is `settings/insights/ChartPanel` (title, `actions`, `loading`,
+  `error` with `onRetry`, `empty`; see PATTERNS.md › Monitoring pages).
 - Form sections (the agent form's panels): see PATTERNS.md › Agent pages.
 - Row boxes inside a form or panel (a guardrail check, the schedule's
   timezone box) are `padding="sm"`, in the panel

@@ -8,10 +8,7 @@ vi.mock('../api/services/adminService', () => ({
   default: { getUsage: (...a: unknown[]) => getUsage(...a) },
 }));
 // Chart.js needs a canvas; the toolbar is what's under test.
-vi.mock('./UsageChart', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('./UsageChart')>()),
-  default: () => null,
-}));
+vi.mock('./UsageChart', () => ({ default: () => null }));
 
 import { prefSlice } from '../preferences/preferenceSlice';
 import Usage from './Usage';

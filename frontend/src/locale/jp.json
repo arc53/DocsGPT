@@ -3871,7 +3871,6 @@
           "shareOfMessages_one": "メッセージ {{formatted}} 件に占める割合",
           "shareOfMessages_other": "メッセージ {{formatted}} 件に占める割合",
           "tone": "感情",
-          "tooltipItem": "{{name}}: {{value}}",
           "topics": "トピック",
           "whyNot": "完全に回答されなかった理由"
         },

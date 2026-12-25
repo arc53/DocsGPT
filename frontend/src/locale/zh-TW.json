@@ -3871,7 +3871,6 @@
           "shareOfMessages_one": "佔 {{formatted}} 則訊息的比例",
           "shareOfMessages_other": "佔 {{formatted}} 則訊息的比例",
           "tone": "情緒",
-          "tooltipItem": "{{name}}：{{value}}",
           "topics": "主題",
           "whyNot": "未完整回答的原因"
         },

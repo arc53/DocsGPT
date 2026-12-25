@@ -3869,7 +3869,6 @@
           "shareOfMessages_one": "占 {{formatted}} 条消息的比例",
           "shareOfMessages_other": "占 {{formatted}} 条消息的比例",
           "tone": "情绪",
-          "tooltipItem": "{{name}}：{{value}}",
           "topics": "主题",
           "whyNot": "未完全回答的原因"
         },

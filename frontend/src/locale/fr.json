@@ -4053,7 +4053,6 @@
           "shareOfMessages_one": "Part de {{formatted}} message",
           "shareOfMessages_other": "Part de {{formatted}} messages",
           "tone": "Sentiment",
-          "tooltipItem": "{{name}} : {{value}}",
           "topics": "Sujets",
           "whyNot": "Pourquoi la réponse est incomplète"
         },

@@ -3909,7 +3909,6 @@
           "shareOfMessages_one": "Anteil an {{formatted}} Nachricht",
           "shareOfMessages_other": "Anteil an {{formatted}} Nachrichten",
           "tone": "Stimmung",
-          "tooltipItem": "{{name}}: {{value}}",
           "topics": "Themen",
           "whyNot": "Warum nicht vollständig beantwortet"
         },
