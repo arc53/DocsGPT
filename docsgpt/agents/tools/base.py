@@ -10,6 +10,8 @@ class Tool(ABC):
     #: offered, a provider that applies a default output limit gets this one instead, lowered to the model's own
     #: ``max_output_tokens``; a limit the caller set stands. None keeps the default.
     output_tokens: ClassVar[Optional[int]] = None
+    #: Tell the client as soon as the model begins a call (``tool_call_started``): its arguments take long to write.
+    announces_start: ClassVar[bool] = False
 
     @abstractmethod
     def execute_action(self, action_name: str, **kwargs):

@@ -269,6 +269,7 @@ def get_config():
     from docsgpt.stt.stt_creator import STTCreator
     from docsgpt.tts.tts_creator import TTSCreator
     from docsgpt.vectorstore.vector_creator import VectorCreator
+    from docsgpt.visuals import mode as visuals_mode
 
     decision_available = decisions.available()
     # Every file goes in one request, so the request cap, less the form's
@@ -313,6 +314,8 @@ def get_config():
         # details (status, speed, feature verdicts) are admin-only:
         # /api/admin/decisions.
         "decision_available": decision_available,
+        # Whether an answer can hold visuals: "on", "no_scripts" or "off".
+        "visuals": visuals_mode.current(),
         # Whether sources may turn relevance on (DECISION_RELEVANCE_ENABLED,
         # with the model available); the source settings show its controls
         # only then. Read from settings and the client's own state, so this
@@ -452,13 +455,13 @@ def authenticate_request():
     if request.path.startswith("/scim/"):
         request.decoded_token = None
         return None
-    # An agent API key sent as ``Authorization: Bearer`` to the artifact
-    # routes is not a session token either: the routes resolve it to the
+    # An agent API key sent as ``Authorization: Bearer`` to the artifact and
+    # visual routes is not a session token either: the routes resolve it to the
     # agent-scoped principal (``docsgpt/api/user/artifacts/authz.py``).
     # Only a UUID-shaped value counts, so JWTs and PATs are decoded as usual.
-    if (request.path == "/api/artifacts" or request.path.startswith("/api/artifacts/")) and bearer_agent_key(
-        request.headers
-    ):
+    if (
+        request.path == "/api/artifacts" or request.path.startswith(("/api/artifacts/", "/api/visuals/"))
+    ) and bearer_agent_key(request.headers):
         request.decoded_token = None
         return None
     decoded_token = handle_auth(request)

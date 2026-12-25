@@ -9,6 +9,11 @@ Flags:
     --tool-calls   First response returns a tool call instead of text.
                    Subsequent responses (after a tool_result) return text.
                    Useful for triggering the tool-execution loop.
+
+Where DocsGPT offers ``show_visual``, a prompt with one of these words is
+answered with visuals: "chart", "calculator", "two visuals", "broken page"
+(tags left open, a script that fails), "too big" (refused by DocsGPT) and
+"slow" (the page takes 20 seconds to write).
 """
 
 import argparse
@@ -43,6 +48,36 @@ FILLER_TOKENS = [
     " commodo", " pharetra", ",", " est", " eros", " bibendum", " elit",
     ".",
 ]
+
+_CHART = """<table data-chart="columns" lang="en"><caption>Late fees by month <small>EUR, 2026</small></caption>
+<thead><tr><th>Month<th>Fees</thead><tbody><tr><td>Jan<td>4,200<tr><td>Feb<td>5,100<tr data-focus><td>Mar<td>9,800
+<tr><td>Apr<td>6,300<tr><td>May<td>5,900</table>"""
+_CALCULATOR = """<label>Days late <output>7</output><input id="days" type="range" min="0" max="30" value="7"></label>
+<div class="stat"><span>Fee</span><b id="fee">€420</b></div>
+<script>
+const days = document.getElementById('days');
+days.oninput = () => {
+  days.previousElementSibling.value = days.value;
+  document.getElementById('fee').textContent = '€' + days.value * 60;
+};
+</script>"""
+_STEPS = """<ol class="steps"><li><b>Claim filed</b><small>Day 1</small>The form goes to the court.</li>
+<li><b>They answer</b><small>Day 21</small><div class="grid"><div class="card">If yes, they pay.</div>
+<div class="card">If no, a hearing.</div></div></li></ol>"""
+_BROKEN = """<div class="grid"><div class="card"><p>Paid <b>on time<p>12 of 20<div class="card"><p>Paid late<ul>
+<li>5 by a week<li>3 by a month</div><table><tr><td>Total<td>20<script>document.getElementById('missing').textContent = 'x';</script>"""
+
+#: The visuals a prompt with this in it gets, as (title, page); the first that fits.
+VISUALS = {
+    "two visuals": [("Late fees by month", _CHART), ("How a claim goes", _STEPS)],
+    "broken page": [("Who pays on time", _BROKEN)],
+    "too big": [("Every late fee", _CHART + "<p>One more late fee.</p>" * 12_000)],
+    "slow": [("Late fees by month", _CHART)],
+    "calculator": [("Late fee calculator", _CALCULATOR)],
+    "chart": [("Late fees by month", _CHART)],
+}
+#: A call's arguments come in this many parts, a part each ``TOKEN_DELAY_S`` or, for "slow", half a second.
+ARGUMENT_PARTS = 40
 
 app = Flask(__name__)
 
@@ -110,6 +145,36 @@ def _gen_tool_call_stream(model: str, req_id: str):
     logger.info("[%s] tool_call stream done (ids=%s, %s)", req_id, call_id_1, call_id_2)
 
 
+def _asked_visual(messages: list, tools: list) -> str | None:
+    """The key of ``VISUALS`` the last question has, until its visuals were shown; None without ``show_visual``."""
+    if not messages or messages[-1].get("role") != "user":
+        return None
+    if not any(tool.get("function", {}).get("name") == "show_visual" for tool in tools or []):
+        return None
+    question = json.dumps(messages[-1].get("content")).lower()
+    return next((name for name in VISUALS if name in question), None)
+
+
+def _gen_visual_stream(model: str, req_id: str, name: str):
+    """A line of text, then a ``show_visual`` call for each visual of ``name``."""
+    completion_id = _token_stream_id()
+    delay = 0.5 if name == "slow" else TOKEN_DELAY_S
+    yield _sse_chunk(completion_id, model, {"role": "assistant", "content": "Here is what the numbers say. "})
+    for index, (title, html) in enumerate(VISUALS[name]):
+        function = {"name": "show_visual", "arguments": ""}
+        call = {"index": index, "id": f"call_{uuid.uuid4().hex[:12]}", "type": "function", "function": function}
+        yield _sse_chunk(completion_id, model, {"tool_calls": [call]})
+        arguments = json.dumps({"title": title, "html": html})
+        size = len(arguments) // ARGUMENT_PARTS + 1
+        for start in range(0, len(arguments), size):
+            time.sleep(delay)
+            part = {"index": index, "function": {"arguments": arguments[start:start + size]}}
+            yield _sse_chunk(completion_id, model, {"tool_calls": [part]})
+    yield _sse_chunk(completion_id, model, {}, finish_reason="tool_calls")
+    yield "data: [DONE]\n\n"
+    logger.info("[%s] visual stream done (%s)", req_id, name)
+
+
 def _has_tool_result(messages: list) -> bool:
     return any(m.get("role") == "tool" for m in messages)
 
@@ -145,8 +210,10 @@ def chat_completions():
     )
 
     if stream:
+        visual = _asked_visual(messages, tools)
         gen = (
             _gen_tool_call_stream(model, req_id) if use_tool_call
+            else _gen_visual_stream(model, req_id, visual) if visual
             else _gen_text_stream(model, req_id)
         )
         return Response(

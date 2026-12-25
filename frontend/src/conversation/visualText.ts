@@ -23,6 +23,7 @@ export function visualText(html: string): VisualBlock[] {
   // "Late fee: €420", not "Late fee€420"
   page.querySelectorAll('.stat > span').forEach((label) => label.append(': '));
   page.querySelectorAll('caption small').forEach((unit) => unit.prepend(', '));
+  page.querySelectorAll('br').forEach((lineBreak) => lineBreak.append(' '));
 
   const blocks: VisualBlock[] = [];
   let line = '';
@@ -52,8 +53,8 @@ export function visualText(html: string): VisualBlock[] {
       });
       return;
     }
-    if (node.localName === 'br') line += ' ';
-    const isBlock = !INLINE.test(node.localName);
+    const isBlock =
+      !INLINE.test(node.localName) || node.matches('.steps > li > small');
     if (isBlock) endLine();
     node.childNodes.forEach(walk);
     if (isBlock) endLine();

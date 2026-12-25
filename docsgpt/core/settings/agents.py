@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import Field
 from pydantic_settings import NoDecode
@@ -32,7 +32,17 @@ class AgentSettings(SettingsGroup):
             "it and would fail on every call without one. check_job is never listed or toggled (an entry is ignored): "
             "every turn that can hand calls off to a background job gets it; nor is ask_user, which every "
             "interactive chat turn from a client that draws question forms gets. monitor is offered only while "
-            "MONITORS_ENABLED is on."
+            "MONITORS_ENABLED is on. show_visual follows INLINE_VISUALS and not this list, except that an empty "
+            "list turns it off too."
+        ),
+    )
+    INLINE_VISUALS: Literal["on", "no_scripts", "off"] = Field(
+        default="off",
+        description=(
+            "Whether an answer can hold visuals: small charts and calculators the model writes as HTML, shown in a "
+            "frame of their own. on shows them, no_scripts shows them without running their scripts, off takes the "
+            "show_visual tool away and shows the visuals of older answers as text and tables. An admin's choice in "
+            "the app wins over this value."
         ),
     )
     WEBHOOK_RUN_TIMEOUT: int = Field(

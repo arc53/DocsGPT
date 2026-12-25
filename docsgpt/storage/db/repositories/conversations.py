@@ -900,6 +900,14 @@ class ConversationsRepository:
 
         team_id = str(team_id) if team_id else None
         params = {"user_id": user_id, "team_id": team_id}
+        # An answer that is still running can't add a visual between the two deletes below.
+        self._conn.execute(
+            text(
+                "SELECT 1 FROM conversations WHERE user_id = :user_id AND visibility = 'listed' "
+                "AND team_id IS NOT DISTINCT FROM CAST(:team_id AS uuid) FOR UPDATE"
+            ),
+            params,
+        )
         # Reap artifacts BEFORE the conversations: delete_for_user_conversations
         # resolves them via a subquery over the still-present conversation rows.
         artifacts = ArtifactsRepository(self._conn)
@@ -1710,6 +1718,10 @@ class ConversationsRepository:
             ),
             {"conv_id": conversation_id, "pos": keep_up_to},
         )
+        if self.retired_message_ids:
+            from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
+
+            ArtifactsRepository(self._conn).delete_visuals_of_messages(conversation_id, self.retired_message_ids)
         self.prune_compression_points(conversation_id, keep_up_to, self.retired_message_ids)
         return result.rowcount
 

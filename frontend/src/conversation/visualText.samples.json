@@ -1,0 +1,541 @@
+[
+  {
+    "name": "gives the text by lines, without scripts, styles and hidden parts",
+    "html": "<style>p{color:red}</style><h2>Late <b>fees</b></h2>\n<p>One<br>two</p><p hidden>secret</p><svg><text>12</text></svg>\n<div>Loose<p>Inner</p>end</div><script>alert(1)</script>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Late fees"
+      },
+      {
+        "kind": "text",
+        "text": "One two"
+      },
+      {
+        "kind": "text",
+        "text": "Loose"
+      },
+      {
+        "kind": "text",
+        "text": "Inner"
+      },
+      {
+        "kind": "text",
+        "text": "end"
+      }
+    ]
+  },
+  {
+    "name": "keeps a label apart from its number",
+    "html": "<div class=\"stat\"><span>Late fee</span><b>€420</b></div>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Late fee: €420"
+      }
+    ]
+  },
+  {
+    "name": "gives the name, the time and the text of a step a line each",
+    "html": "<ol class=\"steps\"><li><b>Claim filed</b><small>Day <b>1</b></small>The form goes to the court.</li><li><b>Paid</b> in <small>full</small></li></ol><ul><li>Plain <small>small</small></ul>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Claim filed"
+      },
+      {
+        "kind": "text",
+        "text": "Day 1"
+      },
+      {
+        "kind": "text",
+        "text": "The form goes to the court."
+      },
+      {
+        "kind": "text",
+        "text": "Paid in"
+      },
+      {
+        "kind": "text",
+        "text": "full"
+      },
+      {
+        "kind": "text",
+        "text": "Plain small"
+      }
+    ]
+  },
+  {
+    "name": "gives a table with its caption",
+    "html": "<table data-chart=\"columns\">\n<caption>Late fees <small>EUR, 2026</small></caption>\n<thead><tr><th>Carrier</th><th>Fee</th></tr></thead>\n<tr><td>A | B</td><td>4,200</td></tr></table>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Late fees, EUR, 2026"
+      },
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "Carrier",
+              "head": true
+            },
+            {
+              "text": "Fee",
+              "head": true
+            }
+          ],
+          [
+            {
+              "text": "A | B",
+              "head": false
+            },
+            {
+              "text": "4,200",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "reads a table whose end tags are left out",
+    "html": "<table data-chart=\"columns\" lang=\"en\"><caption>Late fees by month <small>EUR, 2026</small></caption><thead><tr><th>Month<th>Fees</thead><tbody><tr><td>Jan<td>4,200<tr data-focus><td>Feb<td>5,100</table>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Late fees by month, EUR, 2026"
+      },
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "Month",
+              "head": true
+            },
+            {
+              "text": "Fees",
+              "head": true
+            }
+          ],
+          [
+            {
+              "text": "Jan",
+              "head": false
+            },
+            {
+              "text": "4,200",
+              "head": false
+            }
+          ],
+          [
+            {
+              "text": "Feb",
+              "head": false
+            },
+            {
+              "text": "5,100",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "puts the rows of a head first and of a foot last",
+    "html": "<table><tfoot><tr><td>Total<td>3</tfoot><tbody><tr><td>A<td>1<tr><td>B<td>2</tbody><thead><tr><th>Name<th>Fee</thead></table>",
+    "blocks": [
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "Name",
+              "head": true
+            },
+            {
+              "text": "Fee",
+              "head": true
+            }
+          ],
+          [
+            {
+              "text": "A",
+              "head": false
+            },
+            {
+              "text": "1",
+              "head": false
+            }
+          ],
+          [
+            {
+              "text": "B",
+              "head": false
+            },
+            {
+              "text": "2",
+              "head": false
+            }
+          ],
+          [
+            {
+              "text": "Total",
+              "head": false
+            },
+            {
+              "text": "3",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ],
+    "onlyInBrowsers": true
+  },
+  {
+    "name": "leaves out a table that a script would fill",
+    "html": "<table><tr><th>A</th><th>B</th></tr></table>",
+    "blocks": []
+  },
+  {
+    "name": "leaves out hidden rows and cells",
+    "html": "<table><tr hidden><td>no<tr><td>yes<td hidden>no</table>",
+    "blocks": [
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "yes",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "keeps a table inside a cell as the text of the cell",
+    "html": "<table><tr><td>Out <table><tr><td>in</table><td>next</table>",
+    "blocks": [
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "Out in",
+              "head": false
+            },
+            {
+              "text": "next",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ],
+    "onlyInBrowsers": true
+  },
+  {
+    "name": "ends a cell with markup left open inside it",
+    "html": "<table><tr><td><div><b>1<td>2</table><p>After",
+    "blocks": [
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "1",
+              "head": false
+            },
+            {
+              "text": "2",
+              "head": false
+            }
+          ]
+        ]
+      },
+      {
+        "kind": "text",
+        "text": "After"
+      }
+    ],
+    "onlyInBrowsers": true
+  },
+  {
+    "name": "puts text that is loose in a table before it",
+    "html": "<div><table>Loose<tr><td>1</td></tr></table></div>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Loose"
+      },
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "1",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ],
+    "onlyInBrowsers": true
+  },
+  {
+    "name": "keeps words apart at a line break in a cell",
+    "html": "<table><tr><td>Acme<br><small>Paris</small></table>",
+    "blocks": [
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "Acme Paris",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "ends a paragraph where the next block starts",
+    "html": "<p>One<p>Two<div>Three</div><p>Four<ul><li>a<li>b <b>c</b></ul>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "One"
+      },
+      {
+        "kind": "text",
+        "text": "Two"
+      },
+      {
+        "kind": "text",
+        "text": "Three"
+      },
+      {
+        "kind": "text",
+        "text": "Four"
+      },
+      {
+        "kind": "text",
+        "text": "a"
+      },
+      {
+        "kind": "text",
+        "text": "b c"
+      }
+    ]
+  },
+  {
+    "name": "ends a list item where the next one starts, and keeps lists inside it",
+    "html": "<ol><li>One<ul><li>in<li>ner</ul>after<li><p>Two</ol>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "One"
+      },
+      {
+        "kind": "text",
+        "text": "in"
+      },
+      {
+        "kind": "text",
+        "text": "ner"
+      },
+      {
+        "kind": "text",
+        "text": "after"
+      },
+      {
+        "kind": "text",
+        "text": "Two"
+      }
+    ]
+  },
+  {
+    "name": "reads a description list without end tags",
+    "html": "<dl><dt>Term<dd>Meaning<dt>Next<dd>Other</dl>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Term"
+      },
+      {
+        "kind": "text",
+        "text": "Meaning"
+      },
+      {
+        "kind": "text",
+        "text": "Next"
+      },
+      {
+        "kind": "text",
+        "text": "Other"
+      }
+    ]
+  },
+  {
+    "name": "ignores end tags that close nothing",
+    "html": "<div>A</span></section> B</li></div></div><p>C</p></p>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "A B"
+      },
+      {
+        "kind": "text",
+        "text": "C"
+      }
+    ]
+  },
+  {
+    "name": "reads a whole document",
+    "html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Fees</title><style>b{}</style></head><body><h1>Fees</h1></body></html>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Fees"
+      }
+    ]
+  },
+  {
+    "name": "reads a line break and an empty element in every spelling",
+    "html": "<div/>One<p>Two<br/>three</br>four</p>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "One"
+      },
+      {
+        "kind": "text",
+        "text": "Two three four"
+      }
+    ],
+    "onlyInBrowsers": true
+  },
+  {
+    "name": "decodes entities and never gives markup",
+    "html": "<p>&lt;img src=x onerror=alert(1)&gt; &amp;&nbsp;&euro;5</p>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "<img src=x onerror=alert(1)> & €5"
+      }
+    ]
+  },
+  {
+    "name": "leaves out comments and the insides of a drawing",
+    "html": "<!-- note --><p>A<svg viewBox='0 0 1 1'><path d='M0 0'/><g><text>x</text></g></svg>B</p>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "AB"
+      }
+    ]
+  },
+  {
+    "name": "keeps a paragraph open past a tag closed too early",
+    "html": "<b><p>One</b> two</p>three</p>four",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "One two"
+      },
+      {
+        "kind": "text",
+        "text": "three"
+      },
+      {
+        "kind": "text",
+        "text": "four"
+      }
+    ],
+    "onlyInBrowsers": true
+  },
+  {
+    "name": "reads nested bold and lists the way people write them",
+    "html": "<div><strong>Total<div>€5</strong></div>rest</div><p><em>a<p>b</em>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Total"
+      },
+      {
+        "kind": "text",
+        "text": "€5"
+      },
+      {
+        "kind": "text",
+        "text": "rest"
+      },
+      {
+        "kind": "text",
+        "text": "a"
+      },
+      {
+        "kind": "text",
+        "text": "b"
+      }
+    ]
+  },
+  {
+    "name": "ends a drawing left open where the page goes on",
+    "html": "<svg><path/><text>x<p>After",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "After"
+      }
+    ],
+    "onlyInBrowsers": true
+  },
+  {
+    "name": "ends a heading with the end tag or the start of another one",
+    "html": "<h2>Fees</h3>May<h2>June<h3>July",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Fees"
+      },
+      {
+        "kind": "text",
+        "text": "May"
+      },
+      {
+        "kind": "text",
+        "text": "June"
+      },
+      {
+        "kind": "text",
+        "text": "July"
+      }
+    ],
+    "onlyInBrowsers": true
+  },
+  {
+    "name": "leaves out markup the page ends inside, and keeps text that only looks like it",
+    "html": "<p>1 < 2 & 3 &amp<b>x</b><p title=\"cut",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "1 < 2 & 3 &x"
+      }
+    ],
+    "onlyInBrowsers": true
+  },
+  {
+    "name": "gives nothing for a page without text",
+    "html": "<canvas></canvas><script>draw(\"<p>no</p>\")</script>",
+    "blocks": []
+  }
+]

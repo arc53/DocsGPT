@@ -14,7 +14,7 @@ from docsgpt.core import log_context
 from docsgpt.core.settings import settings
 from docsgpt.llm.base import BaseLLM, optional_int
 from docsgpt.llm.credential_scope import OPENAI_DEFAULT_BASE_URL, check_credential_scope
-from docsgpt.llm.deadlines import provider_event, stream_commit
+from docsgpt.llm.deadlines import call_started, provider_event, stream_commit
 from docsgpt.llm.tool_images import (
     IMAGES_KEY,
     data_url,
@@ -2196,6 +2196,8 @@ class OpenAILLM(BaseLLM):
                             "name": getattr(item, "name", "") or "",
                             "arguments": "",
                         }
+                        if func_calls[index]["name"] in self._announced_tools:
+                            yield call_started(func_calls[index]["name"], len(func_calls) - 1)
                 elif etype == "response.function_call_arguments.delta":
                     index = getattr(event, "output_index", None)
                     if index in func_calls:

@@ -1555,7 +1555,7 @@ def _seed_tool(pg_conn, user="u-tools", name="read_webpage", config=None):
 
 
 class TestGetToolsHappy:
-    def test_returns_user_tools(self, app, pg_conn):
+    def test_returns_user_tools(self, app, pg_conn, monkeypatch):
         from docsgpt.agents.default_tools import (
             BUILTIN_AGENT_TOOLS,
             loaded_builtin_agent_tools,
@@ -1563,6 +1563,8 @@ class TestGetToolsHappy:
         )
         from docsgpt.api.user.tools.routes import GetTools
 
+        # The one built-in that is listed only while its feature is on.
+        monkeypatch.setattr("docsgpt.core.settings.settings.INLINE_VISUALS", "on")
         user = "u-get-tools"
         _seed_tool(pg_conn, user=user, name="read_webpage")
 
@@ -1997,7 +1999,8 @@ class TestDefaultToolsRoutes:
         assert response.status_code == 200
         defaults = [t for t in response.json["tools"] if t.get("default")]
         names = {t["name"] for t in defaults}
-        assert names == set(loaded_default_tools())
+        # ``show_visual`` is listed while visuals are on.
+        assert names == set(loaded_default_tools()) - {"show_visual"}
         for tool in defaults:
             assert tool["id"] == default_tool_id(tool["name"])
             assert tool["status"] is True

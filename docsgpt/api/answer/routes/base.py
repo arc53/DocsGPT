@@ -1814,6 +1814,9 @@ class BaseAnswerResource:
                         segments.tool_call(line.get("data"))
                         call_event = {**line, "data": artifact_describer.tool_call(line.get("data"))}
                         yield from [*(_release_held() if waits else []), _emit(call_event)]
+                    elif line.get("type") == "tool_call_started":
+                        # Only for who watches now: the call's own events say the rest, so it isn't journaled.
+                        yield f"data: {sse_json(line)}\n\n"
                     elif line.get("type") == "notice":
                         # Non-fatal, non-terminal notice (e.g. some workflow input
                         # documents were dropped). Forwarded verbatim so the client can

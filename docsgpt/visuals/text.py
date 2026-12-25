@@ -1,0 +1,304 @@
+"""What a visual says: its visible text and tables, read from its HTML without a browser.
+
+``visual_blocks`` follows ``visualText`` in the web app
+(``frontend/src/conversation/visualText.ts``); both are tested with
+``visualText.samples.json`` beside it. The reader builds the elements a
+browser builds from the markup models write, end tags left out included, in
+one pass whose cost the limits below bound.
+"""
+
+from __future__ import annotations
+
+import re
+from html import unescape
+from html.parser import HTMLParser
+from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Union
+
+#: Past these a browser is slow to read a page too, and no visual needs them.
+MAX_ELEMENTS = 10_000
+MAX_DEPTH = 100
+
+MAX_BLOCKS = 200
+MAX_ROWS = 200
+MAX_CELLS = 20
+
+_VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
+_INLINE = frozenset(
+    "a abbr b bdi bdo br cite code em i kbd mark output q s small span strong sub sup time u var".split()
+)
+# A browser opens these again in every block that follows, until their end tag comes.
+_FORMATTING = frozenset("a b big code em font i nobr s small strike strong tt u".split())
+_ENDS_PARAGRAPH = frozenset(
+    "address article aside blockquote center dd details dialog dir div dl dt fieldset figcaption figure footer form "
+    "h1 h2 h3 h4 h5 h6 header hgroup hr li listing main menu nav ol p pre section summary ul xmp".split()
+)
+_HEADINGS = frozenset("h1 h2 h3 h4 h5 h6".split())
+_SECTIONS = frozenset({"thead", "tbody", "tfoot"})
+_CELLS = frozenset({"td", "th"})
+_TABLE_PARTS = _SECTIONS | _CELLS | {"tr", "caption", "colgroup", "col"}
+# Only table parts belong right inside these; a browser moves anything else to before the table.
+_TABLE_ONLY = _SECTIONS | {"table", "tr"}
+# An end tag never closes an element outside the nearest of these.
+_SCOPE = _CELLS | {"table", "caption", "template", "object", "button"}
+_INVISIBLE = frozenset({"script", "style", "template", "noscript", "title"})
+# None of these can be in a drawing, so one ends a drawing left open.
+_ENDS_DRAWING = frozenset(
+    "b blockquote br center code dd div dl dt em h1 h2 h3 h4 h5 h6 hr i img li ol p pre small span strong sub sup "
+    "table u ul".split()
+)
+# The nearest open element a new one ends, and the elements that keep it open.
+_SIBLINGS = {
+    "li": (frozenset({"li"}), _SCOPE | {"ul", "ol", "menu"}),
+    "dt": (frozenset({"dt", "dd"}), _SCOPE | {"dl"}),
+    "dd": (frozenset({"dt", "dd"}), _SCOPE | {"dl"}),
+    "option": (frozenset({"option"}), _SCOPE | {"select"}),
+}
+
+
+class PageTooComplex(ValueError):
+    """The page has more elements, or more of them inside each other, than any visual needs."""
+
+
+class _Element:
+    __slots__ = ("tag", "children", "classes", "is_stat_label", "is_block")
+
+    def __init__(self, tag: str, classes: Iterable[str] = (), parents: Sequence["_Element"] = ()) -> None:
+        self.tag = tag
+        self.children: List[Union[str, _Element]] = []
+        self.classes = frozenset(classes)
+        self.is_stat_label = tag == "span" and bool(parents) and "stat" in parents[-1].classes
+        in_step = len(parents) > 1 and parents[-1].tag == "li" and "steps" in parents[-2].classes
+        self.is_block = tag not in _INLINE or (tag == "small" and in_step)
+
+    def elements(self) -> Iterator["_Element"]:
+        return (child for child in self.children if isinstance(child, _Element))
+
+
+class _Reader(HTMLParser):
+    """Builds the elements of a page. What nobody sees is parsed, but never joins the others."""
+
+    def __init__(self, whole: bool) -> None:
+        super().__init__()
+        self._whole = whole
+        self._invisible = _INVISIBLE if whole else _INVISIBLE | {"svg"}
+        self.body = _Element("body")
+        self._open = [self.body]
+        self._count = 0
+        self._unclosed = dict.fromkeys(_FORMATTING, 0)
+
+    def handle_starttag(self, tag: str, attrs: List[tuple[str, Optional[str]]]) -> None:
+        if tag in ("html", "head", "body"):
+            return
+        self._count += 1
+        if tag in _FORMATTING:
+            self._unclosed[tag] += 1
+        if self._count > MAX_ELEMENTS or max(len(self._open), sum(self._unclosed.values())) > MAX_DEPTH:
+            raise PageTooComplex()
+        if tag in _ENDS_DRAWING:
+            while self._close({"svg"}, {"foreignobject"}):
+                pass
+        if tag in _TABLE_PARTS:
+            if not self._make_room_in_table(tag):
+                return
+        elif tag == "table" and self._open[-1].tag in _TABLE_ONLY:
+            self._close({"table"})
+        else:
+            if tag in _ENDS_PARAGRAPH:
+                self._close({"p"}, _SCOPE)
+            if tag in _SIBLINGS:
+                self._close(*_SIBLINGS[tag])
+            if tag in _HEADINGS and self._open[-1].tag in _HEADINGS:
+                self._close(_HEADINGS)
+        values = dict(attrs)
+        element = _Element(tag, (values.get("class") or "").split(), self._open)
+        if tag == "br":
+            element.children.append(" ")
+        if tag == "input" and self._whole:
+            element.children.extend(f" {values.get(name) or ''} " for name in ("value", "placeholder"))
+        if tag == "small" and any(parent.tag == "caption" for parent in self._open):
+            element.children.append(", ")
+        if tag not in self._invisible and "hidden" not in values:
+            self._add(element, belongs_in_table=tag in _TABLE_PARTS)
+        if tag not in _VOID:
+            self._open.append(element)
+
+    def handle_startendtag(self, tag: str, attrs: List[tuple[str, Optional[str]]]) -> None:
+        # Outside a drawing a browser ignores the slash.
+        self.handle_starttag(tag, attrs)
+        if any(element.tag == "svg" for element in self._open):
+            self._close({tag})
+
+    def handle_endtag(self, tag: str) -> None:
+        if self._unclosed.get(tag):
+            self._unclosed[tag] -= 1
+        if tag == "br":
+            self.handle_starttag("br", [])
+        elif tag in _TABLE_PARTS:
+            self._close({tag}, {"table"})
+        elif tag == "table":
+            self._close({"table"})
+        elif tag in _INLINE:
+            self._close({tag}, _SCOPE | _ENDS_PARAGRAPH)
+        elif tag in _HEADINGS:
+            self._close(_HEADINGS, _SCOPE)
+        elif not self._close({tag}, _SCOPE) and tag == "p":
+            self._add(_Element("p"))
+
+    def handle_data(self, data: str) -> None:
+        if data.strip() or self._open[-1].tag not in _TABLE_ONLY:
+            self._add(data)
+
+    def _add(self, child: Union[str, _Element], belongs_in_table: bool = False) -> None:
+        """Put ``child`` in the innermost open element, or before the table it can't be in."""
+        if belongs_in_table or self._open[-1].tag not in _TABLE_ONLY:
+            self._open[-1].children.append(child)
+            return
+        index = max(i for i, element in enumerate(self._open) if element.tag == "table")
+        table, siblings = self._open[index], self._open[index - 1].children
+        siblings.insert(len(siblings) - (table in siblings[-1:]), child)
+
+    def _make_room_in_table(self, tag: str) -> bool:
+        """End what the new table part ends, and start the row a cell left out. False outside a table."""
+        around = {"table"} | (_SECTIONS | {"tr"} if tag in _CELLS else _SECTIONS if tag == "tr" else set())
+        for index in range(len(self._open) - 1, 0, -1):
+            if self._open[index].tag in around:
+                self._close_from(index + 1)
+                if tag in _CELLS and self._open[-1].tag != "tr":
+                    self.handle_starttag("tr", [])
+                return True
+        return False
+
+    def _close(self, tags: set[str] | frozenset[str], scope: set[str] | frozenset[str] = frozenset()) -> bool:
+        """End the nearest open element in ``tags`` and all in it. False when none is, or one in ``scope`` is nearer."""
+        for index in range(len(self._open) - 1, 0, -1):
+            if self._open[index].tag in tags:
+                self._close_from(index)
+                return True
+            if self._open[index].tag in scope:
+                break
+        return False
+
+    def _close_from(self, index: int) -> None:
+        for element in self._open[index:]:
+            if element.is_stat_label:
+                element.children.append(": ")
+        del self._open[index:]
+
+    def close(self) -> None:
+        # What is left is text, or markup the page ends inside, which a browser drops. The parser's own ``close``
+        # would try it again at each "<", which takes minutes in older Python versions.
+        rest, self.rawdata = self.rawdata, ""
+        if self.cdata_elem or not re.match("<([a-z!?]|/.)", rest, re.IGNORECASE | re.DOTALL):
+            self.handle_data(unescape(rest))
+        self._close_from(1)
+
+
+def _one_line(text: str) -> str:
+    return re.sub(r"\s+", " ", text).strip()
+
+
+def _text(element: _Element) -> str:
+    return "".join(child if isinstance(child, str) else _text(child) for child in element.children)
+
+
+def _rows(table: _Element) -> List[List[_Element]]:
+    """The cells of a table's rows in the order they are shown: the head's first, the foot's last."""
+    parts: Dict[str, List[List[_Element]]] = {"thead": [], "tbody": [], "tfoot": []}
+    for part in table.elements():
+        rows = [part] if part.tag == "tr" else [row for row in part.elements() if row.tag == "tr"]
+        if part.tag == "tr" or part.tag in _SECTIONS:
+            parts[part.tag if part.tag in _SECTIONS else "tbody"].extend(
+                [cell for cell in row.elements() if cell.tag in _CELLS] for row in rows
+            )
+    return parts["thead"] + parts["tbody"] + parts["tfoot"]
+
+
+def _has_value_cell(element: _Element) -> bool:
+    return any(child.tag == "td" or _has_value_cell(child) for child in element.elements())
+
+
+def _blocks(html: str, whole: bool) -> List[Dict[str, Any]]:
+    """The blocks of a page: as the web app shows them, or ``whole``, with all it leaves out."""
+    reader = _Reader(whole)
+    reader.feed(html)
+    reader.close()
+    max_blocks, max_rows, max_cells = (None, None, None) if whole else (MAX_BLOCKS, MAX_ROWS, MAX_CELLS)
+    blocks: List[Dict[str, Any]] = []
+    line: List[str] = []
+
+    def add_text(text: str) -> None:
+        if text:
+            blocks.append({"kind": "text", "text": text})
+
+    def end_line() -> None:
+        add_text(_one_line("".join(line)))
+        line.clear()
+
+    def walk(node: Union[str, _Element]) -> None:
+        if max_blocks and len(blocks) >= max_blocks:
+            return
+        if isinstance(node, str):
+            line.append(node)
+        elif node.tag == "table":
+            end_line()
+            if not whole and not _has_value_cell(node):
+                return
+            caption = next((part for part in node.elements() if part.tag == "caption"), None)
+            if caption:
+                add_text(_one_line(_text(caption)).replace(" ,", ","))
+            rows = [
+                [{"text": _one_line(_text(cell)), "head": cell.tag == "th"} for cell in row[:max_cells]]
+                for row in _rows(node)[:max_rows]
+            ]
+            blocks.append({"kind": "table", "rows": rows})
+        else:
+            if node.is_block:
+                end_line()
+            for child in node.children:
+                walk(child)
+            if node.is_block:
+                end_line()
+
+    walk(reader.body)
+    end_line()
+    return blocks
+
+
+def visual_blocks(html: str) -> List[Dict[str, Any]]:
+    """The page as text and tables, in the web app's ``VisualBlock`` shape.
+
+    Args:
+        html: The page.
+
+    Returns:
+        ``{"kind": "text", "text"}`` and ``{"kind": "table", "rows": [[{"text", "head"}]]}``, cut to the ``MAX_``
+        numbers. A table without a value cell, which a script would fill, is left out.
+
+    Raises:
+        PageTooComplex: When the page is past ``MAX_ELEMENTS`` or ``MAX_DEPTH``.
+    """
+    return _blocks(html, whole=False)
+
+
+def visual_text(html: str) -> str:
+    """All text a person sees in the page, a line for each block and table row; nothing is cut.
+
+    Unlike ``visual_blocks`` it has the labels of a drawing, the headings of an empty table and the words in a
+    field too.
+
+    Args:
+        html: The page.
+
+    Returns:
+        The text, the cells of a row separated by ``|``.
+
+    Raises:
+        PageTooComplex: When the page is past ``MAX_ELEMENTS`` or ``MAX_DEPTH``.
+    """
+    lines: List[str] = []
+    for block in _blocks(html, whole=True):
+        if block["kind"] == "text":
+            lines.append(block["text"])
+        else:
+            lines.extend(" | ".join(cell["text"] for cell in row) for row in block["rows"])
+    return "\n".join(lines)

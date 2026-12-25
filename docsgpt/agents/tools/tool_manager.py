@@ -25,6 +25,14 @@ def tool_output_tokens(tool_name: str) -> Optional[int]:
         return None
 
 
+def tool_announces_start(tool_name: str) -> bool:
+    """Whether the client is told when the model begins a call of ``tool_name`` (``Tool.announces_start``)."""
+    try:
+        return getattr(tool_class(tool_name), "announces_start", False)
+    except ImportError:
+        return False
+
+
 def accepts_user_id(tool_cls: Type[Tool]) -> bool:
     """Whether ``tool_cls``'s constructor takes a ``user_id`` keyword argument.
 

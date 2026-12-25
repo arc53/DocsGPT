@@ -100,7 +100,7 @@ class TestToolExecutorGetTools:
         assert node_names == {"read_document"}
 
     def test_agentless_chat_synthesizes_defaults(self, pg_conn, monkeypatch):
-        from docsgpt.agents.default_tools import loaded_default_tools
+        from docsgpt.agents.default_tools import synthesized_default_tools
         from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
 
         UserToolsRepository(pg_conn).create(
@@ -111,7 +111,7 @@ class TestToolExecutorGetTools:
         executor = ToolExecutor(user="alice")
         tools = executor.get_tools()
         assert isinstance(tools, dict)
-        assert len(tools) == 1 + len(loaded_default_tools())
+        assert len(tools) == 1 + len(synthesized_default_tools())
         names = {t["name"] for t in tools.values()}
         assert "tool1" in names
         assert "memory" in names
@@ -206,19 +206,19 @@ class TestToolExecutorGetTools:
         assert executor.get_tools() == {}
 
     def test_get_tools_defaults_to_local(self, pg_conn, monkeypatch):
-        from docsgpt.agents.default_tools import loaded_default_tools
+        from docsgpt.agents.default_tools import synthesized_default_tools
 
         self._patch_conn(monkeypatch, pg_conn)
 
         executor = ToolExecutor()
         tools = executor.get_tools()
         assert isinstance(tools, dict)
-        assert len(tools) == len(loaded_default_tools())
-        assert {t["name"] for t in tools.values()} == set(loaded_default_tools())
+        assert len(tools) == len(synthesized_default_tools())
+        assert {t["name"] for t in tools.values()} == {t["name"] for t in synthesized_default_tools()}
 
     def test_api_key_path_excludes_defaults(self, pg_conn, monkeypatch):
         """Agent-bound resolution returns exactly ``agents.tools``."""
-        from docsgpt.agents.default_tools import loaded_default_tools
+        from docsgpt.agents.default_tools import synthesized_default_tools
         from docsgpt.storage.db.repositories.agents import AgentsRepository
         from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
 
@@ -236,7 +236,7 @@ class TestToolExecutorGetTools:
         tools = executor.get_tools()
         names = {t["name"] for t in tools.values()}
         assert names == {"tool1"}
-        assert not (set(loaded_default_tools()) & names)
+        assert not ({t["name"] for t in synthesized_default_tools()} & names)
 
     def test_api_key_path_empty_agent_tools_gets_nothing(
         self, pg_conn, monkeypatch

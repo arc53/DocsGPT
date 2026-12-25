@@ -1,0 +1,197 @@
+"""The pages the model writes for ``show_visual``: checked, kept once, and told to the model again later.
+
+The page itself is only in its artifact row (``ArtifactsRepository.create_visual``).
+A paused turn, a summary and every later turn get its title and what it says.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from typing import Any, Dict, List, Optional, Tuple
+
+from docsgpt.core.run_budget import is_budget_exhausted
+from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
+from docsgpt.storage.db.session import db_readonly, db_session
+from docsgpt.utils import get_encoding
+from docsgpt.visuals.text import MAX_DEPTH, MAX_ELEMENTS, PageTooComplex, visual_text
+
+logger = logging.getLogger(__name__)
+
+MAX_HTML_BYTES = 256 * 1024
+MAX_TITLE_CHARS = 200
+
+#: What the model reads when the visual is shown.
+SHOWN = "Shown to the user, in your answer."
+#: How much of the newest visual, and of each older one, a later turn is told (tokens).
+NEWEST_TOKENS = 4_000
+OLDER_TOKENS = 200
+
+
+class VisualRefused(Exception):
+    """A visual that is not shown; the message tells the model why and what to do instead."""
+
+
+def _clean(value: Any) -> str:
+    """The text as PostgreSQL can keep it: without NUL characters and halves of characters."""
+    return value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8") if isinstance(value, str) else ""
+
+
+def checked_page(arguments: Dict[str, Any]) -> Tuple[str, str, str]:
+    """The title, the page and its visible text of a ``show_visual`` call.
+
+    Args:
+        arguments: The call's arguments.
+
+    Raises:
+        VisualRefused: A part is missing, or the page is over a limit.
+    """
+    title, html = " ".join(_clean(arguments.get("title")).split())[:MAX_TITLE_CHARS], _clean(arguments.get("html"))
+    if not title:
+        raise VisualRefused("Not shown: title is missing. Call show_visual again with a title and html.")
+    if not html.strip():
+        raise VisualRefused(
+            "Not shown: html is missing. Call show_visual again with the whole page in html, also when you showed "
+            "it before."
+        )
+    size = len(html.encode("utf-8"))
+    if size > MAX_HTML_BYTES:
+        raise VisualRefused(
+            f"Not shown: html has {size:,} bytes, and the limit is {MAX_HTML_BYTES:,}. Show less data, or answer "
+            "with text and a Markdown table."
+        )
+    try:
+        return title, html, visual_text(html)
+    except PageTooComplex:
+        raise VisualRefused(
+            f"Not shown: the page has more than {MAX_ELEMENTS:,} elements, or elements more than {MAX_DEPTH} deep "
+            "inside each other. Make a simpler page and close its tags."
+        ) from None
+
+
+def keep_page(user_id: str, conversation_id: Optional[str], message_id: Optional[str], title: str, html: str) -> str:
+    """Keep a page with the answer that shows it; return its id.
+
+    Args:
+        user_id: Whose storage it counts in.
+        conversation_id: The chat.
+        message_id: The answer.
+        title: The page's title.
+        html: The page.
+
+    Raises:
+        VisualRefused: The storage is full, or the page can't be saved.
+    """
+    from docsgpt.sandbox.artifacts_capture import QuotaExceeded, enforce_user_quota
+
+    visual_id = None
+    try:
+        if conversation_id and message_id:
+            with db_session() as conn:
+                repo = ArtifactsRepository(conn)
+                enforce_user_quota(repo, user_id, len(html.encode("utf-8")), new_artifact=True)
+                visual_id = repo.create_visual(
+                    user_id, conversation_id=conversation_id, message_id=message_id, title=title, html=html
+                )
+    except QuotaExceeded:
+        raise VisualRefused(
+            "Not shown: the user's storage for files is full. Say so, and answer with text and a Markdown table."
+        ) from None
+    except Exception as exc:
+        if is_budget_exhausted(exc):
+            raise
+        logger.exception("Could not keep a visual")
+    if visual_id is None:
+        raise VisualRefused("Not shown: it could not be saved. Answer with text and a Markdown table.")
+    return visual_id
+
+
+def _shown_before(text: str, max_tokens: int) -> str:
+    """What a call's result says of its page once the page is no longer in the call."""
+    encoding = get_encoding()
+    tokens = encoding.encode_ordinary(text)
+    if len(tokens) > max_tokens:
+        text = encoding.decode(tokens[:max_tokens]).rstrip("\ufffd") + "\n(The rest is left out here.)"
+    return f"{SHOWN} It says:\n{text}" if text else SHOWN
+
+
+def with_visual_texts(history: List[Dict], conversation_id: Optional[str]) -> List[Dict]:
+    """The chat's earlier turns, each visual's call with what the visual says.
+
+    Args:
+        history: The turns, oldest first. Not changed; it is returned itself when it shows no visual.
+        conversation_id: The chat; a visual of another one is not read.
+    """
+    calls = [
+        call for turn in history if isinstance(turn, dict)
+        for call in turn.get("tool_calls") or [] if isinstance(call, dict) and isinstance(call.get("visual"), dict)
+    ]
+    if not calls or not conversation_id:
+        return history
+    ids = [str(call["visual"].get("id")) for call in calls]
+    try:
+        with db_readonly() as conn:
+            pages = ArtifactsRepository(conn).visual_pages(ids, conversation_id)
+        said = {
+            visual_id: _shown_before(visual_text(html), NEWEST_TOKENS if visual_id == ids[-1] else OLDER_TOKENS)
+            for visual_id, html in pages.items()
+        }
+    except Exception as exc:
+        if is_budget_exhausted(exc):
+            raise
+        logger.warning("Could not read what the chat's visuals say", exc_info=True)
+        return history
+
+    def told(call: Any) -> Any:
+        visual = call.get("visual") if isinstance(call, dict) else None
+        text = said.get(str(visual.get("id"))) if isinstance(visual, dict) else None
+        return {**call, "result": text} if text else call
+
+    return [
+        {**turn, "tool_calls": [told(call) for call in turn["tool_calls"]]}
+        if isinstance(turn, dict) and turn.get("tool_calls") else turn
+        for turn in history
+    ]
+
+
+def without_pages(agent: Any, messages: List[Dict]) -> List[Dict]:
+    """This turn's messages without the pages in its calls, for whatever outlives the turn.
+
+    A shown page's result says what the page says instead.
+
+    Args:
+        agent: The agent whose turn it is; its executor knows the names the model called the tool by.
+        messages: The model's messages. Not changed.
+    """
+    names = getattr(getattr(agent, "tool_executor", None), "page_calls", None)
+    if not names:
+        return messages
+    said: Dict[Any, str] = {}
+    cleaned: List[Dict] = []
+    for message in messages:
+        calls = message.get("tool_calls") or []
+        if any(_name(call) in names for call in calls):
+            calls = [_without_page(call, said) if _name(call) in names else call for call in calls]
+            message = {**message, "tool_calls": calls}
+        elif message.get("content") == SHOWN and message.get("tool_call_id") in said:
+            message = {**message, "content": said.pop(message["tool_call_id"])}
+        cleaned.append(message)
+    return cleaned
+
+
+def _name(call: Dict) -> Optional[str]:
+    return (call.get("function") or {}).get("name")
+
+
+def _without_page(call: Dict, said: Dict[Any, str]) -> Dict:
+    """One call without its ``html``; what the page says goes in ``said`` under the call's id."""
+    function = call["function"]
+    try:
+        arguments = json.loads(function.get("arguments") or "{}")
+        said[call.get("id")] = _shown_before(visual_text(arguments.pop("html", "")), NEWEST_TOKENS)
+    except PageTooComplex:
+        pass
+    except Exception:
+        # No object, or a page that was refused as it can't be read.
+        arguments = {}
+    return {**call, "function": {**function, "arguments": json.dumps(arguments)}}

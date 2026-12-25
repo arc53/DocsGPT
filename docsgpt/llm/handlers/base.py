@@ -6,7 +6,7 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Callable, Dict, Generator, Iterable, List, Optional, Union
+from typing import Any, Callable, Dict, Generator, Iterable, List, Optional, Set, Tuple, Union
 
 from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.agents.tool_executor import (
@@ -17,9 +17,12 @@ from docsgpt.agents.tool_executor import (
     trace_unexecuted_tool_call,
 )
 from docsgpt.agents.tools import ask_user
+from docsgpt.agents.tools.show_visual import SHOW_VISUAL
 from docsgpt.error import bounded_error_text
 from docsgpt.llm.base import OUTPUT_TOKENS_WANTED, cut_off, responder
+from docsgpt.llm.deadlines import is_call_started
 from docsgpt.logging import build_stack_data
+from docsgpt.visuals.pages import without_pages
 
 logger = logging.getLogger(__name__)
 
@@ -836,7 +839,8 @@ def merge_tool_call(tool_calls: Dict[Any, ToolCall], call: ToolCall) -> None:
                     "index": call.index,
                     "previous_call": f"{existing.id}/{existing.name}",
                     "incoming_call": f"{call.id}/{call.name}",
-                    "dropped_prefix": str(existing.arguments)[:120],
+                    # A visual's page stays out of the logs.
+                    "dropped_prefix": "" if existing.name == SHOW_VISUAL else str(existing.arguments)[:120],
                 },
             )
         if call.id:
@@ -1012,6 +1016,26 @@ def output_request(agent: Any, tools: Optional[List[Dict]]) -> Dict[str, int]:
         return {}
     wanted = max(needs.get(tool["function"]["name"], 0) for tool in tools)
     return {OUTPUT_TOKENS_WANTED: wanted} if wanted else {}
+
+
+def _calls_started(agent: Any, calls: Iterable[Tuple[int, str]], started: Set[int]) -> Generator:
+    """Tell the client, once each, of the calls the model has begun to a tool that wants it (``Tool.announces_start``).
+
+    Args:
+        agent: The agent whose turn it is.
+        calls: The calls begun so far, as their place in the round and the name the model called.
+        started: The places told of already; the new ones are added.
+
+    Yields:
+        A ``tool_call_started`` event a call. It has nothing of the call's arguments.
+    """
+    announced = getattr(getattr(agent, "tool_executor", None), "announced_tools", None)
+    if not isinstance(announced, dict):
+        return
+    for position, name in calls:
+        if name in announced and position not in started:
+            started.add(position)
+            yield {"type": "tool_call_started", "data": {"tool_name": announced[name], "action_name": name}}
 
 
 def take_tool_images(executor: Any, message: Dict) -> Dict:
@@ -2141,7 +2165,7 @@ class LLMHandler(ABC):
                     except (TypeError, ValueError):
                         covered = -1
                     persist_query_index = max(persist_query_index, min(covered, turn_index - 1))
-                conversation_from_msgs = self._build_conversation_from_messages(summarizable)
+                conversation_from_msgs = self._build_conversation_from_messages(without_pages(agent, summarizable))
                 if self._nothing_to_summarize(conversation_from_msgs):
                     logger.info(
                         "Mid-execution compression skipped: nothing but the current "
@@ -2264,7 +2288,7 @@ class LLMHandler(ABC):
             from docsgpt.llm.llm_creator import LLMCreator
 
             summarizable, turn = self._split_current_turn(agent, messages)
-            conversation = self._build_conversation_from_messages(summarizable)
+            conversation = self._build_conversation_from_messages(without_pages(agent, summarizable))
             if not conversation:
                 logger.warning(
                     "Cannot perform in-memory compression: no user/assistant turns found"
@@ -3186,7 +3210,7 @@ class LLMHandler(ABC):
             # If tools need approval or client execution, pause the loop
             if pending_actions:
                 agent._pending_continuation = {
-                    "messages": messages,
+                    "messages": without_pages(agent, messages),
                     "pending_tool_calls": pending_actions,
                     "tools_dict": tools_dict,
                     "reasoning_content": reasoning_for_round,
@@ -3297,6 +3321,8 @@ class LLMHandler(ABC):
         tool_calls = {}
         reasoning_buffer = ""
         finish_reason = None
+        # The calls the client was told of, by their place in the round.
+        started: Set[int] = set()
         # Tracks whether any visible content reached the caller this
         # round. Distinct from ``buffer``/``finish_reason``: providers
         # emit content as bare strings (yielded straight through) and
@@ -3375,6 +3401,9 @@ class LLMHandler(ABC):
                 answered = shown = True
                 yield chunk
                 continue
+            if is_call_started(chunk):
+                yield from _calls_started(agent, [(chunk["position"], chunk["name"])], started)
+                continue
             parsed = self._parse_for_response(agent, chunk)
             if parsed.reasoning_content:
                 reasoning_buffer += parsed.reasoning_content
@@ -3382,6 +3411,8 @@ class LLMHandler(ABC):
             if parsed.tool_calls:
                 for call in parsed.tool_calls:
                     merge_tool_call(tool_calls, call)
+                begun = ((position, call.name) for position, call in enumerate(tool_calls.values()))
+                yield from _calls_started(agent, begun, started)
             if parsed.finish_reason == "tool_calls":
                 finish_reason = "tool_calls"
                 continue
@@ -3510,7 +3541,7 @@ class LLMHandler(ABC):
         # If tools need approval or client execution, pause the loop
         if pending_actions:
             agent._pending_continuation = {
-                "messages": messages,
+                "messages": without_pages(agent, messages),
                 "pending_tool_calls": pending_actions,
                 "tools_dict": tools_dict,
                 "reasoning_content": pause_reasoning,
