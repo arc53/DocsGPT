@@ -620,6 +620,17 @@ class TestRawGen:
         assert text == "partial"
         assert llm._last_finish_reason == "length"
 
+    @pytest.mark.parametrize("tools", [None, [{"type": "function", "function": {"name": "f", "parameters": {}}}]])
+    def test_refusal_raises_content_blocked_error(self, llm, tools):
+        from docsgpt.monitors.judge import is_content_refusal
+
+        llm.anthropic.messages.response = fake_message([], stop_reason="refusal")
+        with pytest.raises(RuntimeError) as caught:
+            llm._raw_gen(llm, model="m", messages=[{"role": "user", "content": "hi"}], tools=tools)
+        assert is_content_refusal(caught.value)
+        assert caught.value.reason == "refusal"
+        assert llm._last_finish_reason == "content_filter"
+
 
 # ---------------------------------------------------------------------------
 # OpenAI-shaped request params (docsgpt/api/v1/translator.py forwards the
@@ -944,6 +955,92 @@ class TestRawGenStream:
         sent = _sent(llm)
         assert sent["system"] == "sys"
         assert [m["role"] for m in sent["messages"]] == ["user", "assistant", "user"]
+
+    def test_stream_refusal_raises_content_blocked_error(self, llm):
+        from docsgpt.monitors.judge import is_content_refusal
+
+        llm.anthropic.messages.stream_events = [
+            ev_message_delta("refusal"),
+        ]
+        with pytest.raises(RuntimeError) as caught:
+            list(llm._raw_gen_stream(llm, model="m", messages=[{"role": "user", "content": "hi"}]))
+        assert is_content_refusal(caught.value)
+        assert caught.value.reason == "refusal"
+        assert llm._last_finish_reason == "content_filter"
+        assert llm._stream_reached_finish is False
+
+    def test_stream_refusal_after_text_does_not_engage_fallback(self, llm):
+        from unittest.mock import MagicMock
+
+        from docsgpt.monitors.judge import is_content_refusal
+
+        fallback = MagicMock()
+        fallback.provider_name = "fallback"
+        fallback._raw_gen_stream.return_value = iter(["FULL ANSWER"])
+        llm._fallback_llm = fallback
+        llm._get_fallback_llm = lambda: fallback
+        llm.anthropic.messages.stream_events = [
+            ev_text_delta(0, "Partial "),
+            ev_message_delta("refusal"),
+        ]
+        received = []
+        with pytest.raises(RuntimeError) as caught:
+            for chunk in llm._stream_with_fallback(
+                lambda: llm._raw_gen_stream(llm, model="m", messages=[{"role": "user", "content": "hi"}]),
+                "_raw_gen_stream",
+                [],
+                model="m",
+                messages=[{"role": "user", "content": "hi"}],
+            ):
+                received.append(chunk)
+        assert received == ["Partial "]
+        assert is_content_refusal(caught.value)
+        assert llm._stream_reached_finish is True
+        fallback._raw_gen_stream.assert_not_called()
+
+    @pytest.mark.parametrize("consumer", ["handle_streaming", "collect_stream"])
+    @pytest.mark.parametrize(
+        "events, shown",
+        [
+            ([ev_text_delta(0, "Partial ")], ["Partial "]),
+            ([ev_block_start(0, tool_use_block("t1", "search", {})), ev_block_stop(0)], []),
+        ],
+        ids=["text", "tool_call"],
+    )
+    def test_stream_refusal_after_output_reaches_the_caller(self, llm, consumer, events, shown):
+        from unittest.mock import MagicMock
+
+        from docsgpt.llm.anthropic import ContentBlockedError
+        from docsgpt.llm.handlers.anthropic import AnthropicLLMHandler
+        from docsgpt.llm.handlers.base import collect_stream
+
+        fallback = MagicMock(provider_name="fallback", _stream_reached_finish=False)
+        fallback._raw_gen_stream.return_value = iter(["FULL ANSWER"])
+        llm._fallback_llm = fallback
+        llm.anthropic.messages.stream_events = [*events, ev_message_delta("refusal")]
+        messages = [{"role": "user", "content": "hi"}]
+        stream = llm._stream_with_fallback(
+            lambda: llm._raw_gen_stream(llm, model="m", messages=messages),
+            "_raw_gen_stream",
+            [],
+            model="m",
+            messages=messages,
+        )
+        handler = AnthropicLLMHandler()
+        agent = MagicMock(llm=llm)
+        received = []
+
+        with pytest.raises(ContentBlockedError):
+            if consumer == "handle_streaming":
+                for chunk in handler.handle_streaming(agent, stream, {}, messages):
+                    received.append(chunk)
+            else:
+                collect_stream(stream, handler.parse_response, finished=lambda: llm._stream_reached_finish)
+
+        if consumer == "handle_streaming":
+            assert received == shown
+        agent._execute_tool_action.assert_not_called()
+        fallback._raw_gen_stream.assert_not_called()
 
 
 # ---------------------------------------------------------------------------

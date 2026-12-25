@@ -156,16 +156,17 @@ def _max_search_calls(agent: Any = None) -> int:
     return _non_negative_int(getattr(settings, "INTERNAL_SEARCH_MAX_CALLS", 0)) or 0
 
 
-def _is_content_refusal(exc: BaseException) -> bool:
+def _is_content_refusal(exc: BaseException, *, chained: bool = True) -> bool:
     """Whether ``exc``, or an error it was raised from, is a provider's content refusal.
 
     A fallback model failing after the primary was refused raises its own
     error, chained to the refusal, so the chain is followed a few links.
+    ``chained=False`` looks at ``exc`` alone: whether this very error is the refusal.
     """
     from docsgpt.monitors.judge import is_content_refusal
 
     current: Optional[BaseException] = exc
-    for _ in range(4):
+    for _ in range(4 if chained else 1):
         if current is None:
             return False
         if is_content_refusal(current):
@@ -870,7 +871,8 @@ def collect_stream(
     streams anyway, so the connection carries data while the model writes
     (a proxy cuts a request that stays silent for minutes). A failure once
     the answer is complete (a trailing usage frame or ``[DONE]``) keeps the
-    answer, as :meth:`LLMHandler.handle_streaming` does.
+    answer, as :meth:`LLMHandler.handle_streaming` does. A content refusal is
+    raised even then: the provider cut the answer off.
 
     Args:
         chunks: The stream: text strings, ``{"type": "thought"}`` dicts and provider chunks.
@@ -892,7 +894,9 @@ def collect_stream(
             except StopIteration:
                 break
             except Exception as exc:
-                if is_budget_exhausted(exc) or (finish_reason is None and not finished()):
+                if is_budget_exhausted(exc) or _is_content_refusal(exc, chained=False):
+                    raise
+                if finish_reason is None and not finished():
                     raise
                 logger.warning("Provider stream failed after finish; keeping the answer", exc_info=True)
                 break
@@ -3217,7 +3221,13 @@ class LLMHandler(ABC):
                         False,
                     )
                 )
-                if finish_reason is not None or provider_finished:
+                # A content refusal is no trailing-frame failure: the provider
+                # cut the answer off, and the flag only stops a fallback from
+                # repeating what was shown. The chain is not followed: a
+                # fallback that finished its answer after the primary was
+                # refused raises trailing errors chained to that refusal.
+                refused = _is_content_refusal(exc, chained=False)
+                if not refused and (finish_reason is not None or provider_finished):
                     logger.warning(
                         "Provider stream failed after finish "
                         "(finish_reason=%s, provider_finished=%s); "

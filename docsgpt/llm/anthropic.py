@@ -74,8 +74,22 @@ _STOP_REASON_MAP = {
     "end_turn": "stop",
     "stop_sequence": "stop",
     "pause_turn": "stop",
-    "refusal": "stop",
+    "refusal": "content_filter",
 }
+
+
+class ContentBlockedError(RuntimeError):
+    """Anthropic refused the request under its safety or content policy.
+
+    Carries ``code = "content_filter"``, the code OpenAI-wire providers use for
+    the same refusal, so callers can recognise it the same way.
+    """
+
+    code = "content_filter"
+
+    def __init__(self, reason: str) -> None:
+        super().__init__(f"blocked by the provider's content policy ({reason})")
+        self.reason = reason
 
 # Root-level meta keywords that carry no constraint. ``transform_schema``
 # would fold them into the root description, so they are dropped instead.
@@ -707,7 +721,10 @@ class AnthropicLLM(BaseLLM):
         )
         response = self.anthropic.messages.create(**params)
         self._record_usage(getattr(response, "usage", None))
-        self._set_finish_reason(getattr(response, "stop_reason", None))
+        stop_reason = getattr(response, "stop_reason", None)
+        self._set_finish_reason(stop_reason)
+        if stop_reason == "refusal":
+            raise ContentBlockedError(stop_reason)
 
         if params.get("tools"):
             return response
@@ -749,6 +766,8 @@ class AnthropicLLM(BaseLLM):
 
         # Partial ``tool_use`` blocks, keyed by content-block index.
         tool_blocks: Dict[Any, Dict[str, str]] = {}
+        # Text or a tool call reached the caller: a fallback would repeat it.
+        emitted_answer = False
         try:
             for event in response:
                 provider_event()
@@ -774,6 +793,7 @@ class AnthropicLLM(BaseLLM):
                     if delta_type == "text_delta":
                         text = getattr(delta, "text", None)
                         if text:
+                            emitted_answer = True
                             yield text
                     elif delta_type == "thinking_delta":
                         thinking = getattr(delta, "thinking", None)
@@ -787,6 +807,7 @@ class AnthropicLLM(BaseLLM):
                 elif event_type == "content_block_stop":
                     pending = tool_blocks.pop(getattr(event, "index", None), None)
                     if pending is not None:
+                        emitted_answer = True
                         yield {
                             "type": "tool_use",
                             "id": pending["id"],
@@ -803,11 +824,15 @@ class AnthropicLLM(BaseLLM):
                         getattr(event, "delta", None), "stop_reason", None
                     )
                     if stop_reason:
+                        self._set_finish_reason(stop_reason)
+                        if stop_reason == "refusal":
+                            if emitted_answer:
+                                self._stream_reached_finish = True
+                            raise ContentBlockedError(stop_reason)
                         # The answer is complete; only trailing frames remain.
                         # ``_stream_with_fallback`` reads this to refuse
                         # restreaming an answer the user already received.
                         self._stream_reached_finish = True
-                        self._set_finish_reason(stop_reason)
         finally:
             if hasattr(response, "close"):
                 response.close()
