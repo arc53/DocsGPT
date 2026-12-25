@@ -177,13 +177,23 @@ export default function ImportSpecModal({
       : selectedActions.has(warning.action_index),
   );
 
+  // Without a spec-wide server the parser leaves an action's URL as its path,
+  // so the entered base is prefixed; an operation's or path's own absolute
+  // server keeps its host.
+  const rebaseUrl = (url: string, specBase: string, base: string) =>
+    specBase || !/^https?:\/\//i.test(url) ? url.replace(specBase, base) : url;
+
   const handleImport = () => {
     if (!parsedResult) return;
     const actionsToImport = parsedResult.actions
       .filter((_, i) => selectedActions.has(i))
       .map((action) => ({
         ...action,
-        url: action.url.replace(parsedResult.metadata.base_url, baseUrl.trim()),
+        url: rebaseUrl(
+          action.url,
+          parsedResult.metadata.base_url,
+          baseUrl.trim(),
+        ),
       }));
     onImport(actionsToImport);
     handleClose();

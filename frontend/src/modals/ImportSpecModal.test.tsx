@@ -382,3 +382,67 @@ describe('ImportSpecModal auth warnings', () => {
     expect(document.querySelector('[data-slot="alert"]')).toBeNull();
   });
 });
+
+describe('ImportSpecModal base URL', () => {
+  // A spec without a top-level server gives path-only URLs, which take the
+  // entered base; an operation's own absolute server keeps its host.
+  it('prefixes only relative action URLs when the spec has no base URL', async () => {
+    parseSpec.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({
+        success: true,
+        metadata: {
+          title: 'Files',
+          description: '',
+          version: '1',
+          base_url: '',
+        },
+        actions: [
+          {
+            name: 'uploadFile',
+            method: 'post',
+            url: 'https://uploads.example.com/files',
+          },
+          { name: 'listFiles', method: 'get', url: '/files' },
+        ],
+      }),
+    });
+    const onImport = vi.fn();
+    await act(async () =>
+      root.render(
+        <ImportSpecModal
+          modalState="ACTIVE"
+          setModalState={() => undefined}
+          onImport={onImport}
+        />,
+      ),
+    );
+    await act(async () =>
+      document
+        .querySelector<HTMLButtonElement>('[data-testid="drop"]')!
+        .click(),
+    );
+    const button = (key: string) =>
+      Array.from(document.querySelectorAll('button')).find(
+        (b) => b.textContent === key,
+      )!;
+    await act(async () => button('modals.importSpec.parse').click());
+    const input =
+      document.querySelector<HTMLInputElement>('input[type="text"]')!;
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'https://api.example.com');
+      input.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await act(async () => button('modals.importSpec.import').click());
+    expect(onImport).toHaveBeenCalledTimes(1);
+    expect(
+      onImport.mock.calls[0][0].map((a: { url: string }) => a.url),
+    ).toEqual([
+      'https://uploads.example.com/files',
+      'https://api.example.com/files',
+    ]);
+  });
+});

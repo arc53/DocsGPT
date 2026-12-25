@@ -10,6 +10,7 @@ import logging
 import re
 from itertools import islice
 from typing import Any, Dict, List, Optional, Set, Tuple
+from urllib.parse import urlsplit
 
 import yaml
 
@@ -163,8 +164,11 @@ def _operation_base_url(path_item: Dict[str, Any], operation: Dict[str, Any], ba
     """The base URL an OpenAPI 3 operation is sent to.
 
     An operation's ``servers`` replace its path item's, and a path item's replace the spec's.
-    Only an absolute ``http(s)://`` override is used: a relative server URL resolves against the
-    document's location, which the parser does not know, so it falls through to the next level.
+    An override is used only when, once its variables are filled, it is an ``http(s)`` URL with a
+    host and no ``{name}`` left. A relative server URL resolves against the document's location,
+    which the parser does not know; a URL without a host, or with a variable that has no default
+    or would grow past ``MAX_BASE_URL_LENGTH``, cannot be called. Such an override falls through
+    to the next level.
 
     Args:
         path_item: The path item the operation belongs to.
@@ -172,8 +176,8 @@ def _operation_base_url(path_item: Dict[str, Any], operation: Dict[str, Any], ba
         base_url: The spec's base URL, from :func:`_get_base_url`.
 
     Returns:
-        The first server URL of the operation, else of the path item, that is absolute once its
-        variables are filled, without a trailing slash; otherwise ``base_url``.
+        The first usable server URL of the operation, else of the path item, without a trailing
+        slash; otherwise ``base_url``.
     """
     for servers in (operation.get("servers"), path_item.get("servers")):
         if not (servers and isinstance(servers, list) and isinstance(servers[0], dict)):
@@ -182,7 +186,14 @@ def _operation_base_url(path_item: Dict[str, Any], operation: Dict[str, Any], ba
         if not isinstance(url, str) or not url:
             continue
         filled = _fill_server_variables(url, servers[0].get("variables")).rstrip("/")
-        if filled.lower().startswith(("http://", "https://")):
+        if re.search(r"\{[^{}]+\}", filled):
+            continue
+        try:
+            parts = urlsplit(filled)
+            usable = parts.scheme.lower() in ("http", "https") and bool(parts.hostname)
+        except ValueError:
+            usable = False
+        if usable:
             return filled
     return base_url
 

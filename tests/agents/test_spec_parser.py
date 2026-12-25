@@ -1726,6 +1726,62 @@ class TestOperationServers:
             "https://uploads.github.com/repos/{owner}/{repo}/releases/{release_id}/assets"
         ]
 
+    @pytest.mark.parametrize(
+        "server",
+        [
+            {"url": "https://?bad"},
+            {"url": "https:///files"},
+            {"url": "https://[::1/v1"},
+            {"url": "https://{region}.uploads.example.com", "variables": {"region": {}}},
+            {"url": "https://up.example.com/" + "{a}" * 100, "variables": {"a": {"default": "x" * 1000}}},
+        ],
+    )
+    def test_unusable_operation_servers_fall_back_to_the_path_item_servers(self, server):
+        urls = _urls_by_action(
+            {
+                "/files": {
+                    "servers": [{"url": "https://uploads.example.com"}],
+                    "post": {"operationId": "uploadFile", "servers": [server]},
+                }
+            }
+        )
+        assert urls == {"uploadFile": "https://uploads.example.com/files"}
+
+    @pytest.mark.parametrize(
+        "server",
+        [
+            {"url": "https://?bad"},
+            {"url": "https://{region}.uploads.example.com", "variables": {"region": {}}},
+            {"url": "https://up.example.com/" + "{a}" * 100, "variables": {"a": {"default": "x" * 1000}}},
+        ],
+    )
+    def test_unusable_path_item_servers_fall_back_to_the_spec_servers(self, server):
+        urls = _urls_by_action({"/files": {"servers": [server], "get": {"operationId": "listFiles"}}})
+        assert urls == {"listFiles": "https://api.example.com/files"}
+
+    def test_expanded_variables_and_endpoint_placeholders_are_kept(self):
+        server = {
+            "url": "https://{region}.uploads.example.com/{version}",
+            "variables": {"region": {"default": "eu"}, "version": {"default": "v1"}},
+        }
+        urls = _urls_by_action({"/repos/{owner}/files": {"post": {"operationId": "uploadFile", "servers": [server]}}})
+        assert urls == {"uploadFile": "https://eu.uploads.example.com/v1/repos/{owner}/files"}
+
+    def test_expansion_up_to_the_length_limit_is_used(self):
+        default = "x" * (MAX_BASE_URL_LENGTH - len("https://up.example.com/"))
+        server = {"url": "https://up.example.com/{a}", "variables": {"a": {"default": default}}}
+        urls = _urls_by_action({"/files": {"get": {"operationId": "listFiles", "servers": [server]}}})
+        assert urls == {"listFiles": f"https://up.example.com/{default}/files"}
+
+    def test_top_level_server_with_a_placeholder_left_is_unchanged(self):
+        spec = {
+            "openapi": "3.0.0",
+            "servers": [{"url": "https://{region}.api.example.com", "variables": {"region": {}}}],
+            "paths": {"/files": {"get": {"operationId": "listFiles"}}},
+        }
+        _, actions = parse_spec(json.dumps(spec))
+        assert [action["url"] for action in actions] == ["https://{region}.api.example.com/files"]
+
 
 @pytest.mark.unit
 @pytest.mark.parametrize("version", ["openapi: 3.0", "openapi: 3.1", "swagger: 2.0"])
