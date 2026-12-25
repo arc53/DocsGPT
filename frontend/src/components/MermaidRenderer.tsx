@@ -12,6 +12,7 @@ import {
 
 import { selectStatus } from '../conversation/conversationSlice';
 import { useDarkTheme } from '../hooks';
+import { downloadBlob } from '../utils/browserUtils';
 import { renderMermaidDiagram } from './mermaidSecurity';
 import { Alert, AlertDescription } from './ui/alert';
 import { Button } from './ui/button';
@@ -41,6 +42,34 @@ function rememberDiagram(
   drawnDiagrams.set(key, diagram);
   if (drawnDiagrams.size > DRAWN_CACHE_SIZE)
     drawnDiagrams.delete(drawnDiagrams.keys().next().value as string);
+}
+
+/** 14px text in a drawing never gets smaller than 12px; past that it scrolls. */
+const SMALLEST_SCALE = 0.86;
+
+/** Put a drawing in place, no smaller than its text can be read. */
+function showDiagram(
+  host: HTMLElement,
+  { svg, bindFunctions }: Pick<RenderResult, 'svg' | 'bindFunctions'>,
+): void {
+  // Mermaid strict mode sanitizes this generated SVG before it is returned.
+  host.innerHTML = svg;
+  const drawing = host.querySelector('svg');
+  const width = Number(drawing?.getAttribute('viewBox')?.split(' ')[2]);
+  if (drawing && width) {
+    drawing.style.minWidth = `${Math.round(width * SMALLEST_SCALE)}px`;
+    drawing.style.height = 'auto';
+  }
+  bindFunctions?.(host);
+  // A wide drawing opens where it starts: a tree at its root, not at an empty corner.
+  const frame = host.parentElement;
+  const first = host.querySelector('.node')?.getBoundingClientRect();
+  if (frame && first)
+    frame.scrollLeft +=
+      first.x +
+      first.width / 2 -
+      frame.getBoundingClientRect().x -
+      frame.clientWidth / 2;
 }
 
 const MermaidRenderer: React.FC<MermaidRendererProps> = ({
@@ -123,8 +152,7 @@ const MermaidRenderer: React.FC<MermaidRendererProps> = ({
     const host = diagramRef.current;
     if (!isCurrentlyLoading && code && drawn && host) {
       setError(null);
-      host.innerHTML = drawn.svg;
-      drawn.bindFunctions?.(host);
+      showDiagram(host, drawn);
       return;
     }
     const renderDiagram = async () => {
@@ -143,11 +171,7 @@ const MermaidRenderer: React.FC<MermaidRendererProps> = ({
           rememberDiagram(key, { svg, bindFunctions });
 
           const element = diagramRef.current;
-          if (element) {
-            // Mermaid strict mode sanitizes this generated SVG before it is returned.
-            element.innerHTML = svg;
-            bindFunctions?.(element);
-          }
+          if (element) showDiagram(element, { svg, bindFunctions });
         } catch (err) {
           if (cancelled) return;
           console.error('Error rendering mermaid diagram:', err);
@@ -166,127 +190,64 @@ const MermaidRenderer: React.FC<MermaidRendererProps> = ({
     };
   }, [code, isDarkTheme, isCurrentlyLoading]);
 
-  const downloadSvg = (): void => {
-    const element = document.getElementById(diagramId.current);
-    if (!element) return;
-    const svgElement = element.querySelector('svg');
-    if (!svgElement) return;
-
-    const svgClone = svgElement.cloneNode(true) as SVGElement;
-
-    if (!svgClone.hasAttribute('xmlns')) {
-      svgClone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-    }
-
-    if (!svgClone.hasAttribute('width') || !svgClone.hasAttribute('height')) {
-      const viewBox = svgClone.getAttribute('viewBox')?.split(' ') || [];
-      if (viewBox.length === 4) {
-        svgClone.setAttribute('width', viewBox[2]);
-        svgClone.setAttribute('height', viewBox[3]);
-      }
-    }
-
-    const serializer = new XMLSerializer();
-    const svgString = serializer.serializeToString(svgClone);
-
-    const svgBlob = new Blob(
-      [`<?xml version="1.0" encoding="UTF-8" standalone="no"?>\n${svgString}`],
-      { type: 'image/svg+xml' },
-    );
-
-    const url = URL.createObjectURL(svgBlob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'diagram.svg';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
-  };
-
-  const downloadPng = (): void => {
-    const element = document.getElementById(diagramId.current);
-    if (!element) return;
-
-    const svgElement = element.querySelector('svg');
-    if (!svgElement) return;
-
-    const svgClone = svgElement.cloneNode(true) as SVGElement;
-
-    if (!svgClone.hasAttribute('xmlns')) {
-      svgClone.setAttribute('xmlns', 'http://www.w3.org/2000/svg');
-    }
-
-    let width = parseInt(svgClone.getAttribute('width') || '0');
-    let height = parseInt(svgClone.getAttribute('height') || '0');
-
-    if (!width || !height) {
-      const viewBox = svgClone.getAttribute('viewBox')?.split(' ') || [];
-      if (viewBox.length === 4) {
-        width = parseInt(viewBox[2]);
-        height = parseInt(viewBox[3]);
-        svgClone.setAttribute('width', width.toString());
-        svgClone.setAttribute('height', height.toString());
-      } else {
-        width = 800;
-        height = 600;
-        svgClone.setAttribute('width', width.toString());
-        svgClone.setAttribute('height', height.toString());
-      }
-    }
-
-    const serializer = new XMLSerializer();
-    const svgString = serializer.serializeToString(svgClone);
-    const svgBase64 = btoa(unescape(encodeURIComponent(svgString)));
-    const dataUrl = `data:image/svg+xml;base64,${svgBase64}`;
-
-    const img = new Image();
-    img.crossOrigin = 'anonymous';
-
-    img.onload = function (): void {
-      const canvas = document.createElement('canvas');
-      canvas.width = width;
-      canvas.height = height;
-
-      const ctx = canvas.getContext('2d');
-      if (!ctx) {
-        console.error('Could not get canvas context');
-        return;
-      }
-
-      ctx.fillRect(0, 0, canvas.width, canvas.height);
-
-      ctx.drawImage(img, 0, 0, width, height);
-
-      try {
-        const pngUrl = canvas.toDataURL('image/png');
-        const link = document.createElement('a');
-        link.download = 'diagram.png';
-        link.href = pngUrl;
-        document.body.appendChild(link);
-        link.click();
-        document.body.removeChild(link);
-      } catch (e) {
-        console.error('Failed to create PNG:', e);
-        // Fallback to SVG download if PNG fails
-        downloadSvg();
-      }
+  /** The drawing for a file: always the light look, on white, at its own size. */
+  const fileSvg = async () => {
+    const { svg } = await renderMermaidDiagram({
+      id: `${diagramId.current}-render-${++renderSequence.current}`,
+      code,
+      isDarkTheme: false,
+      securityLevel: 'strict',
+    });
+    const host = document.createElement('div');
+    host.innerHTML = svg;
+    const drawing = host.querySelector('svg')!;
+    const [, , width, height] = drawing
+      .getAttribute('viewBox')!
+      .split(' ')
+      .map(Number);
+    drawing.setAttribute('width', String(width));
+    drawing.setAttribute('height', String(height));
+    drawing.style.background = '#fff';
+    return {
+      text: new XMLSerializer().serializeToString(drawing),
+      width,
+      height,
     };
-
-    img.src = dataUrl;
   };
 
-  const downloadMmd = (): void => {
-    const blob = new Blob([code], { type: 'text/plain' });
-    const url = URL.createObjectURL(blob);
-    const link = document.createElement('a');
-    link.href = url;
-    link.download = 'diagram.mmd';
-    document.body.appendChild(link);
-    link.click();
-    document.body.removeChild(link);
-    URL.revokeObjectURL(url);
+  const downloadSvg = async (): Promise<void> => {
+    const { text } = await fileSvg();
+    downloadBlob(new Blob([text], { type: 'image/svg+xml' }), 'diagram.svg');
   };
+
+  const downloadPng = async (): Promise<void> => {
+    try {
+      const { text, width, height } = await fileSvg();
+      const img = new Image();
+      img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`;
+      await img.decode();
+      const canvas = document.createElement('canvas');
+      // Twice the size, so the text is sharp in a document. Browsers draw at most 32,767px a side.
+      const scale = Math.min(2, 32000 / Math.max(width, height));
+      canvas.width = width * scale;
+      canvas.height = height * scale;
+      const ctx = canvas.getContext('2d')!;
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+      const png = await new Promise<Blob | null>((done) =>
+        canvas.toBlob(done, 'image/png'),
+      );
+      if (!png) throw new Error('The drawing is too big for a PNG');
+      downloadBlob(png, 'diagram.png');
+    } catch (e) {
+      console.error('Failed to create PNG:', e);
+      await downloadSvg();
+    }
+  };
+
+  const downloadMmd = (): void =>
+    downloadBlob(new Blob([code], { type: 'text/plain' }), 'diagram.mmd');
 
   const downloadOptions = [
     { label: t('mermaid.downloadAs', { format: 'SVG' }), action: downloadSvg },
@@ -328,12 +289,12 @@ const MermaidRenderer: React.FC<MermaidRendererProps> = ({
         </>
       }
     >
-      <div className="bg-card">
+      <div className="bg-background">
         {/* The loading box and the diagram's frame share a min-height: the
             frame is empty until Mermaid has drawn, and the turn shrank by
             the difference when the answer stopped streaming. */}
         {isCurrentlyLoading ? (
-          <div className="bg-card flex min-h-13 items-center justify-center p-4">
+          <div className="bg-background flex min-h-13 items-center justify-center p-4">
             <div className="text-muted-foreground text-sm">
               {t('mermaid.loading')}
             </div>
@@ -348,7 +309,7 @@ const MermaidRenderer: React.FC<MermaidRendererProps> = ({
           <>
             <div
               ref={containerRef}
-              className="no-scrollbar bg-card relative block min-h-13 w-full p-4"
+              className="no-scrollbar bg-background relative block min-h-13 w-full p-4"
               style={{
                 overflow: 'auto',
                 scrollbarWidth: 'none',
@@ -412,7 +373,7 @@ const MermaidRenderer: React.FC<MermaidRendererProps> = ({
               )}
               <pre
                 ref={diagramRef}
-                className="w-full select-none"
+                className="w-full font-sans whitespace-normal select-none [&>svg]:mx-auto"
                 id={diagramId.current}
                 key={`mermaid-${diagramId.current}`}
                 style={{
@@ -421,8 +382,6 @@ const MermaidRenderer: React.FC<MermaidRendererProps> = ({
                   transition: 'transform 0.2s ease',
                   cursor: 'default',
                   width: '100%',
-                  display: 'flex',
-                  justifyContent: 'center',
                 }}
               />
             </div>

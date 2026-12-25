@@ -797,6 +797,15 @@ family; never hand-build a `<pre>` in a Card. Text is `font-mono text-xs`
   surface) over the highlighted source, which keeps its
   lines (`white-space: pre`) and scrolls sideways inside the frame. The
   Mermaid diagram uses the same `CodeFrame`.
+- **Mermaid drawings** get their look from `mermaidTheme`
+  (`components/mermaidTheme.ts`), which reads the theme tokens: Inter, soft
+  fills with a 1px line, the series colours in the order of the charts, on
+  `background`. A drawing can't set its own theme, font or CSS. A colour it
+  brings becomes the nearest series colour (red stays red, in our red) and the
+  text on it stays `foreground`. Its 14px text never gets smaller than 12px: a
+  wide drawing scrolls sideways. Saved files and the saved-diagram preview are
+  always the light look on white. After a Mermaid update, look at every kind:
+  the CSS in that file names Mermaid's own classes.
 
 Every copy button in the family is the icon-only `CopyButton` at `sm`, drawn
 by the component; never `showText` there.

@@ -1,6 +1,8 @@
 const mermaidMock = vi.hoisted(() => ({
   initialize: vi.fn(),
   render: vi.fn(),
+  detectType: () => 'flowchart-v2',
+  mermaidAPI: { defaultConfig: {} },
 }));
 
 vi.mock('mermaid', () => ({ default: mermaidMock }));
@@ -89,7 +91,9 @@ describe('renderMermaidDiagram', () => {
       code,
     );
     expect(
-      mermaidMock.initialize.mock.calls.map(([config]) => config.theme),
-    ).toEqual(['default', 'dark']);
+      mermaidMock.initialize.mock.calls.map(
+        ([config]) => config.themeVariables.darkMode,
+      ),
+    ).toEqual([false, true]);
   });
 });

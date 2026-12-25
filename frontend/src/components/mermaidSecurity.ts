@@ -1,5 +1,7 @@
 import mermaid, { type RenderResult } from 'mermaid';
 
+import { lookKeys, mermaidTheme, recolour } from './mermaidTheme';
+
 export type MermaidSecurityLevel = 'strict' | 'sandbox';
 
 type MermaidRenderOptions = {
@@ -18,9 +20,12 @@ export function initializeSecureMermaid(
   isDarkTheme: boolean,
   securityLevel: MermaidSecurityLevel = 'strict',
 ): void {
+  const defaults = mermaid.mermaidAPI.defaultConfig;
   mermaid.initialize({
+    ...mermaidTheme(isDarkTheme),
+    // Mermaid's own list, plus the look: a drawing can't change these.
+    secure: [...(defaults.secure ?? []), ...lookKeys(defaults)],
     startOnLoad: false,
-    theme: isDarkTheme ? 'dark' : 'default',
     securityLevel,
     suppressErrorRendering: true,
   });
@@ -33,9 +38,12 @@ export function renderMermaidDiagram({
   isDarkTheme,
   securityLevel,
 }: MermaidRenderOptions): Promise<RenderResult> {
-  const render = () => {
+  const render = async () => {
+    // Mermaid measures the text, so our font has to be there first.
+    await document.fonts?.load('14px Inter').catch(() => undefined);
     initializeSecureMermaid(isDarkTheme, securityLevel);
-    return mermaid.render(id, code);
+    const kind = mermaid.detectType(code);
+    return mermaid.render(id, recolour(code, kind, isDarkTheme));
   };
   const result = renderQueue.then(render, render);
   renderQueue = result.then(

@@ -4,6 +4,8 @@ import { createRoot, type Root } from 'react-dom/client';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const renderMermaidDiagramMock = vi.hoisted(() => vi.fn());
+const downloadBlobMock = vi.hoisted(() => vi.fn());
+const isDark = vi.hoisted(() => ({ value: false }));
 
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
@@ -12,7 +14,8 @@ vi.mock('react-i18next', () => ({
   }),
 }));
 vi.mock('react-redux', () => ({ useSelector: () => 'idle' }));
-vi.mock('../hooks', () => ({ useDarkTheme: () => [false] }));
+vi.mock('../hooks', () => ({ useDarkTheme: () => [isDark.value] }));
+vi.mock('../utils/browserUtils', () => ({ downloadBlob: downloadBlobMock }));
 vi.mock('./CopyButton', () => ({ default: () => null }));
 vi.mock('./mermaidSecurity', () => ({
   renderMermaidDiagram: renderMermaidDiagramMock,
@@ -29,11 +32,14 @@ describe('MermaidRenderer', () => {
     document.body.appendChild(container);
     root = createRoot(container);
     renderMermaidDiagramMock.mockReset();
+    downloadBlobMock.mockReset();
+    isDark.value = false;
   });
 
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    vi.restoreAllMocks();
   });
 
   it('keeps its visible host when Mermaid removes its temporary render ID', async () => {
@@ -112,6 +118,89 @@ describe('MermaidRenderer', () => {
     ]);
   });
 
+  it('stops shrinking a wide drawing while its text can still be read', async () => {
+    renderMermaidDiagramMock.mockResolvedValue({
+      svg: '<svg viewBox="0 0 1000 200"></svg>',
+    });
+    await act(async () => {
+      root.render(
+        <MermaidRenderer code={'flowchart LR\nWide'} isLoading={false} />,
+      );
+    });
+    // 14px text at 0.86 is 12px.
+    expect(container.querySelector<SVGElement>('pre svg')!.style.minWidth).toBe(
+      '860px',
+    );
+  });
+
+  describe('files', () => {
+    async function download(format: string, code: string) {
+      isDark.value = true;
+      renderMermaidDiagramMock.mockResolvedValue({
+        svg: '<svg viewBox="0 0 300 200"></svg>',
+      });
+      await act(async () => {
+        root.render(<MermaidRenderer code={code} isLoading={false} />);
+      });
+      renderMermaidDiagramMock.mockClear();
+      await act(async () => {
+        container
+          .querySelector('button[aria-haspopup="menu"]')!
+          .dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+          );
+      });
+      await act(async () => {
+        Array.from(document.querySelectorAll<HTMLElement>('[role="menuitem"]'))
+          .find((item) => item.textContent === `mermaid.downloadAs ${format}`)!
+          .click();
+      });
+    }
+
+    it('saves the light drawing on white as SVG from a dark page', async () => {
+      await download('SVG', 'flowchart LR\nSvg');
+      expect(renderMermaidDiagramMock).toHaveBeenCalledWith(
+        expect.objectContaining({ isDarkTheme: false }),
+      );
+      const [blob, name] = downloadBlobMock.mock.calls[0];
+      expect(name).toBe('diagram.svg');
+      const text = await (blob as Blob).text();
+      expect(text).toContain('width="300"');
+      expect(text).toContain('height="200"');
+      expect(text).toMatch(/background:\s*(#fff|white)/);
+    });
+
+    it('saves the PNG on white at twice the size', async () => {
+      const painted: unknown[] = [];
+      const canvas = { fillStyle: '' };
+      vi.spyOn(HTMLImageElement.prototype, 'decode').mockResolvedValue();
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue(
+        Object.assign(canvas, {
+          fillRect: (...box: number[]) => painted.push(canvas.fillStyle, box),
+          drawImage: () => painted.push('drawing'),
+        }) as unknown as null,
+      );
+      vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(
+        (done) => done(new Blob(['png'])),
+      );
+      await download('PNG', 'flowchart LR\nPng');
+      expect(painted).toEqual(['#fff', [0, 0, 600, 400], 'drawing']);
+      expect(downloadBlobMock).toHaveBeenCalledWith(
+        expect.any(Blob),
+        'diagram.png',
+      );
+    });
+
+    it('saves the source as it was written', async () => {
+      await download('MMD', 'flowchart LR\nstyle A fill:#f00');
+      const [blob, name] = downloadBlobMock.mock.calls[0];
+      expect(name).toBe('diagram.mmd');
+      expect(await (blob as Blob).text()).toBe(
+        'flowchart LR\nstyle A fill:#f00',
+      );
+    });
+  });
+
   it('shows Code as a pressed pill toggle', async () => {
     renderMermaidDiagramMock.mockResolvedValue({ svg: '<svg></svg>' });
     await act(async () => {
@@ -145,9 +234,9 @@ describe('MermaidRenderer', () => {
     expect(header.textContent).toContain('mermaid');
     expect(header.className).toContain('bg-answer-surface');
     expect(header.className).not.toContain('bg-muted');
-    // The diagram body keeps its card fill.
+    // The diagram stands on the page's own colour, as its labels do.
     expect(
-      container.querySelector('pre[id^="mermaid-"]')!.closest('.bg-card'),
+      container.querySelector('pre[id^="mermaid-"]')!.closest('.bg-background'),
     ).not.toBeNull();
   });
 });

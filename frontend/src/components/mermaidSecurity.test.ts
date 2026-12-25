@@ -1,3 +1,6 @@
+// @ts-expect-error -- the app has no Node types, and Vitest empties CSS imports
+import { readFileSync } from 'node:fs';
+
 import mermaid from 'mermaid';
 
 import { initializeSecureMermaid } from './mermaidSecurity';
@@ -5,6 +8,9 @@ import { initializeSecureMermaid } from './mermaidSecurity';
 describe('initializeSecureMermaid', () => {
   beforeEach(() => {
     document.body.replaceChildren();
+    const tokens = document.createElement('style');
+    tokens.textContent = readFileSync('src/index.css', 'utf8');
+    document.head.replaceChildren(tokens);
   });
 
   it('ignores security-level downgrade attempts in init directives', async () => {
@@ -22,6 +28,26 @@ describe('initializeSecureMermaid', () => {
     expect(mermaid.mermaidAPI.getConfig().securityLevel).toBe('strict');
   });
 
+  it('keeps our look when a drawing brings its own', async () => {
+    initializeSecureMermaid(false);
+    const before = mermaid.mermaidAPI.getConfig();
+
+    await mermaid.parse(
+      [
+        "%%{init: {'theme':'forest','look':'handDrawn','themeCSS':'.node{opacity:0}','themeVariables':{'primaryColor':'#ff0000'},'sequence':{'messageFontFamily':'Courier'}}}%%",
+        'flowchart LR',
+        '  A --> B',
+      ].join('\n'),
+    );
+
+    const after = mermaid.mermaidAPI.getConfig();
+    expect(after.theme).toBe('base');
+    expect(after.look).toBe('classic');
+    expect(after.themeCSS).toBe(before.themeCSS);
+    expect(after.themeVariables).toEqual(before.themeVariables);
+    expect(after.sequence).toEqual(before.sequence);
+  });
+
   it('continues to accept ordinary diagrams', async () => {
     initializeSecureMermaid(true);
 
@@ -30,6 +56,9 @@ describe('initializeSecureMermaid', () => {
     );
 
     expect(parsed).toMatchObject({ diagramType: 'flowchart-v2' });
-    expect(mermaid.mermaidAPI.getConfig().theme).toBe('dark');
+    expect(mermaid.mermaidAPI.getConfig()).toMatchObject({
+      theme: 'base',
+      themeVariables: { darkMode: true },
+    });
   });
 });
