@@ -35,7 +35,7 @@ in the file (such as `DOCSGPT_IMAGE_TAG`); without it they fall back to their
 defaults. `docsgpt up` and the standalone file work the same way; see
 [Docker Deployment](/Deploying/Docker-Deploying).
 
-### Managed Postgres (Neon, RDS, Supabase, Cloud SQL)
+### Managed Postgres (Neon, RDS, Supabase, Cloud SQL, Prisma Postgres)
 
 Point `POSTGRES_URI` at the provider-given URI. The app applies the
 schema on first boot.
@@ -44,6 +44,21 @@ schema on first boot.
 export POSTGRES_URI="postgresql://user:pass@host/docsgpt?sslmode=require"
 uvicorn docsgpt.asgi:asgi_app --host 0.0.0.0 --port 7091
 ```
+
+The URI a provider gives you usually names a database that already exists
+(`postgres` on Prisma Postgres, for example). DocsGPT runs in it as is, so
+you only need to change the name if you want a separate `docsgpt` database.
+`AUTO_CREATE_DB` can create that database on a direct connection if the role
+has the `CREATEDB` privilege (see [How auto-bootstrap works](#how-auto-bootstrap-works)).
+
+If the provider gives you both a pooled and a direct host, run every migration
+against the direct host. Migrations and the libc check that runs before them
+take session-level advisory locks, which a transaction-mode pooler doesn't
+hold reliably. On Prisma Postgres that means `db.prisma.io` rather than
+`pooled.db.prisma.io`. To serve the app through the pooler, set
+`AUTO_MIGRATE=false` on the app and run one of the
+[migration commands](#production-hardening) with `POSTGRES_URI` pointing at
+the direct host before each rollout.
 
 ### Bare-metal Postgres
 
