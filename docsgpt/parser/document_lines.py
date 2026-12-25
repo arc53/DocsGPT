@@ -373,7 +373,9 @@ def _ocr_missing_pdf_pages(data: bytes, safe_name: str, indices: List[int]) -> D
             _ocr_skipped.set({"reason": "unavailable", "pages": len(indices)})
             return {}
         except TransientParseError:
-            raise  # Keep rate limits and retryable failures on the existing error path.
+            logger.warning("OCR temporarily failed for %s; keeping text pages", safe_name, exc_info=True)
+            _ocr_skipped.set({"reason": "failed", "pages": len(indices)})
+            return {}
         except Exception:  # Match AnyDoc's policy of retaining text pages on OCR failure.
             logger.warning("OCR failed for %s; keeping text pages", safe_name, exc_info=True)
             _ocr_skipped.set({"reason": "failed", "pages": len(indices)})

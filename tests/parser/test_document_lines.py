@@ -93,6 +93,46 @@ def mixed_ocr_enabled(monkeypatch):
 
 
 @pytest.mark.unit
+def test_mixed_pdf_rate_limit_keeps_text_and_marks_ocr_skipped(monkeypatch, mixed_ocr_enabled):
+    from docsgpt.parser import document_reader
+    from docsgpt.parser.file.ocr_parser import OcrRateLimitedError
+
+    class _Parser:
+        ocr_enabled = True
+        parser_config_set = True
+
+        def ocr_pages(self, path, indices, skip_failed=False):
+            raise OcrRateLimitedError("rate limited")
+
+    monkeypatch.setattr(document_reader, "_pick_parser", lambda *args, **kwargs: _Parser())
+    out = extract_document_lines(_mixed_pdf_bytes(), "mixed.pdf")
+    assert out == {
+        "lines": ["(p.1) First text", "(p.3) Last text"],
+        "tables": [],
+        "ocr_skipped": {"reason": "failed", "pages": 1},
+    }
+
+
+@pytest.mark.unit
+def test_scanned_pdf_transient_failure_still_returns_error(monkeypatch):
+    pytest.importorskip("reportlab")
+    from reportlab.pdfgen import canvas
+
+    from docsgpt.parser.file.base_parser import TransientParseError
+
+    buf = io.BytesIO()
+    pdf = canvas.Canvas(buf)
+    pdf.showPage()
+    pdf.save()
+
+    def fail_parse(*args):
+        raise TransientParseError("rate limited")
+
+    monkeypatch.setattr(document_lines, "_parse_with_configured_parser", fail_parse)
+    assert extract_document_lines(buf.getvalue(), "scan.pdf") == {"error": "could not read the pdf document."}
+
+
+@pytest.mark.unit
 def test_selective_ocr_markdown_table_keeps_page_markers_and_spans(monkeypatch):
     monkeypatch.setattr(
         document_lines, "_ocr_missing_pdf_pages",
