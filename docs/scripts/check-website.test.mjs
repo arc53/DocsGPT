@@ -3,8 +3,9 @@ import assert from 'node:assert/strict';
 import { once } from 'node:events';
 import { createServer } from 'node:http';
 import { test } from 'node:test';
+import { setTimeout } from 'node:timers/promises';
 
-import { fetchText, readWebsite, sitemapLocations, sitemapRoutes, websiteProblems } from './check-website.mjs';
+import { fetchText, liveRoutes, readWebsite, sitemapLocations, sitemapRoutes, websiteProblems } from './check-website.mjs';
 
 const page = (fields) => `---\ntitle: Guide\n${fields}lastUpdated: 2026-03-01\n---\n\n# Guide\n\nwebsite: /not/frontmatter\n`;
 const CATALOGUE = { '/product/agents': 'Private AI agents', '/deploy': 'Deployment options' };
@@ -64,6 +65,17 @@ test('a sitemap request follows no redirect', async (t) => {
   await assert.rejects(fetchText(`${origin}/sitemap.xml`), /answered 302/);
   assert.deepEqual(asked, ['/sitemap.xml']);
   assert.equal(await fetchText(`${origin}/sitemap-0.xml`), '<urlset></urlset>');
+});
+
+test('the time limit covers all the sitemaps together, not each one', async (t) => {
+  const names = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h'].map((name) => `https://www.docsgpt.cloud/${name}.xml`);
+  const index = `<sitemapindex>${names.map((url) => `<sitemap><loc>${url}</loc></sitemap>`).join('')}</sitemapindex>`;
+  // Each answer is slow but well inside the limit; the eight in a row are not.
+  t.mock.method(globalThis, 'fetch', async (url, { signal }) => {
+    await setTimeout(50, undefined, { signal });
+    return new Response(names.includes(url) ? '<urlset></urlset>' : index);
+  });
+  await assert.rejects(liveRoutes(200), { name: /AbortError|TimeoutError/ });
 });
 
 test('lists the sitemaps a sitemap index names', () => {

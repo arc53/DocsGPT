@@ -130,12 +130,13 @@ function listPages(dir) {
  * Fetches a URL's text. A redirect is not followed, since it could lead to another origin.
  *
  * @param {string} url The URL.
+ * @param {AbortSignal} [signal] Ends the request early.
  * @returns {Promise<string>} The body; it throws on a failed request, a redirect or an error status.
  */
-export async function fetchText(url) {
+export async function fetchText(url, signal) {
   const response = await fetch(url, {
     redirect: 'manual',
-    signal: AbortSignal.timeout(20_000),
+    signal,
     headers: { 'User-Agent': 'docs-link-check' },
   });
   if (!response.ok) throw new Error(`${url} answered ${response.status}`);
@@ -145,17 +146,19 @@ export async function fetchText(url) {
 /**
  * Reads the routes the website serves, from its sitemap index and the sitemaps it names.
  *
- * @returns {Promise<Set<string>>} The routes.
+ * @param {number} [limit] Milliseconds all the requests may take together, so a slow website can't hold up the job.
+ * @returns {Promise<Set<string>>} The routes; it throws when the time is up.
  */
-async function liveRoutes() {
-  const index = await fetchText(SITEMAP);
+export async function liveRoutes(limit = 30_000) {
+  const signal = AbortSignal.timeout(limit);
+  const index = await fetchText(SITEMAP, signal);
   const nested = sitemapLocations(index).filter((loc) => loc.endsWith('.xml'));
   if (!nested.length) return sitemapRoutes(index);
   const routes = new Set();
   for (const loc of nested) {
     // Only the website's own sitemaps: the index is fetched text, not a list to follow anywhere.
     if (new URL(loc).origin !== WEBSITE) continue;
-    for (const route of sitemapRoutes(await fetchText(loc))) routes.add(route);
+    for (const route of sitemapRoutes(await fetchText(loc, signal))) routes.add(route);
   }
   return routes;
 }
