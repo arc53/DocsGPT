@@ -298,7 +298,8 @@ spec:
 
       1. If `last_bot_review` exists for an earlier commit, its `body` is what you asked last time
          (`reviews_posted` counts your reviews so far). Go through it item by item: fixed, still
-         open, or no longer applies.
+         open, or no longer applies. When the author answered an item in `pr.recent_comments` since
+         `last_bot_review.at`, judge their reason as `pr_author_reply` does.
          `base_merges_only_since_review` true means the author only merged the base branch in since
          then; the relay skips those, so you see it only on a manual run.
       2. Decide the verdict and labels: `waiting-on-author` for `changes_needed`, `maintainer-review` for

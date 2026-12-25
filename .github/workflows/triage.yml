@@ -63,9 +63,9 @@ jobs:
     # A sweep sends several reviews and waits for each.
     timeout-minutes: ${{ github.event_name == 'schedule' && 60 || 20 }}
     env:
-      # The reviews earlier sweeps sent, kept in the Actions cache: a review that ended without
-      # a comment leaves no marker, and would otherwise be sent again every sweep.
-      TRIAGE_SENT_FILE: ${{ github.event_name == 'schedule' && '.triage-state/sent.txt' || '' }}
+      # The reviews earlier sweeps sent: a review that ended without a comment leaves no marker,
+      # and would otherwise be sent again every sweep.
+      TRIAGE_SENT_FILE: ${{ github.event_name == 'schedule' && 'triage-state/sent.txt' || '' }}
     permissions:
       actions: read
       checks: read
@@ -80,13 +80,25 @@ jobs:
           persist-credentials: false
           sparse-checkout: .github/triage
 
+      # An artifact, not the Actions cache: image builds fill the cache past its limit, and GitHub
+      # then evicts the record within hours. Read from scheduled runs only, since a fork's pull
+      # request can upload an artifact under any name.
       - name: Restore what earlier sweeps sent
         if: github.event_name == 'schedule'
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .triage-state
-          key: triage-sweep-sent-${{ github.run_id }}-${{ github.run_attempt }}
-          restore-keys: triage-sweep-sent-
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          repo="repos/$GITHUB_REPOSITORY/actions"
+          runs=$(gh api "$repo/workflows/triage.yml/runs?event=schedule&per_page=30" --jq '.workflow_runs[].id')
+          for run in $runs; do
+            found=$(gh api "$repo/runs/$run/artifacts?name=triage-sweep-sent" --jq 'any(.artifacts[]; .expired | not)')
+            if [ "$found" = true ]; then
+              gh run download "$run" --repo "$GITHUB_REPOSITORY" --name triage-sweep-sent --dir triage-state
+              echo "Restored $(wc -l < "$TRIAGE_SENT_FILE") keys from run $run"
+              exit 0
+            fi
+          done
+          echo "::warning::No record of what earlier sweeps sent; reviews that ended without a comment are sent again."
 
       - name: Collect the facts
         id: facts
@@ -134,9 +146,13 @@ jobs:
           fi
           exit "$failed"
 
+      # Every sweep, also one that sent nothing: the next one looks at the latest runs only.
       - name: Remember what this sweep sent
-        if: always() && github.event_name == 'schedule' && steps.facts.outputs.send == 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        if: always() && github.event_name == 'schedule'
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: .triage-state
-          key: triage-sweep-sent-${{ github.run_id }}-${{ github.run_attempt }}
+          name: triage-sweep-sent
+          path: ${{ env.TRIAGE_SENT_FILE }}
+          if-no-files-found: ignore
+          overwrite: true
+          retention-days: 30

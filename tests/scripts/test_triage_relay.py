@@ -1327,3 +1327,38 @@ class TestPrAuthorReply:
         [(kind, facts, key, trigger)] = relay.jobs_for(Comments(), decision, {}, BOT, SKIP)
         assert (kind, key) == ("pr_author_reply", "pr-3523-pr_author_reply-99")
         assert trigger["comment"]["body"] == "Fixed the locale keys"
+
+    @pytest.mark.parametrize(
+        ("overrides", "sent"),
+        [
+            ({"ci": {"state": "pending"}}, False),
+            ({"coderabbit": {"status": "pending"}}, False),
+            # The new commit's checks are done: its review may already have run without the comment.
+            ({}, True),
+            # No review of a new commit is coming, so the comment would stay unanswered.
+            ({"ci": {"state": "pending"}, "head_sha": "old"}, True),
+            ({"ci": {"state": "pending"}, "base_merges_only_since_review": True}, True),
+            ({"ci": {"state": "pending"}, "draft": True}, True),
+            ({"ci": {"state": "pending"}, "last_bot_review": None}, True),
+        ],
+    )
+    def test_a_comment_on_a_new_commit_waits_for_its_review(self, monkeypatch, overrides, sent):
+        facts = {
+            "number": 7,
+            "author": {"login": "dev"},
+            "draft": False,
+            "head_sha": "new",
+            "ci": {"state": "success"},
+            "coderabbit": {"status": "success"},
+            "last_bot_review": {"sha": "old", "ci": "success"},
+            **overrides,
+        }
+        monkeypatch.setattr(relay, "pr_facts", lambda gh, number, bot: facts)
+        monkeypatch.setattr(relay, "author_facts", lambda gh, login, association: {"login": login})
+
+        class Comments:
+            def get(self, path: str, **params) -> dict:
+                return _comment("Done", login="dev") | {"created_at": "2026-12-22T10:00:00Z"}
+
+        decision = {"kind": "pr_author_reply", "number": 7, "comment_id": 99}
+        assert bool(relay.jobs_for(Comments(), decision, {}, BOT, SKIP)) is sent
