@@ -527,21 +527,27 @@ class KeptPages:
             self._pages = self.cache.load_pages(self.content_sha256)
         return dict(self._pages)
 
-    def save(self, pages: Dict[int, str]) -> None:
+    def save(self, pages: Dict[int, str]) -> bool:
         """Keep the pages recognised so far, or, with none, forget the record: the parse finished.
 
         Args:
             pages: Page index -> recognised text.
+
+        Returns:
+            Whether the write was permitted and completed.
         """
         if _read_only_pages.get() or not (self.writable() if callable(self.writable) else self.writable):
-            return
+            return False
         if pages:
             if self.cache.store_pages(self.content_sha256, pages):
                 self._pages = dict(pages)
+                return True
+            return False
         elif self._pages is None or self._pages:
             # Nothing was ever stored when ``load`` found nothing: no query for that.
             self.cache.drop_pages(self.content_sha256)
             self._pages = {}
+        return True
 
     def retire(self) -> None:
         """Discard a loaded checkpoint after a complete parse has been stored."""

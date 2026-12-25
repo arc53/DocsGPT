@@ -532,7 +532,7 @@ class TestReaderWhenOcrIsRefused:
 
 @pytest.fixture
 def stored_pages(pg_conn, monkeypatch):
-    """The parse cache on, in the test's database."""
+    """The parse cache on, in the test's database, with the reader holding its lock."""
     from tests.parser.test_parse_cache import MemoryStorage
 
     @contextmanager
@@ -547,6 +547,9 @@ def stored_pages(pg_conn, monkeypatch):
     monkeypatch.setattr(settings, "PARSE_CACHE_ENABLED", True)
     monkeypatch.setattr(settings, "POSTGRES_URI", "postgresql://test")
     monkeypatch.setattr(settings, "OCR_RENDER_DPI", 72)
+    monkeypatch.setattr(parse_cache.ParseLock, "acquire", lambda self: True)
+    monkeypatch.setattr(parse_cache.ParseLock, "owned", lambda self: True)
+    monkeypatch.setattr(parse_cache.ParseLock, "release", lambda self: None)
     return pg_conn
 
 

@@ -7908,6 +7908,16 @@ def run_parse_document(artifact_id, parent, user_id, options):
     if not version or not version.get("storage_path"):
         return {"status": "error", "error": f"input artifact {artifact_id} has no stored content."}
 
+    if options.get("output") == "lines" and (
+        "expected_format_version" in options or "expected_parser_fingerprint" in options
+    ):
+        from docsgpt.parser import document_lines
+
+        if (type(options.get("expected_format_version")) is not int
+                or options["expected_format_version"] != document_lines.FORMAT_VERSION
+                or options.get("expected_parser_fingerprint") != document_lines.parser_fingerprint()):
+            return {"status": "error", "error": "Incompatible document parser version or settings. Please retry."}
+
     display_name = version.get("filename") or artifact.get("title") or str(resolved_id)
     filename = safe_filename(display_name)
     try:

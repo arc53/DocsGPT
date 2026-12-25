@@ -7,6 +7,7 @@ the real ``tesseract`` binary skips when it is not on PATH.
 import shutil
 import subprocess
 import sys
+from concurrent.futures import CancelledError
 from pathlib import Path
 from unittest.mock import MagicMock, patch
 
@@ -663,6 +664,163 @@ class TestExtractorWiring:
 
 @pytest.mark.unit
 class TestScannedPageProbe:
+    def test_reader_retries_only_missing_pages_when_checkpoint_write_raises(self, tmp_path, monkeypatch, settings, caplog):
+        from docsgpt.parser import parse_cache
+        from docsgpt.parser.file import bulk
+        from tests.parser.file.test_deepseek_ocr_api import _image_pdf as tagged_pdf
+        from tests.parser.file.test_ocr_rate_limits import ScriptedEngine, _tagging_render
+
+        pdf = tagged_pdf(tmp_path / "scan.pdf", pages=3)
+        engine = ScriptedEngine(fail={2: op.OcrRateLimitedError("rate limited")})
+        parser = op.NativeOcrPdfParser(engine=engine)
+        monkeypatch.setattr(op, "render_dpi", lambda: 72)
+        monkeypatch.setattr(op, "_render_page", _tagging_render({0, 1, 2}))
+        monkeypatch.setattr(settings, "PARSE_CACHE_ENABLED", True)
+        monkeypatch.setattr(settings, "POSTGRES_URI", "postgresql://stub")
+        monkeypatch.setattr(parse_cache.ParseLock, "acquire", lambda self: True)
+        monkeypatch.setattr(parse_cache.ParseLock, "owned", lambda self: True)
+        monkeypatch.setattr(parse_cache.ParseLock, "release", lambda self: None)
+        monkeypatch.setattr(parse_cache.ParseCache, "lookup", lambda *a: None)
+        monkeypatch.setattr(parse_cache.ParseCache, "load_pages", lambda *a: {0: "shared page"})
+
+        def failed_checkpoint(*args):
+            raise RuntimeError("checkpoint write failed")
+
+        monkeypatch.setattr(parse_cache.ParseCache, "store_pages", failed_checkpoint)
+        monkeypatch.setattr(parse_cache.ParseCache, "store", lambda *a: True)
+        monkeypatch.setattr(parse_cache.ParseCache, "drop_pages", lambda *a: None)
+        monkeypatch.setattr(bulk, "_sleep", lambda seconds: None)
+        reader = bulk.SimpleDirectoryReader(
+            input_files=[str(pdf)], file_extractor={".pdf": parser}, parse_cache_user="alice", build_structure=False,
+        )
+
+        docs = reader.load_data()
+
+        assert engine.sent == [1, 2, 2]
+        assert all(text in docs[0].text for text in ("shared page", "page 1 recognised words", "page 2 recognised words"))
+        assert "checkpoint write failed" in caplog.text
+        assert not parser._kept_pages
+
+    @pytest.mark.parametrize("lock_mode", ["disabled", "redis_unavailable"])
+    def test_reader_retries_only_missing_pages_without_a_lock(self, tmp_path, monkeypatch, settings, lock_mode):
+        from docsgpt.parser import parse_cache
+        from docsgpt.parser.file import bulk
+        from tests.parser.file.test_deepseek_ocr_api import _image_pdf as tagged_pdf
+        from tests.parser.file.test_ocr_rate_limits import ScriptedEngine, _tagging_render
+
+        pdf = tagged_pdf(tmp_path / "scan.pdf", pages=2)
+        engine = ScriptedEngine(fail={1: op.OcrRateLimitedError("rate limited")})
+        parser = op.NativeOcrPdfParser(engine=engine)
+        monkeypatch.setattr(op, "render_dpi", lambda: 72)
+        monkeypatch.setattr(op, "_render_page", _tagging_render({0, 1}))
+        monkeypatch.setattr(settings, "PARSE_CACHE_ENABLED", True)
+        monkeypatch.setattr(settings, "POSTGRES_URI", "postgresql://stub")
+        monkeypatch.setattr(settings, "PARSE_CACHE_LOCK_WAIT", 0 if lock_mode == "disabled" else 1)
+        monkeypatch.setattr(parse_cache, "get_redis_instance", lambda: None)
+        monkeypatch.setattr(parse_cache.ParseCache, "lookup", lambda *a: None)
+        monkeypatch.setattr(parse_cache.ParseCache, "load_pages", lambda *a: {})
+        monkeypatch.setattr(parse_cache.ParseCache, "store", lambda *a: True)
+        monkeypatch.setattr(bulk, "_sleep", lambda seconds: None)
+        reader = bulk.SimpleDirectoryReader(
+            input_files=[str(pdf)], file_extractor={".pdf": parser}, parse_cache_user="alice", build_structure=False,
+        )
+
+        docs = reader.load_data()
+
+        assert engine.sent == [0, 1, 1]
+        assert "page 0 recognised words" in docs[0].text and "page 1 recognised words" in docs[0].text
+        assert not parser._kept_pages
+
+    def test_failed_full_cache_store_preserves_checkpoint(self, tmp_path, monkeypatch, settings):
+        from docsgpt.parser import parse_cache
+        from docsgpt.parser.file import bulk
+
+        pdf = _image_pdf(tmp_path / "scan.pdf")
+        parser = op.NativeOcrPdfParser(engine=FakeEngine([]))
+        checkpoint = {0: "recognized page"}
+        monkeypatch.setattr(settings, "PARSE_CACHE_ENABLED", True)
+        monkeypatch.setattr(settings, "POSTGRES_URI", "postgresql://stub")
+        monkeypatch.setattr(parse_cache.ParseLock, "acquire", lambda self: True)
+        monkeypatch.setattr(parse_cache.ParseLock, "owned", lambda self: True)
+        monkeypatch.setattr(parse_cache.ParseLock, "release", lambda self: None)
+        monkeypatch.setattr(parse_cache.ParseCache, "lookup", lambda *a: None)
+        monkeypatch.setattr(parse_cache.ParseCache, "load_pages", lambda *a: dict(checkpoint))
+        monkeypatch.setattr(parse_cache.ParseCache, "drop_pages", lambda *a: checkpoint.clear())
+        stores = []
+
+        def failed_store(*args):
+            stores.append(args)
+            return False
+
+        monkeypatch.setattr(parse_cache.ParseCache, "store", failed_store)
+        reader = bulk.SimpleDirectoryReader(
+            input_files=[str(pdf)], file_extractor={".pdf": parser}, parse_cache_user="alice", build_structure=False,
+        )
+        assert "recognized page" in reader.load_data()[0].text
+        assert len(stores) == 1
+        assert parse_cache.ParseCache("alice").load_pages("sha") == {0: "recognized page"}
+        assert not parser._kept_pages
+
+    def test_complete_parse_keeps_checkpoint_until_result_is_stored(self, tmp_path, monkeypatch):
+        from unittest.mock import Mock
+
+        from docsgpt.parser.parse_cache import keeping_pages
+
+        pdf = _image_pdf(tmp_path / "scan.pdf")
+        cache = Mock()
+        cache.load_pages.return_value = {0: "recognized page"}
+        parser = op.NativeOcrPdfParser(engine=FakeEngine([]))
+        with keeping_pages(cache, "sha") as kept:
+            assert "recognized page" in parser.parse_file(pdf)
+            cache.drop_pages.assert_not_called()
+            kept.retire()
+        cache.drop_pages.assert_called_once_with("sha")
+
+    @pytest.mark.parametrize("failure", ["unlocked", "store_failed"])
+    def test_retry_keeps_only_new_local_pages_when_shared_write_fails(self, failure):
+        from unittest.mock import Mock
+
+        from docsgpt.parser.parse_cache import keeping_pages
+
+        cache = Mock()
+        cache.load_pages.return_value = {0: "shared old"}
+        cache.store_pages.return_value = False
+        parser = op.NativeOcrPdfParser(engine=FakeEngine([]))
+        with keeping_pages(cache, "sha", writable=failure != "unlocked"):
+            parser._keep("key", {0: "shared old", 1: "new local"})
+        cache.load_pages.return_value = {2: "newer shared"}
+        with keeping_pages(cache, "sha", writable=False):
+            assert parser._kept("key") == {1: "new local", 2: "newer shared"}
+
+    @pytest.mark.parametrize("error_type", [ValueError, DocumentParseError, CancelledError])
+    def test_checkpoint_does_not_hide_unrelated_errors(self, error_type):
+        from unittest.mock import Mock
+
+        from docsgpt.parser.parse_cache import keeping_pages
+
+        cache = Mock()
+        cache.load_pages.return_value = {}
+        cache.store_pages.side_effect = error_type("unrelated")
+        parser = op.NativeOcrPdfParser(engine=FakeEngine([]))
+        with keeping_pages(cache, "sha"), pytest.raises(error_type):
+            parser._keep("key", {0: "recognized"})
+
+    def test_local_retry_keys_are_scoped_to_user_and_ocr_settings(self, tmp_path, monkeypatch):
+        from types import SimpleNamespace
+
+        from docsgpt.parser import parse_cache
+
+        pdf = _image_pdf(tmp_path / "scan.pdf")
+        parser = op.NativeOcrPdfParser(engine=FakeEngine([]))
+        monkeypatch.setattr(parse_cache, "pages_key", lambda: "settings-a")
+        with parse_cache.keeping_pages(SimpleNamespace(user_id="alice"), "sha"):
+            alice = parser._kept_key(pdf, parser.engine, 72)
+        with parse_cache.keeping_pages(SimpleNamespace(user_id="bob"), "sha"):
+            assert parser._kept_key(pdf, parser.engine, 72) != alice
+        monkeypatch.setattr(parse_cache, "pages_key", lambda: "settings-b")
+        with parse_cache.keeping_pages(SimpleNamespace(user_id="alice"), "sha"):
+            assert parser._kept_key(pdf, parser.engine, 72) != alice
+
     def test_indices_of_pages_without_text_layer(self, tmp_path):
         pytest.importorskip("pypdf")
         from pypdf import PdfWriter

@@ -1338,7 +1338,13 @@ class NativeOcrPdfParser(BaseParser):
                 for block in iter(lambda: f.read(1024 * 1024), b""):
                     digest.update(block)
             languages = requested_languages(engine.languages) if isinstance(engine, TesseractEngine) else None
-            return (str(path.resolve()), stat.st_size, digest.hexdigest(), engine.name, dpi, languages)
+            stored = _stored_pages()
+            scope = None
+            if stored is not None:
+                from docsgpt.parser.parse_cache import pages_key
+
+                scope = (stored.cache.user_id, stored.content_sha256, pages_key())
+            return (str(path.resolve()), stat.st_size, digest.hexdigest(), engine.name, dpi, languages, scope)
         except OSError:
             return None
 
@@ -1351,14 +1357,14 @@ class NativeOcrPdfParser(BaseParser):
     def _kept(self, key: Optional[Tuple]) -> Dict[int, str]:
         """The pages of this file recognised already: by an earlier run (stored), then by this process."""
         pages: Dict[int, str] = {}
+        # Local entries contain only pages newly recognised when a shared
+        # write failed, never a snapshot of another reader's checkpoint.
+        if key is not None:
+            with self._kept_lock:
+                pages.update(self._kept_pages.get(key) or {})
         stored = self._page_store()
         if stored is not None:
             pages.update(stored.load())
-        # A shared checkpoint is authoritative. A process-local snapshot may
-        # predate another reader's progress or its retirement.
-        if key is not None and stored is None:
-            with self._kept_lock:
-                pages.update(self._kept_pages.get(key) or {})
         return pages
 
     def _keep(self, key: Optional[Tuple], pages: Dict[int, str], *, selective: bool = False) -> None:
@@ -1369,9 +1375,18 @@ class NativeOcrPdfParser(BaseParser):
             return  # A subset cannot retire the whole file's checkpoint.
         stored = self._page_store()
         if stored is not None:
-            if not selective or stored.load() != pages:
-                stored.save(pages)
-            return
+            shared = stored.load()
+            # Shared checkpoints are retired only after the full result has
+            # been stored by the reader. Selective reads never retire them.
+            if pages:
+                saved = shared == pages
+                if not saved:
+                    try:
+                        saved = stored.save(pages)
+                    except (OSError, RuntimeError):
+                        logger.warning("Could not save OCR checkpoint; keeping new pages locally", exc_info=True)
+                # Only retain new pages locally if the shared write failed.
+                pages = {} if saved else {index: text for index, text in pages.items() if index not in shared}
         if key is None:
             return
         with self._kept_lock:

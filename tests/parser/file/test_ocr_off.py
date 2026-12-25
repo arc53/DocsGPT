@@ -238,7 +238,7 @@ def test_the_parse_settings_key_tells_ocr_off_from_auto():
 
 @pytest.fixture
 def stored_pages(pg_conn, monkeypatch):
-    """The parse cache on, in the test's database."""
+    """The parse cache on, in the test's database, with the reader holding its lock."""
     from tests.parser.test_parse_cache import MemoryStorage
 
     @contextmanager
@@ -250,6 +250,9 @@ def stored_pages(pg_conn, monkeypatch):
     monkeypatch.setattr(parse_cache, "_storage", lambda: storage)
     monkeypatch.setattr(parse_cache.settings, "PARSE_CACHE_ENABLED", True)
     monkeypatch.setattr(parse_cache.settings, "POSTGRES_URI", "postgresql://test")
+    monkeypatch.setattr(parse_cache.ParseLock, "acquire", lambda self: True)
+    monkeypatch.setattr(parse_cache.ParseLock, "owned", lambda self: True)
+    monkeypatch.setattr(parse_cache.ParseLock, "release", lambda self: None)
     return pg_conn
 
 

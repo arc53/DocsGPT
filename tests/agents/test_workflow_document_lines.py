@@ -442,6 +442,17 @@ def test_partial_document_warning_reaches_workflow_consumers(monkeypatch, parse_
     assert engine.state["documents"][0]["ocr_skipped"] == warning
     assert engine.snapshot_state()["documents"][0]["ocr_skipped"] == warning
     assert engine._format_template("{{ documents[0].ocr_skipped.reason }}") == "failed"
+    rendered = engine._format_template("{{ documents[0].text }}|{{ agent.documents[0].text }}")
+    assert rendered.count("Extraction is incomplete") == 2
+    assert rendered.count("[D1:L1] (p.1) text") == 2
+    entry = engine.state["documents"][0]
+    assert entry["text"].splitlines()[:entry["line_count"]] == ["[D1:L1] (p.1) text"]
+    assert attachments[0]["content"].count("Extraction is incomplete") == 1
+    from docsgpt.parser.document_lines import FORMAT_VERSION, parser_fingerprint
+
+    options = parse_queue.calls[0]["args"][3]
+    assert options["expected_format_version"] == FORMAT_VERSION
+    assert options["expected_parser_fingerprint"] == parser_fingerprint()
 
 
 @pytest.mark.unit
