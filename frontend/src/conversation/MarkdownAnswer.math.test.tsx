@@ -31,6 +31,11 @@ vi.mock('../components/MermaidRenderer', () => ({
     <div data-testid="mermaid">{code}</div>
   ),
 }));
+vi.mock('../components/ChartRenderer', () => ({
+  default: ({ code }: { code: string }) => (
+    <div data-testid="chart">{code}</div>
+  ),
+}));
 vi.mock('../components/CopyButton', () => ({ default: () => null }));
 
 import MarkdownAnswer from './MarkdownAnswer';
@@ -587,5 +592,59 @@ describe('block rendering', () => {
     expect(
       container.querySelector('a[href="#user-content-fn-1"]'),
     ).not.toBeNull();
+  });
+});
+
+describe('document-level references with diagrams', () => {
+  const chart = '```chart\n{"type":"bar"}\n```';
+
+  it('renders a single footnote section and unique IDs on both sides of a chart', () => {
+    render(
+      ['Before[^note].', chart, 'After[^note].', '[^note]: One note.'].join(
+        '\n\n',
+      ),
+    );
+    expect(container.querySelector('[data-testid="chart"]')).not.toBeNull();
+    expect(container.querySelectorAll('section[data-footnotes]')).toHaveLength(
+      1,
+    );
+    expect(container.querySelectorAll('#user-content-fn-note')).toHaveLength(1);
+    expect(
+      container.querySelectorAll('a[href="#user-content-fn-note"]'),
+    ).toHaveLength(2);
+    expect(
+      container.querySelectorAll('a[id^="user-content-fnref-note"]'),
+    ).toHaveLength(2);
+    const ids = [...container.querySelectorAll('[id]')].map((node) => node.id);
+    expect(new Set(ids).size).toBe(ids.length);
+  });
+
+  it('preserves a multiline definition title inside a blockquote', () => {
+    render(
+      [
+        '[Report][r]',
+        chart,
+        '> [r]: https://example.com/report\n>   "Report title"',
+      ].join('\n\n'),
+    );
+    const link = container.querySelector(
+      'a[href="https://example.com/report"]',
+    );
+    expect(link?.getAttribute('title')).toBe('Report title');
+    expect(container.textContent).not.toContain('Report title');
+  });
+
+  it('keeps the first reference definition authoritative across a chart', () => {
+    render(
+      ['[r]: /first', '[before][r]', chart, '[r]: /second', '[after][r]'].join(
+        '\n\n',
+      ),
+    );
+    expect(
+      [...container.querySelectorAll('a[href="/first"]')].map(
+        (link) => link.textContent,
+      ),
+    ).toEqual(['before', 'after']);
+    expect(container.querySelector('a[href="/second"]')).toBeNull();
   });
 });

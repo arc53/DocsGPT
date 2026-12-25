@@ -207,7 +207,7 @@ export default function MarkdownAnswer({
       ...markdownTables,
       ...markdownCode({ surface: 'answer', isDarkTheme }),
       pre: AnswerPre,
-      a({ href, children }) {
+      a({ href, children, id, title }) {
         // A generated file is already on the turn as a download
         // chip, but the model links it with a `sandbox:`/`artifact:`
         // URL no browser can open. Point the link at the chip
@@ -247,6 +247,8 @@ export default function MarkdownAnswer({
           <Button variant="link" size="text" asChild>
             <a
               href={href}
+              id={id}
+              title={title}
               target="_blank"
               rel="noopener noreferrer"
               aria-describedby={newTabHintId}

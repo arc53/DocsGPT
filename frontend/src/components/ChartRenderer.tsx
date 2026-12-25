@@ -72,6 +72,7 @@ const ChartContent: React.FC<ChartRendererProps> = ({ code }) => {
 
     const options = {
       responsive: true,
+      animation: false as const,
       maintainAspectRatio: false,
       plugins: {
         legend: { display: false },
@@ -200,7 +201,7 @@ const ChartContent: React.FC<ChartRendererProps> = ({ code }) => {
 
   return (
     <CodeFrame
-      label="chart"
+      label={t('chart.label')}
       copyText={String(code).replace(/\n$/, '')}
       actions={
         chart ? (
@@ -229,7 +230,7 @@ const ChartContent: React.FC<ChartRendererProps> = ({ code }) => {
                     place="row"
                     aria-pressed={!hiddenSeries.has(index)}
                     onClick={() => toggleSeries(index)}
-                    className="h-auto min-h-7 max-w-full min-w-0 whitespace-normal"
+                    className="h-auto min-h-7 max-w-full min-w-0"
                   >
                     <span
                       aria-hidden="true"
@@ -240,7 +241,7 @@ const ChartContent: React.FC<ChartRendererProps> = ({ code }) => {
                     />
                     <span
                       className={cn(
-                        'min-w-0 wrap-anywhere',
+                        'min-w-0 wrap-anywhere whitespace-normal',
                         hiddenSeries.has(index) && 'line-through',
                       )}
                     >

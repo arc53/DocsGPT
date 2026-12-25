@@ -78,6 +78,7 @@ describe('ChartRenderer', () => {
     const options = chartProps.bar?.options as {
       plugins: { title: { text: string }; tooltip: { enabled: boolean } };
     };
+    expect(options).toHaveProperty('animation', false);
     expect(options.plugins.title.text).toBe('Revenue');
     expect(options.plugins.tooltip.enabled).toBe(true);
     expect(container.textContent).not.toContain('chart.errors');
@@ -180,7 +181,7 @@ describe('ChartRenderer', () => {
     await render(BAR_SPEC);
     const frame = container.firstElementChild as HTMLElement;
     const header = frame.firstElementChild as HTMLElement;
-    expect(header.textContent).toContain('chart');
+    expect(header.textContent).toContain('chart.label');
     expect(header.className).toContain('bg-answer-surface');
   });
   it('offers native legend toggles outside the image and tracks each dataset', async () => {
