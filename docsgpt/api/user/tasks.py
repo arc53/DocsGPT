@@ -8,7 +8,7 @@ from docsgpt.api.user.idempotency import with_idempotency
 from docsgpt.api.user.ingest_slots import with_ingest_slot
 from docsgpt.celery_init import celery
 from docsgpt.parser.connectors.base import ConnectorAuthError
-from docsgpt.parser.file.base_parser import DocumentParseError
+from docsgpt.parser.file.base_parser import DocumentParseError, TransientParseError
 from docsgpt.parser.ingest_limits import IngestTooLarge
 from docsgpt.parser.remote.github_loader import GitHubRateLimited
 from docsgpt.worker import (
@@ -76,10 +76,39 @@ logger = logging.getLogger(__name__)
 # forget it; tasks needing a wider set pass their own via ``durable_task()``.
 # A source over ``INGEST_MAX_FILES`` / ``INGEST_MAX_TOKENS`` (``IngestTooLarge``)
 # is the same on every attempt too.
+#
+# ``TransientParseError`` (rate limit, timeout, refused connection, 5xx) is a
+# ``DocumentParseError`` subclass but must still retry. Because the base class is
+# in ``dont_autoretry_for``, celery's autoretry wrapper raises the transient case
+# before it can retry; ``_DurableTask`` re-issues that retry in ``__call__``.
+class _DurableTask(celery.Task):
+    """Celery base that retries a transient parse failure but not a permanent one."""
+
+    def _retry_transient(self, exc: TransientParseError):
+        countdown = None
+        if getattr(self, "retry_backoff", None):
+            from celery.utils.time import get_exponential_backoff_interval
+
+            countdown = get_exponential_backoff_interval(
+                factor=int(max(1.0, float(self.retry_backoff))),
+                retries=self.request.retries,
+                maximum=int(getattr(self, "retry_backoff_max", 600)),
+                full_jitter=getattr(self, "retry_jitter", True),
+            )
+        return self.retry(exc=exc, countdown=countdown)
+
+    def __call__(self, *args, **kwargs):
+        try:
+            return super().__call__(*args, **kwargs)
+        except TransientParseError as exc:
+            return self._retry_transient(exc)
+
+
 NO_RETRY = (DocumentParseError, IngestTooLarge)
 DURABLE_TASK = dict(
     bind=True,
     acks_late=True,
+    base=_DurableTask,
     autoretry_for=(Exception,),
     dont_autoretry_for=NO_RETRY,
     max_retries=3,

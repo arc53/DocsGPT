@@ -596,6 +596,40 @@ class TestDurableTaskRetryPolicy:
         task = getattr(tasks_module, task_name)
         assert not getattr(task, "autoretry_for", None)
 
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        "error_kind, retried",
+        [("transient", True), ("permanent", False)],
+    )
+    def test_transient_parse_error_is_retried_but_permanent_is_not(self, error_kind, retried):
+        """A transient parse failure retries; a deterministic one fails once."""
+        from celery.exceptions import Retry
+
+        from docsgpt.api.user.tasks import finish_wiki_agent_move
+        from docsgpt.parser.file.base_parser import DocumentParseError, TransientParseError
+
+        error = (
+            TransientParseError("503 from the OCR endpoint")
+            if error_kind == "transient"
+            else DocumentParseError("the file has no parseable text")
+        )
+
+        # Eager ``apply`` drives the retry synchronously to ``max_retries`` and then
+        # re-raises the original error, so stub ``retry`` to observe whether the
+        # transient path asks for a retry while the permanent path never does.
+        with patch("docsgpt.worker.finish_wiki_agent_move_worker", side_effect=error), patch.object(
+            finish_wiki_agent_move, "retry", side_effect=Retry()
+        ) as mock_retry:
+            if retried:
+                with pytest.raises(Retry):
+                    finish_wiki_agent_move.apply(args=("copy-1", "user-1"), throw=True)
+                mock_retry.assert_called_once()
+                assert mock_retry.call_args.kwargs["exc"] is error
+            else:
+                with pytest.raises(DocumentParseError):
+                    finish_wiki_agent_move.apply(args=("copy-1", "user-1"), throw=True)
+                mock_retry.assert_not_called()
+
 
 class TestProcessAgentWebhookIdempotency:
     """Wrapper short-circuits a second call with the same key on the durable webhook task."""
