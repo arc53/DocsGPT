@@ -13,6 +13,7 @@ from sqlalchemy import text
 from docsgpt.agents.default_tools import default_tool_id
 from docsgpt.core.model_settings import ModelCapabilities
 from docsgpt.core.settings import settings
+from docsgpt.storage.db.repositories.users import UsersRepository
 
 from tests.llm.handlers.test_cut_off_tool_calls import _openai_chat_events
 
@@ -382,6 +383,18 @@ class TestWhereItIsNotOffered:
         for tools in (chat.sent[1]["tools"], chat.sent[2]["tools"]):
             assert tools == [tool for tool in chat.sent[0]["tools"] if tool["function"]["name"] != "show_visual"]
         assert chat.sent[1] == chat.sent[2] and chat.sent[1]["messages"] == chat.sent[0]["messages"]
+
+    def test_alone_it_brings_no_other_tool(self, chat, monkeypatch):
+        """A person who switched every other tool off gets no question tool for it either."""
+        chat.ask()
+        assert "ask_user" in self._names(chat)
+
+        monkeypatch.setattr(settings, "DEFAULT_CHAT_TOOLS", ["memory"])
+        with chat.engine.begin() as conn:
+            UsersRepository(conn).set_default_tool_enabled("local", "memory", False)
+        chat.conversation_id = None
+        chat.ask()
+        assert self._names(chat) == ["show_visual"]
 
     def test_a_call_from_habit_keeps_no_page(self, chat):
         chat.rounds = [("", [_call()]), ("In words, then.", [])]

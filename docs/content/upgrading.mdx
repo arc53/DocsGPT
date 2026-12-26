@@ -661,6 +661,10 @@ tools, so your existing agents answer as before.
 - To keep answers to text and tables, set `INLINE_VISUALS=off` before you upgrade, or choose **Off** in
   **Admin → Defaults → Visuals** afterwards. Your own `DEFAULT_CHAT_TOOLS` list doesn't turn visuals off, unless
   it is `none` or `[]`.
+- Someone who has turned every default chat tool off gets **Visuals** as a tool all the same, so their questions
+  carry its description and their answers no longer come from the
+  [response cache](/Deploying/DocsGPT-Settings#llm-response-cache). Turning **Visuals** off too, in
+  **Settings → Tools**, brings that back.
 - If a proxy or CDN in front of DocsGPT adds security headers or rewrites HTML, check that it leaves `/api/visual`
   alone. See [What the network must allow](/Using/visuals#what-the-network-must-allow).
 

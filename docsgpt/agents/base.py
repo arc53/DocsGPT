@@ -1333,10 +1333,13 @@ class BaseAgent(ABC):
         # An interactive chat turn can ask the user clarifying questions, beside
         # its other tools: a turn with none calls the model without tools, so
         # its answers stay cacheable and it pays no tokens for the tool.
+        # ``show_visual`` is none of them: it has nothing to ask about.
         from docsgpt.agents.tools.ask_user import ASK_USER, add_ask_user_tool
+        from docsgpt.agents.tools.show_visual import SHOW_VISUAL
 
         has_other_tools = any(
-            isinstance(t, dict) and (t.get("name") != ASK_USER or t.get("client_side")) for t in tools_dict.values()
+            isinstance(t, dict) and (t.get("name") not in (ASK_USER, SHOW_VISUAL) or t.get("client_side"))
+            for t in tools_dict.values()
         )
         add_ask_user_tool(tools_dict, enabled=has_other_tools and self._offers_questions())
         # The executor gates tool calls itself, so it needs this run's engine,
