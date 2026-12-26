@@ -69,10 +69,15 @@ export function cleanHost(host: unknown): string {
   return name.length > MAX_HOST ? `…${name.slice(1 - MAX_HOST)}` : name;
 }
 
-// The start of a cell, then a character that makes a spreadsheet run it. A
-// plain signed number may keep its sign.
-const FORMULA_START =
-  /((?:^|[,;\t\n\r])"?[^\S\t\n\r]*)([=@＝＠＋－]|[+-](?![\d.,\s]*%?"?(?:[,;\t\r\n]|$)))/g;
+// The start of a cell, then a character that makes a spreadsheet run it. A cell
+// that is a signed number and nothing else may keep its sign; in quotes only the
+// last quote ends it.
+const SIGNED = '[+-][\\d., \\u00a0\\u202f]*%?';
+const CELL_END = '(?:[,;\\r\\n]|$)';
+const FORMULA_START = new RegExp(
+  `((?:^|[,;\\t\\n\\r])(?:"[^\\S\\t\\n\\r]*(?!${SIGNED}"${CELL_END})|[^\\S\\t\\n\\r]*(?!${SIGNED}${CELL_END})))([=@＝＠＋－+-])`,
+  'g',
+);
 
 /** What a chart answered to an export, or null when it isn't such a file. */
 export function checkedExport(

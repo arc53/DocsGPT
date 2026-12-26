@@ -52,6 +52,14 @@ describe('checkedExport', () => {
     ['a,\t=1', "a,\t'=1"],
     ['a,+x', "a,'+x"],
     ['a,-5,+12%,"-1,200",-', 'a,-5,+12%,"-1,200",-'],
+    ['-5;"+1.200,50 %";- 3', '-5;"+1.200,50 %";- 3'],
+    // Only the whole cell can be a number.
+    ['"-1\n*X(""a"")",2', `"'-1\n*X(""a"")",2`],
+    ['a,"-1,*X()"', `a,"'-1,*X()"`],
+    ['"-1;*X()"', `"'-1;*X()"`],
+    ['"-1""&X()"', `"'-1""&X()"`],
+    ["+1\t*cmd|'/C x'!A0", "'+1\t*cmd|'/C x'!A0"],
+    ['"+1\t*X()"', `"'+1\t*X()"`],
   ])('makes a spreadsheet read %j as text', (csv, safe) =>
     expect(checkedExport('csv', csv)).toBe(safe),
   );
