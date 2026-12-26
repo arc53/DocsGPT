@@ -92,12 +92,14 @@ import RepoPicker from './RepoPicker';
 import { connectionCan, isTeamConnection } from './teamConnections';
 import ToolPermissions from './ToolPermissions';
 import useMcpOAuth, { type McpOAuthConfig } from './useMcpOAuth';
+import useMcpServerChoice, { type McpServerChoice } from './useMcpServerChoice';
 import { readerIdFromToken } from '../utils/personLabel';
 import type {
   ConnectionSource,
   ConnectionTool,
   ConnectorAuthKind,
   ConnectorDefinition,
+  McpTransport,
 } from './types';
 import {
   urlParameterValid,
@@ -108,7 +110,13 @@ import {
 export type WizardMode = 'connect' | 'reconnect' | 'sync' | 'done';
 
 type McpSaveConfig =
-  McpOAuthConfig | { server_url: string; auth_type: 'none'; timeout: number };
+  | McpOAuthConfig
+  | {
+      server_url: string;
+      auth_type: 'none';
+      timeout: number;
+      transport_type?: McpTransport;
+    };
 
 /**
  * Why the wizard opened. `knowledge` (Add knowledge, Knowledge's Connect a
@@ -161,6 +169,7 @@ export default function ConnectWizard({
   mode: initialMode = 'connect',
   connectionId: initialConnectionId = null,
   mcpToolId,
+  mcpTransport,
   purpose,
   owner,
   folderId = null,
@@ -174,6 +183,7 @@ export default function ConnectWizard({
   connectionId?: string | null;
   /** Reconnecting an MCP preset: the tool to update rather than add. */
   mcpToolId?: string;
+  mcpTransport?: McpTransport;
   purpose?: LaunchPurpose;
   /** `team`: the current team's accounts; the caller's own otherwise. */
   owner?: 'team';
@@ -251,6 +261,7 @@ export default function ConnectWizard({
   // Bumped to remount the pickers after a reconnect or an account switch.
   const [pickerKey, setPickerKey] = useState(0);
   const [mcpReconnectToolId, setMcpReconnectToolId] = useState(mcpToolId);
+  const [reconnectTransport, setReconnectTransport] = useState(mcpTransport);
   const [credentials, setCredentials] = useState<Record<string, string>>({});
   const [accountName, setAccountName] = useState('');
   const [setupValues, setSetupValues] = useState<Record<string, string>>({});
@@ -473,6 +484,7 @@ export default function ConnectWizard({
     connector.auth_kind === 'mcp_oauth' && !!connector.mcp_url;
   const isOpenMcp = isMcpOpenPreset(connector);
   const mcp = useMcpOAuth();
+  const serverChoice = useMcpServerChoice(!team && !mcpReconnectToolId);
   // A preset that needs URL parameters (Supabase's project ref) asks for
   // them before signing in; a reconnect starts from the ones it was saved
   // with, so it stays on the same project.
@@ -484,6 +496,26 @@ export default function ConnectWizard({
   const [urlValues, setUrlValues] = useState<Record<string, string>>(
     () => savedUrlValues ?? {},
   );
+  const presetUrl = connector.mcp_url
+    ? withUrlParameters(connector.mcp_url, urlFields, urlValues)
+    : '';
+  useEffect(() => {
+    if (!isMcpPreset && !isOpenMcp) return;
+    serverChoice.reset();
+    mcp.cancel();
+    setPending(false);
+  }, [
+    isMcpPreset,
+    isOpenMcp,
+    connector.key,
+    presetUrl,
+    mcpReconnectToolId,
+    teamId,
+    team,
+    token,
+    serverChoice.reset,
+    mcp.cancel,
+  ]);
   useEffect(() => {
     if (savedUrlValues)
       setUrlValues((current) =>
@@ -503,19 +535,21 @@ export default function ConnectWizard({
         t('settings.connectors.wizard.urlParameterInvalid'),
       ]),
   );
-  const presetUrl = () =>
-    connector.mcp_url
-      ? withUrlParameters(connector.mcp_url, urlFields, urlValues)
-      : '';
   const mcpConfig = (): McpOAuthConfig => ({
-    server_url: presetUrl(),
+    server_url: presetUrl,
+    ...(reconnectTransport && { transport_type: reconnectTransport }),
     auth_type: 'oauth',
     oauth_scopes: connector.oauth_scopes ?? [],
     timeout: 30,
     redirect_uri: `${baseURL.replace(/\/$/, '')}/api/mcp_server/callback`,
   });
 
-  const saveMcp = async (config: McpSaveConfig, taskId: string | null) => {
+  const saveMcp = async (
+    config: McpSaveConfig,
+    taskId: string | null,
+    choice?: McpServerChoice,
+  ) => {
+    const current = serverChoice.begin();
     setPending(true);
     try {
       const response = await userService.saveMCPServer(
@@ -525,39 +559,66 @@ export default function ConnectWizard({
             config.auth_type === 'none'
               ? config
               : { ...config, oauth_task_id: taskId ?? '' },
-          status: true,
-          ...(mcpReconnectToolId && { id: mcpReconnectToolId }),
+          ...(choice?.on_duplicate !== 'update' && { status: true }),
+          ...(mcpReconnectToolId &&
+            (!team || config.auth_type === 'none') && {
+              id: mcpReconnectToolId,
+            }),
           ...mcpOwner(),
+          ...choice,
         },
         token,
       );
       const result = await response.json();
+      if (!current()) return;
+      if (
+        serverChoice.offer(
+          { status: response.status, body: result },
+          config.server_url,
+          config.auth_type === 'oauth'
+            ? startMcpSignIn
+            : (next) => saveMcp(config, null, next),
+        )
+      )
+        return;
       if (!response.ok || !result.success) throw new Error(result.error);
       connectedRef.current = true;
       // A reconnect updates the saved tool; only a new one is new.
-      if (!mcpReconnectToolId && typeof result.id === 'string')
+      if (
+        !mcpReconnectToolId &&
+        choice?.on_duplicate !== 'update' &&
+        typeof result.id === 'string'
+      )
         noteCreated([result.id]);
-      let savedConnectionId: string | null = null;
+      let savedConnectionId: string | null =
+        typeof result.connection_id === 'string' ? result.connection_id : null;
       try {
-        const list = await connectorsService.listConnections(
-          token,
-          team ? { owner: 'team', workspace: teamId } : {},
-        );
-        const saved = (
-          (list?.connections ?? []) as {
-            id: string;
-            connector_key: string;
-            updated_at: string | null;
-          }[]
-        )
-          .filter((c) => c.connector_key === connector.key)
-          .sort((a, b) =>
-            (b.updated_at ?? '').localeCompare(a.updated_at ?? ''),
-          )[0];
-        if (saved) {
-          savedConnectionId = saved.id;
-          setConnectionId(saved.id);
-          const detail = await connectorsService.getConnection(saved.id, token);
+        if (!savedConnectionId && !choice) {
+          const list = await connectorsService.listConnections(
+            token,
+            team ? { owner: 'team', workspace: teamId } : {},
+          );
+          if (!current()) return;
+          const saved = (
+            (list?.connections ?? []) as {
+              id: string;
+              connector_key: string;
+              updated_at: string | null;
+            }[]
+          )
+            .filter((c) => c.connector_key === connector.key)
+            .sort((a, b) =>
+              (b.updated_at ?? '').localeCompare(a.updated_at ?? ''),
+            )[0];
+          savedConnectionId = saved?.id ?? null;
+        }
+        if (savedConnectionId) {
+          setConnectionId(savedConnectionId);
+          const detail = await connectorsService.getConnection(
+            savedConnectionId,
+            token,
+          );
+          if (!current()) return;
           if (detail?.success) {
             setTools(detail.connection.tools ?? []);
             if (detail.connection.account_label)
@@ -568,6 +629,7 @@ export default function ConnectWizard({
         // The server is saved; summary fetches must not turn that into a failure.
       }
       await refresh();
+      if (!current()) return;
       if (mode === 'reconnect' && resumeAfterReconnect()) return;
       // One sign-in also syncs (Linear): choosing what to sync comes next.
       setStep(
@@ -579,12 +641,13 @@ export default function ConnectWizard({
           : 'done',
       );
     } catch (err) {
+      if (!current()) return;
       setError(
         (err instanceof Error && err.message) ||
           t('settings.tools.mcp.errors.saveFailed'),
       );
     } finally {
-      setPending(false);
+      if (current()) setPending(false);
     }
   };
 
@@ -602,7 +665,8 @@ export default function ConnectWizard({
     setError('');
     saveMcp(
       {
-        server_url: presetUrl(),
+        server_url: presetUrl,
+        ...(reconnectTransport && { transport_type: reconnectTransport }),
         auth_type: 'none',
         timeout: 30,
       },
@@ -610,23 +674,34 @@ export default function ConnectWizard({
     );
   };
 
-  const startMcpSignIn = () => {
+  const startMcpSignIn = (choice?: McpServerChoice) => {
+    const current = serverChoice.begin();
     setError('');
     const config = mcpConfig();
     mcp.start(
       config,
       {
-        onDone: ({ taskId }) => saveMcp(config, taskId),
-        onError: (message) =>
+        onDone: ({ taskId }) => {
+          if (current()) saveMcp(config, taskId, choice);
+        },
+        onError: (message, refusal) => {
+          if (!current()) return;
+          if (serverChoice.offer(refusal, config.server_url, startMcpSignIn))
+            return;
           setError(
             connectionErrorMessage(
               t,
               { error: message },
               { fallback: t('settings.tools.mcp.errors.oauthFailed') },
             ),
-          ),
+          );
+        },
       },
-      mcpOwner(),
+      {
+        ...mcpOwner(),
+        ...(!team && mcpReconnectToolId && { id: mcpReconnectToolId }),
+        ...choice,
+      },
     );
   };
 
@@ -917,7 +992,10 @@ export default function ConnectWizard({
       const tool = (
         detail?.connection?.tools as ConnectionTool[] | undefined
       )?.find((item) => item.name === 'mcp_tool');
-      if (tool) setMcpReconnectToolId(tool.id);
+      if (tool) {
+        setMcpReconnectToolId(tool.id);
+        setReconnectTransport(tool.mcp_config?.transport_type);
+      }
     }
   };
   const onReconnect = reconnectsInPlace(connector)
@@ -1512,6 +1590,7 @@ export default function ConnectWizard({
 
   // Cancelling a reconnect a picker asked for goes back to the picker.
   const cancelSignIn = () => {
+    serverChoice.reset();
     mcp.cancel();
     if (!resumeAfterReconnect()) close();
   };
@@ -1540,7 +1619,7 @@ export default function ConnectWizard({
             isOpenMcp
               ? connectOpenMcp
               : isMcpPreset
-                ? startMcpSignIn
+                ? () => startMcpSignIn()
                 : startSignIn
           }
           pending={
@@ -1595,7 +1674,13 @@ export default function ConnectWizard({
   return (
     <Modal
       open
-      onOpenChange={(open) => !open && (step === 'done' ? finish() : close())}
+      onOpenChange={(open) => {
+        if (open) return;
+        serverChoice.reset();
+        mcp.cancel();
+        if (step === 'done') finish();
+        else close();
+      }}
       title={title}
       description={description}
       leading={
@@ -1606,6 +1691,7 @@ export default function ConnectWizard({
       size="lg"
       footer={footer}
     >
+      {serverChoice.dialog}
       {step === 'signin' && renderSignIn()}
       {step === 'setup' && renderSetup()}
       {step === 'done' && renderDone()}

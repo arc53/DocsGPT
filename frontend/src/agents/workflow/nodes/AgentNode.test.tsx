@@ -64,6 +64,15 @@ describe('AgentNode', () => {
       container.querySelectorAll<HTMLElement>('[data-slot="agent-node-line"]'),
     );
 
+  it('distinguishes an inherited model from a missing selection', () => {
+    render({ model_id: null });
+    expect(container.textContent).toContain('modals.importAgent.inheritModel');
+    render({ model_id: '' });
+    expect(container.textContent).not.toContain(
+      'modals.importAgent.inheritModel',
+    );
+  });
+
   it('leads with the saved prompt, then the model and counts, then the output', () => {
     render({
       agent_type: 'classic',

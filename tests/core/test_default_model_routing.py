@@ -1,11 +1,7 @@
 """Which model answers by default, for each way a deployment is configured.
 
-The first registered model is ``docsgpt-local``, which answers through the
-hosted DocsGPT API. A configuration that names another provider but ends up
-defaulting to it sends prompts, retrieved chunks and chat history off the
-machine without saying so. These tests pin the default for every shape of
-``.env`` the installer, the setup scripts and the docs produce, and check the
-diagnostics that flag the configurations that still fall through.
+A deployment without a usable default must never borrow an endpoint from
+another provider. Test the same catalogs and diagnostics startup and doctor use.
 """
 
 from __future__ import annotations
@@ -124,9 +120,94 @@ class TestDefaultModelMatrix:
         s = _settings(monkeypatch, LLM_PROVIDER="docsgpt", ANTHROPIC_API_KEY="ak")
         assert _default(s) == ("docsgpt-local", "docsgpt")
 
-    def test_an_unregistered_llm_name_falls_back_to_the_providers_first_model(self, monkeypatch):
+    def test_an_unregistered_llm_name_requires_a_choice(self, monkeypatch):
         s = _settings(monkeypatch, LLM_PROVIDER="openai", API_KEY="sk", LLM_NAME="gpt-4o")
-        assert _default(s) == ("gpt-5.5", "openai")
+        assert _default(s) == (None, None)
+
+    @pytest.mark.parametrize("provider", ["anthropic", "opeani", "", "openai_compatible"])
+    def test_no_provider_model_with_a_populated_catalog(self, monkeypatch, provider):
+        s = _settings(monkeypatch, LLM_PROVIDER=provider, OPENAI_API_KEY="k")
+        models = load_catalog_models(s)
+        assert "gpt-5.5" in models and "docsgpt-local" not in models
+        assert resolve_default_model_id(s, models) is None
+
+    def test_an_unrelated_provider_does_not_turn_its_model_into_a_local_one(self, monkeypatch):
+        s = _settings(
+            monkeypatch, LLM_PROVIDER="anthropic", API_KEY="anthropic-key",
+            LLM_NAME="claude-opus-4-7", OPENAI_BASE_URL="http://localhost:11434/v1",
+        )
+        assert _default(s) == ("claude-opus-4-7", "anthropic")
+
+    def test_typo_and_custom_server_do_not_make_a_default(self, monkeypatch):
+        s = _settings(
+            monkeypatch, LLM_PROVIDER="opeani", API_KEY="k", LLM_NAME="local",
+            OPENAI_BASE_URL="http://localhost:11434/v1",
+        )
+        assert _default(s) == (None, None)
+
+    def test_hosted_alternative_requires_opt_in_and_does_not_supply_a_missing_default(self, monkeypatch):
+        s = _settings(monkeypatch, LLM_PROVIDER="anthropic", ENABLE_HOSTED_DOCSGPT="true")
+        models = load_catalog_models(s)
+        assert "hosted" in models["docsgpt-local"].display_name.lower()
+        assert resolve_default_model_id(s, models) is None
+
+    def test_local_server_can_offer_hosted_as_an_explicit_alternative(self, monkeypatch):
+        s = _settings(
+            monkeypatch, LLM_PROVIDER="openai", OPENAI_BASE_URL="http://localhost:11434/v1",
+            LLM_NAME="llama3", ENABLE_HOSTED_DOCSGPT="true",
+        )
+        models = load_catalog_models(s)
+        assert set(models) == {"llama3", "docsgpt-local"}
+        assert resolve_default_model_id(s, models) == "llama3"
+
+    @pytest.mark.parametrize("key", ["", "  ", "None", " none "])
+    def test_an_unset_compatible_key_is_not_a_credential(self, monkeypatch, key):
+        s = _settings(monkeypatch, LLM_PROVIDER="openai_compatible", DEEPSEEK_API_KEY=key)
+        assert _default(s) == (None, None)
+        assert "deepseek-v4-flash" not in load_catalog_models(s)
+
+    def test_template_does_not_turn_a_placeholder_into_an_openai_key(self, monkeypatch):
+        from pathlib import Path
+
+        template = Path(__file__).resolve().parents[2] / ".env-template"
+        settings = Settings(_env_file=template, LLM_PROVIDER="openai")
+        assert _default(settings) == (None, None)
+
+    def test_unavailable_compatible_model_does_not_pick_another_vendor(self, monkeypatch):
+        s = _settings(monkeypatch, LLM_PROVIDER="openai_compatible", DEEPSEEK_API_KEY="dk", LLM_NAME="glm-5.3")
+        assert _default(s) == (None, None)
+
+    def test_compatible_endpoints_require_an_explicit_choice(self, monkeypatch):
+        s = _settings(monkeypatch, LLM_PROVIDER="openai_compatible", DEEPSEEK_API_KEY="dk", ZAI_API_KEY="zk")
+        assert _default(s) == (None, None)
+        assert "LLM_NAME" in _problems(s)[0].message
+        s.LLM_NAME = "glm-5.3"
+        assert _default(s) == ("glm-5.3", "openai_compatible")
+
+    @pytest.mark.parametrize("url", ["https://", "localhost:11434/v1", "http://host:bad/v1", "https://[bad"])
+    def test_incomplete_endpoint_does_not_make_a_local_model_usable(self, monkeypatch, url):
+        s = _settings(
+            monkeypatch, LLM_PROVIDER="openai", OPENAI_BASE_URL=url, LLM_NAME="llama3", ANTHROPIC_API_KEY="k"
+        )
+        models = load_catalog_models(s)
+        assert "llama3" not in models and "claude-opus-4-7" in models
+        assert resolve_default_model_id(s, models) is None
+        assert "OPENAI_BASE_URL" in _problems(s)[0].message
+
+    def test_no_local_model_name_does_not_borrow_a_catalog_endpoint(self, monkeypatch):
+        s = _settings(
+            monkeypatch, LLM_PROVIDER="openai_compatible", OPENAI_BASE_URL="http://localhost:11434/v1",
+            DEEPSEEK_API_KEY="k",
+        )
+        assert _default(s) == (None, None)
+
+    def test_disabled_default_is_unavailable(self, monkeypatch):
+        s = _settings(monkeypatch, LLM_PROVIDER="openai", OPENAI_API_KEY="k", LLM_NAME="gpt-5.5")
+        models = load_catalog_models(s)
+        models["gpt-5.5"].enabled = False
+        assert resolve_default_model_id(s, models) is None
+        s.LLM_NAME = None
+        assert resolve_default_model_id(s, models) not in {None, "gpt-5.5"}
 
     @pytest.mark.parametrize(
         ("provider", "name"),
@@ -171,18 +252,15 @@ class TestDiagnostics:
     def test_the_docsgpt_default_has_no_problems(self, monkeypatch):
         assert _problems(_settings(monkeypatch)) == []
 
-    def test_a_provider_without_a_key_routes_to_the_hosted_api(self, monkeypatch):
+    def test_a_provider_without_a_key_has_no_default(self, monkeypatch):
         (problem,) = _problems(_settings(monkeypatch, LLM_PROVIDER="anthropic"))
         assert problem.level == logging.ERROR
-        assert problem.hosted_fallback
-        assert "hosted DocsGPT API" in problem.message
+        assert "no default model" in problem.message
         assert "ANTHROPIC_API_KEY" in problem.message and "API_KEY" in problem.message
 
-    def test_an_unknown_provider_routes_to_the_hosted_api(self, monkeypatch):
-        # A provider name that is not a plugin; LLM_NAME=llama3 is also reported as ignored.
+    def test_an_unknown_provider_has_no_default(self, monkeypatch):
         problems = _problems(_settings(monkeypatch, LLM_PROVIDER="ollama", LLM_NAME="llama3"))
-        assert [p.level for p in problems] == [logging.ERROR, logging.WARNING]
-        assert problems[0].hosted_fallback
+        assert [p.level for p in problems] == [logging.ERROR]
         assert "not a known provider" in problems[0].message
         assert "OPENAI_BASE_URL" in problems[0].message
 
@@ -192,7 +270,7 @@ class TestDiagnostics:
 
         assert "llama.cpp" not in PROVIDERS_BY_NAME
         (problem,) = _problems(_settings(monkeypatch, LLM_PROVIDER="llama.cpp"))
-        assert problem.hosted_fallback
+        assert problem.level == logging.ERROR
         assert "not a known provider" in problem.message and "llama.cpp server" in problem.message
 
     def test_huggingface_is_not_a_provider(self, monkeypatch):
@@ -202,24 +280,47 @@ class TestDiagnostics:
         assert "huggingface" not in PROVIDERS_BY_NAME
         assert "huggingface" not in {c.provider for c in load_model_yamls([BUILTIN_MODELS_DIR])}
         (problem,) = _problems(_settings(monkeypatch, LLM_PROVIDER="huggingface", API_KEY="hf"))
-        assert problem.hosted_fallback and "not a known provider" in problem.message
+        assert problem.level == logging.ERROR and "not a known provider" in problem.message
 
     def test_openai_compatible_without_a_model(self, monkeypatch):
         problems = _problems(
             _settings(monkeypatch, LLM_PROVIDER="openai_compatible", API_KEY="x", LLM_NAME="deepseek-chat")
         )
-        hosted = [p for p in problems if p.hosted_fallback]
-        assert len(hosted) == 1
-        assert "OPENAI_BASE_URL" in hosted[0].message
+        assert len(problems) == 1 and problems[0].level == logging.ERROR
+        assert "OPENAI_BASE_URL" in problems[0].message
 
-    def test_explicitly_choosing_the_hosted_model_is_not_a_problem(self, monkeypatch):
+    def test_compatible_ids_are_listed_with_the_endpoint_each_goes_to(self, monkeypatch):
+        s = _settings(
+            monkeypatch, LLM_PROVIDER="openai_compatible", LLM_NAME="deepseek-chat",
+            DEEPSEEK_API_KEY="dk-secret", ZAI_API_KEY="zk-secret",
+        )
+        (problem,) = _problems(s)
+        assert "deepseek-v4-flash, deepseek-v4-pro at https://api.deepseek.com/v1" in problem.message
+        assert "glm-5.3 at https://api.z.ai/api/paas/v4" in problem.message
+        # Alibaba's key is not set, so its models can't be chosen.
+        assert "qwen3.8-max" not in problem.message
+        assert "dk-secret" not in problem.message and "zk-secret" not in problem.message
+
+    def test_compatible_ids_leave_out_disabled_models_and_secrets_in_the_address(self, monkeypatch):
+        s = _settings(monkeypatch, LLM_PROVIDER="openai_compatible", LLM_NAME="nope", DEEPSEEK_API_KEY="dk")
+        models = load_catalog_models(s)
+        models["deepseek-v4-pro"].enabled = False
+        models["deepseek-v4-flash"].base_url = "https://user:pw-secret@llm.example.com:8443/v1?key=q-secret#f-secret"
+        (problem,) = diagnose_model_setup(s, models, resolve_default_model_id(s, models))
+        assert "deepseek-v4-flash at https://llm.example.com:8443/v1." in problem.message
+        assert "deepseek-v4-pro" not in problem.message
+        assert "secret" not in problem.message
+
+    def test_saved_hosted_choice_needs_opt_in_too(self, monkeypatch):
         s = _settings(monkeypatch, LLM_PROVIDER="openai", LLM_NAME="docsgpt-local")
-        assert _problems(s) == []
+        assert _default(s) == (None, None)
+        assert "ENABLE_HOSTED_DOCSGPT" in _problems(s)[0].message
+        s.ENABLE_HOSTED_DOCSGPT = True
+        assert _default(s) == ("docsgpt-local", "docsgpt")
 
-    def test_an_unregistered_llm_name_is_a_warning(self, monkeypatch):
+    def test_an_unregistered_llm_name_is_an_error(self, monkeypatch):
         (problem,) = _problems(_settings(monkeypatch, LLM_PROVIDER="openai", API_KEY="sk", LLM_NAME="gpt-4o"))
-        assert problem.level == logging.WARNING
-        assert not problem.hosted_fallback
+        assert problem.level == logging.ERROR
         assert "gpt-4o" in problem.message and "gpt-5.5" in problem.message
 
     def test_the_legacy_template_name_is_not_a_warning(self, monkeypatch):
@@ -227,7 +328,7 @@ class TestDiagnostics:
         assert _problems(_settings(monkeypatch, LLM_NAME="docsgpt")) == []
 
     def test_own_server_without_llm_name_is_an_error(self, monkeypatch):
-        """No model at all means every chat fails, so it is logged as loudly as the hosted fallback."""
+        """Local names are required even when no key is needed."""
         s = _settings(monkeypatch, LLM_PROVIDER="openai", OPENAI_BASE_URL="http://localhost:11434/v1", LLM_NAME="None")
         (problem,) = _problems(s)
         assert problem.level == logging.ERROR
@@ -236,11 +337,11 @@ class TestDiagnostics:
 
 @pytest.mark.unit
 class TestStartupCheck:
-    def test_logs_an_error_when_chats_would_go_to_the_hosted_api(self, monkeypatch, caplog):
-        s = _settings(monkeypatch, LLM_PROVIDER="google")
+    def test_logs_an_error_even_when_an_alternative_is_available(self, monkeypatch, caplog):
+        s = _settings(monkeypatch, LLM_PROVIDER="google", OPENAI_API_KEY="k")
         with caplog.at_level(logging.WARNING, logger="docsgpt.core.model_registry"):
             problems = check_model_setup(s)
-        assert [p.hosted_fallback for p in problems] == [True]
+        assert [p.level for p in problems] == [logging.ERROR]
         errors = [r for r in caplog.records if r.levelno == logging.ERROR]
         assert len(errors) == 1 and "GOOGLE_API_KEY" in errors[0].getMessage()
 

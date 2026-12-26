@@ -344,6 +344,94 @@ def test_open_enforces_concurrency_cap(fake_sdk):
     assert s._client.create.call_count == 2
 
 
+def test_simultaneous_creates_never_pass_the_cap(fake_sdk):
+    """Sessions opened at the same moment each reserve a slot before creating, so the cap holds."""
+    import threading
+
+    from docsgpt.sandbox.daytona import DaytonaSandbox
+
+    s = DaytonaSandbox(api_key="k", max_sandboxes=2)
+    real_create = s._client._create
+    state = threading.Condition()
+    counts = {"entered": 0, "refused": 0}
+    release = threading.Event()
+
+    def _blocking_create(params=None, timeout=60):
+        with state:
+            counts["entered"] += 1
+            state.notify_all()
+        release.wait(timeout=5)
+        return real_create(params, timeout)
+
+    s._client.create.side_effect = _blocking_create
+    results = {}
+
+    def _open(session_id):
+        try:
+            results[session_id] = s.open(session_id)
+        except RuntimeError:
+            with state:
+                counts["refused"] += 1
+                state.notify_all()
+
+    threads = [threading.Thread(target=_open, args=(f"conv-{i}",)) for i in range(4)]
+    for t in threads:
+        t.start()
+    # Every thread has either reached create (and is held there) or been refused.
+    with state:
+        assert state.wait_for(lambda: counts["entered"] + counts["refused"] == 4, timeout=5)
+    release.set()
+    for t in threads:
+        t.join(timeout=5)
+
+    assert s._client.create.call_count == 2
+    assert counts["refused"] == 2
+    assert len(s._handles) == 2
+    assert len(results) == 2
+
+
+def test_a_failed_create_frees_its_slot(fake_sdk):
+    """A create that raises, or a sandbox that can't be registered, gives its reservation back."""
+    from docsgpt.sandbox.daytona import DaytonaSandbox
+
+    s = DaytonaSandbox(api_key="k", max_sandboxes=1)
+    real_create = s._client._create
+    s._client.create.side_effect = RuntimeError("cloud down")
+    with pytest.raises(RuntimeError, match="cloud down"):
+        s.open("conv-1")
+
+    class _NoIdSandbox(_FakeSandbox):
+        @property
+        def id(self):
+            raise RuntimeError("id blew up")
+
+        @id.setter
+        def id(self, value):
+            pass
+
+    s._client.create.side_effect = lambda params=None, timeout=60: _NoIdSandbox()
+    with pytest.raises(RuntimeError, match="id blew up"):
+        s.open("conv-2")
+
+    s._client.create.side_effect = real_create
+    assert s.open("conv-3") == "sbx-1"
+    assert s._reserved == 0
+
+
+def test_reattach_is_not_capped(fake_sdk):
+    """A labelled sandbox already paid for is reused even at the cap, never stranded."""
+    from docsgpt.sandbox.daytona import DaytonaSandbox
+
+    s = DaytonaSandbox(api_key="k", max_sandboxes=1)
+    s.open("conv-1")
+    prior = _FakeSandbox(sandbox_id="sbx-prior", labels={"docsgpt_session_id": "conv-2"})
+    s._client.existing = [prior]
+    assert s.open("conv-2") == "sbx-prior"
+    assert s._client.create.call_count == 1
+    with pytest.raises(RuntimeError):
+        s.open("conv-3")
+
+
 def test_open_deletes_sandbox_if_registration_fails(sandbox):
     """Crash between create and register must delete the orphaned cloud sandbox."""
 

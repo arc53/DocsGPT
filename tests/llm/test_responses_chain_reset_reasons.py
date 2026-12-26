@@ -268,5 +268,13 @@ class TestAgentReasons:
 
         assert agent._previous_response_choice() == (None, "native_parts_cap")
 
+    @pytest.mark.parametrize("withheld, choice", [("old", (None, "withheld_attachment")), ("new", ("resp_1", None))])
+    def test_a_withheld_file_of_an_earlier_turn(self, monkeypatch, withheld, choice):
+        agent = _agent(monkeypatch, [_turn()])
+        agent.earlier_attachments = [{"id": "old"}]
+        agent.withheld_attachments = frozenset({withheld})
+
+        assert agent._previous_response_choice() == choice
+
     def test_a_chained_turn_has_no_reason(self, monkeypatch):
         assert _agent(monkeypatch, [_turn()])._previous_response_choice() == ("resp_1", None)

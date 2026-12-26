@@ -223,6 +223,7 @@
     "now": {
       "allMonitors": "Todos los monitores",
       "answer": "Responder",
+      "answerBy": "Responde antes del {{time}}",
       "apiRequests_many": "{{formatted}} solicitudes",
       "apiRequests_one": "{{formatted}} solicitud",
       "apiRequests_other": "{{formatted}} solicitudes",
@@ -254,7 +255,6 @@
         "timeout": "se agotó el tiempo",
         "tool_not_allowed": "una herramienta no estaba permitida"
       },
-      "expires": "caduca {{time}}",
       "feedsSources_many": "alimenta {{formatted}} fuentes",
       "feedsSources_one": "alimenta {{formatted}} fuente",
       "feedsSources_other": "alimenta {{formatted}} fuentes",
@@ -374,8 +374,21 @@
     "deleteFailed": "No se pudo eliminar el agente. Inténtalo de nuevo.",
     "description": "Descubre y crea versiones personalizadas de DocsGPT que combinan instrucciones, conocimiento adicional y cualquier combinación de habilidades",
     "edit": "Editar",
+    "exportAccessRequired": "Necesitas el rol de Editor o superior en el agente y en todos los elementos que usa. Solicita acceso de edición a los elementos que te faltan o pide a un compañero con acceso que exporte el agente.",
     "exportAgent": "Exportar como YAML",
     "exportAgentFailed": "No se pudo exportar el agente",
+    "exportBlocked": {
+      "access": "Necesitas acceso de Editor a: {{items}}. Solicítalo o pide a un compañero que lo tenga que exporte el agente.",
+      "named": {
+        "folder": "Carpeta «{{name}}»",
+        "model": "Modelo «{{name}}»",
+        "prompt": "Prompt «{{name}}»",
+        "source": "Fuente «{{name}}»",
+        "tool": "Herramienta «{{name}}»"
+      },
+      "private": "Solo el propietario puede exportar: {{items}}. El acceso a estos elementos no se puede compartir. Pide al propietario que exporte el agente o quítalos antes del agente.",
+      "teamLocked": "Los elementos de un equipo bloqueado no se pueden exportar: {{items}}. El equipo debe desbloquearse primero, o puedes quitarlos del agente."
+    },
     "filters": {
       "all": "Todos",
       "byMe": "Por mí",
@@ -419,11 +432,23 @@
         "requestLimit": "Límite de solicitudes",
         "requestLimiting": "Límite de solicitudes",
         "requestLimitingDescription": "Limita el total diario de solicitudes que se pueden hacer a este agente",
+        "searchCalls": "Búsquedas de conocimiento",
+        "searchCallsCount": "Búsquedas de conocimiento por respuesta",
+        "searchCallsDescription": "Máximo de búsquedas en el conocimiento del agente en una respuesta. Al superarlo, el agente responde con lo que encontró. 0 no fija ningún límite. Desactivado, se usa el ajuste de esta instancia.",
+        "searchCallsRange": "Introduce entre {{min, number}} y {{max, number}} búsquedas.",
         "systemPromptOverride": "Permitir sobrescribir el prompt",
         "systemPromptOverrideDescription": "Permitir que los llamadores de la API v1 reemplacen el prompt del sistema de este agente",
         "tokenLimit": "Límite de tokens",
         "tokenLimiting": "Límite de tokens",
         "tokenLimitingDescription": "Limita el total diario de tokens que puede usar este agente",
+        "toolRounds": "Rondas de herramientas",
+        "toolRoundsCount": "Rondas de herramientas por respuesta",
+        "toolRoundsDescription": "Máximo de rondas de llamadas a herramientas en una respuesta. Al superarlo, el agente responde sin herramientas. Desactivado, se usa el ajuste de esta instancia.",
+        "toolRoundsRange": "Introduce entre {{min, number}} y {{max, number}} rondas.",
+        "turnDeadline": "Tiempo límite de herramientas",
+        "turnDeadlineDescription": "Limita el tiempo durante el que el agente puede llamar a herramientas, incluida la espera de la respuesta del modelo. El agente termina la ronda en curso y luego responde sin herramientas. Usa 0 para no establecer un límite. Si desactivas la opción, se aplica el ajuste de la instancia.",
+        "turnDeadlineRange": "Introduce entre {{min, number}} y {{max, number}} segundos.",
+        "turnDeadlineSeconds": "Tiempo límite de herramientas en segundos",
         "unattended": {
           "ask": "Preguntar en Actividad y esperar",
           "askHint": "La ejecución se pausa hasta que alguien apruebe o deniegue la acción.",
@@ -457,8 +482,8 @@
       "analytics": {
         "addTopic": "Añadir tema",
         "countOf": "{{count}} de {{max}}",
-        "digest": "Resumen semanal de huecos en la documentación",
-        "digestDescription": "Una vez a la semana, el propietario del agente recibe un aviso con los principales huecos en la documentación.",
+        "digest": "Resumen semanal de Insights",
+        "digestDescription": "Una vez por semana, todas las personas que pueden editar el agente reciben una notificación con sus temas nuevos y cambiantes y sus principales huecos en la documentación.",
         "edit": "Editar",
         "empty": {
           "allHidden": "Todas las carpetas de las fuentes de este agente están ocultas, así que las preguntas no se clasifican.",
@@ -626,9 +651,12 @@
         "sources": "Conocimiento"
       },
       "modelsPopup": {
+        "defaultRequired": "Elige un modelo predeterminado para este agente.",
         "noOptionsMessage": "No hay modelos disponibles",
         "searchPlaceholder": "Buscar modelos...",
-        "title": "Seleccionar Modelos"
+        "title": "Seleccionar Modelos",
+        "unavailable": "Un modelo guardado no está disponible. Elige otro modelo o elimina el que no está disponible.",
+        "unavailableLabel": "Modelo no disponible"
       },
       "placeholders": {
         "agentName": "Nombre del agente",
@@ -638,6 +666,7 @@
         "enterRequestLimit": "Ingresar límite de solicitudes",
         "enterTokenLimit": "Ingresar límite de tokens",
         "historyLimitDefault": "Se resume cerca del límite de contexto",
+        "instanceDefault": "Predeterminado de la instancia",
         "selectDefaultModel": "Seleccionar modelo predeterminado",
         "selectModels": "Seleccionar modelos para este agente",
         "selectSources": "Seleccionar conocimiento",
@@ -696,9 +725,12 @@
         "removeLabel": "Quitar {{name}}",
         "title": "Algunas herramientas, fuentes o prompts no se están ejecutando",
         "unnamed": {
+          "folder": "Carpeta {{id}}",
+          "model": "Modelo {{id}}",
           "prompt": "Prompt {{id}}",
           "source": "Fuente {{id}}",
-          "tool": "Herramienta {{id}}"
+          "tool": "Herramienta {{id}}",
+          "workflow": "Flujo de trabajo {{id}}"
         }
       },
       "sections": {
@@ -922,12 +954,20 @@
         "errors": {
           "instructionRequired": "Las instrucciones son obligatorias.",
           "runAtInPast": "Elige una fecha y hora en el futuro.",
-          "saveFailed": "No se pudo guardar la programación."
+          "saveFailed": "No se pudo guardar la programación.",
+          "tooFrequentHours_many": "Esta instancia ejecuta una programación como máximo una vez cada {{formatted}} horas. Elige un horario menos frecuente.",
+          "tooFrequentHours_one": "Esta instancia ejecuta una programación como máximo una vez por hora. Elige un horario menos frecuente.",
+          "tooFrequentHours_other": "Esta instancia ejecuta una programación como máximo una vez cada {{formatted}} horas. Elige un horario menos frecuente.",
+          "tooFrequentMinutes_many": "Esta instancia ejecuta una programación como máximo una vez cada {{formatted}} minutos. Elige un horario menos frecuente.",
+          "tooFrequentMinutes_one": "Esta instancia ejecuta una programación como máximo una vez por minuto. Elige un horario menos frecuente.",
+          "tooFrequentMinutes_other": "Esta instancia ejecuta una programación como máximo una vez cada {{formatted}} minutos. Elige un horario menos frecuente."
         },
         "frequency": {
           "daily": "Diario",
+          "hourly": "Cada hora",
           "monthly": "Mensual",
           "once": "Una vez",
+          "weekdays": "Días laborables",
           "weekly": "Semanal",
           "yearly": "Anual"
         },
@@ -1246,6 +1286,7 @@
         "loadFailedTitle": "No se puede cargar el flujo de trabajo",
         "logicNodes": "Lógica y datos",
         "loopConcurrency": "Elementos a la vez",
+        "loopConcurrencyHint": "Con 1, los pasos de Agente de IA del bucle escriben en el chat mientras se ejecuta cada elemento.",
         "loopHint": "Ejecuta nodos para cada elemento de una lista",
         "loopIntro": "Los nodos dentro del bucle se ejecutan una vez por cada elemento de una lista del estado del flujo de trabajo. Cada elemento se ejecuta sobre su propia copia del estado, y el bucle guarda un resultado por elemento, en el orden de la lista.",
         "loopItemVariable": "Variable del elemento",
@@ -1271,6 +1312,7 @@
         "modeSimple": "Simple",
         "modelNoStructuredOutput": "El modelo seleccionado no admite salida estructurada.",
         "modelPlaceholder": "Selecciona un modelo",
+        "modelUnavailable": "El modelo guardado no está disponible. Elige otro modelo para este paso.",
         "newWorkflow": "Nuevo flujo de trabajo",
         "nodeActions": "Acciones del nodo",
         "nodeId": "ID del nodo",
@@ -1342,6 +1384,15 @@
         "native": "Nativo"
       },
       "fitView": "Ajustar vista",
+      "limits": {
+        "file": "Nodos del archivo en todas las ramas · {{nodes}} / {{limit}}",
+        "fileMax": "Los archivos de flujo de trabajo admiten hasta {{limit}} nodos entre todas las ramas.",
+        "fileOver": "Este flujo de trabajo tiene {{nodes}} nodos entre todas las ramas. Los archivos de agente admiten hasta {{limit}}. Elimina nodos o pide a un administrador que aumente el límite del archivo.",
+        "loopOver": "Un elemento de «{{loop}}» puede requerir {{visits}} visitas a nodos. Acorta su ruta a un máximo de {{limit}}.",
+        "pathOver": "Una ruta puede requerir {{visits}} visitas a nodos. Acórtala a un máximo de {{limit}}, contando Inicio, Fin y las visitas repetidas.",
+        "savedOver": "Guardado, pero una ruta supera el límite de visitas",
+        "visits": "Hasta {{limit}} visitas a nodos por ruta y por elemento de Bucle. Se cuentan Inicio, Fin y las visitas repetidas."
+      },
       "mobileBlocker": {
         "body": "El creador de flujos de trabajo necesita una pantalla más ancha. Usa un ordenador o gira la tableta en horizontal.",
         "title": "Ábrelo en una pantalla más grande"
@@ -1493,6 +1544,7 @@
         "conditionNeedsElse": "La condición «{{name}}» debe tener una rama Si no",
         "conditionTwoOutgoing": "La condición «{{name}}» debe tener al menos 2 conexiones salientes",
         "conditionUnknownBranch": "La condición «{{name}}» tiene una conexión desde la rama desconocida «{{handle}}»",
+        "duplicateIds": "Los identificadores de los nodos deben ser únicos. Los de las conexiones también.",
         "edgeSource": "Una conexión hace referencia a un nodo de origen inexistente",
         "edgeTarget": "Una conexión hace referencia a un nodo de destino inexistente",
         "endIncoming": "El nodo final «{{name}}» debe tener una conexión entrante",
@@ -1545,11 +1597,13 @@
   "auth": {
     "account": "Cuenta",
     "accountDisabled": "Tu cuenta ha sido deshabilitada. Contacta a tu administrador.",
+    "configLoadError": "No se pudo cargar la configuración de inicio de sesión.",
     "notAuthorized": "Tu cuenta no está autorizada para acceder a este espacio de trabajo. Inicia sesión con otra cuenta o contacta a tu administrador.",
     "signInToContinue": "Inicia sesión para continuar en DocsGPT",
     "signInWith": "Iniciar sesión con {{provider}}",
     "signInWithSSO": "Iniciar sesión con SSO",
-    "signOut": "Cerrar sesión"
+    "signOut": "Cerrar sesión",
+    "unavailable": "El inicio de sesión no está disponible temporalmente. Vuelve a intentarlo en unos instantes."
   },
   "backgroundJobs": {
     "card": {
@@ -1586,6 +1640,7 @@
         "continuation": "Conversación continuada",
         "default": "Nueva respuesta",
         "docs_gaps": "Resumen semanal de huecos en la documentación",
+        "insights_digest": "Resumen semanal de Insights",
         "job": "Tarea en segundo plano terminada",
         "lost": "Tarea en segundo plano interrumpida",
         "monitor": "El monitor detectó un cambio",
@@ -1614,6 +1669,13 @@
       "notNow": "Ahora no",
       "promptBody": "Recibe una notificación del navegador cuando termine el trabajo en segundo plano mientras no estás.",
       "promptTitle": "¿Te avisamos cuando termine?"
+    },
+    "result": {
+      "back": "Volver al resultado de la tarea",
+      "empty": "Esta tarea no generó ningún resultado.",
+      "loadError": "No se pudo cargar el resultado de la tarea",
+      "notFound": "Esta tarea ya no está disponible.",
+      "title": "Resultado de la tarea"
     },
     "wake": {
       "approval": "Aprobación recibida",
@@ -1785,17 +1847,24 @@
       "update": "Actualizar"
     },
     "errors": {
+      "agentUnavailable": "Este agente no está disponible para ti. Puede que su enlace se haya desactivado o sustituido: pide a su propietario el enlace actual.",
       "clientDisconnect": "La respuesta se detuvo antes de producir nada. Inténtalo de nuevo.",
       "contextLength": "Este mensaje y sus archivos adjuntos son demasiado grandes para la ventana de contexto del modelo. Envía menos archivos o archivos más pequeños.",
       "contextLengthKnowledge": "Este mensaje y sus archivos adjuntos son demasiado grandes para la ventana de contexto del modelo. Envía menos archivos o archivos más pequeños, o conviértelos en una fuente de conocimiento en la que el chat pueda buscar en lugar de enviarlos completos.",
       "contextLengthSized": "Este mensaje y sus archivos adjuntos necesitan unos {{needed, number}} tokens, más de los que admite el modelo ({{available, number}} tokens). Envía menos archivos o archivos más pequeños.",
       "contextLengthSizedKnowledge": "Este mensaje y sus archivos adjuntos necesitan unos {{needed, number}} tokens, más de los que admite el modelo ({{available, number}} tokens). Envía menos archivos o archivos más pequeños, o conviértelos en una fuente de conocimiento en la que el chat pueda buscar en lugar de enviarlos completos.",
+      "conversationNotFound": "Este chat no está disponible o ya no tienes acceso a él.",
+      "modelUnavailable": "No hay ningún modelo utilizable seleccionado. Elige un modelo disponible o pide a un administrador que revise la configuración del agente y del modelo predeterminado.",
       "noAnswer": "El modelo siguió razonando sin empezar a responder, así que se detuvo. Inténtalo de nuevo o elige otro modelo.",
       "requestCheckFailed": "No se pudo comprobar si este chat espera la respuesta de una persona, así que no se cambió nada. Inténtalo de nuevo.",
       "requestOpen": "Este chat espera la respuesta de una persona. Podrás editar los mensajes anteriores cuando la solicitud se responda o se cancele.",
+      "resumeModelUnavailable": "El modelo original no está disponible. Inténtalo más tarde o inicia un nuevo chat con otro modelo.",
       "serverError": "Inténtalo de nuevo más tarde. Disculpa las molestias.",
+      "shareLinkNotFound": "Este enlace ya no funciona aquí. Recarga la página e inténtalo de nuevo.",
       "stopped": "Detuviste esta respuesta antes de que escribiera nada. Inténtalo de nuevo para obtener una.",
-      "timeLimit": "Detenido: límite de tiempo alcanzado. El progreso se ha guardado."
+      "timeLimit": "Detenido: límite de tiempo alcanzado. El progreso se ha guardado.",
+      "workflowLoopModelUnavailable": "El elemento {{item}} de {{total}} ha fallado en el bucle «{{loop}}». El modelo del paso «{{step}}» no está disponible. Abre el paso en el editor de flujos de trabajo, elige otro modelo y guarda el flujo.",
+      "workflowModelUnavailable": "El modelo del paso «{{step}}» no está disponible. Abre el paso en el editor de flujos de trabajo, elige otro modelo y guarda el flujo."
     },
     "exportMarkdown": "Exportar como Markdown",
     "failedTitle": "No se pudo generar una respuesta",
@@ -1833,6 +1902,15 @@
         "loading": "Cargando la app…",
         "ready": "Interactiva"
       }
+    },
+    "models": {
+      "choose": "Elige un modelo para enviar un mensaje.",
+      "hostedAlias": "{{name}} (DocsGPT alojado)",
+      "hostedDocsGPT": "DocsGPT (alojado)",
+      "loadFailed": "No se pudieron cargar los modelos.",
+      "loadFailedDefault": "No se pudieron cargar los modelos. Los mensajes se envían al modelo predeterminado.",
+      "loadFailedSaved": "No se pudieron cargar los modelos. Los mensajes se envían a {{model}}.",
+      "none": "No hay modelos disponibles. Pide a un administrador que configure uno."
     },
     "openFile": "Abrir archivo",
     "opensInNewTab": "Se abre en una pestaña nueva",
@@ -2005,7 +2083,11 @@
       "reconnectGeneric": "La cuenta de esta herramienta necesita que vuelvas a iniciar sesión.",
       "secretRefLabel": "«{{label}}» ({{ref}})",
       "secretRefs": "Al aprobar, se inserta el secreto de firma de {{refs}} cuando se ejecute. El asistente nunca lo ve.",
+      "sendAnyway": "Enviar de todos modos",
       "skip": "Omitir",
+      "skipChanged": "Las solicitudes pendientes cambiaron. No se envió tu mensaje «{{question}}».",
+      "skipTitle": "¿Omitir las solicitudes pendientes?",
+      "skipWarning": "Si envías este mensaje, se omitirán todas las llamadas a herramientas y preguntas pendientes de este chat. No podrás responder más tarde.",
       "state": {
         "approval": "Requiere aprobación",
         "approved": "Aprobado",
@@ -2144,12 +2226,16 @@
         "missing": {
           "agentType": "un tipo de agente",
           "contextLimit": "un límite de contexto válido",
+          "defaultModel": "un modelo predeterminado",
           "description": "una descripción",
           "guardrails": "sus controles de barreras de protección configurados",
           "jsonSchema": "un esquema de respuesta JSON válido",
           "name": "un nombre",
           "origins": "sus orígenes permitidos",
           "prompt": "un prompt",
+          "searchCalls": "un límite de búsquedas de conocimiento válido",
+          "toolRounds": "un límite de rondas de herramientas válido",
+          "turnDeadline": "un tiempo límite de herramientas válido",
           "unattendedApprovals": "a alguien elegido para aprobar sus llamadas a herramientas"
         },
         "next": "Siguiente: {{step}}",
@@ -2781,10 +2867,18 @@
       "resetKey": "Restablecer clave",
       "resetKeyConfirm": "¿Restablecer la clave de API de \"{{name}}\"?",
       "resetKeyConsequence": "La clave actual deja de funcionar de inmediato, así que todo lo que la use debe actualizarse. No se puede deshacer.",
+      "resetUrl": "Restablecer URL",
+      "resetWebhookConfirm": "¿Restablecer la URL del webhook de \"{{name}}\"?",
+      "resetWebhookConsequence": "La URL actual deja de funcionar de inmediato, así que todo servicio que envíe datos a ella debe actualizarse. No se puede deshacer.",
       "teamLocked": "{{team}} está bloqueado, así que este agente no puede tener enlace público, clave de API ni webhook. Solo el propietario del equipo puede desbloquearlo.",
       "teamLockedNoTeam": "Este equipo está bloqueado, así que este agente no puede tener enlace público, clave de API ni webhook. Solo el propietario del equipo puede desbloquearlo.",
       "test": "Probar",
       "title": "Detalles de acceso",
+      "turnOff": "Desactivar",
+      "turnOffWebhook": "Desactivar webhook",
+      "turnOffWebhookConfirm": "¿Desactivar el webhook de \"{{name}}\"?",
+      "turnOffWebhookConsequence": "La URL deja de funcionar de inmediato. Al activar el webhook de nuevo se crea una URL nueva.",
+      "webhookActions": "Acciones del webhook",
       "webhookUrl": "URL del webhook"
     },
     "chunk": {
@@ -2819,7 +2913,10 @@
     },
     "importAgent": {
       "apiKeyPlaceholder": "Clave de API (déjala en blanco para omitir este modelo)",
+      "approversOmitted": "El archivo omite a las personas designadas para aprobar. Las solicitudes se envían a los administradores del equipo o a ti en Personal. Puedes volver a elegir personas concretas después de importar.",
       "cancel": "Cancelar",
+      "chooseModel": "Elegir un modelo",
+      "confirmChanges": "Confirmo estos cambios en {{name}}.",
       "continueToAgent": "Continuar al agente",
       "description": "Sube un archivo YAML de agente. Las fuentes y herramientas se asocian con tu cuenta; lo que falte se puede asignar o crear en el siguiente paso. Un agente nuevo se importa como borrador; al volver a importarlo se actualiza el agente correspondiente y se mantiene su estado actual.",
       "dropzoneText": "Haz clic para subir o arrastra y suelta un archivo .yaml",
@@ -2828,32 +2925,57 @@
       "folderMissing": "{{name}}: no tienes ninguna carpeta con este nombre",
       "import": "Importar",
       "importError": "No se pudo importar",
+      "inheritModel": "Usar el modelo de la ejecución",
       "invalidFileType": "Solo se admiten archivos .yaml o .yml",
       "leaveUnattached": "Dejar sin vincular",
+      "liveUpdate": "Este agente está publicado. Los cambios se aplicarán de inmediato.",
       "matched": "Coincide",
       "missing": "Falta",
       "modelCustom": "{{name}}: modelo personalizado",
+      "modelKeyAlternative": "También puedes introducir una clave de API arriba para añadir «{{name}}» desde el archivo.",
       "modelLeftOff": "{{name}}: aún no es un modelo del equipo, se omitirá",
+      "modelReviewRequired": "Aún debes elegir un modelo para el flujo de trabajo. Revisa el archivo de nuevo y selecciona un sustituto o el modelo predeterminado.",
       "models": "Modelos",
       "planWarningsTitle": "Revisa antes de importar:",
       "readError": "No se pudo leer este archivo de agente",
+      "removalKinds": {
+        "approver": "Personas designadas para aprobar",
+        "default_model": "Modelo predeterminado",
+        "folder": "Carpetas de conocimiento",
+        "model": "Modelos",
+        "prompt": "Prompts",
+        "source": "Fuentes",
+        "tool": "Herramientas",
+        "workflow": "Flujo de trabajo"
+      },
+      "removals": "La importación quitará los siguientes elementos del agente. Revisa las asignaciones de abajo antes de confirmar.",
+      "resolveModels": "Para cada modelo que falte, elige un sustituto o el modelo predeterminado.",
       "review": "Revisar",
+      "reviewChanged": "El destino o los cambios propuestos ya no coinciden con lo que revisaste. Vuelve a revisar el archivo antes de importarlo.",
+      "reviewChanges": "Revisar los cambios en {{name}}",
+      "reviewMappings": "Revisa las nuevas asignaciones antes de importar.",
       "secretPlaceholder": "{{field}} (déjalo en blanco para omitir esta herramienta)",
+      "slugCollision": "El ID del agente del archivo es distinto del de {{name}}. Solo coincide el slug.",
+      "sourceAmbiguous": "Elige una fuente para «{{name}}». Varias fuentes tienen el mismo nombre.",
       "sourceFor": "Fuente que usar para {{name}}",
       "sourceMatched": "{{name}}: se usa tu fuente existente",
       "sourceMissing": "{{name}}: no se encontró",
       "sources": "Fuentes",
+      "stepModel": "Modelo para {{name}}",
       "title": "Importar agente desde YAML",
       "toolBuiltin": "{{type}}: herramienta integrada",
       "toolCreate": "{{name}}: se creará",
       "toolReuse": "{{name}}: se reutiliza tu herramienta existente",
       "toolUnavailable": "{{type}}: no está disponible en esta instancia, se omitirá",
       "tools": "Herramientas",
+      "useFileModel": "Usar «{{name}}» del archivo",
+      "useInstanceDefault": "Usar el modelo predeterminado de la instancia",
       "warningsTitle": "Agente importado como borrador. Algunos elementos requieren tu atención:",
       "warningsTitlePublished": "Se actualizó tu agente publicado. Algunos elementos requieren tu atención:",
       "willCreate": "Crea un agente nuevo.",
       "willUpdate": "Actualiza un agente existente (coincidencia por {{matchedBy}}).",
       "workflowCreate": "Incluye un flujo de trabajo con {{nodes}} nodos — se creará automáticamente.",
+      "workflowDefaultModel": "Modelo predeterminado para las ejecuciones del flujo de trabajo",
       "workflowDelete": "No incluye ningún flujo de trabajo — el flujo de trabajo actual del agente ({{nodes}} nodos), su historial de ejecuciones y sus artefactos se eliminarán de forma permanente.",
       "workflowUpdate": "Incluye un flujo de trabajo con {{nodes}} nodos — se actualizará tu flujo de trabajo actual."
     },
@@ -2861,6 +2983,8 @@
       "actionsFound_many": "{{count}} acciones encontradas",
       "actionsFound_one": "{{count}} acción encontrada",
       "actionsFound_other": "{{count}} acciones encontradas",
+      "authConflict": "No se pudo importar la autenticación de {{action}} porque dos credenciales usan el mismo campo «{{parameter}}».",
+      "authNotImported": "No se pudo importar la autenticación de {{action}} porque su clave de API y un parámetro de ruta o marcador de la URL comparten el nombre \"{{parameter}}\".",
       "baseUrl": "URL base",
       "cancel": "Cancelar",
       "description": "Sube un archivo de especificación OpenAPI 3.x o Swagger 2.0 para generar acciones automáticamente.",
@@ -2897,10 +3021,13 @@
         "sourceCount": "Número de documentos recuperados",
         "sourceDocuments": "Lista de objetos de documentos",
         "sourceSummaries": "Alias del contenido (compatibilidad retroactiva)",
-        "systemDate": "Fecha actual (YYYY-MM-DD)",
+        "systemDate": "Fecha actual, UTC (YYYY-MM-DD)",
+        "systemLocalDate": "Fecha local (YYYY-MM-DD)",
+        "systemLocalTime": "Hora local (HH:MM:SS)",
         "systemRequestId": "Identificador único de solicitud",
-        "systemTime": "Hora actual (HH:MM:SS)",
+        "systemTime": "Hora actual, UTC (HH:MM:SS)",
         "systemTimestamp": "Marca de tiempo ISO 8601",
+        "systemTimezone": "Zona horaria local (p. ej. Europe/Berlin)",
         "systemUserId": "ID del usuario actual"
       },
       "systemVariablesDropdownLabel": "Variables del sistema",
@@ -2919,10 +3046,44 @@
       "searchPlaceholder": "Buscar conversaciones"
     },
     "shareConv": {
+      "chunks": "Fragmentos a recuperar (top-k)",
+      "chunksHint": "Se usa salvo que la fuente fije el suyo.",
       "create": "Crear",
       "label": "Crear una página pública para compartir",
+      "links": {
+        "actions": "Acciones del enlace",
+        "agent": "Agente: {{name}}",
+        "copyLink": "Copiar enlace",
+        "empty": "Aún no hay enlaces",
+        "emptyHint": "Este chat no tiene ninguna página pública.",
+        "loadError": "No se pudieron cargar los enlaces.",
+        "messages_many": "{{formatted}} mensajes",
+        "messages_one": "{{formatted}} mensaje",
+        "messages_other": "{{formatted}} mensajes",
+        "promptable": "Enlace con preguntas",
+        "readOnly": "Enlace de solo lectura",
+        "revoke": "Revocar",
+        "title": "Enlaces activos"
+      },
       "note": "El documento fuente, información personal y conversaciones posteriores permanecerán privadas",
-      "option": "Permitir a los usuarios realizar más consultas"
+      "option": "Permitir a los usuarios realizar más consultas",
+      "revoke": {
+        "consequence": "La página deja de abrirse de inmediato. El chat y sus demás enlaces se conservan. No se puede deshacer.",
+        "error": "No se pudo revocar el enlace.",
+        "keyTitle": "La clave del agente sigue funcionando",
+        "keyWarning": "Este enlace dio a sus visitantes la clave de API del agente \"{{agent}}\". Con una clave copiada aún se pueden hacer preguntas a ese agente con cargo a tu cuenta. Para desactivarla, restablece la clave en los detalles de acceso del agente.",
+        "openAgent": "Abrir agente",
+        "others": "Otros enlaces de este agente",
+        "othersHint": "Al restablecer la clave, pasan a usar la nueva y siguen respondiendo. Si eliminas el agente, dejan de admitir preguntas. Un widget o una integración que use la clave necesita la nueva.",
+        "revokedKey": "Enlace revocado. La clave de \"{{agent}}\" sigue funcionando para quien la haya copiado. Restablécela en los detalles de acceso del agente.",
+        "title": "¿Revocar este enlace?"
+      },
+      "rights": {
+        "ownerOnly": "Solo el propietario del chat puede compartirlo.",
+        "teamReadOnly": "Un chat de un espacio de trabajo de equipo solo se puede compartir como enlace de solo lectura.",
+        "teamRoleAdmins": "Solo los administradores del equipo pueden compartir un chat de su espacio de trabajo.",
+        "teamRoleEditors": "Solo los administradores y editores del equipo pueden compartir un chat de su espacio de trabajo."
+      }
     },
     "uploadDoc": {
       "choose": "Seleccionar Archivos",
@@ -2957,7 +3118,8 @@
         "description": "Suelta para subir tus archivos adjuntos",
         "title": "Suelta los archivos adjuntos aquí"
       },
-      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, imágenes, audio, EPUB, JSON o ZIP, hasta 25 MB cada uno",
+      "dropzoneHint": "PDF, Word, Excel, PowerPoint, Markdown, HTML, imágenes, audio, EPUB, JSON o ZIP, hasta {{size}} MB cada uno",
+      "dropzoneHintAudioCap": "PDF, Word, Excel, PowerPoint, Markdown, HTML, imágenes, audio, EPUB, JSON o ZIP, hasta {{size}} MB cada uno (audio hasta {{audioSize}} MB)",
       "dropzoneText": "Haz clic para subir, o arrastra aquí archivos o una carpeta",
       "fields": {
         "initialContent": "Contenido inicial",
@@ -2965,9 +3127,10 @@
         "initialContentTooLarge": "Demasiado largo para la primera página: una página de la wiki admite hasta 1 MB de texto. Acórtalo y añade el resto como páginas cuando la wiki esté creada."
       },
       "file": "Subir desde el dispositivo",
-      "filesRejected": "No se añadieron (más de 25 MB o tipo no admitido): {{files}}",
+      "filesRejected": "No se añadieron (más de {{size}} MB o tipo no admitido): {{files}}",
       "fromService": "De un servicio",
       "github": {
+        "branchOrFolder": "Solo puedes añadir repositorios completos. DocsGPT lee la rama predeterminada. Pega https://github.com/{{repo}} en su lugar.",
         "connect": "Conectar GitHub",
         "privateHint": "¿Repositorio privado? Conecta tu cuenta de GitHub para sincronizarlo."
       },
@@ -3050,6 +3213,8 @@
         "pathPrefixPlaceholder": "/ (todo el sitio)",
         "removeAddress": "Quitar {{address}}",
         "removePage": "Quitar esta dirección",
+        "respectRobots": "Respetar robots.txt",
+        "respectRobotsHint": "Omite las páginas que el robots.txt del sitio pide a los rastreadores que no visiten. Una página añadida como «Esta página» siempre se obtiene.",
         "siteUrl": "Dirección del sitio web",
         "sitemapUrl": "URL del mapa del sitio",
         "sitemapUrlHint": "Déjalo vacío para usar el que el sitio indica en robots.txt.",
@@ -3198,6 +3363,18 @@
     "waitingMore_many": "+{{formatted}} más en Actividad",
     "waitingMore_one": "+{{formatted}} más en Actividad",
     "waitingMore_other": "+{{formatted}} más en Actividad"
+  },
+  "ocrLanguageWarning": {
+    "failed": "No se pudo extraer texto de {{files}}.",
+    "incomplete": "El OCR de {{files}} está incompleto.",
+    "label": "OCR incompleto",
+    "originalKept": "No se pudo extraer texto de {{files}}. El original sigue adjunto.",
+    "repair": "Pide a un administrador que instale o repare Tesseract y estos paquetes de idiomas en el servidor de procesamiento. Si usas Docker, vuelve a crear la imagen con INSTALL_TESSERACT=true y los idiomas necesarios en TESSERACT_LANGS.",
+    "retryAttachment": "Después, vuelve a adjuntar el archivo.",
+    "retrySource": "Después, vuelve a importar o sincronizar la fuente.",
+    "retryUpload": "Después, vuelve a intentar la carga.",
+    "unavailable": "Tesseract no pudo cargar {{languages}}.",
+    "unverified": "No se pudo verificar Tesseract para {{languages}}."
   },
   "pageNotFound": {
     "goHome": "Ir al inicio",
@@ -3400,6 +3577,7 @@
       },
       "showAll": "Ver todos ({{formatted}})",
       "showFewer": "Ver menos",
+      "showMore": "Ver más",
       "stats": {
         "chats": "Chats",
         "chatsDetail": "Pagados por las personas que chatean",
@@ -3489,9 +3667,9 @@
         "other": "DocsGPT ya añade esta línea"
       },
       "templateInvalid": "La plantilla no se puede analizar",
-      "toolVariables_many": "{{variables}} ejecutan sus herramientas antes de cada mensaje",
-      "toolVariables_one": "{{variables}} ejecuta su herramienta antes de cada mensaje",
-      "toolVariables_other": "{{variables}} ejecutan sus herramientas antes de cada mensaje"
+      "toolVariables_many": "{{variables}} ejecutan sus herramientas antes de cada mensaje, solo las acciones de lectura",
+      "toolVariables_one": "{{variables}} ejecuta su herramienta antes de cada mensaje, solo las acciones de lectura",
+      "toolVariables_other": "{{variables}} ejecutan sus herramientas antes de cada mensaje, solo las acciones de lectura"
     },
     "checksHint": {
       "count_many": "{{count}} cosas por revisar",
@@ -3635,6 +3813,53 @@
     },
     "analytics": {
       "completed": "Completadas",
+      "discovered": {
+        "columns": {
+          "change": "Vs. semanas anteriores",
+          "notAnswered": "Sin responder",
+          "open": "Ejemplos",
+          "questions": "Esta semana",
+          "status": "Estado",
+          "topic": "Tema"
+        },
+        "description": "Grupos de preguntas parecidas que hicieron los usuarios del agente, encontrados sin que nadie tuviera que nombrarlos antes. Las preguntas se agrupan cada semana; los recuentos cubren los últimos 7 días.",
+        "empty": {
+          "description": "Un tema aparece cuando preguntas de al menos 10 conversaciones preguntan lo mismo. Las preguntas se agrupan cada semana.",
+          "title": "Aún no se encontraron temas"
+        },
+        "examples": "Preguntas de ejemplo",
+        "firstSeen": "Visto por primera vez",
+        "heading": "Temas descubiertos",
+        "loadError": "No se pudieron cargar los temas descubiertos.",
+        "noPgvector": {
+          "description": "Necesitan la extensión pgvector en la base de datos de DocsGPT. Un administrador puede añadirla, como describen las notas de actualización.",
+          "title": "Los temas descubiertos están desactivados en este servidor"
+        },
+        "openRow": "Mostrar ejemplos de {{name}}",
+        "promote": {
+          "button": "Añadir a los temas",
+          "description": "En «Información» verás las nuevas preguntas sobre este tema y los huecos en la documentación.",
+          "displaces": "Si añades este tema, la carpeta «{{name}}» dejará de estar disponible como tema para las preguntas nuevas.",
+          "done": "Añadido a los temas del agente.",
+          "errors": {
+            "failed": "No se pudo añadir el tema. Inténtalo de nuevo.",
+            "name_taken": "Ya hay un tema o una carpeta de origen con este nombre.",
+            "stale_write": "El agente o sus carpetas han cambiado. Revisa la vista previa y vuelve a intentarlo.",
+            "topic_limit": "El agente ya tiene todos los temas que puede tener. Elimina uno primero en los ajustes de Insights."
+          }
+        },
+        "promoted": "En tus temas",
+        "questionsThisWeek_many": "{{formatted}} preguntas esta semana",
+        "questionsThisWeek_one": "{{formatted}} pregunta esta semana",
+        "questionsThisWeek_other": "{{formatted}} preguntas esta semana",
+        "status": {
+          "falling": "En descenso",
+          "new": "Nuevo",
+          "rising": "En aumento",
+          "steady": "Estable"
+        },
+        "unnamed": "Tema sin nombre"
+      },
       "failed": "Fallidas",
       "filterOptions": {
         "hour": "Hora",
@@ -3737,7 +3962,8 @@
           "last15Days": "No hay conversaciones en los últimos 15 días",
           "last24Hours": "No hay conversaciones en las últimas 24 horas",
           "last30Days": "No hay conversaciones en los últimos 30 días",
-          "last7Days": "No hay conversaciones en los últimos 7 días"
+          "last7Days": "No hay conversaciones en los últimos 7 días",
+          "last90Days": "No hay conversaciones en los últimos 90 días"
         },
         "noConversationsDescription": "La información aparece unos minutos después de cada conversación.",
         "notEnough": "Aún no hay datos suficientes ({{formatted}} por ahora)",
@@ -4005,6 +4231,7 @@
         "noTools": "Todavía no hay herramientas de esta conexión.",
         "paused": "Sincronización en pausa",
         "refreshFailed": "No se pudieron actualizar las herramientas.",
+        "refreshFailedSseHint": "Si es un servidor SSE antiguo, elige «{{reconnect}}» y selecciona «{{option}}» en «{{field}}».",
         "refreshTools": "Actualizar herramientas",
         "refreshed": "Herramientas actualizadas: {{added}} añadidas, {{removed}} eliminadas.",
         "remove": "Eliminar",
@@ -4019,6 +4246,8 @@
         "syncRefusedInvalid": "No se encontró esta fuente.",
         "syncRefusedNotSyncable": "Esta fuente no se puede sincronizar.",
         "syncRefusedReconnect": "El propietario debe volver a conectar la cuenta de esta fuente antes de poder sincronizarla.",
+        "syncRefusedVectorStore": "Ha cambiado el almacén vectorial. Abre la configuración de la fuente para ver las instrucciones de reconstrucción.",
+        "syncRefusedVectorStoreUnchecked": "No se pudo comprobar qué almacén vectorial usa esta fuente. Inténtalo de nuevo en un momento.",
         "syncRefusedWiki": "Esta fuente ahora es una wiki: se edita directamente y ya no se sincroniza.",
         "syncStarting": "Iniciando la sincronización…",
         "toolOff": "Desactivada",
@@ -4118,13 +4347,18 @@
         "includeCommentsDescription": "Añade a cada incidencia sus comentarios.",
         "includeDocuments": "Incluir documentos de proyecto",
         "includeDocumentsDescription": "Sincroniza los documentos de Linear de los proyectos que elijas.",
+        "incomplete": "DocsGPT no pudo determinar qué elementos de Linear indexar. El índice no ha cambiado. Vuelve a intentarlo o selecciona equipos o proyectos más pequeños.",
+        "limited": "La sincronización de Linear alcanzó un límite. Pueden faltar incidencias o documentos de proyecto antiguos y comentarios adicionales.",
         "loadFailed": "No se pudieron cargar tus equipos y proyectos de Linear.",
         "noMatches": "Ningún equipo ni proyecto coincide con tu búsqueda.",
+        "pageLimit": "Linear alcanzó el límite de páginas. Selecciona equipos o proyectos más pequeños, o pide a un administrador que aumente LINEAR_MAX_PAGES.",
+        "partial": "No se pudieron leer por completo algunas incidencias, comentarios o documentos de proyecto de Linear. Vuelve a sincronizar para intentarlo de nuevo.",
         "projects": "Proyectos",
         "projectsHint": "Sincroniza las incidencias de estos proyectos.",
         "search": "Buscar equipos y proyectos",
         "teams": "Equipos",
-        "teamsHint": "Sincroniza las incidencias de estos equipos."
+        "teamsHint": "Sincroniza las incidencias de estos equipos.",
+        "unconfirmed": "Linear no devolvió ningún elemento de {{picks}} y DocsGPT no pudo confirmar el acceso de la cuenta conectada. El índice no ha cambiado. Comprueba el acceso en Linear y vuelve a sincronizar. Si se eliminó un equipo o un proyecto en Linear, elimina esta fuente y vuelve a añadirla sin él."
       },
       "loadFailed": "No se pudieron cargar los conectores.",
       "noMatches": "Ningún conector coincide con tu búsqueda.",
@@ -4378,6 +4612,7 @@
         "baseUrlScheme": "La URL base debe empezar por http:// o https://",
         "contextWindowRange": "La ventana de contexto debe estar entre 1.000 y 10.000.000",
         "displayNameRequired": "El nombre para mostrar es obligatorio",
+        "hostedDisabled": "DocsGPT alojado está desactivado. Elige otro punto de conexión o contacta con tu administrador.",
         "modelIdRequired": "El ID del modelo es obligatorio",
         "saveFailed": "No se pudo guardar el modelo personalizado",
         "testFailed": "La prueba de conexión falló"
@@ -4433,8 +4668,8 @@
         },
         "delete": {
           "fellBack": "Revisa el modelo en: {{names}}",
-          "mayBeUsed": "Los agentes del equipo que lo usan funcionarán con el modelo predeterminado, y los pasos de flujo de trabajo configurados con él se detendrán hasta que alguien elija otro modelo. Esto no se puede deshacer.",
-          "usedBy": "Lo usan {{names}}. Los agentes funcionarán con el modelo predeterminado; los pasos de flujo de trabajo configurados con él se detendrán hasta que alguien elija otro modelo. Esto no se puede deshacer."
+          "mayBeUsed": "Los agentes que lo tengan como modelo predeterminado y los pasos de flujos de trabajo que lo usen se detendrán hasta que elijas otro modelo. Esta acción no se puede deshacer.",
+          "usedBy": "Lo usan {{names}}. Los agentes que lo tengan como modelo predeterminado y los pasos de flujos de trabajo que lo usen se detendrán hasta que elijas otro modelo. Esta acción no se puede deshacer."
         },
         "emptyAdmin": "Aún no hay modelos añadidos para el equipo. Añade uno y todo el equipo podrá usarlo.",
         "emptyMember": "Aún no hay modelos añadidos para el equipo. Un administrador del equipo puede añadir uno.",
@@ -4525,6 +4760,7 @@
       "switchToAsk": "Cambiar a «Preguntar»"
     },
     "general": {
+      "conversations": "Conversaciones",
       "dark": "Oscuro",
       "deleteAllInWorkspace": "Elimina de forma permanente todos los chats que iniciaste en {{name}}. No se puede deshacer.",
       "deleteAllLabel": "Eliminar todas las conversaciones",
@@ -4902,6 +5138,7 @@
       "deleteDirectoryConsequence": "También se elimina todo su contenido. No se puede deshacer.",
       "deleteFileConsequence": "También se eliminan sus fragmentos. No se puede deshacer.",
       "deleteItemFailed": "No se pudo eliminar «{{name}}».",
+      "deleteLastFiles": "Conserva al menos un archivo para reconstruir esta fuente.",
       "deleteSource": "Eliminar fuente",
       "deleteUsedBy_many": "La usan {{usage}}, que la perderán. También se eliminan sus archivos y fragmentos. No se puede deshacer.",
       "deleteUsedBy_one": "La usa {{usage}}, que la perderá. También se eliminan sus archivos y fragmentos. No se puede deshacer.",
@@ -5325,7 +5562,7 @@
             "hybrid": "Híbrido"
           },
           "showLinks": "Enlazar a los archivos originales",
-          "showLinksHint": "Las citas y el agente reciben el enlace original de cada documento: la página web, el archivo del repositorio, la incidencia o el archivo en el servicio desde el que se sincronizó. Para abrir un enlace puede seguir haciendo falta acceso allí.",
+          "showLinksHint": "Mostrar enlaces a los documentos originales en las citas y compartirlos con el agente. Los cambios solo se aplican a las nuevas respuestas y búsquedas. Es posible que necesites permiso para abrir un enlace.",
           "similarityThreshold": "Umbral de similitud",
           "similarityThresholdHint": "Descarta los fragmentos cuya puntuación de similitud del recuperador sea inferior a este valor (0–1). Filtra por la puntuación del recuperador, no por el modelo de relevancia.",
           "similarityThresholdMaybeIgnored": "Aquí solo se aplica donde las puntuaciones son de similitud coseno, así que puede no tener efecto. Vacía el campo para quitarlo.",
@@ -5336,6 +5573,27 @@
         "title": "Configuración avanzada"
       },
       "retryFailedFiles": "Reintentar ahora",
+      "s3Skipped": {
+        "changed": "Esta copia ha cambiado. Cierra este cuadro de diálogo y vuelve a revisar el archivo.",
+        "confirm": "¿Quitar la copia indexada de «{{name}}»?",
+        "consequence": "La copia se quitará de DocsGPT. El objeto permanecerá en S3 y podrá volver a indexarse si cumple los requisitos de tamaño y tipo.",
+        "excludedType": "Tipo de archivo excluido o no compatible.",
+        "imageOcrOff": "Archivo de imagen. El OCR está desactivado, por lo que no se leyó.",
+        "label": "Archivos omitidos",
+        "loadFailed": "No se pudieron cargar los archivos omitidos.",
+        "noText": "El archivo no contiene texto legible.",
+        "notIndexed": "Sin copia indexada.",
+        "remove": "Quitar copia",
+        "removeFailed": "No se pudo quitar la copia indexada. Vuelve a intentarlo.",
+        "removeNamed": "Quitar la copia indexada de «{{name}}»",
+        "retained": "La copia anterior sigue disponible en las búsquedas.",
+        "searchable": "Las copias anteriores pueden estar desactualizadas. Seguirán apareciendo en las búsquedas hasta que se quiten o se sustituyan.",
+        "summary_many": "DocsGPT omitió {{files}} archivos de S3.",
+        "summary_one": "DocsGPT omitió {{files}} archivo de S3.",
+        "summary_other": "DocsGPT omitió {{files}} archivos de S3.",
+        "tooLarge": "Supera el límite de {{limit}}.",
+        "undecodable": "El archivo no es texto UTF-8 válido."
+      },
       "searchChunks": "Buscar fragmentos",
       "searchPlaceholder": "Buscar conocimiento…",
       "sections": {
@@ -5362,6 +5620,16 @@
         "partial": "Parcial: {{indexed}} de {{total}} archivos indexados, límite {{limit}} tokens.",
         "partialHint": "Divide la carpeta en fuentes más pequeñas, elige una subcarpeta o elimina duplicados para indexar el resto.",
         "partlyIndexed": "Indexación parcial"
+      },
+      "storeChange": {
+        "confirm": "Configuración guardada. ¿Quieres reconstruir todo el índice en {{configured}} ahora?",
+        "guide": "Instrucciones para reconstruir el índice manualmente",
+        "instructions": "En la configuración de la fuente, cambia un ajuste de fragmentación, guarda y confirma «Reindexar». Al reindexar de la forma habitual, se pueden omitir los archivos sin cambios.",
+        "omitManual": "Acepto reconstruir el índice sin los fragmentos añadidos a mano.",
+        "paused": "Sincronización en pausa. Esta fuente se indexó en {{indexed}}. DocsGPT ahora usa {{configured}}.",
+        "risks": "El OCR y la generación de embeddings pueden tener un coste. Haz primero una copia de las ediciones manuales y del contenido conservado de S3. Puede que solo estén disponibles en {{indexed}}.",
+        "unchecked": "Sincronización en pausa. DocsGPT no pudo comprobar en qué almacén vectorial está el índice de esta fuente.",
+        "uncheckedHelp": "Recarga la página en un momento. Si el mensaje no desaparece, pide a tu administrador que compruebe la conexión con la base de datos."
       },
       "subtitle": "Contenido que DocsGPT puede buscar y citar: archivos subidos, sitios web, wikis y contenido sincronizado desde tus conexiones.",
       "syncConfirmation": "¿Sincronizar \"{{sourceName}}\"?",
@@ -5417,7 +5685,8 @@
         "empty": "No se recuperaron fragmentos para esta consulta.",
         "emptyWithThreshold": "Ningún fragmento alcanzó el umbral de similitud ({{threshold}}). Bájalo para ver los que estuvieron cerca.",
         "errors": {
-          "failed": "La prueba de recuperación falló. Inténtalo de nuevo."
+          "failed": "La prueba de recuperación falló. Inténtalo de nuevo.",
+          "modelUnavailable": "Elige un modelo disponible para la preselección con LLM, desactiva la preselección o pide a un administrador que configure un modelo predeterminado."
         },
         "filter": {
           "afterSearch": "En este almacén vectorial el filtro se aplica después de la búsqueda, así que pueden volver menos fragmentos.",
@@ -5536,8 +5805,12 @@
         "removeLast": "Es lo último que obtiene esta fuente. Elimina la fuente en su lugar.",
         "removeTitle": "¿Quitar «{{name}}»?",
         "removing": "Quitando páginas…",
+        "respectRobotsHint": "Omite las páginas que el robots.txt del sitio pide a los rastreadores que no visiten. A partir de la próxima sincronización, las páginas que no permite se quitan de esta fuente. Una dirección que aparece arriba como «Página» siempre se obtiene.",
         "restore": "Restaurar",
         "restoreAddress": "Restaurar {{address}}",
+        "robotsSkipped_many": "{{count}} omitidas por robots.txt",
+        "robotsSkipped_one": "{{count}} omitida por robots.txt",
+        "robotsSkipped_other": "{{count}} omitidas por robots.txt",
         "saveFailed": "No se pudieron guardar los ajustes.",
         "siteLimit_many": "Una fuente puede obtener contenido de hasta {{count}} sitios.",
         "siteLimit_one": "Una fuente puede obtener contenido de hasta {{count}} sitio.",
@@ -5674,7 +5947,7 @@
         "settings": {
           "loadError": "No se pudo cargar la configuración del wiki.",
           "outsideEdits": {
-            "description": "Si está desactivado, quienes usan un agente mediante su clave de API o su widget pueden leer este wiki, pero no cambiarlo. Los visitantes de un enlace público solo pueden editar los wikis que ellos mismos pueden editar, y se les pregunta antes de cada cambio. Tú y los editores del wiki siempre pueden editarlo.",
+            "description": "Si está desactivado, quienes usan un agente mediante su clave de API o su widget pueden leer este wiki, pero no cambiarlo. Los visitantes de un enlace público solo pueden editar los wikis que ellos mismos pueden editar, y se les pregunta antes de cada cambio. Un flujo de trabajo no puede preguntarles, así que ahí decide este ajuste. Tú y los editores del wiki siempre pueden editarlo.",
             "label": "Permitir que los usuarios de la API y del widget editen este wiki"
           },
           "saveError": "No se pudo guardar el cambio. Inténtalo de nuevo.",
@@ -6315,13 +6588,19 @@
         "cancel": "Cancelar",
         "credentialNames": {
           "apiKey": "clave de API",
-          "bearer": "token",
-          "password": "contraseña"
+          "bearer": "token"
         },
         "defaultServerName": "Mi servidor MCP",
         "discoveredTools_many": "{{formatted}} acciones encontradas",
         "discoveredTools_one": "{{formatted}} acción encontrada",
         "discoveredTools_other": "{{formatted}} acciones encontradas",
+        "duplicate": {
+          "create": "Crear nuevo",
+          "description": "Crea una configuración independiente o actualiza un servidor guardado. Al actualizarlo se reemplaza su configuración y se restablecen los permisos predeterminados de las acciones.",
+          "select": "Selecciona el servidor que quieres actualizar.",
+          "title": "Esta dirección de servidor ya está guardada",
+          "update": "Actualizar existente"
+        },
         "errors": {
           "apiKeyRequired": "La clave de API es obligatoria",
           "invalidUrl": "Introduce una URL válida",
@@ -6343,20 +6622,26 @@
         "password": "Contraseña",
         "placeholders": {
           "apiKey": "Tu clave de API secreta",
+          "apiKeyHeader": "X-API-Key",
           "bearerToken": "Tu token secreto",
           "oauthScopes": "Ámbitos de OAuth (separados por comas)",
           "password": "Tu contraseña",
+          "savedHeader": "Deja el campo vacío para conservar el encabezado guardado",
           "username": "Tu nombre de usuario"
         },
         "reconnectServer": "Reconectar servidor",
         "save": "Guardar",
         "savedKeyHint": "Hay una clave guardada. Déjalo vacío para conservarla (solo mientras el servidor no cambie).",
+        "savedPasswordHint": "Hay una contraseña guardada. Déjalo vacío para conservarla (solo mientras el servidor no cambie).",
+        "savedUsernameHint": "Hay un nombre de usuario guardado. Déjalo vacío para conservarlo (solo mientras el servidor no cambie).",
         "serverChangedNotice": "El servidor cambió, así que se borrarán las credenciales guardadas ({{credential}}). Introdúcelas para el nuevo servidor para guardar.",
+        "serverChangedNoticeBasic": "El servidor cambió, así que se borrarán el nombre de usuario y la contraseña guardados. Introdúcelos para el nuevo servidor para guardar.",
         "serverName": "Nombre del servidor",
         "serverUrl": "URL del servidor",
         "sharedByEditor": "Compartido por {{owner}} · eres editor",
         "sharedCredentialsNotice": "Las credenciales guardadas permanecen ocultas. Lo que introduzcas las reemplaza para todos los que usan esta herramienta.",
         "sharedOAuthOwnerOnly": "Solo el propietario puede cambiar la conexión de este servidor o volver a conectar su inicio de sesión. Aún puedes cambiarle el nombre y editar sus acciones.",
+        "sseHint": "Si es un servidor SSE antiguo, abre «{{section}}», elige «{{option}}» en «{{field}}» y vuelve a intentarlo.",
         "team": {
           "eachPerson": "Cada persona inicia sesión con su propia cuenta",
           "eachPersonHint": "Quien use este servidor inicia sesión en él con su propia cuenta. Primero necesitas tu propio inicio de sesión en él en Personal.",
@@ -6369,10 +6654,18 @@
         "test": "Probar",
         "testBeforeSave": "Prueba la conexión antes de guardar.",
         "timeout": "Tiempo de espera (segundos)",
+        "transport": "Transporte",
+        "transportHint": "El modo automático prueba primero Streamable HTTP. Elige SSE si no consigue conectarse a un servidor SSE antiguo.",
+        "transports": {
+          "auto": "Automático",
+          "http": "Streamable HTTP",
+          "sse": "SSE (heredado)"
+        },
         "username": "Nombre de usuario"
       },
       "method": "Método",
       "name": "Nombre",
+      "needsValue": "Falta un valor",
       "noActionsFound": "No se encontraron acciones",
       "noActionsMatch": "No hay acciones que coincidan con tu búsqueda",
       "noToolsFound": "No se encontraron herramientas",
@@ -6463,7 +6756,9 @@
     }
   },
   "sharedConv": {
-    "button": "Comienza con DocsGPT",
+    "button": "Probar DocsGPT",
+    "loadError": "No se pudo cargar este chat",
+    "loadErrorHint": "Comprueba tu conexión e inténtalo de nuevo.",
     "meta": "DocsGPT utiliza GenAI, por favor revisa la información crítica utilizando fuentes.",
     "metaDescription": "Conversaciones compartidas con DocsGPT",
     "subtitle": "Creado con"

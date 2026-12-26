@@ -2,6 +2,7 @@
 title: Usage Quotas
 sidebarTitle: 📊 Usage Quotas
 description: Cap how many tokens or dollars each user may spend per day, week or month, with an instance default, per-team allowances and per-user overrides.
+website: /product/admin
 lastUpdated: 2026-12-02
 ---
 
@@ -83,7 +84,7 @@ Whoever starts a run pays for it, from their own quota. Where an agent lives and
 
 Per-agent token and request limits still apply on top of the payer's quota. A team has no budget of its own: a [team allowance](#teams) is what each member gets, and the team's **Usage** tab reports what the workspace used without limiting it (see [Usage](/Using/team-workspaces#usage)).
 
-Embeddings and speech-to-text aren't counted against any quota. [OCR](/Sources/ocr#what-it-costs) is counted where it is billed: a request to an OCR model that has a rate is recorded with its cost and tokens as usage of whoever pays for the run that read the file (the person adding or syncing a source, or chatting with an attachment). Free OCR (tesseract or docling in the worker, DeepSeek-OCR on a local Ollama or vLLM that nobody put a price on, or a model whose rate is declared as 0) costs $0 and no tokens, so it uses up nobody's quota.
+Embeddings, speech-to-text, text-to-speech and calls to the [decision model](/Models/decision-model) aren't counted against any quota. [OCR](/Sources/ocr#what-it-costs) is counted where it is billed: a request to an OCR model that has a rate is recorded with its cost and tokens as usage of whoever pays for the run that read the file (the person adding or syncing a source, or chatting with an attachment). Free OCR (tesseract or docling in the worker, DeepSeek-OCR on a local Ollama or vLLM that nobody put a price on, or a model whose rate is declared as 0) costs $0 and no tokens, so it uses up nobody's quota.
 
 ### What people see
 
@@ -93,7 +94,7 @@ Embeddings and speech-to-text aren't counted against any quota. [OCR](/Sources/o
 
 ### Outside callers
 
-When the payer of an agent's outside access is out of quota, people reaching the agent through its API key, widget, webhook, `/v1` or MCP, or through its public link without signing in, are told only that the agent is paused. They never see the payer's usage, limit or reset. A signed-in visitor on the public link pays for their own chat, so only their own quota stops them, with the usual message:
+When the payer of an agent's outside access is out of quota, people reaching the agent through its API key, widget, webhook, `/v1` or MCP, or through its public link without signing in, are told only that the agent is paused (the chat widget shows only its general error when a question is refused before the answer starts). They never see the payer's usage, limit or reset. A signed-in visitor on the public link pays for their own chat, so only their own quota stops them, with the usual message:
 
 ```json
 {
@@ -104,7 +105,7 @@ When the payer of an agent's outside access is out of quota, people reaching the
 }
 ```
 
-It is a `429` with `Retry-After` set to the reset and `x-should-retry: false`. On `/v1` the body has the OpenAI error shape the API's other errors use: `{"error": {"message": "...", "type": "rate_limit_error", "code": "agent_paused"}}`. A run stopped part way for the same reason ends with the same code and message. The agent's own limit keeps its own message, which is about the agent, not a person. The same `agent_paused` refusal, as a `403`, answers outside callers while the payer's account is deactivated or, on a team agent, while the payer is no longer an Admin there. A team agent whose outside access has nobody to pay for it answers `no_payer`.
+It is a `429` with `Retry-After` set to the reset and `x-should-retry: false`. On `/v1` the body has the OpenAI error shape the API's other errors use: `{"error": {"message": "...", "type": "rate_limit_error", "code": "agent_paused"}}`. A run stopped part way for the same reason ends with the same code and message. The agent's own limit keeps its own message, which is about the agent, not a person. The same `agent_paused` refusal, as a `403`, answers outside callers while the payer's account is deactivated or, on a team agent, while the payer no longer has a role that may [take the team's items outside](/Using/team-workspaces#who-can-take-items-outside) or the team is locked. A team agent whose outside access has nobody to pay for it answers `no_payer`.
 
 ## Pricing
 
@@ -122,7 +123,7 @@ models:
 The built-in catalogs ship list prices for hosted models. Override or add rates by dropping a YAML with the same model `id` into `MODELS_CONFIG_DIR`. The cost of each call is stored with its usage row when the call is made, so later price changes do not rewrite history.
 
 <Callout type="warning">
-A model with no declared price is recorded at $0, so a cost budget cannot see it. The Quotas tab lists such models once they have been used. Either limit them with a token budget, declare their rates, or set [`QUOTA_UNPRICED_RATE_PER_MILLION`](/Deploying/Settings-Reference#quotas) to charge a fallback rate. Custom models, added by a user or a team with their own API key, are always $0, but their tokens still count.
+A model with no declared price is recorded at $0, so a cost budget cannot see it. The Quotas tab lists such models once they have been used. Either limit them with a token budget, declare their rates, or set [`QUOTA_UNPRICED_RATE_PER_MILLION`](/Deploying/Settings-Reference#quotas) to charge a fallback rate (DeepSeek-OCR on a local Ollama or vLLM with no rate stays free even then). Custom models, added by a user or a team with their own API key, are always $0, but their tokens still count.
 </Callout>
 
 ## API
@@ -131,10 +132,10 @@ Every admin endpoint requires the admin role, and every change is written to the
 
 | Method | Path | Description |
 | --- | --- | --- |
-| `GET` | `/api/admin/quotas` | All policies by layer, the current window, and used models without a price. |
+| `GET` | `/api/admin/quotas` | All policies by layer, the current window, used models without a price, and `bucket_counts` (the number of policies in each bucket). `?bucket=all`, `direct` or `agent` lists only that bucket's policies; without it every bucket is listed, and any other value is a `400`. |
 | `PUT` `DELETE` | `/api/admin/quotas/instance` | The instance default. |
 | `GET` `PUT` `DELETE` | `/api/admin/quotas/teams/<team_id>` | A team's per-member allowance. |
-| `GET` `PUT` `DELETE` | `/api/admin/quotas/users/<user_id>` | A user's override; the user must already exist (SCIM-provisioned, or signed in once), otherwise `404`. `GET` also returns the limits the user ends up with, the layer each came from, and their usage. |
+| `GET` `PUT` `DELETE` | `/api/admin/quotas/users/<user_id>` | A user's override. The user must already exist (SCIM-provisioned, or signed in once), otherwise `404`. `GET` also returns the effective limits, the layer each came from, and tokens and cost for all three buckets, including those with no limit. |
 | `GET` | `/api/user/quota` | The caller's own limits, usage and reset time. With a limit set it also returns `notice` (`{level, percent, bucket, budget, resets_at}` from 80% used, `level` `near` or `reached`; otherwise `null`) and `parts` (this period's use as `chat`, `schedule`, `published` and `other`), and once a limit is reached, `paused` (`{schedules, published}`: what the caller pays for that has stopped; a `public_link` in an agent's `access` has stopped only for visitors who aren't signed in). |
 
 A `PUT` body sets, per budget, a limit or the unlimited flag; leave both out to defer to the next layer:
@@ -159,4 +160,20 @@ flag (delete the policy instead), when a value has the wrong type or is out of r
 a cost limit above zero is too small to store (it would round to `0`, a block), or when `bucket` isn't one of
 `all`, `direct` or `agent`.
 
-`bucket` (default `all`) narrows a policy to `direct` traffic (chat without an agent) or `agent` traffic (anything that runs through an agent, whether or not the agent has an API key). A request must fit both its own bucket and `all`. The dashboard edits `all`.
+`bucket` (default `all`) narrows a policy to `direct` traffic (usage without an agent, such as chat and graph extraction, plus all OCR, even OCR during an agent run) or `agent` traffic (the rest of what runs through an agent, whether or not the agent has an API key; an `agent` limit does not count OCR). A request must fit both its own bucket and `all`, but OCR is checked against the run that sends it: `agent` and `all` when an agent run sends it inline (the `read_document` tool), otherwise `direct` and `all`.
+
+On **Admin → Quotas**, and in a user's quota from the Users tab, a picker chooses the bucket (All traffic, Direct traffic or Agent traffic) to show and edit. If you switch buckets with unsaved changes in a user's quota, **Cancel** keeps your draft and **Leave** discards it. Switching buckets never saves a policy.
+
+## Limits
+
+- Usage quotas are per user: a team has no budget of its own, and a [team allowance](#teams) is what each member may use, not a pool the members share.
+- A user in several teams gets the most generous of their team allowances; team allowances are never added together.
+- Usage quotas count over one calendar window in UTC for the whole instance, set by `QUOTA_PERIOD` (`day`, `week` or `month`, the default); there is no per-user or per-team period.
+- A request over a usage quota is refused before it starts with HTTP `429` (`quota-exceeded`, or `agent_paused` for outside callers). A run that reaches the quota part way stops before its next model call, and calls already under way complete, so usage can end up past the quota by those calls (see [Windows and enforcement](#windows-and-enforcement)).
+- A guardrail judge's model call counts toward the usage quota but is never refused.
+- When the usage-quota check itself fails, for example on a database error, the request is allowed.
+- A cost budget sees only models with a declared price: an unpriced model is recorded at $0 unless `QUOTA_UNPRICED_RATE_PER_MILLION` is set, and a custom model added with its own API key is always recorded at $0, though its tokens still count (see [Pricing](#pricing)). DeepSeek-OCR on a local Ollama or vLLM that `OCR_MODEL` doesn't name stays free with no rate, even with the fallback set (see [How OCR is priced](/Sources/ocr#how-ocr-is-priced)).
+- Embeddings, speech-to-text, text-to-speech and decision-model calls aren't counted against any usage quota, and OCR counts only where it is billed.
+- When a model provider doesn't report token usage, the usage quota counts DocsGPT's own estimate of the call's tokens.
+- Usage quotas are set only by instance admins, who exist only under `AUTH_TYPE=oidc` or a no-auth install with `LOCAL_MODE_ADMIN=true`. Team admins cannot set them, and under `simple_jwt` every request counts as the one user `local`.
+- A usage quota for `agent` traffic doesn't count OCR: all OCR counts as `direct` traffic, even during an agent run. Billed OCR that an agent run sends itself is still refused once the run's `agent` or `all` limit is reached (see [API](#api)).

@@ -2,6 +2,7 @@
 title: GraphRAG
 sidebarTitle: 🕸️ GraphRAG
 description: Build a knowledge graph from a source at ingest time and retrieve over it with Personalized PageRank. Covers requirements, enabling, configuration, and the graph view.
+website: /product/search
 lastUpdated: 2026-12-08
 ---
 
@@ -124,10 +125,11 @@ The extraction model is resolved in this order: the source's `graph.extraction_m
 `GRAPHRAG_EXTRACTION_MODEL`, then the source owner's [task model](/Using/web-app#task-model): their pick in
 **Settings → General**, else the one an admin set under **Admin → Defaults**, else `TASK_MODEL_ID`, else the
 instance's default model unless it is disabled. A source model or `GRAPHRAG_EXTRACTION_MODEL` that is disabled in the
-model registry is skipped. The call goes to the provider that serves that model in the model registry, or to
-`LLM_PROVIDER` when the registry doesn't know it. When none of these models can run, the build fails with *No model is
-available: no extraction model can run* rather than falling back to another model. This is not necessarily the model chat uses, so check the task
-model, or set `GRAPHRAG_EXTRACTION_MODEL`, to know which model builds, and pays for, the graph.
+model registry is skipped. The selected ID must resolve to an enabled model with its own provider and endpoint.
+An unknown extraction ID or a missing task model stops the build. Check the source's model, the owner's task
+model and `GRAPHRAG_EXTRACTION_MODEL` to see which provider receives the text and bills for extraction. When a
+call to that model fails, the instance's fallback model (`FALLBACK_LLM_PROVIDER` and `FALLBACK_LLM_NAME`), if
+one is set, receives that chunk instead.
 
 Per-source extraction knobs live under the source config's `graph` object and override the instance defaults:
 
@@ -154,7 +156,7 @@ How the graph retriever walks a source's graph is set under `retrieval.graph` in
 
 The defaults are the combination that measured best across the corpora tested. Each result's score is its chunk's cosine similarity to the question, the same scale a classic pgvector source reports, and the source's `score_threshold` drops chunks below it, whether the graph or the blended vector search found them.
 
-The config `PATCH` replaces the whole config, so send the source's current config with your change; fields you leave out go back to their defaults, and a `retrieval` object without `"retriever": "graphrag"` stops the source using the graph:
+The config `PATCH` replaces each group you send and keeps the groups you leave out, so send the source's current `retrieval` group with your change; fields you leave out of a group go back to their defaults, and a `retrieval` object without `"retriever": "graphrag"` stops the source using the graph:
 
 ```bash
 curl -X PATCH https://your-docsgpt/api/sources/<source_id>/config \
@@ -184,6 +186,22 @@ GET /api/sources/<source_id>/graph/chunk/<chunk_id>   # one chunk and the relati
 The overview is bounded to a default node limit to keep large graphs responsive. Its `stats` carry the whole graph's `nodes` and `edges` counts, `not_extracted`, the source's chunks the graph does not cover (past the cap, failed, or still to come in a running build), and `needs_evidence_rebuild`, true when some fact was extracted before facts were kept per chunk. The node detail lists each relationship with its description, weight and the chunks it came from, the node's chunks in the order they were ingested, and its `aliases`. Each relationship also cites up to three chunks behind it (`citations`), each with the quote that states it, its document's title and where in the document it sits, and the model and run that extracted it. A relationship from a graph built before facts were kept cites its chunks with no quote. The node detail also counts the documents its chunks come from (`documents_total`) and repeats `not_extracted`.
 
 In the entity panel, a relationship's arrow opens its links to that entity: each link's direction, strength out of 10, description and quote, and the document it came from. Opening a citation shows its chunk with the quote marked and the other facts the chunk supports.
+
+## Limits
+
+- GraphRAG runs only with `GRAPHRAG_ENABLED=true` (off by default) and `VECTOR_STORE=pgvector`. On FAISS, Qdrant, Milvus, Elasticsearch and MongoDB, **Enable GraphRAG** is refused with `400`.
+- GraphRAG extracts at most 2,000 chunks per source (`GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION`, or the source's `graph.max_chunks`). Chunks past the cap stay out of the graph, and `GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION=0` extracts nothing from a source that sets no `graph.max_chunks`.
+- GraphRAG extraction makes about one LLM call per chunk. When no extraction model can be used, the build fails; see [Configuration](#configuration).
+- With `FALLBACK_LLM_PROVIDER` and `FALLBACK_LLM_NAME` set, a chunk whose extraction call fails is sent to that fallback model, so its text can reach a second provider. A chunk that still fails stays out of the graph.
+- A GraphRAG source with no graph yet, while extraction runs or after it failed, is answered with classic vector retrieval.
+- A workflow's AI Agent step searches a GraphRAG source with classic vector retrieval by default, not with its graph. See [Per-Source Configuration](/Sources/Per-source-configuration#limits).
+- A source runs one graph extraction at a time: page changes and a full build wait for each other and share the chunk cap.
+- A change to `GRAPHRAG_EXTRACTION_MODEL` or to the task model doesn't rebuild existing graphs; **Enable GraphRAG** does.
+- A graph built before DocsGPT kept per-chunk evidence keeps a removed page's text in its descriptions until **Enable GraphRAG** rebuilds it. DocsGPT never rebuilds it on its own.
+- A source can't be switched to GraphRAG through the config `PATCH`; use **Enable GraphRAG** or the upload form's **Retriever**.
+- The graph ranking doesn't use the [automatic name lookup](/Sources/Per-source-configuration#the-automatic-name-lookup); it runs only when a GraphRAG source falls back to classic search.
+- The graph view draws at most 250 entities at a time, 100 by default.
+- A wiki has no graph: converting a GraphRAG source to a wiki makes a copy with GraphRAG off.
 
 ## Related
 

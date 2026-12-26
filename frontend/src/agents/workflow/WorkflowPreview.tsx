@@ -37,7 +37,10 @@ import { getSendReadiness } from '../../components/message-input/armedSend';
 import { ChatCompanionContext } from '../../conversation/chatCompanion';
 import ConversationBubble from '../../conversation/ConversationBubble';
 import { Query } from '../../conversation/conversationModels';
+import { curatedErrorText } from '../../conversation/curatedError';
 import AgentStarters from '../../hero/AgentStarters';
+import { ModelSelect } from '../../Hero';
+import type { Model } from '../../models/types';
 import { selectToken } from '../../preferences/preferenceSlice';
 import { AppDispatch } from '../../store';
 import {
@@ -73,6 +76,12 @@ interface WorkflowData {
 
 interface WorkflowPreviewProps {
   workflowData: WorkflowData;
+  /** An unsaved graph has no agent default. Offer a choice if the deployment has none either. */
+  chooseModel?: boolean;
+  /** A preview runs as the caller. Its explicit steps can use the owner's models. */
+  runModels: Model[];
+  /** The same owner-scoped display names as the canvas, including hosted aliases. */
+  modelNames: Record<string, string>;
   // Saved workflow id (when the draft has been persisted); enables run-artifact
   // listing by persisting a ``workflow_runs`` row for the preview run.
   workflowId?: string | null;
@@ -452,11 +461,13 @@ export function ExecutionDetails({
 
 export function WorkflowMiniMap({
   nodes,
+  modelNames = {},
   activeNodeId,
   executionSteps,
   onNodeClick,
 }: {
   nodes: WorkflowNode[];
+  modelNames?: Record<string, string>;
   activeNodeId: string | null;
   executionSteps: WorkflowExecutionStep[];
   onNodeClick?: (nodeId: string) => void;
@@ -493,8 +504,14 @@ export function WorkflowMiniMap({
         }),
       );
     }
-    if (node.type === 'agent' && node.data?.model_id) {
-      parts.push(node.data.model_id);
+    const modelId = node.data?.model_id;
+    if (node.type === 'agent' && modelId) {
+      parts.push(
+        modelNames[modelId] ||
+          (modelId === 'docsgpt-local'
+            ? t('conversation.models.hostedDocsGPT')
+            : modelId),
+      );
     }
     return parts.join(' · ');
   };
@@ -594,10 +611,26 @@ export default function WorkflowPreview({
   workflowData,
   workflowId,
   starters,
+  chooseModel = false,
+  runModels,
+  modelNames,
 }: WorkflowPreviewProps) {
   const { t } = useTranslation();
   const dispatch = useDispatch<AppDispatch>();
 
+  const [runModelId, setRunModelId] = useState<string>();
+  const [refusedModels, setRefusedModels] = useState<string[]>([]);
+  const submittedModelId = useRef<string | undefined>(undefined);
+  const availableModels = runModels.filter(
+    (model) => !refusedModels.includes(model.id),
+  );
+  const runModel =
+    availableModels.find((model) => model.id === runModelId) ?? null;
+  // Don't silently resume using a removed id if it is listed again later.
+  if (runModelId && !runModel) setRunModelId(undefined);
+  const previewModelId = runModel?.id;
+  const showModelPicker = chooseModel || !!runModel || refusedModels.length > 0;
+  const needsModel = showModelPicker && !previewModelId;
   const queries = useSelector(selectWorkflowPreviewQueries) as WorkflowQuery[];
   const status = useSelector(selectWorkflowPreviewStatus);
   const executionSteps = useSelector(selectWorkflowExecutionSteps);
@@ -605,11 +638,11 @@ export default function WorkflowPreview({
   const sendableAttachments = useSelector(selectSendableAttachments);
   const hasCompletedAttachment = sendableAttachments.length > 0;
   const attachments = useSelector(selectAttachments);
-  // A starter that must wait for pending attachments is parked here;
-  // MessageInput consumes it into an armed composer send.
+  // Starters can seed an empty draft while awaiting a model, or queue
+  // behind an upload once a model is set.
   const [queuedQuestion, setQueuedQuestion] = useState<string | null>(null);
 
-  const [lastQueryReturnedErr, setLastQueryReturnedErr] = useState(false);
+  const lastQuery = queries.at(-1);
   const [sendBlockedMessage, setSendBlockedMessage] = useState<string | null>(
     null,
   );
@@ -650,17 +683,19 @@ export default function WorkflowPreview({
 
   const handleFetchAnswer = useCallback(
     ({ question, index }: { question: string; index?: number }) => {
+      submittedModelId.current = previewModelId;
       const promise = dispatch(
         fetchWorkflowPreviewAnswer({
           question,
           workflowData,
+          modelId: previewModelId,
           indx: index,
           workflowId,
         }),
       );
       fetchStream.current = promise;
     },
-    [dispatch, workflowData, workflowId],
+    [dispatch, workflowData, workflowId, previewModelId],
   );
 
   const handleQuestion = useCallback(
@@ -691,6 +726,10 @@ export default function WorkflowPreview({
       // Doc-driven nodes read ``input_documents`` rather than the query, so an
       // attachment-only run is allowed to proceed with an empty question.
       if (trimmedQuestion === '' && !hasCompletedAttachment) return;
+      if (needsModel) {
+        if (index === undefined) setQueuedQuestion(trimmedQuestion);
+        return;
+      }
 
       if (isRetry) {
         dispatch(clearQueryRun({ index: index ?? queries.length - 1 }));
@@ -715,6 +754,7 @@ export default function WorkflowPreview({
     [
       dispatch,
       handleFetchAnswer,
+      needsModel,
       hasCompletedAttachment,
       workflowId,
       queries,
@@ -741,20 +781,18 @@ export default function WorkflowPreview({
       });
     } else if ((question || hasCompletedAttachment) && status !== 'loading') {
       const currentInput = (question ?? '').trim();
-      if (lastQueryReturnedErr && queries.length > 0) {
-        const lastQueryIndex = queries.length - 1;
-        handleQuestion({
-          question: currentInput,
-          isRetry: true,
-          index: lastQueryIndex,
-        });
-      } else {
-        handleQuestion({
-          question: currentInput,
-          isRetry: false,
-          index: undefined,
-        });
-      }
+      // Only retry the same question. A different prompt or a new file
+      // starts its own run and leaves the failed preview available to inspect.
+      const retry = Boolean(
+        lastQuery?.error &&
+        lastQuery.prompt === currentInput &&
+        !attachments.length,
+      );
+      handleQuestion({
+        question: currentInput,
+        isRetry: retry,
+        index: retry ? queries.length - 1 : undefined,
+      });
     }
   };
 
@@ -768,14 +806,16 @@ export default function WorkflowPreview({
   }, [dispatch]);
 
   useEffect(() => {
-    if (queries.length > 0) {
-      const lastQuery = queries[queries.length - 1];
-      setLastQueryReturnedErr(!!lastQuery.error);
-    } else setLastQueryReturnedErr(false);
-  }, [queries]);
+    // The builder's list can outlive a model. Retire the model we sent,
+    // even if the picker has since moved on to a different one.
+    const submitted = submittedModelId.current;
+    if (lastQuery?.errorCode === 'model_unavailable' && submitted) {
+      submittedModelId.current = undefined;
+      setRefusedModels((ids) => [...ids, submitted]);
+    }
+  }, [lastQuery]);
 
-  const lastQuerySteps =
-    queries.length > 0 ? queries[queries.length - 1].executionSteps || [] : [];
+  const lastQuerySteps = lastQuery?.executionSteps ?? [];
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -791,6 +831,7 @@ export default function WorkflowPreview({
           <div className="flex-1 overflow-y-auto p-3">
             <WorkflowMiniMap
               nodes={workflowData.nodes}
+              modelNames={modelNames}
               activeNodeId={activeNodeId}
               executionSteps={
                 lastQuerySteps.length > 0 ? lastQuerySteps : executionSteps
@@ -858,6 +899,7 @@ export default function WorkflowPreview({
                                   className={index === 0 ? 'mt-5' : ''}
                                   message={query.prompt}
                                   type="QUESTION"
+                                  needsModel={needsModel}
                                   handleUpdatedQuestionSubmission={
                                     handleQuestionSubmission
                                   }
@@ -924,7 +966,13 @@ export default function WorkflowPreview({
                                   {query.error && (
                                     <ConversationBubble
                                       className="mb-7"
-                                      message={query.error}
+                                      message={curatedErrorText(
+                                        t,
+                                        query.error,
+                                        query.errorCode,
+                                        query.errorParams,
+                                      )}
+                                      errorCode={query.errorCode}
                                       type="ERROR"
                                     />
                                   )}
@@ -947,7 +995,16 @@ export default function WorkflowPreview({
                 <AlertDescription>{t(sendBlockedMessage)}</AlertDescription>
               </Alert>
             )}
+            {showModelPicker && (
+              <ModelSelect
+                availableModels={availableModels}
+                selectedModel={runModel}
+                onSelect={(model) => setRunModelId(model.id)}
+              />
+            )}
             <MessageInput
+              attachmentModel={runModel}
+              sendBlocked={needsModel}
               onSubmit={(text) => handleQuestionSubmission(text)}
               queuedQuestion={queuedQuestion}
               onQueuedQuestionConsumed={() => setQueuedQuestion(null)}

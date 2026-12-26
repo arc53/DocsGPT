@@ -113,7 +113,7 @@ class UnresolvableHostError(UnsafeUserUrlError):
 
 
 class ResponseTooLargeError(Exception):
-    """Raised by :func:`pinned_fetch_bytes` when a response body exceeds
+    """Raised by :func:`pinned_fetch_bytes` and :func:`pinned_request` when a response body exceeds
     the caller's byte ceiling (declared via ``Content-Length`` or found
     during the bounded read)."""
 
@@ -605,12 +605,31 @@ def _ip_to_url_host(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> str:
     return str(ip)
 
 
+class _PinnedSession(requests.Session):
+    """A session that works out a redirect only when it is to follow it.
+
+    With ``allow_redirects`` off, ``requests`` still reads a 3xx body in full
+    to work out ``response.next``, before any byte cap is applied; off here,
+    the body is left for the capped read and the caller follows the redirect
+    as a new pinned request.
+    """
+
+    follow_redirects: bool = False
+
+    def get_redirect_target(self, resp: requests.Response) -> str | None:
+        """The redirect target when redirects are followed, else ``None``, so no 3xx body is read here."""
+        if not self.follow_redirects:
+            return None
+        return super().get_redirect_target(resp)
+
+
 def _pinned_session(
     url: str,
     headers: dict[str, str] | None,
     *,
     url_credentials: bool = True,
     watchdog: _Watchdog | None = None,
+    allow_redirects: bool = False,
 ) -> tuple[requests.Session, str, dict[str, str]]:
     """Run the SSRF guard once and build a session pinned to the chosen IP.
 
@@ -625,6 +644,8 @@ def _pinned_session(
             off, it is dropped and never sent.
         watchdog: When given, every connection the session opens is
             reported to it, so it can cut them when time is up.
+        allow_redirects: Whether the session follows redirects; off, it
+            never reads a 3xx body to work one out.
 
     Returns:
         Tuple of the session (caller must close it), the IP-literal URL,
@@ -653,7 +674,8 @@ def _pinned_session(
     host_header = host if parts.port is None else f"{host}:{parts.port}"
     request_headers["Host"] = host_header
 
-    session = requests.Session()
+    session = _PinnedSession()
+    session.follow_redirects = allow_redirects
     # Off, or an env proxy would re-resolve the hostname and dial from its own
     # vantage point: the validated IP is dropped and the TOCTOU window reopens.
     session.trust_env = False
@@ -684,19 +706,69 @@ def pinned_request(
     headers: dict[str, str] | None = None,
     timeout: float = 90.0,
     allow_redirects: bool = False,
+    max_bytes: int | None = None,
+    total_timeout: float | None = None,
 ) -> requests.Response:
     """Send an HTTP request with the connection pinned to a validated IP,
     closing the DNS-rebinding TOCTOU window left by the naive
     validate-then-``requests`` pattern.
 
+    With neither ``max_bytes`` nor ``total_timeout`` the body is read by
+    ``requests`` as usual. With either, it is streamed: a successful (2xx)
+    body over ``max_bytes`` is refused (a declared ``Content-Length`` before
+    any body is read), any other status keeps its body cut at ``max_bytes``,
+    so its status still reaches the caller; and the request as a whole,
+    headers and body, is bounded by ``total_timeout`` the way
+    :func:`pinned_fetch_bytes` bounds a fetch. The returned response is then
+    already read and closed; ``content``, ``text`` and ``json()`` work as usual.
+
+    Args:
+        method: The HTTP method.
+        url: Absolute http(s) URL; a ``user:password@`` in it is sent as Basic auth.
+        data: Request body, passed to ``requests``.
+        json: JSON request body, passed to ``requests``.
+        headers: Extra request headers; ``Host`` is always the validated one.
+        timeout: Seconds for the connect and for each socket read.
+        allow_redirects: Forwarded to ``requests``; off, since only the
+            given URL is validated.
+        max_bytes: The body ceiling, counted after Content-Encoding is
+            undone; ``None`` for no ceiling.
+        total_timeout: Seconds the request may take in all; ``None`` for no
+            total deadline.
+
+    Returns:
+        The response.
+
     Raises:
         UnsafeUserUrlError: If the URL fails the SSRF guard.
+        ResponseTooLargeError: If a 2xx body exceeds ``max_bytes``.
+        requests.ReadTimeout: If the request takes longer than ``total_timeout``.
         requests.RequestException: For network-level failures.
     """
 
-    session, pinned_url, request_headers = _pinned_session(url, headers)
+    if max_bytes is None and total_timeout is None:
+        session, pinned_url, request_headers = _pinned_session(url, headers, allow_redirects=allow_redirects)
+        try:
+            return session.request(
+                method=method.upper(),
+                url=pinned_url,
+                data=data,
+                json=json,
+                headers=request_headers,
+                timeout=timeout,
+                allow_redirects=allow_redirects,
+            )
+        finally:
+            session.close()
+
+    watchdog = _Watchdog(total_timeout) if total_timeout is not None else None
+    session, pinned_url, request_headers = _pinned_session(
+        url, headers, watchdog=watchdog, allow_redirects=allow_redirects
+    )
     try:
-        return session.request(
+        if watchdog is not None:
+            watchdog.start()
+        response = session.request(
             method=method.upper(),
             url=pinned_url,
             data=data,
@@ -704,9 +776,32 @@ def pinned_request(
             headers=request_headers,
             timeout=timeout,
             allow_redirects=allow_redirects,
+            stream=True,
         )
+        try:
+            # A HEAD answer has no body; its Content-Length is the one a GET would get.
+            body = b"" if method.upper() == "HEAD" else _read_body(
+                response, max_bytes=max_bytes, truncate=response.status_code >= 300, watchdog=watchdog
+            )
+        finally:
+            response.close()
+    except ResponseTooLargeError:
+        raise
+    except Exception as exc:
+        # A cut connection surfaces as whatever the read was doing; report it as the timeout.
+        if watchdog is not None and watchdog.expired:
+            raise _fetch_timeout(watchdog.seconds) from exc
+        raise
     finally:
+        if watchdog is not None:
+            watchdog.cancel()
         session.close()
+    if watchdog is not None and watchdog.expired:
+        raise _fetch_timeout(watchdog.seconds)
+    # The stream is spent and closed: hand the capped body back as the content.
+    response._content = body
+    response._content_consumed = True
+    return response
 
 
 # The least a body read gets in all when ``total_timeout`` is left to default,
@@ -826,8 +921,9 @@ def pinned_fetch_bytes(
             twice ``timeout``, at least ``_MIN_TOTAL_TIMEOUT``.
 
     Returns:
-        Tuple of the body bytes and the (already-closed) ``Response``,
-        kept for its status code and headers.
+        Tuple of the body bytes (``b""`` for a 3xx or an error status, whose
+        body is not read) and the (already-closed) ``Response``, kept for
+        its status code and headers.
 
     Raises:
         UnsafeUserUrlError: If the URL fails the SSRF guard.
@@ -842,7 +938,7 @@ def pinned_fetch_bytes(
     # A fetched page or image is public: credentials in its address are never
     # sent, here or on a redirect hop (no session auth to carry over).
     session, pinned_url, request_headers = _pinned_session(
-        url, headers, url_credentials=False, watchdog=watchdog
+        url, headers, url_credentials=False, watchdog=watchdog, allow_redirects=allow_redirects
     )
     try:
         watchdog.start()
@@ -900,34 +996,74 @@ def _read_pinned(
         stream=True,
     )
     try:
-        # An error response's body is never used (callers
-        # raise_for_status) — skip the transfer and let the caller
-        # surface the more informative HTTP-status error.
-        if response.status_code >= 400:
+        # A redirect's or an error response's body is never used (callers
+        # follow the Location or raise_for_status) — skip the transfer, so a
+        # large one neither fails the fetch nor is held in memory.
+        if response.status_code >= 300:
             return b"", response
-        declared = response.headers.get("Content-Length")
-        if not truncate and declared and declared.isdigit() and int(declared) > max_bytes:
-            raise ResponseTooLargeError(
-                f"response declares {declared} bytes, over the "
-                f"{max_bytes}-byte limit"
-            )
-        chunks: list[bytes] = []
-        received = 0
-        for chunk in _body_chunks(response, _BODY_CHUNK):
-            if time.monotonic() > watchdog.ends:
-                raise _fetch_timeout(watchdog.seconds)
-            received += len(chunk)
-            if received > max_bytes and truncate:
-                chunks.append(chunk[: max_bytes - (received - len(chunk))])
-                break
-            if received > max_bytes:
-                raise ResponseTooLargeError(
-                    f"response body exceeds the {max_bytes}-byte limit"
-                )
-            chunks.append(chunk)
-        return b"".join(chunks), response
+        return _read_body(response, max_bytes=max_bytes, truncate=truncate, watchdog=watchdog), response
     finally:
         response.close()
+
+
+def _read_body(
+    response: requests.Response,
+    *,
+    max_bytes: int | None,
+    truncate: bool,
+    watchdog: _Watchdog | None,
+) -> bytes:
+    """Read a streamed body, at most ``max_bytes`` of it, before the watchdog's deadline.
+
+    Args:
+        response: A streamed response; the caller closes it.
+        max_bytes: The body ceiling, counted after Content-Encoding is undone;
+            ``None`` for no ceiling.
+        truncate: Return the first ``max_bytes`` of a larger body instead of raising.
+        watchdog: The request's deadline, checked between reads; ``None`` for none.
+
+    Returns:
+        The body bytes, Content-Encoding undone.
+
+    Raises:
+        ResponseTooLargeError: If the body, or its declared ``Content-Length``,
+            exceeds ``max_bytes`` and ``truncate`` is off.
+        requests.ReadTimeout: If the watchdog's deadline passes mid-body.
+    """
+    declared = response.headers.get("Content-Length")
+    # The declared length counts the bytes on the wire; the cap counts them
+    # decoded. They match only for a body sent as is; an encoded one is
+    # held to the cap by the read below.
+    encoding = response.headers.get("Content-Encoding", "").strip().lower()
+    if (
+        max_bytes is not None
+        and not truncate
+        and encoding in ("", "identity")
+        and declared
+        and declared.isdigit()
+        and int(declared) > max_bytes
+    ):
+        raise ResponseTooLargeError(
+            f"response declares {declared} bytes, over the "
+            f"{max_bytes}-byte limit"
+        )
+    chunks: list[bytes] = []
+    received = 0
+    for chunk in _body_chunks(response, _BODY_CHUNK):
+        if watchdog is not None and time.monotonic() > watchdog.ends:
+            raise _fetch_timeout(watchdog.seconds)
+        received += len(chunk)
+        # Truncating, stop once the cap is reached rather than reading one piece past
+        # it, so a server that stalls right at the cap can't hold the fetch open.
+        if truncate and max_bytes is not None and received >= max_bytes:
+            chunks.append(chunk[: max_bytes - (received - len(chunk))])
+            break
+        if max_bytes is not None and received > max_bytes:
+            raise ResponseTooLargeError(
+                f"response body exceeds the {max_bytes}-byte limit"
+            )
+        chunks.append(chunk)
+    return b"".join(chunks)
 
 
 def pinned_post(

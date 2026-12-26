@@ -24,6 +24,7 @@ from docsgpt.parser.file.pptx_parser import PPTXParser
 from docsgpt.parser.file.image_parser import ImageParser
 from docsgpt.parser.file.audio_parser import AudioParser
 from docsgpt.parser.file.properties import document_properties
+from docsgpt.parser.file.tesseract import LanguageWarning, summarize_warnings
 from docsgpt.parser.chunk_locators import LAYOUT_KEY, PARSED_TEXT_JOINER, file_layout
 from docsgpt.parser.parse_record import ENGINE_VERSION_KEY, build_parse_record, with_engine_version
 from docsgpt.parser.schema.base import Document
@@ -618,6 +619,8 @@ class SimpleDirectoryReader(BaseReader):
         # Files left out because OCR was refused for the run and they have
         # no text without it: resolved path -> the reason. Not failures.
         self.ocr_refused: Dict[str, str] = {}
+        # Include scans with no text. They have no document or parse record.
+        self.ocr_language_warnings: Dict[str, LanguageWarning] = {}
         first_refusal: Optional[DocumentParseError] = None
         # Files whose OCR ran out of its rate-limit budget: parsed again,
         # one at a time, after every other file and a cool-down.
@@ -637,6 +640,8 @@ class SimpleDirectoryReader(BaseReader):
             nonlocal first_error
             logging.warning(f"Skipping unreadable file {input_file.name}: {error}")
             self.failed_files.append((input_file, str(error)))
+            if isinstance(error, OcrLanguageError):
+                self.ocr_language_warnings[self._source_path(input_file)] = error.warning
             # An OCR endpoint that refused the key or the model is a setting
             # to fix, not the file's fault: worth trying again later.
             if isinstance(error, (TransientParseError, OcrUnavailableError)):
@@ -645,6 +650,7 @@ class SimpleDirectoryReader(BaseReader):
 
         from docsgpt.parser.file.ocr_parser import (
             IMAGE_SUFFIXES,
+            OcrLanguageError,
             OcrRateLimitedError,
             OcrRefusedError,
             OcrUnavailableError,
@@ -695,6 +701,8 @@ class SimpleDirectoryReader(BaseReader):
                 from docsgpt.parser.file.ocr_usage import note_refused_file
 
                 note_refused_file(parser_metadata.get("ocr_refused"))
+            if warning := (parser_metadata or {}).get("ocr_language_warning"):
+                self.ocr_language_warnings[self._source_path(input_file)] = warning
             self._add_parsed(input_file, data, parser_metadata, data_list, metadata_list, tokens, extras_list)
 
         def left_out(input_file: Path) -> bool:
@@ -784,6 +792,10 @@ class SimpleDirectoryReader(BaseReader):
                 # own exception, so its message reaches the user verbatim and
                 # its type (``NoTextLayerError`` for a scan) reaches the caller.
                 raise first_error
+            if self.ocr_language_warnings:
+                problems = summarize_warnings(self.ocr_language_warnings)
+                if problems:
+                    raise OcrLanguageError(problems, ", ".join(problems["files"][:5]))
             names = ", ".join(p.name for p, _ in self.failed_files[:5])
             message = (
                 f"None of the {len(self.failed_files)} files could be parsed: "
@@ -879,6 +891,15 @@ class SimpleDirectoryReader(BaseReader):
             "engine_version": engine_version,
         }
 
+    def _source_path(self, input_file: Path) -> str:
+        """Name a file relative to its source, keeping worker directories private."""
+        if hasattr(self, "input_dir"):
+            try:
+                return str(input_file.relative_to(self.input_dir))
+            except ValueError:
+                pass
+        return input_file.name
+
     def _add_parsed(
         self,
         input_file: Path,
@@ -914,12 +935,7 @@ class SimpleDirectoryReader(BaseReader):
 
         # The path within the input folder; a file outside one is named by
         # its file name, never by its absolute path (a worker temp directory).
-        base_metadata['source'] = input_file.name
-        if hasattr(self, 'input_dir'):
-            try:
-                base_metadata['source'] = str(input_file.relative_to(self.input_dir))
-            except ValueError:
-                pass
+        base_metadata['source'] = self._source_path(input_file)
 
         if self.file_metadata is not None:
             custom_metadata = self.file_metadata(input_file.name)

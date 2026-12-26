@@ -121,6 +121,14 @@ class TestInstructions:
         ):
             assert rule in text, rule
 
+    def test_the_local_date_and_time_variables_are_named(self):
+        text = instructions(_req(), Workspace())
+        for variable in ("{{ system.local_date }}", "{{ system.local_time }}", "{{ system.timezone }}"):
+            assert variable in text, variable
+        assert "{{ system.date }} and {{ system.time }} are UTC" in text
+        # An API call can name the zone too, so UTC is only the fallback.
+        assert "a schedule's, the browser's in a web-app chat, or the one an API call names; UTC otherwise" in text
+
     def test_write_mode_asks_for_a_persona(self):
         text = instructions(_req("write", ""), Workspace())
         assert "Write a new prompt" in text and "name" in text

@@ -2,6 +2,7 @@
 title: Chatwoot Extension
 sidebarTitle: 🗣️ Chatwoot Extension
 description: Answer incoming Chatwoot messages with a DocsGPT agent. Set up the agent key, the Chatwoot access token and webhook, then configure and run the bridge in extensions/chatwoot.
+website: /product/integrations
 lastUpdated: 2026-09-30
 ---
 
@@ -14,7 +15,7 @@ The extension must be reachable from Chatwoot, and it must be able to reach both
 ## Step 1: Prepare DocsGPT and get an agent API key
 
 - **Launch DocsGPT**: Follow the [Quickstart](/quickstart) to start DocsGPT, and [add your documentation](/Sources/adding-knowledge) as knowledge.
-- **Create an agent**: Create an agent that uses that knowledge, publish it, and copy its API key from the agent's **Access Details**. See [Agent API keys](/API/agent-keys). The extension sends this key as `api_key` to `/api/answer`, so it must be an agent key, not an OpenAI or other LLM provider key.
+- **Create an agent**: Create an agent that uses that knowledge, publish it, and copy its API key from the agent's **Access details**. See [Agent API keys](/API/agent-keys). The extension sends this key as `api_key` to `/api/answer`, so it must be an agent key, not an OpenAI or other LLM provider key.
 
 ## Step 2: Get an access token from Chatwoot
 
@@ -63,17 +64,40 @@ flask --app app run --host 0.0.0.0 --port 5000
 
 The webhook URL from Step 3 is then `http://<extension-host>:5000/docsgpt`. For production, put the extension behind HTTPS.
 
-If DocsGPT or Chatwoot returns an error, the extension logs it and answers the webhook with `502` instead of posting a reply.
+If DocsGPT or Chatwoot returns an error, the extension logs it and answers the webhook with `502`. By default it posts nothing to the conversation when DocsGPT fails; to post a message instead, see Step 7.
 
 ## Step 6 (optional): Limit which conversations get answers
 
-Add these lines to `.env` to answer only in one Chatwoot account, or only conversations assigned to one Chatwoot agent. Leave them out to answer every incoming message.
+Add these lines to `.env` to answer only in one Chatwoot account, only conversations assigned to one Chatwoot agent, or only in some inboxes (a comma-separated list of inbox ids). Leave them out to answer every incoming message. Messages that don't match are ignored.
 
 ```dotenv
 account_id=1
 assignee_id=1
+inbox_ids=4,7
+```
+
+## Step 7 (optional): Post a message when DocsGPT gives no answer
+
+To post a message to the customer when DocsGPT gives no answer (DocsGPT can't be reached, returns an error or returns an empty answer), add `fallback_message` to `.env`. Without it, the extension posts nothing in that case. The customer sees only this text, never the error. The webhook still gets `502`, and if Chatwoot refuses this message, the extension logs that and posts nothing.
+
+```dotenv
+fallback_message=Sorry, I can't answer right now. A member of our team will reply soon.
 ```
 
 ## Stopping Bot Responses for Specific User or Session
 
 - If you want the bot to stop responding to questions for a specific user or session, add a label `human-requested` in your conversation.
+
+## Limits
+
+- The Chatwoot extension is not part of the DocsGPT install or its Docker images: you run it yourself, next to DocsGPT, as its own Flask app.
+- One Chatwoot extension answers with one agent, the one whose key is in `docsgpt_key`. To answer with another agent, run a second extension with its own webhook.
+- The Chatwoot extension asks the agent about each message on its own, with no history, so the agent doesn't see the earlier messages of the Chatwoot conversation.
+- The Chatwoot extension sends only a message's text: files attached to a Chatwoot message are not sent to the agent.
+- The Chatwoot extension posts only the answer's text back to Chatwoot, without its sources.
+- The Chatwoot extension waits up to 120 seconds for an answer. Past that, or when DocsGPT returns an error or an empty answer, it answers the webhook with `502` and posts nothing, unless `fallback_message` is set. See [Step 7](#step-7-optional-post-a-message-when-docsgpt-gives-no-answer).
+- The Chatwoot extension can't approve tool calls, so a tool action that needs approval doesn't run in its answers. With a personal Classic or Agentic agent, the turn stops at the call and the extension posts only the text written before it; when there is none, the reply counts as an empty answer. A Research agent, and by default a team agent, refuses the call and answers without it. For a workflow agent, see the [limits of workflow nodes](/Agents/nodes#limits).
+- The Chatwoot extension never posts the rest of an answer that waits in Activity: when a team agent's **When a tool needs approval and nobody is in the chat** setting is **Ask in Activity and wait**, the turn ends waiting, and once someone answers, the rest is added to the conversation in DocsGPT, not posted to Chatwoot. The same goes for a workflow agent that stops at an [Ask a Person](/Agents/nodes#ask-a-person-node) step. See [Agent basics](/Agents/basics#core-components-of-an-agent).
+- The Chatwoot extension can answer in several inboxes, but filters by at most one account id and one assignee id. See [Step 6](#step-6-optional-limit-which-conversations-get-answers).
+- The Chatwoot extension refuses webhook deliveries without a valid signature, or signed more than five minutes ago, with `401`; with `chatwoot_allow_unsigned` on, it accepts a delivery that carries no signature headers at all. See [Step 3](#step-3-add-a-webhook-in-chatwoot).
+- The Chatwoot extension sends no `Origin` header, so it can't use an agent key restricted to **Allowed origins**. See [Restricting which websites can use the key](/API/agent-api#restricting-which-websites-can-use-the-key).

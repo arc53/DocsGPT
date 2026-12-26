@@ -106,6 +106,33 @@ describe('WorkflowRunProgress', () => {
     expect(header().getAttribute('aria-expanded')).toBe('false');
   });
 
+  it('folds a loop once its items stream and opens to its item count mid-run', () => {
+    const looping: WorkflowProgress = {
+      total: 2,
+      steps: [
+        step(1, 'completed'),
+        {
+          ...step(2, 'running'),
+          nodeType: 'loop',
+          items: { total: 3, done: 1, failed: 0 },
+        },
+      ],
+    };
+    render(looping, { isStreaming: true });
+    expect(liveTitles()).toEqual(['Step title 1', 'Step title 2']);
+
+    render(looping, { isStreaming: true, hasAnswerText: true });
+    expect(liveTitles()).toEqual([]);
+    expect(header().getAttribute('aria-expanded')).toBe('false');
+
+    act(() => header().click());
+    const body = document.getElementById(
+      header().getAttribute('aria-controls')!,
+    )!;
+    expect(body.textContent).toContain('Step title 2');
+    expect(body.textContent).toContain('1 of 3 items');
+  });
+
   it('sums the run up after it and opens to every step', () => {
     render(finished);
     expect(header().textContent).toContain('3 steps · 5s');

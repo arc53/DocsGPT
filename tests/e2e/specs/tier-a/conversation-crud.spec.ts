@@ -289,14 +289,17 @@ test.describe('tier-a · conversations CRUD', () => {
       });
       expect(promptsBefore).toBe(1);
 
-      // Two conversations with messages to prove cascade fires.
+      // Two listed conversations with messages to prove cascade fires.
+      // Delete all takes the chat list only, so they must be listed.
       await streamOnce(api, {
         question: STREAM_QUESTION + ' a',
         save_conversation: true,
+        visibility: 'listed',
       });
       await streamOnce(api, {
         question: STREAM_QUESTION + ' b',
         save_conversation: true,
+        visibility: 'listed',
       });
       expect(
         await countRows('conversations', {
@@ -305,7 +308,7 @@ test.describe('tier-a · conversations CRUD', () => {
         }),
       ).toBe(2);
 
-      const delAll = await api.get('/api/delete_all_conversations');
+      const delAll = await api.delete('/api/delete_all_conversations');
       expect(delAll.status()).toBe(200);
       expect((await delAll.json()) as { success: boolean }).toEqual({
         success: true,

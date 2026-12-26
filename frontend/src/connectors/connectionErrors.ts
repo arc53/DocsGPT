@@ -116,6 +116,19 @@ export function connectionPausedRefusal(data: unknown): {
   };
 }
 
+/**
+ * Whether a failed MCP connection comes with the server's advice to choose
+ * SSE: an Auto server whose address ends in `/sse` could not be reached.
+ *
+ * Args:
+ *   data: The response's JSON, or an `mcp.oauth.failed` event's payload.
+ *
+ * Returns:
+ *   True when the hint applies.
+ */
+export const suggestsSse = (data: unknown): boolean =>
+  asBody(data)?.hint === 'try_sse_transport';
+
 // A bare code (`workspace_not_found`) is not a sentence to show.
 const isCode = (text: string) => /^[a-z0-9_]+$/.test(text);
 

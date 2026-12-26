@@ -232,18 +232,33 @@ class AdminQuotasResource(Resource):
                 page arg is given is paginated.
             page_size: Teams or users per page, clamped to 1-100 (default 20); a
                 page carries every bucket row of each of them.
+            bucket: ``all``, ``direct`` or ``agent``: only that bucket's rows,
+                in every layer. Absent means every bucket; anything else is a 400.
 
         ``teams_total`` and ``users_total`` count the teams and users after
-        filtering and before paging. Rows keep the repository order (subject,
-        then bucket).
+        filtering and before paging. ``bucket_counts`` counts the stored
+        policies of each bucket across the three layers, whatever the filters.
+        Rows keep the repository order (subject, then bucket).
         """
+        bucket = request.args.get("bucket")
+        if bucket is not None and bucket not in BUCKETS:
+            return _error(_BUCKET_MESSAGE, 400)
         start, resets_at = window_bounds(settings.QUOTA_PERIOD)
         teams_q, users_q = _search_term("teams_q"), _search_term("users_q")
         with db_readonly() as conn:
             repo = QuotaPoliciesRepository(conn)
+            rows_by_scope = {scope: repo.list_by_scope(scope) for scope in ("instance", "team", "user")}
+            bucket_counts = {
+                name: sum(row["bucket"] == name for rows in rows_by_scope.values() for row in rows)
+                for name in BUCKETS
+            }
+            if bucket is not None:
+                rows_by_scope = {
+                    scope: [row for row in rows if row["bucket"] == bucket] for scope, rows in rows_by_scope.items()
+                }
             teams = {str(t["id"]): t for t in TeamsRepository(conn).list_all()}
             team_policies = []
-            for row in repo.list_by_scope("team"):
+            for row in rows_by_scope["team"]:
                 team = teams.get(str(row["subject_id"]), {})
                 if not _matches(teams_q, team.get("name"), team.get("slug")):
                     continue
@@ -255,7 +270,7 @@ class AdminQuotasResource(Resource):
                         "member_count": team.get("member_count"),
                     }
                 )
-            user_rows = repo.list_by_scope("user")
+            user_rows = rows_by_scope["user"]
             emails = UsersRepository(conn).emails_for(r["subject_id"] for r in user_rows)
             if users_q is not None:
                 user_rows = [
@@ -267,12 +282,13 @@ class AdminQuotasResource(Resource):
                 "period": settings.QUOTA_PERIOD,
                 "period_start": start.isoformat(),
                 "resets_at": resets_at.isoformat(),
-                "instance": [_policy_json(r) for r in repo.list_by_scope("instance")],
+                "instance": [_policy_json(r) for r in rows_by_scope["instance"]],
                 "teams": _page(team_policies, "teams_page"),
                 "users": _page(user_policies, "users_page"),
                 "unpriced_models": _unpriced_models(conn),
                 "teams_total": _subject_count(team_policies),
                 "users_total": _subject_count(user_policies),
+                "bucket_counts": bucket_counts,
             }
         return make_response(jsonify(body), 200)
 
@@ -337,7 +353,7 @@ class AdminUserQuotaResource(Resource):
             if not_a_person(user_id, user):
                 return not_a_person_response()
             rows = QuotaPoliciesRepository(conn).list_for_subject("user", user_id)
-        statuses = QuotaService.status(user_id, ("all", *REQUEST_BUCKETS))
+        statuses = QuotaService.status(user_id, ("all", *REQUEST_BUCKETS), include_unlimited_usage=True)
         return make_response(
             jsonify(
                 {

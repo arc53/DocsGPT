@@ -14,8 +14,11 @@ import {
 import userService from '../../api/services/userService';
 import { selectToken } from '../../preferences/preferenceSlice';
 import { useAnalyticsAvailability } from '../../settings/insights/useAnalyticsAvailability';
-import { analyticsOf, withAnalytics } from '../analyticsConfig';
-import { isWorkflowAgent } from '../paths';
+import {
+  analyticsOf,
+  usesTopicFolders,
+  withAnalytics,
+} from '../analyticsConfig';
 import type { Agent, AgentConfig, AnalyticsConfig } from '../types';
 import InsightsSettingsBody from './InsightsSettingsBody';
 
@@ -163,8 +166,7 @@ function SheetContents({
           disabled={saving}
           token={token}
           savedEnabled={saved.enabled}
-          // A workflow has no agent-level sources: its topics are its own list.
-          topicSource={isWorkflowAgent(agent) ? 'none' : 'sources'}
+          topicSource={usesTopicFolders(agent) ? 'sources' : 'none'}
         />
       </PanelBody>
       <PanelFooter>

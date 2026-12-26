@@ -38,6 +38,7 @@ class BackgroundContext:
             are poll-only too.
         continuation: A woken (headless) turn: it may hand calls off though
             nobody is in it to approve anything.
+        model_id: The turn's selected registry id, even if it leaves no message.
     """
 
     user_id: str
@@ -47,6 +48,7 @@ class BackgroundContext:
     api_route: bool = False
     outside_caller: bool = False
     continuation: bool = False
+    model_id: Optional[str] = None
     _auto_resume: Optional[bool] = field(default=None, repr=False)
 
     @property
@@ -115,6 +117,7 @@ def bind_turn(
         conversation_id=str(conversation_id),
         origin_message_id=str(message_id) if message_id else None,
         agent_id=str(agent_id) if agent_id else None,
+        model_id=getattr(executor, "model_id", None),
         api_route=bool(api_route),
         # Read off the turn, not the conversation: an in-app chat on a published
         # agent stores the agent's key as key traffic does.

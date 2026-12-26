@@ -2,7 +2,8 @@
 title: Teams and Sharing
 sidebarTitle: 👥 Teams and Sharing
 description: Create a team, add members, give them roles, and share agents, sources, prompts and tools with a team or one teammate as a viewer or an editor.
-lastUpdated: 2026-11-18
+website: /product/admin
+lastUpdated: 2026-12-16
 ---
 
 # Teams and Sharing
@@ -30,16 +31,18 @@ The person must have signed in to DocsGPT at least once. Otherwise DocsGPT can't
 
 ## Roles
 
-A team has four roles: **Viewer**, **Editor**, **Admin** and **Owner**. They decide what each member can do in the team's workspace; see [Team roles](/Using/team-workspaces#team-roles). Admins can also remove anything shared with the team.
+A team has four roles: **Viewer**, **Editor**, **Admin** and **Owner**. They decide what each member can do in the team's workspace; see [Team roles](/Using/team-workspaces#team-roles). For how they differ from access to a shared item and from instance roles, see [User types and roles](/Using/team-workspaces#user-types-and-roles). Admins can also remove anything shared with the team.
 
 A team's page has four tabs:
 
 - **Members**: Admins change a member's role from the drop-down next to their name and remove them with **Remove**. The removal dialog says that the team items they added stay with the team, lists the personal items they share with it, and says which schedules and outside access they pay for would pause.
 - **Personal items shared**: the personal items members share with the team. They belong to the people who shared them, not to the team. The tab also lists **Shared outside the team**, the team's items shared with other teams and its agents reachable from outside, and **Shared from other teams**, other teams' items this team can use; see [See and stop sharing](/Using/team-workspaces#see-and-stop-sharing).
 - **Usage** (Admins): what the team workspace used this period or the last, by person and by agent, and what is paused for its payer. It is a report, not a limit; see [Usage](/Using/team-workspaces#usage).
-- **Settings** (Admins): the team's name and description, **Who can take this team's items outside** (see [Taking items outside the team](/Using/team-workspaces#taking-items-outside-the-team)), **Transfer ownership** (the Owner only), the chat export when the operator turned it on (see [Export the team's chats](/Using/team-workspaces#export-the-teams-chats)), and **Delete team** (the Owner, once the team owns nothing).
+- **Settings** (Admins): the team's name and description, and **Who can take this team's items outside** (see [Taking items outside the team](/Using/team-workspaces#taking-items-outside-the-team)).
 
-A team always keeps at least one Admin, and the Owner can't be demoted or removed. The web app has no button to leave a team; use the [team API](/Deploying/Access-Control#managing-a-team) for that.
+The team page's **⋯** menu has **Transfer ownership** and **Delete team** (the Owner only; a team is deleted once it owns nothing), **Export chats** for Admins when the operator turned it on (see [Export the team's chats](/Using/team-workspaces#export-the-teams-chats)), and **Leave team** for every member but the Owner.
+
+A team always keeps at least one Admin, and the Owner can't be demoted or removed.
 
 Leaving a team, or losing a role, pauses what you pay for there: the schedules you set on the team's agents pause when you leave or drop to Viewer, outside access you pay for pauses when you leave or drop below the role the team's setting for taking items outside asks for, Admin by default, and the accounts you [connected for the team](/Using/team-workspaces#team-connections) pause when you leave or drop below Admin. The team's Owner and Admins are notified, and anyone with the right role can [take it over](/Using/team-workspaces#take-over), or, for an account, [reconnect it](/Using/team-workspaces#pauses-and-reconnect) with their own. If you're added back with the role, it runs again on your allowance. Your chats in Personal and your own agents are unaffected. See [Who pays](/Using/team-workspaces#who-pays).
 
@@ -109,8 +112,17 @@ You can give an agent a whole Knowledge folder of yours, including an agent a te
 Only the owner, an editor allowed to share, or a team admin can remove a share.
 
 <Callout type="info">
-  Team shares are only for signed-in users on your instance. To let anyone read a conversation, see [Sharing conversations](/Using/sharing). To publish an agent to the public, use its **Access Details** (API key, public link or widget).
+  Team shares are only for signed-in users on your instance. To let anyone read a conversation, see [Sharing conversations](/Using/sharing). To publish an agent to the public, use its **Access details** (API key, public link or widget).
 </Callout>
+
+## Limits
+
+- Only a person who has signed in to DocsGPT at least once can be added to a team; DocsGPT finds nobody else by email (see [Add members](#add-members)).
+- A personal item is shared with a team you're in, or with one member of such a team, as **Viewer** or **Editor**; nobody outside your teams can be picked.
+- Agents, sources, tools and prompts can be shared with a team or a teammate; conversations and folders can't (to show a conversation, use a [share link](/Using/sharing)).
+- An agent that uses a tool or source someone shared with you can't have an API key, public link or webhook (see [Agents that use someone else's tools or sources](/Deploying/Access-Control#agents-that-use-someone-elses-tools-or-sources)).
+- A personal agent that uses a team's items can be shared only with people and teams who reach those items, and can't have an API key, public link or webhook (see [A personal agent that uses a team's items](#a-personal-agent-that-uses-a-teams-items)).
+- What a team workspace owns, moves and pays for has its own limits; see [Team workspaces](/Using/team-workspaces#limits).
 
 ## Related
 

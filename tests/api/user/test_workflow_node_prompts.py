@@ -212,11 +212,12 @@ class TestRun:
         config = AgentNodeConfig(prompt_id=prompt, system_prompt="inline")
 
         with _patch_db(pg_conn):
-            assert self._engine(pg_conn, wid)._node_system_prompt(config) == "Editor prompt"
+            # The step names the saved prompt it ran, whose text its owner may not read.
+            assert self._engine(pg_conn, wid)._node_system_prompt(config) == ("Editor prompt", prompt)
             agent_id = str(pg_conn.exec_driver_sql(f"SELECT id FROM agents WHERE workflow_id = '{wid}'").scalar())
             TeamResourceGrantsRepository(pg_conn).revoke(team_id, "agent", agent_id, target_user_id=EDITOR)
             # Like an agent's prompt: one nobody may run any more falls back to the default preset.
-            assert self._engine(pg_conn, wid)._node_system_prompt(config) == compose_preset("default")
+            assert self._engine(pg_conn, wid)._node_system_prompt(config) == (compose_preset("default"), None)
 
     def test_the_owners_own_prompt_runs(self, pg_conn):
         from docsgpt.agents.workflows.schemas import AgentNodeConfig
@@ -225,4 +226,4 @@ class TestRun:
         prompt = _prompt(pg_conn, OWNER, "own", "Owner text")
         with _patch_db(pg_conn):
             engine = self._engine(pg_conn, wid)
-            assert engine._node_system_prompt(AgentNodeConfig(prompt_id=prompt)) == "Owner text"
+            assert engine._node_system_prompt(AgentNodeConfig(prompt_id=prompt)) == ("Owner text", prompt)

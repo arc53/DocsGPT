@@ -53,7 +53,7 @@ vi.mock('../api/services/userService', () => ({
   },
 }));
 
-import type { APIToolType, UserToolType } from './types';
+import type { APIToolType, ParameterGroupType, UserToolType } from './types';
 import ToolConfig from './ToolConfig';
 
 /** A heading as "title [count]": SectionHeader draws the count in its own span. */
@@ -464,6 +464,7 @@ describe('ToolConfig', () => {
         allowed_actions: ['edit', 'edit_credentials', 'use', 'use_in_own'],
         config: {
           server_url: 'https://mcp.example.com/mcp',
+          transport_type: 'sse',
           auth_type: authType,
         },
         configRequirements: {
@@ -494,6 +495,10 @@ describe('ToolConfig', () => {
       updateTool.mockResolvedValue({ ok: true });
       await render(mcpTool('oauth'));
       expect(container.querySelector('fieldset')?.disabled).toBe(true);
+      expect(
+        container.querySelector<HTMLButtonElement>('[role="combobox"]')
+          ?.disabled,
+      ).toBe(true);
       await rename();
       expect(updateTool).toHaveBeenCalledTimes(1);
       expect(updateTool.mock.calls[0][0]).not.toHaveProperty('config');
@@ -504,8 +509,11 @@ describe('ToolConfig', () => {
       updateTool.mockResolvedValue({ ok: true });
       await render(mcpTool('bearer'));
       expect(container.querySelector('fieldset')?.disabled).toBe(false);
+      expect(container.querySelector('[role="combobox"]')?.textContent).toBe(
+        'settings.tools.mcp.transports.sse',
+      );
       await rename();
-      expect(updateTool.mock.calls[0][0]).toHaveProperty('config');
+      expect(updateTool.mock.calls[0][0].config.transport_type).toBe('sse');
     });
   });
 
@@ -1430,6 +1438,163 @@ describe('ToolConfig', () => {
       container.querySelectorAll<HTMLButtonElement>(
         `button[aria-label="settings.tools.${action}Parameter"]`,
       );
+
+    // An auth entry Import Spec adds: a fixed, required value nobody has filled in.
+    const withImportedAuth = (patch: Record<string, unknown> = {}) => {
+      const tool = structuredClone(apiTool);
+      tool.config.actions.list.headers.properties.Authorization = {
+        type: 'string',
+        description: 'HTTP bearer token (bearerAuth). Enter: Bearer <token>',
+        value: '',
+        filled_by_llm: false,
+        required: true,
+        ...patch,
+      };
+      return tool;
+    };
+    const needsValueTag = () =>
+      [...container.querySelectorAll('button[aria-expanded] *')].some(
+        (el) => el.textContent === 'settings.tools.needsValue',
+      );
+
+    it('tags an action whose imported auth header is empty, until it has a value', async () => {
+      await renderOpen(withImportedAuth());
+      expect(needsValueTag()).toBe(true);
+
+      const authValue = container.querySelectorAll<HTMLInputElement>(
+        'input[placeholder="settings.tools.headerValuePlaceholder"]',
+      )[1];
+      await act(async () => setValue(authValue, 'Bearer abc'));
+      expect(needsValueTag()).toBe(false);
+
+      await act(async () => setValue(authValue, '  '));
+      expect(needsValueTag()).toBe(true);
+    });
+
+    it.each([
+      ['a saved value', { has_value: true }],
+      ['a value', { value: 'Bearer abc' }],
+      ['a value the model fills', { filled_by_llm: true }],
+      ['an optional entry', { required: false }],
+    ])('does not tag an action whose auth header has %s', async (_, patch) => {
+      await renderOpen(withImportedAuth(patch));
+      expect(needsValueTag()).toBe(false);
+    });
+
+    it('tags an empty imported query key too', async () => {
+      const tool = withImportedAuth({ value: 'Bearer abc' });
+      tool.config.actions.list.query_params.properties.api_key = {
+        type: 'string',
+        description: 'API key (queryKey).',
+        value: '',
+        filled_by_llm: false,
+        required: true,
+      };
+      await renderOpen(tool);
+      expect(needsValueTag()).toBe(true);
+    });
+
+    // A query key with no header beside it that needs a value, so the tag is the key's alone.
+    const withQueryKey = (patch: Record<string, unknown> = {}) => {
+      const tool = withImportedAuth({ value: 'Bearer abc' });
+      tool.config.actions.list.query_params.properties.api_key = {
+        type: 'string',
+        description: 'API key (queryKey).',
+        value: '',
+        filled_by_llm: false,
+        required: true,
+        spec_required: true,
+        ...patch,
+      } as ParameterGroupType['properties'][string];
+      return tool;
+    };
+    const queryKey = () =>
+      (current as APIToolType).config.actions.list.query_params.properties
+        .api_key;
+    const filledBy = () =>
+      [...container.querySelectorAll('table')]
+        .find((table) => table.textContent?.includes('api_key'))!
+        .querySelectorAll('[role="combobox"]')[1];
+
+    it('tags an empty imported query key again when it goes to AI and back to Fixed', async () => {
+      await renderOpen(withQueryKey());
+      expect(needsValueTag()).toBe(true);
+
+      await selectOption(filledBy(), 'settings.connectors.parameters.ai');
+      expect(queryKey()).toMatchObject({ filled_by_llm: true, required: true });
+      expect(needsValueTag()).toBe(false);
+
+      await selectOption(filledBy(), 'settings.connectors.parameters.fixed');
+      expect(queryKey()).toMatchObject({
+        filled_by_llm: false,
+        required: false,
+        spec_required: true,
+      });
+      expect(needsValueTag()).toBe(true);
+
+      // Saved with the config, so the server hands it back on the next load.
+      updateTool.mockResolvedValue({ ok: true });
+      await act(async () => buttonByText('settings.tools.save')!.click());
+      expect(
+        updateTool.mock.calls[0][0].config.actions.list.query_params.properties
+          .api_key,
+      ).toMatchObject({ required: false, spec_required: true });
+    });
+
+    it('keeps the marker on a renamed imported query key', async () => {
+      await renderOpen(withQueryKey());
+      await act(async () => parameterButtons('rename')[2].click());
+      const input = container.querySelector<HTMLInputElement>(
+        'input[aria-label="settings.tools.renameParameter"]',
+      )!;
+      await act(async () => setValue(input, 'key'));
+      await pressEnter(input);
+
+      expect(
+        (current as APIToolType).config.actions.list.query_params.properties
+          .key,
+      ).toMatchObject({ spec_required: true, value: '' });
+      expect(needsValueTag()).toBe(true);
+    });
+
+    it.each([
+      ['an optional credential', { required: false, spec_required: undefined }],
+      ['a saved value', { has_value: true }],
+    ])(
+      'does not tag an imported query key with %s, even after AI and back to Fixed',
+      async (_, patch) => {
+        await renderOpen(withQueryKey(patch));
+        expect(needsValueTag()).toBe(false);
+
+        await selectOption(filledBy(), 'settings.connectors.parameters.ai');
+        await selectOption(filledBy(), 'settings.connectors.parameters.fixed');
+        expect(needsValueTag()).toBe(false);
+      },
+    );
+
+    it('does not tag a hand-added query field that goes to AI and back to Fixed', async () => {
+      await renderOpen(withImportedAuth({ value: 'Bearer abc' }));
+      await act(async () => parameterButtons('add')[1].click());
+      await act(async () => setValue(newKey(), 'page'));
+      await pressEnter(newKey());
+      const page = () =>
+        (current as APIToolType).config.actions.list.query_params.properties
+          .page;
+      expect(page()).toMatchObject({ filled_by_llm: false, required: false });
+      expect(needsValueTag()).toBe(false);
+
+      const pageFilledBy = () =>
+        [...container.querySelectorAll('table')]
+          .find((table) => table.textContent?.includes('page'))!
+          .querySelectorAll('[role="combobox"]')[1];
+      await selectOption(pageFilledBy(), 'settings.connectors.parameters.ai');
+      await selectOption(
+        pageFilledBy(),
+        'settings.connectors.parameters.fixed',
+      );
+      expect(page()).toMatchObject({ filled_by_llm: false, required: false });
+      expect(needsValueTag()).toBe(false);
+    });
 
     it('sends the original key across repeated masked header and query renames', async () => {
       await renderOpen(withFixedValues());

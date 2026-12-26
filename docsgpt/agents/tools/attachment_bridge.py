@@ -49,6 +49,7 @@ def match_attachment(
     files (``attachment_budget.assign_refs``). Every match is re-verified against
     ``AttachmentsRepository.get_any(id, user_id)`` so only the owner's row is ever bridged. When two
     attachments share a filename the latest upload is chosen; reference by ``F#`` to disambiguate.
+    A file a guardrail withheld is marked ``withheld``: it keeps its ref and matches nothing.
     """
     if not attachments or not raw_ref:
         return None
@@ -108,9 +109,9 @@ def too_large_message(attachment: Dict[str, Any], max_bytes: int, *, size: Optio
 
 
 def _verify_owner(attachment: Dict[str, Any], user_id: str) -> Optional[Dict[str, Any]]:
-    """Re-confirm the attachment belongs to ``user_id`` via the user-scoped repo; in-memory dict on hit."""
+    """Re-confirm the attachment belongs to ``user_id`` via the user-scoped repo; None for a withheld row."""
     attachment_id = attachment.get("id") or attachment.get("_id") or attachment.get("legacy_mongo_id")
-    if attachment_id is None:
+    if attachment_id is None or attachment.get("withheld"):
         return None
     try:
         with db_readonly() as conn:

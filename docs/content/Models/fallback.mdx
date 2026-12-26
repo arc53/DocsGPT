@@ -2,6 +2,7 @@
 title: Fallback Models
 sidebarTitle: 🔁 Fallback Models
 description: Switch to another model automatically when the primary model fails, and keep each provider's API key with that provider.
+website: /product/models
 lastUpdated: 2026-10-06
 ---
 
@@ -9,11 +10,15 @@ lastUpdated: 2026-10-06
 
 DocsGPT can switch to a fallback model when the primary model fails, including after an answer has started streaming. This works for streaming and non-streaming requests.
 
+Choose a working primary model first. A missing default or an unavailable saved primary stops the
+request before it reaches a provider. A fallback can take over when a configured primary fails during
+a call. Review which services may receive the prompt, tool results and documents before adding backups.
+
 ## Fallback order
 
-1. **The agent's other models.** An agent can have several models selected; when the one answering fails, the others are tried in order.
-2. **The global fallback** set with the `FALLBACK_LLM_*` settings below.
-3. If none of them can answer, the error is returned.
+1. **The agent's other models.** An agent can have several models selected; when the one answering fails, the first of the others that DocsGPT can set up takes over.
+2. **The global fallback** set with the `FALLBACK_LLM_*` settings below, when none of the agent's other models can be set up (or there are none, as in a chat without an agent).
+3. If the fallback fails too, the error is returned.
 
 A fallback is skipped when the request is clearly too large for the fallback model's context window, since it would fail the same way.
 
@@ -22,14 +27,19 @@ A fallback is skipped when the request is clearly too large for the fallback mod
 | Setting | Description | Default |
 | --- | --- | --- |
 | `FALLBACK_LLM_PROVIDER` | Provider name, as in `LLM_PROVIDER` (for example `openai`, `anthropic`, `google`) | unset (no global fallback) |
-| `FALLBACK_LLM_NAME` | Model name sent to that provider. A [catalog](https://github.com/arc53/DocsGPT/tree/main/docsgpt/core/models) id works, and so does any other model name the provider serves. | unset |
+| `FALLBACK_LLM_NAME` | An enabled [catalog](https://github.com/arc53/DocsGPT/tree/main/docsgpt/core/models) ID, or an unlisted model name served by a provider with a fixed endpoint. Compatible endpoints need a registered model. | unset |
 | `FALLBACK_LLM_API_KEY` | API key for the fallback provider | The fallback provider's own key, such as `ANTHROPIC_API_KEY`; `API_KEY` only when the fallback provider is `LLM_PROVIDER` |
 
-Set all three. Without `FALLBACK_LLM_NAME` the fallback has no model to call.
+Set `FALLBACK_LLM_PROVIDER` and `FALLBACK_LLM_NAME`. Provide a key if the provider requires one. To use `docsgpt-local` as a backup on an installation configured for another provider, [enable hosted DocsGPT](/Models/cloud-providers#hosted-docsgpt) first. The same rule applies to saved agent backups.
 
 When `FALLBACK_LLM_API_KEY` is unset, the fallback uses its provider's own key, for example `ANTHROPIC_API_KEY` for `FALLBACK_LLM_PROVIDER=anthropic`. `API_KEY` is used only when the fallback provider is also `LLM_PROVIDER`: it is your primary provider's key, and DocsGPT never sends it to another vendor. If the fallback provider has no key at all, the fallback fails to start and the error is logged.
 
 If `FALLBACK_LLM_NAME` is a catalog model that carries its own key and endpoint, such as a DeepSeek model enabled with `DEEPSEEK_API_KEY`, that key and endpoint are used instead.
+
+You can use `FALLBACK_LLM_API_KEY` as the only key for a backup provider such as OpenAI or Anthropic.
+The named backup keeps its catalog endpoint, upstream model ID and limits without adding the provider
+to the picker. If the last catalog definition of that ID is disabled or unusable, DocsGPT skips the
+backup. It never retries that ID at the provider's default endpoint.
 
 ## Example
 
@@ -50,3 +60,21 @@ For the most resilience, pick a fallback provider on a different cloud from your
 </Callout>
 
 See [Cloud Providers](/Models/cloud-providers) for provider names and model ids, and the [Settings Reference](/Deploying/Settings-Reference) for every `FALLBACK_LLM_*` setting.
+
+## Limits
+
+- A failed model call gets one fallback attempt. If the fallback model fails too, the error is returned, and no third model is tried, even when the agent has more models selected.
+- A fallback takes over only from a model that was called and failed. A missing default model, or a saved model that is disabled or deleted, stops the request before any fallback is tried.
+- An agent's other models back up only that agent's own chats and runs. A workflow's **AI Agent** step, and a chat without an agent, can fall back only to the global fallback.
+- The fallback is skipped, and the primary model's error returned, when the request would not fit it: the primary failed on its context window and the fallback's window is no larger, the estimated prompt is more than 10% over the fallback's window, or an attached file has no text the fallback could read instead.
+- A streamed answer that stalls after its text or a tool call has started is not handed to the fallback: the turn ends with the error, since a fallback would repeat what the user already has. After other errors the fallback does take over, and its answer follows the partial text already sent.
+- A stream that has already sent its finish signal is not handed to the fallback when only its closing frames (the usage chunk, `[DONE]`) fail.
+- In a streamed call, a transport error before the model sends anything is retried once on the same model before the fallback is tried.
+- A run that reaches its time limit or its payer's or agent's allowance stops; the fallback is not tried.
+- The time limits below apply to streamed calls only. A model's YAML can set its own `first_token_timeout`, `stall_timeout` and `answer_timeout`, which win over the settings.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `LLM_FIRST_TOKEN_TIMEOUT` | `300` | Seconds a stream may take to send its first chunk; past it the call hands off to the fallback. |
+| `LLM_STREAM_STALL_TIMEOUT` | `120` | Longest gap in seconds between chunks after the first; past it the call hands off, unless the answer has started. After a reasoning chunk the longer of this and the first-token timeout applies, so 300 seconds by default. |
+| `LLM_ANSWER_TIMEOUT` | `600` | Seconds from the start of a stream for the answer to begin; a model still only reasoning then hands off. Raised to the first-token timeout when that is longer; `0` turns it off. |

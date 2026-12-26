@@ -46,6 +46,7 @@ KIND_HEADINGS: Dict[str, str] = {
     "schedule_paused": "Scheduled task paused",
     "schedule_failed": "Scheduled task failed",
     "docs_gaps": "Weekly docs-gap summary",
+    "insights_digest": "Weekly Insights summary",
     "payer_left": "Paused until someone takes over",
     "source_paused": "Source sync paused",
     "source_partial": "Source partly indexed",

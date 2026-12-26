@@ -15,6 +15,7 @@ import TimeFilterSelect, {
   type TimeFilter,
 } from '../settings/TimeFilterSelect';
 import { canAgent } from './agentAccess';
+import { analyticsOf, withAnalytics } from './analyticsConfig';
 import AgentPageToolbar, { LastUsedMeta } from './components/AgentPageToolbar';
 import InsightsSettingsSheet from './components/InsightsSettingsSheet';
 import { useAgent } from './hooks/useAgent';
@@ -30,7 +31,7 @@ import { agentLogsPath } from './paths';
 export default function AgentInsights() {
   const { t } = useTranslation();
   const { agentId } = useParams();
-  const { agent, error, reload, setAgent } = useAgent(agentId);
+  const { agent, error, reload, refresh, setAgent } = useAgent(agentId);
   const [settings, setSettings] = useState<{
     open: boolean;
     startEnabled: boolean;
@@ -53,7 +54,11 @@ export default function AgentInsights() {
         meta={agent && <LastUsedMeta lastUsedAt={agent.last_used_at} />}
         actions={
           <div className="flex w-full gap-2 @2xl:w-auto">
-            <TimeFilterSelect value={timeFilter} onChange={setTimeFilter} />
+            <TimeFilterSelect
+              value={timeFilter}
+              onChange={setTimeFilter}
+              maxDays={insights.retentionDays}
+            />
             {canEdit && (
               <Button
                 place="chrome"
@@ -87,6 +92,24 @@ export default function AgentInsights() {
             onRetry={insights.retry}
             onTurnOn={canEdit ? () => openSettings(true) : undefined}
             onSetUpTopics={canEdit ? () => openSettings(false) : undefined}
+            onTopicConflict={refresh}
+            onTopicPromoted={(topic) => {
+              // Settings can open before the refresh finishes. A retry may
+              // return a newer copy of a topic the agent already has.
+              setAgent((prev) => {
+                const config = analyticsOf(prev.config?.analytics);
+                const topics = [...config.topics];
+                const index = topics.findIndex((item) => item.id === topic.id);
+                if (index === -1) topics.push(topic);
+                else topics[index] = topic;
+                return {
+                  ...prev,
+                  config: withAnalytics(prev.config, { ...config, topics }),
+                };
+              });
+              refresh();
+              insights.refresh();
+            }}
           />
         )
       )}

@@ -15,9 +15,10 @@ unknown)::
       "cached": true,                  # reused from the parse cache
       "pages": 3,                      # the file's page count, where the engine knows it
       "warnings": ["..."],             # the PDF trust check's findings, when the text was kept anyway
-      "partial": true,                 # pages left out (OCR failed or was refused)
+      "partial": true,                 # OCR failed, was refused, or used only some languages
       "ocr": {"pages": 2, "requests": 2, "prompt_tokens": 900, "completion_tokens": 400,
-              "pages_failed": 1, "pages_refused": 0, "refused": "budget"},
+              "pages_failed": 1, "pages_refused": 0, "refused": "budget",
+              "language_warning": {"unavailable": ["deu"], "unverified": ["fra"]}},
       "transcript": {"language": "en", "duration_s": 61.2, "provider": "openai"},
       "properties": {"author": "...", "created": "...", "modified": "..."},   # in memory only
     }
@@ -130,6 +131,14 @@ def _as_count(value: Any) -> Any:
     return value
 
 
+def incomplete_ocr(metadata: Mapping[str, Any]) -> bool:
+    """Whether a parser left out pages or languages, even if it returned some text."""
+    return bool(
+        metadata.get("ocr_language_warning") or metadata.get("ocr_pages_failed")
+        or metadata.get("ocr_pages_refused") or metadata.get("ocr_refused")
+    )
+
+
 def build_parse_record(
     parser: Any,
     parser_metadata: Optional[Mapping[str, Any]],
@@ -192,7 +201,7 @@ def build_parse_record(
     }
     if transcript:
         record["transcript"] = transcript
-    if ocr.get("pages_failed") or ocr.get("pages_refused"):
+    if incomplete_ocr(meta):
         record["partial"] = True
     if properties:
         record["properties"] = dict(properties)

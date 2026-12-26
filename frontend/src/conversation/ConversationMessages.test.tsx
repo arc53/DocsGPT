@@ -713,6 +713,20 @@ describe('ConversationMessages', () => {
     expect(retry.querySelector('svg.lucide-rotate-ccw')).not.toBeNull();
   });
 
+  it('localizes a refused model and directs the user to choose a replacement', () => {
+    render([
+      {
+        prompt: 'Next',
+        error: 'Choose another model.',
+        errorCode: 'model_unavailable',
+      },
+    ]);
+    expect(container.textContent).toContain(
+      'conversation.errors.modelUnavailable',
+    );
+    expect(container.textContent).not.toContain('Choose another model.');
+  });
+
   describe('a woken turn', () => {
     const woken: Query = {
       prompt:
@@ -806,6 +820,46 @@ describe('ConversationMessages', () => {
     expect(document.body.textContent).toContain('Saved progress');
     expect(document.body.textContent).toContain(
       'conversation.errors.timeLimit',
+    );
+  });
+
+  describe('a turn that failed after part of its answer', () => {
+    const cut = (over: Partial<Query> = {}): Query => ({
+      prompt: 'q',
+      response: 'Half an ans',
+      error: 'Broken.',
+      ...over,
+    });
+
+    it('keeps the part when the connection was lost, with Retry', () => {
+      render([cut({ errorCode: 'connection_lost' })]);
+      expect(container.textContent).toContain('Half an ans');
+      expect(container.textContent).toContain('Broken.');
+      expect(
+        container.querySelector('[aria-label="conversation.retry"]'),
+      ).not.toBeNull();
+    });
+
+    it('shows no empty bubble when nothing had arrived', () => {
+      render([cut({ response: '', errorCode: 'connection_lost' })]);
+      expect(container.textContent).toBe('qBroken.');
+    });
+  });
+
+  it('keeps the partial answer on a resumed workflow after reload', () => {
+    render([
+      {
+        prompt: 'Review orders',
+        response: 'First item',
+        workflow_run_id: 'run-1',
+        error: 'Choose another model for Review.',
+        errorCode: 'workflow_model_unavailable',
+        errorParams: { step: 'Review' },
+      },
+    ]);
+    expect(container.textContent).toContain('First item');
+    expect(container.textContent).toContain(
+      'conversation.errors.workflowModelUnavailable',
     );
   });
 

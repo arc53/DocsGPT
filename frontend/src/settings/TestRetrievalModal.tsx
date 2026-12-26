@@ -539,7 +539,11 @@ export default function TestRetrievalModal({
       const data = await response.json().catch(() => ({}));
       if (!latest()) return;
       if (!response.ok || !data?.success) {
-        setError(data?.message || tr('errors.failed'));
+        setError(
+          data?.code === 'model_unavailable'
+            ? tr('errors.modelUnavailable')
+            : data?.message || tr('errors.failed'),
+        );
         setResult(null);
         setTested(null);
         return;

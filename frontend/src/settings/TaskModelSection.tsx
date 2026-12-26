@@ -5,11 +5,14 @@ import { useDispatch, useSelector } from 'react-redux';
 import modelService from '../api/services/modelService';
 import userService from '../api/services/userService';
 import { EmptyState } from '../components/ui/empty-state';
-import { SectionHeader } from '../components/ui/section-header';
+import { SettingRows } from '../components/ui/setting-row';
 import { Skeleton } from '../components/ui/skeleton';
 import { resetDrafterConfigCache } from '../drafter/useDrafterConfig';
-import { SettingRows } from '../components/ui/setting-row';
-import { isCatalogModel } from '../models/modelGroups';
+import {
+  isCatalogModel,
+  offeredModels,
+  withHiddenModels,
+} from '../models/modelGroups';
 import { isTeamModel } from '../models/teamModels';
 import type { Model } from '../models/types';
 import { showActionToast } from '../notifications/actionToastSlice';
@@ -22,6 +25,7 @@ import TaskModelRow, {
   refusedModel,
   TASK_MODEL_UNAVAILABLE as UNAVAILABLE,
 } from './components/TaskModelRow';
+import GeneralSection from './GeneralSection';
 
 /** No pick of the user's own (saved as null): the instance's model runs, and shows as the picked one. */
 const INSTANCE_DEFAULT = '__instance__';
@@ -29,6 +33,8 @@ const INSTANCE_DEFAULT = '__instance__';
 type Loaded = {
   /** The caller's pick, `UNAVAILABLE`, else `INSTANCE_DEFAULT`. */
   value: string;
+  /** What the server holds, as `value`: a hidden model stays listed while it is saved. */
+  saved: string;
   models: Model[];
   /** What runs without a pick: the admin's, TASK_MODEL_ID or the default model; null when none can. */
   instanceModelId: string | null;
@@ -97,7 +103,7 @@ export default function TaskModelSection() {
         // A team's model is never the person's own setting (Personal's list
         // carries none; this holds should it ever).
         const models = modelService
-          .transformModels(data?.models || [])
+          .transformModels(withHiddenModels(data ?? {}))
           .filter((m) => !isTeamModel(m));
         const picked =
           typeof prefs.task_model_id === 'string' &&
@@ -114,6 +120,7 @@ export default function TaskModelSection() {
         savedValue.current = picked;
         setLoaded({
           value: picked,
+          saved: picked,
           models,
           instanceModelId,
           refusedModelId: refusedModel(prefs.task_model_error),
@@ -128,10 +135,10 @@ export default function TaskModelSection() {
   }, [token, attempt]);
 
   if (unsupported) return null;
+  const title = t('settings.general.sections.models');
   if (!loaded) {
     return (
-      <section className="flex flex-col gap-4">
-        <SectionHeader title={t('settings.general.sections.models')} />
+      <GeneralSection title={title}>
         {failed ? (
           <EmptyState
             size="sm"
@@ -144,16 +151,26 @@ export default function TaskModelSection() {
             }}
           />
         ) : (
-          <div aria-busy="true" className="flex flex-col gap-2">
-            <Skeleton className="h-4 w-28" />
-            <Skeleton className="h-3 w-72 max-w-full" />
-            <Skeleton className="mt-1 h-9.5 w-full rounded-full sm:w-56" />
+          <div
+            aria-busy="true"
+            className="flex flex-col gap-2 sm:flex-row sm:items-center sm:gap-4"
+          >
+            <div className="flex min-w-0 flex-1 flex-col gap-1">
+              <Skeleton className="h-4 w-28" />
+              <Skeleton className="h-3 w-72 max-w-full" />
+            </div>
+            <Skeleton className="h-9.5 w-full rounded-full sm:w-56" />
           </div>
         )}
-      </section>
+      </GeneralSection>
     );
   }
 
+  const offered = offeredModels(loaded.models, [
+    loaded.value,
+    loaded.saved,
+    loaded.instanceModelId,
+  ]);
   // The instance's model as an option; null when the list doesn't carry it.
   const instanceOption =
     loaded.instanceModelId !== null &&
@@ -192,6 +209,9 @@ export default function TaskModelSection() {
         failed = !(await save(value));
         if (!failed) {
           savedValue.current = value;
+          setLoaded((current) =>
+            current ? { ...current, saved: value } : null,
+          );
           resetDrafterConfigCache();
         }
       }
@@ -222,8 +242,7 @@ export default function TaskModelSection() {
   };
 
   return (
-    <section className="flex flex-col gap-4">
-      <SectionHeader title={t('settings.general.sections.models')} />
+    <GeneralSection title={title}>
       <SettingRows>
         <TaskModelRow
           id={id}
@@ -239,11 +258,11 @@ export default function TaskModelSection() {
           groups={[
             {
               label: t('settings.customModels.modelsGroup.builtin'),
-              models: loaded.models.filter(isCatalogModel),
+              models: offered.filter(isCatalogModel),
             },
             {
               label: t('settings.customModels.modelsGroup.user'),
-              models: loaded.models.filter((m) => m.source === 'user'),
+              models: offered.filter((m) => m.source === 'user'),
             },
           ]}
           runningModelId={running}
@@ -259,6 +278,6 @@ export default function TaskModelSection() {
           }
         />
       </SettingRows>
-    </section>
+    </GeneralSection>
   );
 }

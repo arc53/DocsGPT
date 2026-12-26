@@ -51,6 +51,9 @@ class TestListQuestion:
         "Give me a list of the test labs",
         "Show it in a table",
         "all the RIDR models",
+        "What versions of the firmware are supported?",
+        "List the reports of all the accredited laboratories",
+        "all of the test laboratories",
     ])
     def test_list_questions(self, question):
         assert is_list_question(question)
@@ -59,6 +62,10 @@ class TestListQuestion:
         "What is the MTBF of RIDR80FL60CWP?",
         "Which CPU does MODEL1X use?",
         "Explain the impact test",
+        "What version of the firmware supports Bluetooth?",
+        "Which model has the longest MTBF?",
+        "Is that all the document says about cooling?",
+        "Are these all the laboratory results?",
         None,
     ])
     def test_other_questions(self, question):
@@ -123,6 +130,19 @@ class TestSelection:
 
 
 class TestRender:
+    @pytest.mark.parametrize("show", [True, False])
+    def test_a_url_title_used_as_the_file_name_also_follows_the_link_setting(self, show: bool) -> None:
+        """A title-only row can put the address in both its name and a pattern group."""
+        address = "HTTPS://private.example.com/report"
+        row = CatalogueRow(id="r", source_id=SOURCE, title=address)
+        apply_pattern([row], compile_name_pattern(r"(?P<name>.+)"))
+        with patch("docsgpt.connectors.attribution.connector_labels_and_names",
+                   return_value=({SOURCE: {"show_links": show}}, {})):
+            listing = render([row], total=1)
+        assert (address in listing) is show
+        assert ("Untitled" in listing) is not show
+        assert row.name == address and row.fields == {"name": address}
+
     def test_groups_by_folder_with_counts(self):
         text = render(select_rows(["mtbf"], _rows()), total=26)
         assert text.startswith("Files whose names match the question: 3 of the 26 documents")
@@ -140,6 +160,30 @@ class TestRender:
 
 
 class TestCatalogueText:
+    @pytest.mark.parametrize("initially_on", [True, False])
+    def test_url_titles_follow_each_new_search_without_changing_cached_rows(self, initially_on: bool) -> None:
+        """A catalogue can outlive a toggle in either direction."""
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+        from docsgpt.retriever.hybrid_rag import HybridRetriever
+
+        address = "HtTpS://private.example.com/report"
+        row = CatalogueRow(id="r", source_id=SOURCE, title=address, filename="report.pdf", path="files/report.pdf")
+        plan = {"id": SOURCE, "question": "Which files have a report?"}
+        chunk = {"text": "Annual totals.", "metadata": {"title": address, "source": address, "filename": row.filename}}
+        with patch.object(catalogue, "load_rows", return_value=([row], catalogue.MIN_DOCUMENTS)):
+            for show in (initially_on, not initially_on):
+                with patch("docsgpt.connectors.attribution.connector_labels_and_names",
+                           return_value=({SOURCE: {"show_links": show}}, {})) as lookup:
+                    retriever = HybridRetriever(source={"active_docs": [SOURCE]})
+                    passage = retriever._entry(SOURCE, chunk, chunk["text"], "excerpt")
+                    [listing] = retriever._extra_entries([plan], [passage], token_room=10000)
+                lookup.assert_called_once_with([SOURCE])
+                prompt = format_docs_for_prompt([passage, listing])
+                assert prompt and "<file_list>" in prompt and "report.pdf" in listing["text"]
+                assert (f"title: {address}" in listing["text"]) is show
+                assert ("private.example.com" in prompt) is show
+                assert row.title == address
+
     def test_a_list_question_gets_the_list(self):
         with patch.object(catalogue, "load_rows", return_value=(_rows(), 26)):
             text = catalogue_text(SOURCE, "Which models have an MTBF report?")

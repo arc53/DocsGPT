@@ -2,6 +2,7 @@
 title: Connecting DocsGPT to Local Inference Engines
 sidebarTitle: 🖥️ Local Inference
 description: Run DocsGPT on your own hardware with Ollama, llama.cpp, vLLM, TGI, SGLang or another OpenAI-compatible server, and see how local models are detected.
+website: /tools/hardware
 lastUpdated: 2026-10-06
 ---
 
@@ -18,15 +19,15 @@ Setting up a local inference engine with DocsGPT is configured through environme
 To connect to a local inference engine, you will generally need to configure these settings in your `.env` file:
 
 *   **`LLM_PROVIDER`**:  Crucially set this to `openai`. This tells DocsGPT to use the OpenAI-compatible API format for communication, even though the LLM is local.
-*   **`LLM_NAME`**:  Required. The model name as your inference engine names it (for Ollama, for example `llama3.2:1b`). DocsGPT registers exactly the models listed here, so with `LLM_NAME` unset or `None` no model is available and every chat fails. To offer several models, separate them with commas: `LLM_NAME=llama3.2:1b,qwen2.5:7b`. The first one is the default.
+*   **`LLM_NAME`**:  Required. The model name as your inference engine names it (for Ollama, for example `llama3.2:1b`). DocsGPT registers exactly the models listed here, so with `LLM_NAME` unset or `None` no model from your server is available and the instance has no default model. To offer several models, separate them with commas: `LLM_NAME=llama3.2:1b,qwen2.5:7b`. The first one is the default.
 *   **`OPENAI_BASE_URL`**:  This is essential. Set this to the base URL of your local inference engine's API endpoint. This tells DocsGPT where to find your local LLM server.
 *   **`API_KEY`**:  Generally, for local inference engines, you can set `API_KEY=None` as authentication is usually not required in local setups.
 
-Setting `OPENAI_BASE_URL` hides the hosted DocsGPT model and the OpenAI catalog, so chats go only to your server unless you also set another provider's key and pick one of its models.
+Setting `OPENAI_BASE_URL` hides the OpenAI catalog. [Hosted DocsGPT](/Models/cloud-providers#hosted-docsgpt) is also hidden unless you set `ENABLE_HOSTED_DOCSGPT=true`. Other configured providers can still appear in the picker. For a local-only deployment, check your backups and [air-gapped settings](/Deploying/Air-Gapped).
 
 ## llama.cpp
 
-Run llama.cpp as its OpenAI-compatible server and point DocsGPT at it like any other engine below. There is no separate `llama.cpp` provider: `LLM_PROVIDER=llama.cpp` is not a provider name, and the API logs an error at startup if you set it.
+Run llama.cpp as its OpenAI-compatible server and point DocsGPT at it like any other engine below. There is no separate `llama.cpp` provider: `LLM_PROVIDER=llama.cpp` is not a provider name, so use `openai` as below. An unknown provider name registers no model from your server and leaves the instance without a default model, and the API logs an error at startup.
 
 ```bash
 llama-server -m ./models/your-model.gguf --port 8000 --alias local-model --jinja
@@ -62,7 +63,15 @@ The `OPENAI_BASE_URL` examples above use `http://localhost`.  If you are running
 
 ### Plain http and your API key
 
-DocsGPT sends a configured API key (`API_KEY`, `OPENAI_API_KEY`, a model YAML's key) over plain `http` only when the server is on your own network: `localhost` and other loopback addresses, private addresses (`10.x`, `172.16–31.x`, `192.168.x`, `fc00::/7`), link-local addresses, a single-label host such as a Docker Compose service (`http://ollama:11434/v1`, `http://litellm:4000`), `host.docker.internal`, and names ending in `.local`, `.svc`, `.internal` or `.localhost` (for example `http://ollama.llm.svc.cluster.local:11434/v1`). Any other host needs `https`. Otherwise the request fails with `Refusing to send a ... request to http://...: the endpoint uses plain http`, and nothing is sent.
+When you set a key through `API_KEY`, `OPENAI_API_KEY` or a model catalog’s `api_key_env`, DocsGPT
+allows plain HTTP for `localhost` and other loopback addresses,
+private addresses (`10.x`, `172.16–31.x`, `192.168.x`, `fc00::/7`), link-local addresses, single-label
+hosts such as `http://ollama:11434/v1`, and names ending in `.local`, `.svc`, `.internal` or `.localhost`.
+These include `host.docker.internal` and `http://ollama.llm.svc.cluster.local:11434/v1`.
+
+Use HTTPS for other hosts. DocsGPT disables models that would send a configured key to those hosts
+over HTTP. They disappear from the picker, and `docsgpt doctor` reports a missing default if your
+selected model is unavailable. A server configured without a key can still use HTTP.
 
 If your server sits on your own network under another name, such as `http://llm.corp.example`, set `LLM_ALLOW_PLAINTEXT_ENDPOINTS=true`. The key still goes only to the endpoint you configured.
 
@@ -72,7 +81,7 @@ DocsGPT uses a **Model Registry** to decide which models the model picker offers
 
 ### Automatic Model Detection
 
-At startup the registry loads the model catalog (`docsgpt/core/models/*.yaml`, plus any YAMLs in `MODELS_CONFIG_DIR`) and registers the models of every provider that has a key: the provider's own variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...) or `API_KEY` for the provider named in `LLM_PROVIDER`. See [Provider API keys](/Models/cloud-providers#provider-api-keys) for the full list. The hosted DocsGPT model is always registered unless `OPENAI_BASE_URL` is set.
+At startup the registry loads the model catalog (`docsgpt/core/models/*.yaml`, plus any YAMLs in `MODELS_CONFIG_DIR`) and registers the models of every provider that has a key: the provider's own variable (`OPENAI_API_KEY`, `ANTHROPIC_API_KEY`, ...) or `API_KEY` for the provider named in `LLM_PROVIDER`. An `openai_compatible` YAML registers its models when the variable its `api_key_env` names is set, or always when it names none (a server that takes no key). See [Provider API keys](/Models/cloud-providers#provider-api-keys) for the full list.
 
 ### Custom OpenAI-Compatible Models
 
@@ -80,13 +89,25 @@ When you set `OPENAI_BASE_URL` along with `LLM_PROVIDER=openai` and `LLM_NAME`, 
 
 ### Default Model Selection
 
-The default model is the one the web app preselects and the one API and widget requests use when they name no model. The registry picks it in this order:
+The web app starts with the default model on a clean browser profile. An API or widget request
+without a model uses the agent's default when set, then the instance default. A saved model that has
+become unavailable needs an explicit replacement.
 
-1. The first name in `LLM_NAME` that is a registered model id. A name that is not registered is ignored, with a warning in the log.
-2. Otherwise, the first registered model of the provider named in `LLM_PROVIDER`.
-3. Otherwise, the first registered model, which is the hosted DocsGPT model when it is registered.
+1. If you set `OPENAI_BASE_URL` for an OpenAI-compatible server, supply a complete HTTP or HTTPS URL
+   and `LLM_NAME`. The first usable name on that server is the default. DocsGPT cannot check that
+   the server actually serves that name until you call it.
+2. Otherwise, if you set `LLM_NAME`, the first enabled ID you listed is the default. If none is
+   available, the default stays unset. For example, naming `glm-5.3` without its key leaves no
+   default even when a DeepSeek key is present.
+3. With no name, DocsGPT uses the first enabled model for `LLM_PROVIDER` that isn't
+   [hidden](/Deploying/DocsGPT-Settings#adding-custom-models-models_config_dir). If that provider has
+   no such model, the default stays unset. For `openai_compatible` with several endpoints,
+   set `LLM_NAME` to identify the destination.
 
-Step 3 means that if the provider in `LLM_PROVIDER` registered no model, for example because its key is missing, chats go to the public DocsGPT API. The API and the worker log an `ERROR` at startup in that case, and `docsgpt doctor` reports it. Setting `LLM_NAME` to a catalog id, or to your server's model name, makes the default explicit.
+A standard installation uses [hosted DocsGPT](/Models/cloud-providers#hosted-docsgpt). On other
+installations, the picker can still offer alternatives even if `GET /api/models` reports
+`default_model_id: null`. Select one to chat. To restore automatic selection, fix the provider,
+key, URL or name, restart the API and workers and run `docsgpt doctor`.
 
 ### Multiple Providers
 
@@ -100,3 +121,14 @@ While DocsGPT currently focuses on OpenAI API compatible local engines, you can 
 2. A provider plugin in `docsgpt/llm/providers/` (a subclass of `Provider` in `base.py`) that names the provider, points at the LLM class and says how to find its API key. Add an instance to `ALL_PROVIDERS` in `docsgpt/llm/providers/__init__.py`, add its name to `ModelProvider` in `docsgpt/core/model_settings.py`, and list its models in a YAML under `docsgpt/core/models/` or in `MODELS_CONFIG_DIR`.
 
 For any engine with an OpenAI-compatible API, no code is needed: use `OPENAI_BASE_URL` as above, or an `openai_compatible` model YAML.
+
+## Limits
+
+- DocsGPT has no native provider for any local engine, llama.cpp and Ollama included: every one is reached through its OpenAI-compatible API, with `LLM_PROVIDER=openai` and `OPENAI_BASE_URL`, or an `openai_compatible` model YAML. An engine without an OpenAI-compatible API needs a provider written for it; see [Adding Support for Other Local Engines](#adding-support-for-other-local-engines).
+- With `LLM_PROVIDER=openai` and `OPENAI_BASE_URL` set, `LLM_NAME` is required: DocsGPT registers exactly the models it names. With it unset, no model from that server is registered and the instance has no default model, so a chat works only with a model of another configured provider that someone picks.
+- `OPENAI_BASE_URL` names one server. Models on a second server need a model YAML with its own `base_url`.
+- Models registered from `LLM_NAME` are taken to support tools, structured output and images, with a 128,000-token context window. To declare other values, describe the model in a model YAML instead.
+- An `openai_compatible` model YAML that names an `api_key_env` registers no models while that variable is unset; DocsGPT logs the skipped file only at `INFO`. A YAML without `api_key_env` registers its models as a server that takes no key.
+- Setting `OPENAI_BASE_URL` hides the OpenAI catalog, and the hosted DocsGPT model unless `ENABLE_HOSTED_DOCSGPT` is on; see [Configuration via `.env` file](#configuration-via-env-file).
+- A configured API key goes over plain `http` only to a server on your own network unless `LLM_ALLOW_PLAINTEXT_ENDPOINTS` is on; see [Plain http and your API key](#plain-http-and-your-api-key).
+- A local server can't be added by a user in **Settings → Custom Models**, which accepts only public addresses unless the operator opens the host with `SAFE_URL_ALLOWED_HOSTS`, and refuses the name `localhost` even then; see [Custom Models](/Models/custom-models#limits).

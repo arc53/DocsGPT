@@ -219,6 +219,14 @@ class MilvusStore(BaseVectorStore):
         self._client.insert(collection_name=self._collection, data=rows)
         return ids
 
+    def count_chunks(self) -> int:
+        """Count the rows written so far, including writes from a worker that stopped."""
+        rows = self._client.query(
+            collection_name=self._collection, filter=self._filter,
+            output_fields=["count(*)"], consistency_level="Strong",
+        )
+        return int(rows[0]["count(*)"])
+
     def rows_for(self, texts: List[str]) -> int:
         """How many rows (and ids) :meth:`add_texts` writes for ``texts``, counting each split text's pieces.
 
@@ -245,11 +253,13 @@ class MilvusStore(BaseVectorStore):
             return None
 
     def _scan_chunks(self) -> List[Dict[str, Any]]:
-        """Every chunk of this source; a client error raises."""
+        """Every chunk of this source, as the last write or delete left it; a client error raises."""
         rows = self._client.query(
             collection_name=self._collection,
             filter=self._filter,
             output_fields=["id", "text", "metadata"],
+            # The default (bounded) may miss the writes of the last seconds: a cleared source would still list chunks.
+            consistency_level="Strong",
         )
         return [
             {
