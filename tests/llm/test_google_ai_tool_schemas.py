@@ -8,6 +8,7 @@ that would be sent to Gemini (no request is made).
 """
 
 import pytest
+from google.genai import types
 
 from docsgpt.drafter import agent_recipe, prompt_recipe, topics_recipe  # noqa: F401  (registers the recipes)
 from docsgpt.drafter.read_tools import tool_definitions
@@ -158,3 +159,46 @@ def test_type_list_and_any_of_are_accepted_by_genai(llm):
     params = _converted(llm, tool)
     assert params["properties"]["note"] == {"type": "STRING", "nullable": True}
     assert len(params["properties"]["value"]["anyOf"]) == 2
+
+
+@pytest.mark.unit
+def test_non_string_enum_is_accepted_by_genai_and_listed_in_the_description(llm):
+    tool = {
+        "type": "function",
+        "function": {
+            "name": "list_issues",
+            "description": "List issues.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "per_page": {"type": "integer", "description": "Page size.", "enum": [10, 50]},
+                    "archived": {"type": "boolean", "enum": [True]},
+                    "sort": {"type": "string", "enum": ["", "asc"]},
+                    "state": {"type": ["string", "null"], "enum": ["open", None]},
+                    "cursor": {"type": ["string", "null"], "enum": [None]},
+                },
+            },
+        },
+    }
+    assert _converted(llm, tool)["properties"] == {
+        "per_page": {"type": "INTEGER", "description": "Page size. Allowed values: 10, 50."},
+        "archived": {"type": "BOOLEAN", "description": "Allowed values: true."},
+        "sort": {"type": "STRING", "description": 'Allowed values: "", "asc".'},
+        "state": {"type": "STRING", "nullable": True, "enum": ["open"]},
+        "cursor": {"type": "STRING", "nullable": True, "description": "Allowed values: null."},
+    }
+
+
+@pytest.mark.unit
+def test_structured_output_with_a_non_string_enum_is_accepted_by_genai(llm):
+    schema = {
+        "type": "object",
+        "properties": {
+            "rating": {"type": "integer", "enum": [1, 2, 3]},
+            "mood": {"type": "string", "enum": ["good", "bad"]},
+        },
+    }
+    prepared = types.Schema.model_validate(llm.prepare_structured_output_format(schema))
+    assert prepared.properties["rating"].enum is None
+    assert prepared.properties["rating"].description == "Allowed values: 1, 2, 3."
+    assert prepared.properties["mood"].enum == ["good", "bad"]

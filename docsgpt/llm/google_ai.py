@@ -1,4 +1,5 @@
 import base64
+import json
 import logging
 import re
 
@@ -45,6 +46,30 @@ def _block_reason(response) -> str:
         if name in _BLOCKED_FINISH_REASONS:
             return name
     return ""
+
+
+def _set_enum(schema: dict, values: list) -> None:
+    """Put a JSON schema's ``enum`` values on ``schema``, its converted Gemini form.
+
+    Gemini takes an ``enum`` of non-empty strings, on a STRING only; google-genai
+    raises on a non-string value before the request is sent. ``None`` becomes
+    ``nullable``, and values Gemini cannot take as an enum are listed in the
+    description, so the model still sees them.
+
+    Args:
+        schema: The converted schema, changed in place.
+        values: The JSON schema's ``enum`` list.
+    """
+    if None in values:
+        schema["nullable"] = True
+        values = [value for value in values if value is not None] or values
+    if not values:
+        return
+    if schema.get("type", "STRING") == "STRING" and all(isinstance(value, str) and value for value in values):
+        schema["enum"] = values
+        return
+    allowed = f"Allowed values: {', '.join(json.dumps(value, ensure_ascii=False) for value in values)}."
+    schema["description"] = f"{schema['description']} {allowed}" if schema.get("description") else allowed
 
 
 class GoogleLLM(BaseLLM):
@@ -504,7 +529,7 @@ class GoogleLLM(BaseLLM):
         ``items`` and each ``anyOf``/``oneOf`` branch are cleaned as schemas.
         A JSON-schema type list becomes one type, or an ``anyOf`` of types,
         with ``"null"`` read as ``nullable``. ``required`` keeps only names
-        that are in ``properties``.
+        that are in ``properties``. ``enum`` goes through ``_set_enum``.
 
         Args:
             schema_obj: A JSON schema, or any value inside one.
@@ -520,7 +545,6 @@ class GoogleLLM(BaseLLM):
             "items",
             "properties",
             "required",
-            "enum",
             "pattern",
             "minimum",
             "maximum",
@@ -549,7 +573,7 @@ class GoogleLLM(BaseLLM):
                     cleaned["anyOf"] = [{"type": t} for t in types_]
             elif key == "properties" and isinstance(value, dict):
                 cleaned[key] = {name: self._clean_schema(sub) for name, sub in value.items()}
-            elif key in ("enum", "required"):
+            elif key == "required":
                 cleaned[key] = value
             elif isinstance(value, dict):
                 cleaned[key] = self._clean_schema(value)
@@ -557,6 +581,8 @@ class GoogleLLM(BaseLLM):
                 cleaned[key] = [self._clean_schema(item) for item in value]
             else:
                 cleaned[key] = value
+        if isinstance(schema_obj.get("enum"), list):
+            _set_enum(cleaned, schema_obj["enum"])
         # Validate that required properties actually exist in properties
 
         if "required" in cleaned and "properties" in cleaned:
@@ -905,7 +931,6 @@ class GoogleLLM(BaseLLM):
             for key in [
                 "description",
                 "nullable",
-                "enum",
                 "minItems",
                 "maxItems",
                 "required",
@@ -913,6 +938,8 @@ class GoogleLLM(BaseLLM):
             ]:
                 if key in schema:
                     result[key] = schema[key]
+            if isinstance(schema.get("enum"), list):
+                _set_enum(result, schema["enum"])
             if "format" in schema:
                 format_value = schema["format"]
                 if schema_type == "string":
