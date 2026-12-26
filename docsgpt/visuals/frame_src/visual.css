@@ -1,5 +1,5 @@
 /* The style of every visual: plain elements look like the app, and a few classes the model is told about (.grid, .card,
-   .stat, .tabs, .steps). The app sends the theme's values as variables on :root. A saved visual gets this file each
+   .stat, .steps). The app sends the theme's values as variables on :root. A saved visual gets this file each
    time it is shown, so never rename or remove a class. */
 
 /* ---------- The page is part of the answer: it can't change its ground, its text colour or its outer space. Both
@@ -442,27 +442,6 @@ input[type='range']::-moz-range-thumb {
   font-weight: 700;
   font-variant-numeric: tabular-nums;
   line-height: 1.3;
-}
-.tabs {
-  display: flex;
-  gap: 4px;
-  width: fit-content;
-  max-width: 100%;
-  overflow-x: auto;
-  margin: 0 0 12px;
-  padding: 3px;
-  border-radius: 999px;
-  background: var(--muted);
-}
-.tabs > button {
-  border-color: transparent;
-  background: transparent;
-  color: var(--muted-foreground);
-}
-.tabs > button:is([aria-pressed='true'], [aria-selected='true']) {
-  border-color: var(--muted-foreground);
-  background: var(--background);
-  color: var(--foreground);
 }
 .steps {
   padding: 0;
