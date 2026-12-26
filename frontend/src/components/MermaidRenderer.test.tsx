@@ -265,6 +265,27 @@ describe('MermaidRenderer', () => {
     ).toBe('min(860px, max(100%, (740px - 100%) * 9999))');
   });
 
+  it('shrinks a tall drawing in the large view while its text can still be read', async () => {
+    await draw('flowchart TD\nTall', '<svg viewBox="0 0 400 800"></svg>');
+    const room = '(var(--card-height) - 104px) * 0.5';
+    expect(
+      container
+        .querySelector<SVGElement>('pre svg')!
+        .style.getPropertyValue('--large-width'),
+    ).toBe(
+      `clamp(min(344px, max(${room}, (296px - ${room}) * 9999)), ${room}, 800px)`,
+    );
+
+    // The bottom edge shows that there is more, in the large view only.
+    const fade = () =>
+      container.querySelector('dialog > .sticky[class*="-bottom"]');
+    expect(fade()).toBeNull();
+    await click('sidePanel.expand');
+    expect(fade()).not.toBeNull();
+    await click('sidePanel.collapse');
+    expect(fade()).toBeNull();
+  });
+
   it('cuts the empty sides Mermaid leaves, and nothing that is drawn', async () => {
     const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
     const proto = Object.getPrototypeOf(svg) as SVGSVGElement;

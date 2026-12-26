@@ -38,6 +38,8 @@ function rememberDiagram(
 const SMALLEST_SCALE = 0.86;
 /** Down to here it still shrinks when all of it fits then, rather than hide an edge. */
 const SMALLEST_TO_FIT = 0.74;
+/** What stands above and below a drawing in the large view: the buttons, the spaces and the fade. */
+const AROUND_LARGE = 104;
 
 /** Fades the side of a wide drawing that has more, as a visual's table does. */
 const FADES = {
@@ -78,10 +80,11 @@ function showDiagram(
       `min(${readable}px, max(100%, (${fitting}px - 100%) * 9999))`,
     );
     drawing.style.height = 'auto';
-    // For the large view: up to twice its size while it fits the screen.
+    // For the large view: as wide as makes it fit the height too, up to twice its size, and no smaller than above.
+    const room = `(var(--card-height) - ${AROUND_LARGE}px) * ${+(width / height).toFixed(4)}`;
     drawing.style.setProperty(
       '--large-width',
-      `clamp(${width}px, ${(70 * width) / height}dvh, ${2 * width}px)`,
+      `clamp(min(${readable}px, max(${room}, (${fitting}px - ${room}) * 9999)), ${room}, ${2 * width}px)`,
     );
   }
   bindFunctions?.(host);
@@ -311,11 +314,19 @@ const MermaidRenderer = memo(function MermaidRenderer({
               id={diagramId.current}
               className={cn(
                 'font-sans whitespace-normal [&>svg]:mx-auto [&>svg]:min-w-(--smallest-width)',
-                expanded && '[&>svg]:max-w-(--large-width)!',
+                expanded &&
+                  '[&>svg]:max-w-(--large-width)! [&>svg]:min-w-[min(var(--smallest-width),var(--large-width))]',
               )}
             />
           </div>
           {showCode && <div className="p-2">{fence}</div>}
+          {expanded && (
+            // Fades the bottom edge of the card. At the end of the drawing it lies on the empty space below it.
+            <div
+              aria-hidden
+              className="from-background pointer-events-none sticky -bottom-4 -mt-2 -mb-4 h-10 bg-linear-to-t to-transparent"
+            />
+          )}
         </>
       }
     >

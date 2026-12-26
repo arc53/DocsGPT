@@ -832,7 +832,9 @@ has more fades, as at a visual's wide table.
   with the other view and Collapse as labelled buttons. It is a native
   `<dialog>`, not a `Modal`: a frame that moves to a portal starts again and
   loses its state. A diagram's card is `bg-background`, the colour its labels
-  are filled with; the drawing grows up to twice its size while it fits.
+  are filled with; the drawing grows up to twice its size while it fits, and
+  shrinks to fit the height by the same rule as the width in the answer. One
+  that is still taller scrolls, and the bottom edge fades.
 - **While it is written**: "Drawing a visual…" in the answer's waiting line. A
   diagram appears when its fence is closed, never half drawn or as code. A
   fence inside a list or a quote stays a code block.

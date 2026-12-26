@@ -147,14 +147,15 @@ export default function VisualCard({
           className={cn(
             'text-foreground static m-0 block h-auto max-h-none w-auto max-w-none overflow-visible border-0 bg-transparent p-0',
             expanded &&
-              'shadow-modal fixed inset-0 m-auto h-fit max-h-[min(86dvh,calc(100dvh-80px))] w-[min(92vw,1176px)] overflow-auto overscroll-contain rounded-2xl p-4 backdrop:bg-black/25 backdrop:backdrop-blur-xs max-sm:h-dvh max-sm:max-h-none max-sm:w-screen max-sm:rounded-none dark:backdrop:bg-black/50',
+              'shadow-modal fixed inset-0 m-auto h-fit max-h-(--card-height) w-[min(92vw,1176px)] overflow-auto overscroll-contain rounded-2xl p-4 [--card-height:min(86dvh,calc(100dvh-80px))] backdrop:bg-black/25 backdrop:backdrop-blur-xs max-sm:h-dvh max-sm:max-h-none max-sm:w-screen max-sm:rounded-none max-sm:[--card-height:100dvh] dark:backdrop:bg-black/50',
             expanded && ground,
           )}
         >
           {expanded ? (
             <div
               className={cn(
-                'sticky top-0 z-10 mb-2 flex justify-end gap-2',
+                // Up to the edge of the card, or what is scrolled away shows above it.
+                'sticky -top-4 z-10 -mt-4 mb-2 flex justify-end gap-2 pt-4',
                 ground,
               )}
             >
