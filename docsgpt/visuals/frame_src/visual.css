@@ -46,11 +46,12 @@ body {
 :where(p, ul, ol, figure, table, details) {
   margin: 0 0 12px;
 }
-/* The scripts of the page don't count as its first and last part. */
-:where(body > :nth-child(1 of :not(script, style))) {
+/* The scripts of the page don't count as its first and last part. "body >" is inside the brackets because Safari would
+   otherwise count the siblings of every element, which takes many seconds in a long table. */
+:where(:nth-child(1 of body > :not(script, style))) {
   margin-top: 0;
 }
-body > :nth-last-child(1 of :not(script, style)) {
+:nth-last-child(1 of body > :not(script, style)) {
   margin-bottom: 0;
 }
 :where(ul, ol) {

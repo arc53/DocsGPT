@@ -18,6 +18,22 @@ test('is as tall as its page, and its text lines up with the answer', async ({
   expect((await app.frame.locator('#p').boundingBox())?.x).toBe(left);
 });
 
+test('its first and last part have no outer space, the parts in them keep theirs', async ({
+  app,
+}) => {
+  await app.show(
+    `${script('')}<h3>x</h3><div><h3>x</h3><h3>x</h3></div><h3>x</h3>${script('')}`,
+  );
+  expect(
+    await app.frame.evaluate(() =>
+      [...document.querySelectorAll('h3')].map((part) => {
+        const { marginTop, marginBottom } = getComputedStyle(part);
+        return `${marginTop} ${marginBottom}`;
+      }),
+    ),
+  ).toEqual(['0px 8px', '16px 8px', '16px 8px', '16px 0px']);
+});
+
 test('follows its page', async ({ app }) => {
   await app.show('<div id=d style="height: 100px">x</div>');
   const before = await app.height();

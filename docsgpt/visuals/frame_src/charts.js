@@ -108,29 +108,31 @@ class Chart {
       return make('b', {}, percent + one.texts[0]);
     };
 
+    const buttons = series.map((one) => {
+      const mark = make('i', {
+        style: `--color:var(${one.color})`,
+        class: kind === 'line' && one.dashed ? 'dashed' : undefined,
+      });
+      const button = make(
+        'button',
+        { type: 'button', 'aria-pressed': String(isShown(one)) },
+        mark,
+        one.name,
+        amount(one),
+      );
+      button.addEventListener('click', () => {
+        if (isShown(one)) this.hiddenSeries.add(one.name);
+        else this.hiddenSeries.delete(one.name);
+        this.draw();
+      });
+      return button;
+    });
+
     this.legend.hidden = !!this.drawing.namedAtEnd || series.length < 2;
+    // A legend that looks the same keeps its buttons: a press is lost when its button is replaced before the release.
+    if (this.legend.isEqualNode(make('div', { class: 'chart-legend', hidden: this.legend.hidden }, ...buttons))) return;
     const focused = [...this.legend.children].indexOf(document.activeElement);
-    this.legend.replaceChildren(
-      ...series.map((one) => {
-        const mark = make('i', {
-          style: `--color:var(${one.color})`,
-          class: kind === 'line' && one.dashed ? 'dashed' : undefined,
-        });
-        const button = make(
-          'button',
-          { type: 'button', 'aria-pressed': String(isShown(one)) },
-          mark,
-          one.name,
-          amount(one),
-        );
-        button.addEventListener('click', () => {
-          if (isShown(one)) this.hiddenSeries.add(one.name);
-          else this.hiddenSeries.delete(one.name);
-          this.draw();
-        });
-        return button;
-      }),
-    );
+    this.legend.replaceChildren(...buttons);
     this.legend.children[focused]?.focus();
   }
 

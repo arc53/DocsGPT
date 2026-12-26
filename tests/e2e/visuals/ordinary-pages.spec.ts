@@ -178,8 +178,10 @@ for (const [name, html, says, click] of PAGES)
   });
 
 test('details and a popover open', async ({ app }) => {
+  // The button is above what grows. Below it, it would be in a part of the
+  // frame that Chromium has not painted yet, where no reader can press it.
   await app.show(
-    '<details><summary>x</summary>more</details><button popovertarget=q>x</button><div popover id=q>hi</div>',
+    '<button popovertarget=q>x</button><details><summary>x</summary>more</details><div popover id=q>hi</div>',
   );
   await app.frame.click('summary');
   await expect(app.frame.getByText('more')).toBeVisible();

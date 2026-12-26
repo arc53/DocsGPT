@@ -1,6 +1,6 @@
-import { type Frame, type Page, test as base } from '@playwright/test';
+import { expect, type Frame, type Page, test as base } from '@playwright/test';
 
-export { expect } from '@playwright/test';
+export { expect };
 
 /** What the page below keeps for the tests. */
 declare global {
@@ -98,6 +98,24 @@ export class App {
     const inner = frames.find((frame) => frame.parentFrame()?.parentFrame());
     if (!inner) throw new Error('The visual has no frame');
     return inner;
+  }
+
+  /**
+   * Where an element of the visual is, for a press at a place. A frame that has
+   * just grown gets no press before it is painted: the page below gets it. So
+   * this waits until the pointer reaches the element.
+   */
+  async place(selector: string) {
+    const element = this.frame.locator(selector);
+    await expect(async () => {
+      await element.hover();
+      expect(await element.evaluate((node) => node.matches(':hover'))).toBe(
+        true,
+      );
+    }).toPass();
+    const box = await element.boundingBox();
+    if (!box) throw new Error(`${selector} is not shown`);
+    return box;
   }
 
   /** What the visual told the app, without its normal course. */

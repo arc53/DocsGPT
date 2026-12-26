@@ -92,7 +92,7 @@ test.describe('a slider the reader moved', () => {
 
   test('with the mouse, one message for each move', async ({ app }) => {
     await app.show(DAYS + FOLLOW);
-    const box = (await app.frame.locator('#days').boundingBox())!;
+    const box = await app.place('#days');
     const y = box.y + box.height / 2;
     await app.page.mouse.move(box.x + box.width * 0.3, y);
     await app.page.mouse.down();
@@ -106,7 +106,7 @@ test.describe('a slider the reader moved', () => {
     test.skip(browserName !== 'chromium', 'only Chromium takes test touches');
     await app.page.focus('#message');
     await app.show(DAYS + FOLLOW);
-    const box = (await app.frame.locator('#days').boundingBox())!;
+    const box = await app.place('#days');
     const y = box.y + box.height / 2;
     const cdp = await app.page.context().newCDPSession(app.page);
     const touch = (type: string, at?: number) =>

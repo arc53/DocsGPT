@@ -16,6 +16,8 @@ import { newUserContext } from '../../helpers/auth.js';
 import { pg } from '../../helpers/db.js';
 import { resetDb } from '../../helpers/reset.js';
 
+const API_URL = process.env.API_URL ?? 'http://127.0.0.1:7099';
+
 const HTML = `<label>Days late <output>7</output><input id="days" type="range" min="0" max="30" value="7"></label>
 <div class="stat"><span>Fee</span><b id="fee">€420</b></div>
 <script>
@@ -187,7 +189,7 @@ test('a shared chat shows its visuals without a login, until its link is revoked
       `SELECT id::text FROM artifacts WHERE kind = 'visual'`,
     );
     const gone = await visitor.request.get(
-      `http://127.0.0.1:7099/api/visuals/${visual.rows[0].id}?share_token=${identifier}`,
+      `${API_URL}/api/visuals/${visual.rows[0].id}?share_token=${identifier}`,
     );
     expect(gone.status()).toBe(403);
   } finally {

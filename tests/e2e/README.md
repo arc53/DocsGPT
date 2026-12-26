@@ -46,7 +46,8 @@ npm run e2e:visuals -- --project firefox messages
 ```
 
 Run it after every change to `docsgpt/visuals/` or to
-`frontend/src/conversation/visual*.ts`: these browser tests are not part of CI.
+`frontend/src/conversation/visual*.ts`. CI runs it then too
+(`.github/workflows/visuals.yml`), the only browser tests it runs.
 `ways-out.ts` lists the ways a page could send data out. When you find a new
 one, add it there first and see the test fail.
 

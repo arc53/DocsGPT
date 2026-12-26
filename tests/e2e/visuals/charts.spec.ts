@@ -21,21 +21,38 @@ for (const scripts of [true, false])
     );
 
     const plot = app.frame.locator('.chart-plot');
-    const box = await plot.boundingBox();
-    if (!box) throw new Error('No plot');
     const height = await app.height();
+    const box = await app.place('.chart-plot');
     await app.page.mouse.move(box.x + box.width * 0.52, box.y + 100);
     await expect(tooltip(app)).toHaveText(
       'Q2Baltic6,000Nordline4,400Kestrel3,200',
     );
+    // The tooltip makes the page no taller.
+    expect(
+      await app.frame.evaluate(() => document.documentElement.scrollHeight),
+    ).toBe(height);
     // A driven mouse that leaves the frame is not told to it in Chromium.
     await plot.dispatchEvent('pointerleave', { pointerType: 'mouse' });
     await expect(tooltip(app)).toBeHidden();
-    expect(await app.height()).toBe(height);
 
     await app.frame.locator('.chart-legend button').first().click();
     await expect(bars(app)).toHaveCount(6);
   });
+
+test('a press on the legend counts when the chart is drawn again during it', async ({
+  app,
+}) => {
+  await app.show(FEES);
+  await app.frame.locator('.chart-legend button').first().hover();
+  await app.page.mouse.down();
+  await app.frame.evaluate(() => {
+    const quarter = document.querySelector('td');
+    if (quarter) quarter.textContent = 'Winter';
+  });
+  await expect(app.frame.locator('.chart-plot svg')).toContainText('Winter');
+  await app.page.mouse.up();
+  await expect(bars(app)).toHaveCount(6);
+});
 
 test('the arrow keys go through a chart and read it out', async ({ app }) => {
   await app.show(FEES);
