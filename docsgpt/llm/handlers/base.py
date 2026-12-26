@@ -18,6 +18,7 @@ from docsgpt.agents.tool_executor import (
 )
 from docsgpt.agents.tools import ask_user
 from docsgpt.agents.tools.show_visual import SHOW_VISUAL
+from docsgpt.background.handoff import CONTROL_ARGS
 from docsgpt.error import bounded_error_text
 from docsgpt.llm.base import OUTPUT_TOKENS_WANTED, cut_off, responder
 from docsgpt.llm.deadlines import is_call_started
@@ -879,9 +880,10 @@ def merge_tool_call(tool_calls: Dict[Any, ToolCall], call: ToolCall) -> None:
 
 
 def _takes_no_arguments(tools: Optional[List[Dict]], name: str) -> bool:
-    """Whether ``tools`` declares the tool ``name`` with no parameters at all."""
+    """Whether ``tools`` declares the tool ``name`` with no parameters but those the background layer adds."""
     schema = next((tool["function"].get("parameters") for tool in tools or [] if tool["function"]["name"] == name), None)
-    return isinstance(schema, dict) and schema.get("properties") == {}
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    return isinstance(properties, dict) and not set(properties).difference(CONTROL_ARGS)
 
 
 def mark_cut_off_call(calls: List[ToolCall], tools: Optional[List[Dict]]) -> bool:

@@ -6,6 +6,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from docsgpt.background.schema import add_background_params
 from docsgpt.core.model_settings import ModelCapabilities
 from docsgpt.llm.handlers.base import _CUT_OFF_AGAIN_RESULT, _CUT_OFF_REASON, CUT_OFF_RESULT, LLMResponse
 from docsgpt.llm.handlers.handler_creator import LLMHandlerCreator
@@ -26,6 +27,9 @@ TOOLS = [
 ]
 NOTHING = {"type": "object", "properties": {}}
 TOOLS.append({"type": "function", "function": {"name": "list", "description": "list", "parameters": NOTHING}})
+IN_BACKGROUND = {"type": "object", "properties": {}}
+add_background_params("api_tool", IN_BACKGROUND)
+TOOLS.append({"type": "function", "function": {"name": "sync", "description": "sync", "parameters": IN_BACKGROUND}})
 TOOLS_DICT = {"t1": {"name": "search_tool", "actions": ["search"]}, "t2": {"name": "draw_tool", "actions": ["draw"]}}
 SEARCH = ("c1", "search", '{"q": "fees"}')
 CUT_DRAW = ("c2", "draw", '{"page": "<svg><rect wid')
@@ -220,11 +224,12 @@ class TestEveryProvider:
         assert events == []
 
     @pytest.mark.parametrize("arguments", ["", "{}"])
-    def test_a_call_of_a_tool_without_parameters_is_complete(self, build, arguments):
-        text, events, executed, _, _ = _turn(build, ("", [("c2", "list", arguments)], "length"), ("Two.", [], "stop"))
+    @pytest.mark.parametrize("tool", ["list", "sync"])  # sync may run in the background, a parameter of ours
+    def test_a_call_of_a_tool_without_parameters_is_complete(self, build, tool, arguments):
+        text, events, executed, _, _ = _turn(build, ("", [("c2", tool, arguments)], "length"), ("Two.", [], "stop"))
 
         assert (text, events) == ("Two.", [])
-        assert [name for name, _ in executed] == ["list"]
+        assert [name for name, _ in executed] == [tool]
 
     @pytest.mark.parametrize("limit", ["max_tokens", "max_completion_tokens"])
     def test_a_limit_of_the_caller_ends_the_answer(self, build, limit):
