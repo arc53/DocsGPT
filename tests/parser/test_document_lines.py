@@ -85,6 +85,84 @@ def _mixed_pdf_bytes(two_scans: bool = False) -> bytes:
     return buf.getvalue()
 
 
+def _scanned_pdf_bytes() -> bytes:
+    pytest.importorskip("reportlab")
+    from PIL import Image
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+
+    buf = io.BytesIO()
+    pdf = canvas.Canvas(buf)
+    pdf.drawImage(ImageReader(Image.new("RGB", (20, 20), "white")), 72, 700, 100, 50)
+    pdf.showPage()
+    pdf.save()
+    return buf.getvalue()
+
+
+@pytest.mark.unit
+def test_scanned_page_with_small_text_stamp_is_ocr_processed(monkeypatch, mixed_ocr_enabled):
+    pytest.importorskip("reportlab")
+    pytest.importorskip("pypdfium2")
+    from PIL import Image
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+    from docsgpt.parser import document_reader
+
+    buf = io.BytesIO()
+    pdf = canvas.Canvas(buf)
+    pdf.drawString(72, 750, "Readable first page with enough text to identify the text layer")
+    pdf.showPage()
+    pdf.drawImage(ImageReader(Image.new("RGB", (20, 20), "white")), 72, 700, 100, 50)
+    pdf.drawString(72, 50, "ABC-000123")
+    pdf.showPage()
+    pdf.drawString(72, 750, "Readable last page with enough text to identify the text layer")
+    pdf.showPage()
+    pdf.save()
+    calls = []
+
+    class _Parser:
+        ocr_enabled = True
+        parser_config_set = True
+
+        def ocr_pages(self, path, indices, skip_failed=False):
+            calls.append(indices)
+            return {1: "Recognized scanned content\nABC-000123"}
+
+    monkeypatch.setattr(document_reader, "_pick_parser", lambda *a, **kw: _Parser())
+    result = extract_document_lines(buf.getvalue(), "stamp.pdf")
+    assert calls == [[1]]
+    assert result["lines"] == [
+        "(p.1) Readable first page with enough text to identify the text layer",
+        "(p.2) Recognized scanned content", "(p.2) ABC-000123",
+        "(p.3) Readable last page with enough text to identify the text layer",
+    ]
+    assert "ocr_skipped" not in result
+
+
+@pytest.mark.unit
+def test_whitespace_only_pdf_page_does_not_trigger_ocr(monkeypatch, mixed_ocr_enabled):
+    pytest.importorskip("reportlab")
+    pytest.importorskip("pypdfium2")
+    from reportlab.pdfgen import canvas
+    from docsgpt.parser import document_reader
+
+    buf = io.BytesIO()
+    pdf = canvas.Canvas(buf)
+    pdf.drawString(72, 750, "Readable page with enough text to identify the text layer")
+    pdf.showPage()
+    pdf.drawString(72, 750, "   ")
+    pdf.showPage()
+    pdf.save()
+
+    def unexpected_parser(*args, **kwargs):
+        pytest.fail("Whitespace-only pages must not trigger OCR")
+
+    monkeypatch.setattr(document_reader, "_pick_parser", unexpected_parser)
+    assert extract_document_lines(buf.getvalue(), "blank.pdf") == {
+        "lines": ["(p.1) Readable page with enough text to identify the text layer"], "tables": [],
+    }
+
+
 @pytest.fixture
 def mixed_ocr_enabled(monkeypatch):
     from docsgpt.parser import document_reader
@@ -115,21 +193,13 @@ def test_mixed_pdf_rate_limit_keeps_text_and_marks_ocr_skipped(monkeypatch, mixe
 
 @pytest.mark.unit
 def test_scanned_pdf_transient_failure_still_returns_error(monkeypatch):
-    pytest.importorskip("reportlab")
-    from reportlab.pdfgen import canvas
-
     from docsgpt.parser.file.base_parser import TransientParseError
-
-    buf = io.BytesIO()
-    pdf = canvas.Canvas(buf)
-    pdf.showPage()
-    pdf.save()
 
     def fail_parse(*args):
         raise TransientParseError("rate limited")
 
     monkeypatch.setattr(document_lines, "_parse_with_configured_parser", fail_parse)
-    assert extract_document_lines(buf.getvalue(), "scan.pdf") == {"error": "could not read the pdf document."}
+    assert extract_document_lines(_scanned_pdf_bytes(), "scan.pdf") == {"error": "could not read the pdf document."}
 
 
 @pytest.mark.unit
@@ -409,59 +479,6 @@ def test_mixed_pdf_keeps_ocr_results_if_staging_cleanup_fails(monkeypatch, mixed
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("retired", [False, True])
-@pytest.mark.parametrize("delete", [False, True])
-def test_selective_ocr_cannot_mutate_ingestion_checkpoint_after_lease_race(
-    monkeypatch, mixed_ocr_enabled, retired, delete,
-):
-    from contextvars import Context
-    from unittest.mock import Mock
-
-    from docsgpt.parser import document_reader, parse_cache
-
-    state = {0: "previous", 3: "outside requested subset"}
-    cache = Mock()
-    cache.load_pages.side_effect = lambda sha: dict(state)
-
-    def store(sha, pages):
-        state.clear()
-        state.update(pages)
-        return True
-
-    cache.store_pages.side_effect = store
-    cache.drop_pages.side_effect = lambda sha: state.clear()
-    # A lease check could succeed just before another owner changes the database.
-    owns = Mock(return_value=True)
-
-    def finish_ingestion_step():
-        with parse_cache.keeping_pages(cache, "sha") as ingestion:
-            ingestion.load()
-            ingestion.save({} if retired else {0: "previous", 3: "outside requested subset", 4: "new ingestion progress"})
-
-    class _Parser:
-        ocr_enabled = True
-        parser_config_set = True
-
-        def ocr_pages(self, path, indices, skip_failed=False):
-            kept = parse_cache.current_kept_pages()
-            assert kept.load() == state
-            Context().run(finish_ingestion_step)
-            cache.store_pages.reset_mock()
-            cache.drop_pages.reset_mock()
-            kept.save({} if delete else {0: "previous", 1: "recognised"})
-            return {1: "Recognised"}
-
-    monkeypatch.setattr(document_reader, "_pick_parser", lambda *a, **kw: _Parser())
-    with parse_cache.keeping_pages(cache, "sha", writable=owns):
-        out = extract_document_lines(_mixed_pdf_bytes(), "mixed.pdf")
-    assert "(p.2) Recognised" in out["lines"]
-    assert state == ({} if retired else {0: "previous", 3: "outside requested subset", 4: "new ingestion progress"})
-    cache.store_pages.assert_not_called()
-    cache.drop_pages.assert_not_called()
-    owns.assert_not_called()
-
-
-@pytest.mark.unit
 def test_text_pdf_does_not_initialize_ocr(monkeypatch):
     from docsgpt.parser import document_reader
 
@@ -520,13 +537,6 @@ def test_pdf_lines_carry_page_markers():
 
 @pytest.mark.unit
 def test_scanned_pdf_falls_back_to_the_configured_parser(monkeypatch):
-    pytest.importorskip("reportlab")
-    from reportlab.pdfgen import canvas
-
-    buf = io.BytesIO()
-    pdf = canvas.Canvas(buf)
-    pdf.showPage()
-    pdf.save()
     calls = []
 
     def _fake_parse(data, safe_name, suffix):
@@ -535,7 +545,7 @@ def test_scanned_pdf_falls_back_to_the_configured_parser(monkeypatch):
 
     monkeypatch.setattr(document_lines, "_parse_with_configured_parser", _fake_parse)
 
-    out = extract_document_lines(buf.getvalue(), "scan.pdf")
+    out = extract_document_lines(_scanned_pdf_bytes(), "scan.pdf")
 
     assert calls == [".pdf"]
     assert out["lines"] == ["(p.1) OCR line one", "(p.2) OCR page two"]
@@ -544,15 +554,7 @@ def test_scanned_pdf_falls_back_to_the_configured_parser(monkeypatch):
 @pytest.mark.unit
 def test_a_scan_read_without_the_ocr_some_pages_need_says_so(monkeypatch):
     """The configured parser reports the pages OCR was refused for; the lines carry it, once."""
-    pytest.importorskip("reportlab")
-    from reportlab.pdfgen import canvas
-
     from docsgpt.parser import document_reader
-
-    buf = io.BytesIO()
-    pdf = canvas.Canvas(buf)
-    pdf.showPage()
-    pdf.save()
 
     class _Parser:
         def get_file_metadata(self, path):
@@ -561,7 +563,7 @@ def test_a_scan_read_without_the_ocr_some_pages_need_says_so(monkeypatch):
     monkeypatch.setattr(document_reader, "_pick_parser", lambda suffix, ocr_enabled, engine: _Parser())
     monkeypatch.setattr(document_reader, "_parse_to_text", lambda parser, path: "page one\fpage two")
 
-    out = extract_document_lines(buf.getvalue(), "scan.pdf")
+    out = extract_document_lines(_scanned_pdf_bytes(), "scan.pdf")
 
     assert out["lines"] == ["(p.1) page one", "(p.2) page two"]
     assert out["ocr_skipped"] == {"reason": "budget", "pages": 2}

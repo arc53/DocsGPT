@@ -16,9 +16,7 @@ extension whitelist, the parse byte cap and the zip-bomb check.
 from __future__ import annotations
 
 import csv
-import hashlib
 import io
-import json
 import logging
 import os
 import re
@@ -34,24 +32,8 @@ from docsgpt.utils import safe_filename
 
 logger = logging.getLogger(__name__)
 
-# Bumped when extraction semantics change, including when older writers may
-# have populated the new namespace with results from older workers.
+# Bumped when extraction semantics change.
 FORMAT_VERSION = 5
-
-
-def parser_fingerprint() -> str:
-    """Identify settings that affect numbered-document extraction without including credentials."""
-    from docsgpt.core.settings import settings
-
-    prefixes = ("OCR_", "DOC_PARSER_", "DOCLING_", "ANYDOC_", "PDF_", "PARSE_", "STT_", "MARKUP_")
-    names = {"OPENAI_STT_MODEL", "OPENAI_BASE_URL"}
-    secrets = ("_API_KEY", "_SECRET", "_TOKEN")
-    values = {
-        field: getattr(settings, field, None)
-        for field in sorted(type(settings).model_fields)
-        if (field.startswith(prefixes) or field in names) and not field.endswith(secrets)
-    }
-    return hashlib.sha256(json.dumps(values, sort_keys=True, default=str).encode("utf-8")).hexdigest()[:16]
 
 CELL_SEPARATOR = " | "
 
@@ -148,7 +130,7 @@ def extract_document_lines(data: bytes, filename: str, mime_type: Optional[str] 
         with 1-based line numbers, or ``{"error": message}``. A scan read
         without the OCR some of its pages need (it was refused for the run)
         also carries ``ocr_skipped: {reason, pages}``: its lines are not the
-        whole document, and must not be kept for a later run.
+        whole document. Callers must retain the warning when reusing them.
     """
     token = _ocr_skipped.set(None)
     try:
@@ -317,12 +299,26 @@ def _cell_text(value: Any) -> str:
 def _pdf_lines(data: bytes, safe_name: str) -> Dict[str, Any]:
     """Read text pages and fill missing pages with configured OCR, keeping page markers."""
     from pypdf import PdfReader
+    from docsgpt.parser.file.ocr_parser import scanned_page_indices
 
     reader = PdfReader(io.BytesIO(data))
     if reader.is_encrypted:
         reader.decrypt("")
     pages = [page.extract_text() or "" for page in reader.pages]
-    if not any(page.strip() for page in pages):
+    # The shared probe also detects a thin text layer over a scanned image.
+    try:
+        with tempfile.TemporaryDirectory(prefix="doclines-probe-") as directory:
+            path = Path(directory) / safe_name
+            path.write_bytes(data)
+            scanned = scanned_page_indices(path)
+    except (OSError, ImportError):
+        logger.warning("Could not probe %s for scanned pages", safe_name, exc_info=True)
+        scanned = []
+    # The probe also returns [] on failure. Keep the text-layer fallback for
+    # pages with no extracted text, while excluding genuinely blank pages.
+    candidates = set(scanned) | {index for index, page in enumerate(pages) if not page.strip()}
+    missing = [index for index in sorted(candidates) if index < len(pages) and _pdf_page_may_have_content(reader.pages[index])]
+    if not any(page.strip() for page in pages) and missing and len(missing) == len(pages):
         text = _parse_with_configured_parser(data, safe_name, ".pdf")
         if "\f" not in text:
             return _text_lines(text)
@@ -330,12 +326,10 @@ def _pdf_lines(data: bytes, safe_name: str) -> Dict[str, Any]:
         for page_number, page_text in enumerate(text.split("\f"), start=1):
             _text_lines(page_text, f"p.{page_number}", out)
         return out.result()
-    missing = [
-        index for index, page in enumerate(pages) if not page.strip() and _pdf_page_may_have_content(reader.pages[index])
-    ]
     ocr_pages = _ocr_missing_pdf_pages(data, safe_name, missing) if missing else {}
     for index, text in ocr_pages.items():
-        pages[index] = text
+        if text.strip():
+            pages[index] = text
     out = _Lines()
     for page_number, page_text in enumerate(pages, start=1):
         if page_number - 1 in ocr_pages:
@@ -355,7 +349,17 @@ def _pdf_page_may_have_content(page: Any) -> bool:
         state_ops = set(b"q Q cm w J j M d ri i gs CS cs SC SCN sc scn G g RG rg K k "
                         b"BT ET Tf Tc Tw Tz TL Tr Ts Tm Td TD T* m l c v y h re n W W* "
                         b"BMC BDC EMC MP DP BX EX".split())
-        return any(operator not in state_ops for _, operator in stream.operations)
+        for operands, operator in stream.operations:
+            if operator in state_ops:
+                continue
+            if operator in (b"Tj", b"TJ", b"'", b'"') and operands:
+                value = operands[-1]
+                parts = value if isinstance(value, list) else [value]
+                if all(isinstance(part, (str, bytes, int, float)) and
+                       (not isinstance(part, (str, bytes)) or not part.strip()) for part in parts):
+                    continue
+            return True
+        return False
     except Exception:  # An unreadable stream must still be offered to OCR.
         return True
 
@@ -365,7 +369,6 @@ def _ocr_missing_pdf_pages(data: bytes, safe_name: str, indices: List[int]) -> D
     from docsgpt.parser.document_reader import _effective_engine, _pick_parser, _resolve_ocr_enabled
     from docsgpt.parser.file.base_parser import TransientParseError
     from docsgpt.parser.file.ocr_parser import OcrLanguageError, OcrUnavailableError
-    from docsgpt.parser.parse_cache import reading_pages_only
 
     ocr_enabled = _resolve_ocr_enabled("auto")
     if not ocr_enabled:
@@ -383,9 +386,7 @@ def _ocr_missing_pdf_pages(data: bytes, safe_name: str, indices: List[int]) -> D
             path.write_bytes(data)
             if not parser.parser_config_set:
                 parser.init_parser()
-            # A subset read cannot retire or replace an ingestion checkpoint.
-            with reading_pages_only():
-                texts = parser.ocr_pages(path, indices, skip_failed=True)
+            texts = parser.ocr_pages(path, indices, skip_failed=True)
     except OcrLanguageError as exc:
         _ocr_skipped.set({"reason": "language_packs", **exc.warning})
         return {}

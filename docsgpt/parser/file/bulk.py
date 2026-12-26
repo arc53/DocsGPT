@@ -1083,12 +1083,11 @@ class SimpleDirectoryReader(BaseReader):
             # An OCR parser resumes from the pages an earlier, unfinished parse
             # of these bytes recognised, and keeps what it recognises if it
             # stops part way too: no page is paid for twice.
-            with keeping_pages(cache, content_sha256, writable=lock.owned) as kept:
+            with keeping_pages(cache, content_sha256):
                 data = parser.parse_file(input_file, errors=self.errors)
             self._note_parse(input_file, parser, cached=False, started=started)
             parser_metadata = parser.get_file_metadata(input_file)
-            if cache.store(content_sha256, parser, data, with_engine_version(parser, parser_metadata)):
-                kept.retire()
+            cache.store(content_sha256, parser, data, with_engine_version(parser, parser_metadata))
             return data, parser_metadata
         finally:
             lock.release()
