@@ -271,3 +271,58 @@ def test_markdown_without_headings_keeps_line_breaks_at_chunk_boundaries() -> No
     assert len(tups) > 1
     assert tups[0] == (None, "abc\n")
     assert "".join(value for _, value in tups) == content.rstrip("\n")
+
+
+def test_markdown_without_headings_strips_html_and_comments() -> None:
+    content = "<!-- hidden note -->\n<div>Hello</div><br/>world\n"
+    assert MarkdownParser().markdown_to_tups(content) == [(None, "\nHelloworld")]
+
+
+def test_markdown_parse_file_without_headings_strips_html() -> None:
+    content = "<!-- comment -->\n<p>Body</p>\n"
+    parser = MarkdownParser()
+    with patch("builtins.open", mock_open(read_data=content)):
+        result = parser.parse_file(Path("notes.md"))
+    assert result == ["\nBody"]
+
+
+def test_markdown_without_headings_preserves_html_in_fenced_code() -> None:
+    content = "<div>Outside</div>\n```html\n<div>Inside</div>\n```\n"
+    assert MarkdownParser().markdown_to_tups(content) == [
+        (None, "Outside\n```html\n<div>Inside</div>\n```")
+    ]
+
+
+def test_markdown_strips_comment_spanning_chunk_boundary() -> None:
+    content = "<!-- secret comment -->\nvisible text\n"
+    tups = MarkdownParser(max_tokens=4).markdown_to_tups(content)
+    joined = "".join(value for _, value in tups)
+    assert "secret" not in joined
+    assert "<!--" not in joined
+    assert "visible text" in joined
+
+
+def test_markdown_keeps_repeated_unmatched_comment_openers() -> None:
+    content = "<!-- removed -->visible\n" + "<!-- draft note\n" * 2000
+    tups = MarkdownParser(max_tokens=256).markdown_to_tups(content)
+    assert "".join(body for _, body in tups) == "visible\n" + ("<!-- draft note\n" * 2000).rstrip("\n")
+
+
+def test_markdown_comments_hide_fences_and_headings_but_not_real_code() -> None:
+    content = "# H\n<!--\n```\nhidden note\n```\n# hidden title\n-->\n~~~html\n<!-- literal -->\n~~~\n"
+    assert MarkdownParser().markdown_to_tups(content) == [("H", "\n~~~html\n<!-- literal -->\n~~~\n\n")]
+
+
+def test_markdown_matches_prose_tags_across_fences_only() -> None:
+    content = "# H\n<DIV>\n```html\n</Map>\n<b>example</b>\n```\n</DIV>\nArray<Map>\n"
+    assert MarkdownParser().markdown_to_tups(content) == [
+        ("H", "\n```html\n</Map>\n<b>example</b>\n```\n\nArray<Map>\n\n")
+    ]
+
+
+def test_markdown_resumes_after_a_comment_on_the_same_line() -> None:
+    content = "first<!--\n```\n--> second<!-- another --> third\n# Visible\nbody"
+    assert MarkdownParser().markdown_to_sections(content) == (
+        [(None, "first second third\n"), ("Visible", "body\n")],
+        [[], ["Visible"]],
+    )
