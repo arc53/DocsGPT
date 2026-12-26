@@ -176,9 +176,6 @@ a[data-link] {
   margin: 0 0 20px;
   font-variant-numeric: tabular-nums;
 }
-.chart:has(> .scroll > table[hidden]) {
-  display: none;
-}
 .chart-legend {
   display: flex;
   flex-wrap: wrap;

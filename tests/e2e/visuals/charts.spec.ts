@@ -157,6 +157,44 @@ test('follows a script that fills or replaces its table', async ({ app }) => {
   await expect(app.frame.locator('.chart-plot svg')).toContainText('new');
 });
 
+const HIDING: Record<string, [string, string]> = {
+  'the hidden attribute': ['hidden', 'table.hidden = !on'],
+  'its style': [
+    'style="display: none"',
+    "table.style.display = on ? '' : 'none'",
+  ],
+  'a class': ['class="off"', "table.className = on ? '' : 'off'"],
+  'a class of the page': [
+    '',
+    "document.body.className = document.body.className === 'one' ? 'two' : 'one'",
+  ],
+};
+for (const [how, [first, code]] of Object.entries(HIDING))
+  for (const chart of ['', 'data-chart=bars'])
+    test(`tabs switch two ${chart ? 'charts' : 'tables'} by ${how}`, async ({
+      app,
+    }) => {
+      const table = (id: string, name: string, more = '') =>
+        `<table id=${id} ${chart} ${more}><caption>${name}</caption><tr><th>A<th>B<tr><td>x<td>3</table>`;
+      await app.show(
+        `<style>.off, .one #t2, .two #t1 { display: none }</style><button id=go>x</button>
+        ${table('t1', 'By month')}${table('t2', 'By carrier', first)}${script(
+          `if (${!first}) document.body.className = 'one';
+          let second = false;
+          go.onclick = () => { second = !second; for (const table of [t1, t2]) { const on = (table === t2) === second; ${code}${first ? '' : '; break'} } }`,
+        )}`,
+      );
+      const shown = app.frame.locator('.title').filter({ visible: true });
+      const drawn = app.frame.locator('.chart-plot rect').filter({
+        visible: true,
+      });
+      for (const name of ['By month', 'By carrier', 'By month']) {
+        await expect(shown).toHaveText([name]);
+        await expect(drawn).toHaveCount(chart ? 1 : 0);
+        await app.frame.click('#go');
+      }
+    });
+
 test('shows the table when there is nothing to draw', async ({ app }) => {
   await app.show(
     '<table data-chart="columns"><tr><th>A<th>B<tr><td>x<td>none</table>',

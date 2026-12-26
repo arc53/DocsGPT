@@ -331,6 +331,17 @@ function copyCaption(table, figure) {
   figure.prepend(make('figcaption', { class: 'title', 'aria-hidden': 'true' }, ...copy.childNodes));
 }
 
+// A script hides a table to show another one: its title and its chart go with it.
+// All are shown, then read, then hidden: one after the other the browser works out the whole page's style each time.
+function followTables(tables) {
+  const figures = new Map([...tables].map((table) => [table, table.closest('figure.chart, figure.table')]));
+  figures.forEach((figure) => {
+    if (figure?.style.display) figure.style.display = ''; // Safari keeps the old style of what is in a hidden element
+  });
+  const hidden = [...figures.keys()].filter((table) => getComputedStyle(table).display === 'none');
+  hidden.forEach((table) => figures.get(table)?.style.setProperty('display', 'none'));
+}
+
 // Fades the side of a wide table that has more, and lets the arrow keys scroll it.
 function markOverflow() {
   document.querySelectorAll('.scroll').forEach((box) => {
@@ -388,6 +399,7 @@ function startCharts(onCount) {
       reportCount();
     };
     refresh();
+    new MutationObserver(() => followTables([table])).observe(table, { attributeFilter: ['hidden', 'style', 'class'] });
     new MutationObserver(() => {
       // The first rows are drawn at once: a frame off screen gets no animation frames and would report a wrong height.
       if (figure.hidden) refresh();
@@ -418,13 +430,15 @@ function startCharts(onCount) {
   };
 
   const scan = () => {
-    document.querySelectorAll('table:not([data-adopted])').forEach((table) => {
+    const tables = document.querySelectorAll('table:not([data-adopted])');
+    tables.forEach((table) => {
       try {
         adoptTable(table);
       } catch (error) {
         console.warn('Table:', error); // it stays an ordinary table
       }
     });
+    followTables(tables);
     document.querySelectorAll('svg[viewBox]:not([data-adopted])').forEach((svg) => {
       svg.dataset.adopted = '';
       drawingSizes.observe(svg);
@@ -435,8 +449,13 @@ function startCharts(onCount) {
   };
   scan();
   new MutationObserver(scan).observe(document.documentElement, { childList: true, subtree: true });
-  // A script can set a slider's value, which changes nothing in the tree.
-  for (const name of ['input', 'change', 'click']) addEventListener(name, () => setTimeout(scan));
+  // A script can set a slider's value, or hide a table with a class further up, which changes nothing that is watched.
+  const catchUp = () => {
+    scan();
+    followTables(document.querySelectorAll('table'));
+  };
+  for (const name of ['input', 'change', 'click']) addEventListener(name, () => setTimeout(catchUp));
+  setTimeout(catchUp); // after the first run of the visual's scripts
 
   return {
     draw: () => liveCharts().forEach((chart) => chart.draw()),
