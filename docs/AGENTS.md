@@ -198,7 +198,9 @@ website: /product/agents
 ## Page metadata
 
 `page-meta.js` builds each page's canonical URL, Open Graph and Twitter card, and JSON-LD
-(`TechArticle` and `BreadcrumbList`; `WebSite` on the home page). `app/sitemap.js` serves
+(`TechArticle` and `BreadcrumbList`; `WebSite` on the home page). The publisher and the product
+in the JSON-LD carry the `@id`s www.docsgpt.cloud uses for them (`src/data/schema.ts` in its
+repository); never change one side alone. `app/sitemap.js` serves
 `/sitemap.xml` from every page, the REST endpoint pages included, `public/robots.txt` allows every crawler and points at
 the sitemap, and `public/og/default.png` is the share image. They read only the
 frontmatter above, so a page with a good `title`, `description` and an honest
