@@ -1802,7 +1802,9 @@ def _backfill_conversations(
             agent_id = EXCLUDED.agent_id,
             api_key = EXCLUDED.api_key,
             is_shared_usage = EXCLUDED.is_shared_usage,
-            shared_token = EXCLUDED.shared_token,
+            -- Never written now (see below); a copy an earlier import
+            -- stored stays, so a rerun doesn't take a link user's way back.
+            shared_token = conversations.shared_token,
             shared_with = EXCLUDED.shared_with,
             compression_metadata = EXCLUDED.compression_metadata,
             updated_at = now()

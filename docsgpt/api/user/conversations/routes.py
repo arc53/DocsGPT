@@ -13,6 +13,7 @@ from docsgpt.api.answer.services.continuation_service import RETIRED_EXPIRED, pa
 from docsgpt.api.answer.services.conversation_service import (
     TERMINATED_RESPONSE_PLACEHOLDER,
 )
+from docsgpt.api.pat.rules import used_by_agent_allowlist
 from docsgpt.api.user.conversations.agent_links import agent_link_tokens
 from docsgpt.api.user.sharing.snapshot import key_may_use_conversation
 from docsgpt.person_requests.chat import is_request_turn, outside_metadata
@@ -189,7 +190,7 @@ class GetConversations(Resource):
                 conversations = ConversationsRepository(conn).list_for_user(
                     user_id, limit=limit, before=before, before_id=before_id, team_id=workspace.team_id
                 )
-                links = agent_link_tokens(conn, user_id, conversations)
+                links = agent_link_tokens(conn, user_id, conversations, used_by_agent_allowlist(request))
             list_conversations = [
                 {
                     "id": str(conversation["id"]),
@@ -275,7 +276,7 @@ class SearchConversations(Resource):
                 conversations = ConversationsRepository(conn).search_for_user(
                     user_id, query, limit=limit, team_id=workspace.team_id
                 )
-                links = agent_link_tokens(conn, user_id, conversations)
+                links = agent_link_tokens(conn, user_id, conversations, used_by_agent_allowlist(request))
             list_conversations = [
                 {
                     "id": str(conversation["id"]),
@@ -328,7 +329,7 @@ class GetSingleConversation(Resource):
                     return make_response(jsonify({"status": "not found"}), 404)
                 conv_pg_id = str(conversation["id"])
                 messages = repo.get_messages(conv_pg_id)
-                link = agent_link_tokens(conn, user_id, [conversation]).get(conv_pg_id)
+                link = agent_link_tokens(conn, user_id, [conversation], used_by_agent_allowlist(request)).get(conv_pg_id)
                 # Someone the chat is shared with reads a request as a share's reader does: never who was
                 # asked, who answered or the comment.
                 outsider = str(conversation.get("user_id")) != str(user_id)
