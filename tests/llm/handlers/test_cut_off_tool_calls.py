@@ -140,11 +140,12 @@ PROVIDERS = [
 ]
 
 
-def _turn(build, *rounds):
+def _turn(build, *rounds, llm_params=None):
     """Run one turn against a provider scripted with ``rounds``; returns (text, events, runs, sent, agent)."""
     sent = []
     llm = build(list(rounds), sent)
     agent, executed = _agent(llm, tools_dict=TOOLS_DICT)
+    agent.llm_params = llm_params or {}
     agent.tools = TOOLS
     messages = [{"role": "user", "content": "Show the fees"}]
     first = llm.gen_stream(model="m", messages=messages, tools=TOOLS)
@@ -224,6 +225,15 @@ class TestEveryProvider:
 
         assert (text, events) == ("Two.", [])
         assert [name for name, _ in executed] == ["list"]
+
+    @pytest.mark.parametrize("limit", ["max_tokens", "max_completion_tokens"])
+    def test_a_limit_of_the_caller_ends_the_answer(self, build, limit):
+        text, events, executed, sent, agent = _turn(
+            build, ("Here it is. ", [SEARCH, CUT_DRAW], "length"), llm_params={limit: 20}
+        )
+
+        assert (text, events, executed, len(sent)) == ("Here it is. ", [], [], 1)
+        assert agent.llm._last_finish_reason == "length"
 
     def test_text_cut_without_a_call_stays_the_answer(self, build):
         text, events, _, sent, _ = _turn(build, ("Half an ans", [], "length"))
@@ -333,9 +343,10 @@ def test_a_cut_responses_call_is_not_chained_onto(monkeypatch):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("limited", [False, True])
 @pytest.mark.parametrize("flavor", [None, "responses"])
-def test_a_non_streamed_cut_call_reaches_the_loop(flavor):
-    """The non-streaming loop reports the cut call and then answers."""
+def test_a_non_streamed_cut_call_reaches_the_loop(flavor, limited):
+    """The non-streaming loop reports the cut call and then answers; a limit of the caller ends the answer."""
     call_id, name, arguments = CUT_DRAW
     llm = _openai(flavor=flavor)([], [])
     llm.provider_name = "openai"
@@ -357,14 +368,15 @@ def test_a_non_streamed_cut_call_reaches_the_loop(flavor):
     )
     agent, executed = _agent(llm, tools_dict=TOOLS_DICT)
     agent.tools = TOOLS
+    agent.llm_params = {"max_tokens": 20} if limited else {}
     messages = [{"role": "user", "content": "q"}]
     handler = LLMHandlerCreator.create_handler("openai")
 
     first = llm.gen(model="m", messages=messages, tools=TOOLS)
     events, answer = _drain(handler.handle_non_streaming(agent, first, TOOLS_DICT, messages))
 
-    assert (answer, executed) == ("Text.", [])
-    assert [e["data"]["error"] for e in events] == [_CUT_OFF_REASON]
+    assert (answer, executed) == (None if limited else "Text.", [])
+    assert [e["data"]["error"] for e in events] == ([] if limited else [_CUT_OFF_REASON])
 
 
 @pytest.mark.unit

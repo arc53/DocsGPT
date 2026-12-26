@@ -44,8 +44,8 @@ def chat(pg_engine, monkeypatch):
 
     def create(**kwargs):
         chat.sent.append(json.loads(json.dumps(kwargs, default=str)))
-        text_, calls = chat.rounds.pop(0) if chat.rounds else ("ok", [])
-        return _openai_chat_events(text_, calls, "tool_calls" if calls else "stop")
+        text_, calls, *finish = chat.rounds.pop(0) if chat.rounds else ("ok", [])
+        return _openai_chat_events(text_, calls, finish[0] if finish else "tool_calls" if calls else "stop")
 
     def model(*_args, **_kwargs):
         from docsgpt.llm.openai import OpenAILLM

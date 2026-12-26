@@ -1004,6 +1004,12 @@ def collect_stream(
     )
 
 
+def _caller_limits_output(agent: Any) -> bool:
+    """Whether the caller set the output limit of the turn (``llm_params``)."""
+    params = getattr(agent, "llm_params", None)
+    return isinstance(params, dict) and bool(params.get("max_tokens") or params.get("max_completion_tokens"))
+
+
 def output_request(agent: Any, tools: Optional[List[Dict]]) -> Dict[str, int]:
     """The gen kwargs that ask for the output room the offered ``tools`` need (``Tool.output_tokens``).
 
@@ -1021,8 +1027,7 @@ def output_request(agent: Any, tools: Optional[List[Dict]]) -> Dict[str, int]:
     needs = getattr(getattr(agent, "tool_executor", None), "output_tokens", None)
     if not tools or not isinstance(needs, dict) or not needs:
         return {}
-    params = getattr(agent, "llm_params", None) or {}
-    if params.get("max_tokens") or params.get("max_completion_tokens"):
+    if _caller_limits_output(agent):
         return {}
     wanted = max(needs.get(tool["function"]["name"], 0) for tool in tools)
     return {OUTPUT_TOKENS_WANTED: wanted} if wanted else {}
@@ -2997,11 +3002,24 @@ class LLMHandler(ABC):
         trace_unexecuted_tool_call(call, data)
         yield {"type": "tool_call", "data": data}
 
-    def _note_cut_off_call(self, calls: List["ToolCall"], tools: Optional[List[Dict]]) -> None:
-        """Mark the unfinished call of a round that was cut off; the turn's second one closes the tools."""
-        if mark_cut_off_call(calls, tools):
-            self._tools_closed = self._tools_closed or self._call_cut_off
-            self._call_cut_off = True
+    def _cut_off_ends_turn(self, agent: Any, calls: List["ToolCall"]) -> bool:
+        """Mark the unfinished call of a round that was cut off; the turn's second one closes the tools.
+
+        Args:
+            agent: The agent running the turn.
+            calls: The round's calls; the unfinished one is changed in place.
+
+        Returns:
+            True when a call was cut off in a turn whose output the caller limits: nothing of the round runs,
+            and the answer ends there, as cut-off text does.
+        """
+        if not mark_cut_off_call(calls, agent.tools):
+            return False
+        if _caller_limits_output(agent):
+            return True
+        self._tools_closed = self._tools_closed or self._call_cut_off
+        self._call_cut_off = True
+        return False
 
     def _refuse_cut_off_call(
         self,
@@ -3179,8 +3197,8 @@ class LLMHandler(ABC):
         while parsed.requires_tool_call:
             iteration += 1
             reasoning_for_round = parsed.reasoning_content or ""
-            if parsed.finish_reason == "length":
-                self._note_cut_off_call(parsed.tool_calls, agent.tools)
+            if parsed.finish_reason == "length" and self._cut_off_ends_turn(agent, parsed.tool_calls):
+                break
             # Known before the tools run, so a round that ends the loop keeps its results whole.
             loop = loop_detector.record(parsed.tool_calls)
             # Past the cap the next call has no tools: a stored result could not be read.
@@ -3440,8 +3458,7 @@ class LLMHandler(ABC):
         if round_calls and (no_reason or cut_off(agent.llm)):
             # The round was cut off after or within its calls: the whole
             # ones run, a half one is reported.
-            finish_reason = "tool_calls"
-            self._note_cut_off_call(round_calls, agent.tools)
+            finish_reason = "length" if self._cut_off_ends_turn(agent, round_calls) else "tool_calls"
 
         if finish_reason != "tool_calls":
             # Silent-loss recovery: the stream ended cleanly (finish=stop
