@@ -12,10 +12,19 @@ describe('splitAnswerBlocks chart fences', () => {
     expect(splitAnswerBlocks(content)).toEqual([{ type: 'markdown', content }]);
   });
 
-  it('keeps a closed mermaid fence a mermaid block', () => {
-    const blocks = splitAnswerBlocks(fence('mermaid', 'flowchart LR\nA --> B'));
-    expect(blocks).toEqual([
-      { type: 'mermaid', content: 'flowchart LR\nA --> B' },
+  it('keeps a Mermaid diagram in one parse before any later chart or definition', () => {
+    const content = [
+      'Before',
+      fence('mermaid', 'flowchart LR\nA --> B'),
+      'After',
+    ].join('\n\n');
+    expect(splitAnswerBlocks(content)).toEqual([{ type: 'markdown', content }]);
+  });
+
+  it('still splits ordinary prose into independently rendered blocks', () => {
+    expect(splitAnswerBlocks('Before\n\nAfter')).toEqual([
+      { type: 'markdown', content: 'Before' },
+      { type: 'markdown', content: 'After' },
     ]);
   });
 

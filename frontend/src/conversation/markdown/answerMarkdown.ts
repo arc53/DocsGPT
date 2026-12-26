@@ -180,8 +180,7 @@ export function healStreamingMarkdown(content: string): string {
   );
 }
 
-export type AnswerBlock =
-  { type: 'markdown'; content: string } | { type: 'mermaid'; content: string };
+export type AnswerBlock = { type: 'markdown'; content: string };
 
 const parser = unified().use(remarkParse).use(answerSyntaxPlugins);
 
@@ -241,16 +240,22 @@ export function remarkNestedDiagrams() {
 
 /**
  * Keep document-level definitions and their references in one Markdown parse.
- * Do the same for chart answers even before any definitions arrive, so a
- * later reference cannot remount an interactive chart and reset its legend.
- * Closed diagrams in that document are rendered by remarkNestedDiagrams.
- * Other answers retain independently rendered top-level blocks while streaming.
+ * Do the same as soon as either diagram language appears, so a later chart
+ * or definition cannot remount an earlier interactive diagram and reset its
+ * legend or view state. Closed diagrams render through remarkNestedDiagrams.
+ * Plain answers retain independently rendered top-level blocks while streaming.
  */
 export function splitAnswerBlocks(content: string): AnswerBlock[] {
   const tree: Root = parser.parse(content);
   let keepWhole = false;
   visit(tree, ['definition', 'footnoteDefinition', 'code'], (node) => {
-    if (node.type !== 'code' || node.lang === 'chart') keepWhole = true;
+    if (
+      node.type !== 'code' ||
+      node.lang === 'chart' ||
+      node.lang === 'mermaid'
+    ) {
+      keepWhole = true;
+    }
   });
   if (keepWhole) return [{ type: 'markdown', content }];
 
@@ -258,13 +263,7 @@ export function splitAnswerBlocks(content: string): AnswerBlock[] {
   for (const node of tree.children) {
     const start = lineStart(content, node.position?.start.offset ?? 0);
     const end = node.position?.end.offset ?? content.length;
-    const source = content.slice(start, end);
-    const type = diagramType(node, source);
-    if (type === 'mermaid' && node.type === 'code') {
-      blocks.push({ type, content: node.value.trim() });
-    } else {
-      blocks.push({ type: 'markdown', content: source });
-    }
+    blocks.push({ type: 'markdown', content: content.slice(start, end) });
   }
   return blocks;
 }

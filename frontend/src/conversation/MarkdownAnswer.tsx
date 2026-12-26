@@ -4,7 +4,6 @@ import 'katex/contrib/mhchem';
 
 import {
   createContext,
-  Fragment,
   memo,
   type ReactNode,
   useContext,
@@ -107,8 +106,26 @@ const AnswerPre: NonNullable<Components['pre']> = ({ node, children }) => {
   return <pre>{children}</pre>;
 };
 
-type AnswerGroup =
-  { type: 'markdown'; blocks: string[] } | { type: 'mermaid'; content: string };
+// These renderers must keep their identity when the theme, artifacts or
+// callbacks change; otherwise React remounts every diagram nested in a list.
+const AnswerUnorderedList: NonNullable<Components['ul']> = ({ children }) => (
+  <ul
+    className={cn('list-inside list-disc pl-4 whitespace-normal', classes.list)}
+  >
+    {children}
+  </ul>
+);
+
+const AnswerOrderedList: NonNullable<Components['ol']> = ({ children }) => (
+  <ol
+    className={cn(
+      'list-inside list-decimal pl-4 whitespace-normal',
+      classes.list,
+    )}
+  >
+    {children}
+  </ol>
+);
 
 export default function MarkdownAnswer({
   content,
@@ -148,20 +165,11 @@ export default function MarkdownAnswer({
   const artifacts = useStableArtifacts(artifactsProp);
   const turnArtifacts = useStableArtifacts(turnArtifactsProp);
 
-  const groups = useMemo(() => {
+  const blocks = useMemo(() => {
     const normalized = normalizeMathFences(content);
-    const blocks = splitAnswerBlocks(
+    return splitAnswerBlocks(
       isStreaming ? healStreamingMarkdown(normalized) : normalized,
     );
-    // Consecutive markdown blocks share one column; a diagram breaks it.
-    const grouped: AnswerGroup[] = [];
-    for (const block of blocks) {
-      const last = grouped[grouped.length - 1];
-      if (block.type !== 'markdown') grouped.push(block);
-      else if (last?.type === 'markdown') last.blocks.push(block.content);
-      else grouped.push({ type: 'markdown', blocks: [block.content] });
-    }
-    return grouped;
   }, [content, isStreaming]);
 
   const remarkPlugins = useMemo<PluggableList>(
@@ -280,30 +288,8 @@ export default function MarkdownAnswer({
         }
         return <img src={source} alt={alt} className="max-w-full" />;
       },
-      ul({ children }) {
-        return (
-          <ul
-            className={cn(
-              'list-inside list-disc pl-4 whitespace-normal',
-              classes.list,
-            )}
-          >
-            {children}
-          </ul>
-        );
-      },
-      ol({ children }) {
-        return (
-          <ol
-            className={cn(
-              'list-inside list-decimal pl-4 whitespace-normal',
-              classes.list,
-            )}
-          >
-            {children}
-          </ol>
-        );
-      },
+      ul: AnswerUnorderedList,
+      ol: AnswerOrderedList,
     };
   }, [
     t,
@@ -317,31 +303,23 @@ export default function MarkdownAnswer({
 
   return (
     <StreamingAnswerContext.Provider value={Boolean(isStreaming)}>
-      {groups.map((group, index) => (
-        <Fragment key={index}>
-          {group.type === 'markdown' ? (
-            <div
-              className={cn(
-                'animate-in fade-in flex flex-col gap-3 leading-normal wrap-break-word whitespace-pre-wrap duration-160 ease-out motion-reduce:animate-none',
-                classes.answer,
-              )}
-            >
-              {group.blocks.map((block, blockIndex) => (
-                <MarkdownBlock
-                  key={blockIndex}
-                  content={block}
-                  remarkPlugins={remarkPlugins}
-                  components={components}
-                />
-              ))}
-            </div>
-          ) : (
-            <div className="my-4 w-full min-w-full">
-              <MermaidRenderer code={group.content} isLoading={isStreaming} />
-            </div>
+      {blocks.length > 0 && (
+        <div
+          className={cn(
+            'animate-in fade-in flex flex-col gap-3 leading-normal wrap-break-word whitespace-pre-wrap duration-160 ease-out motion-reduce:animate-none',
+            classes.answer,
           )}
-        </Fragment>
-      ))}
+        >
+          {blocks.map((block, index) => (
+            <MarkdownBlock
+              key={index}
+              content={block.content}
+              remarkPlugins={remarkPlugins}
+              components={components}
+            />
+          ))}
+        </div>
+      )}
       <span id={newTabHintId} hidden>
         {t('conversation.opensInNewTab')}
       </span>
