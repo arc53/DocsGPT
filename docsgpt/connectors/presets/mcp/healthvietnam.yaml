@@ -1,0 +1,9 @@
+# Keyless server; public read-only health guides and clinical calculators.
+key: mcp:healthvietnam
+name: Health Vietnam
+description: Search evidence-based medical guides and run WHO Asia-Pacific clinical, lab, and nutrition calculators.
+category: knowledge
+mcp_url: https://healthvietnam.com/mcp
+auth_kind: mcp
+capabilities: [read]
+docs_url: https://github.com/healthvietnam/healthvietnam.com
