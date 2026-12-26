@@ -38,8 +38,9 @@ told about must keep working.
   downloads from it can differ from what they see.
 - Have ordinary text fields, with any label. A page can draw anything, so **such a field can also look like one for a
   password,** with dots over what is typed. What is typed there stays in the frame.
-- Send the app the messages listed in `outer-frame.js`. The app treats them as claims: it checks each value, limits how
-  many it takes, and there is no message that opens a page or acts for the reader.
+- Send the app the messages listed in `outer-frame.js`. The app treats them as claims: it checks each value and limits how
+  many it takes. No message opens a page, sends a question or types for the reader. While the visual has the keyboard,
+  it can say that the reader pressed Escape or the shortcut for search, and the app then acts as if they had.
 - Offer a slider's label and value for the reader's next question. This is the only text that a visual can bring near a
   prompt by itself. See "Slider values".
 
