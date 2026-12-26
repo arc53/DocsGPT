@@ -42,7 +42,12 @@ from docsgpt.parser.embedding_pipeline import (
     embed_and_store_documents,
     sanitize_content,
 )
-from docsgpt.parser.file.base_parser import DocumentParseError, NoTextLayerError, OcrRefusedError
+from docsgpt.parser.file.base_parser import (
+    DocumentParseError,
+    NoTextLayerError,
+    OcrRefusedError,
+    TransientParseError,
+)
 from docsgpt.parser.file.bulk import SimpleDirectoryReader, get_default_file_extractor
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS, is_attachment_archive
 from docsgpt.parser.ingest_limits import (
@@ -6386,14 +6391,21 @@ def _is_final_attempt(task: Any, exc: BaseException) -> bool:
         True when the exception is not retried or the retries are spent.
     """
     no_retry = tuple(getattr(task, "dont_autoretry_for", None) or ())
+    max_retries = getattr(task, "max_retries", None)
+    max_is_int = isinstance(max_retries, int) and not isinstance(max_retries, bool)
+    retries = getattr(getattr(task, "request", None), "retries", 0) or 0
+    retries_is_int = isinstance(retries, int) and not isinstance(retries, bool)
+    # ``_DurableTask`` re-issues a ``TransientParseError`` retry in ``__call__``,
+    # out of band of ``dont_autoretry_for``, so its transient failure is only
+    # final once the retries are spent (its base class is otherwise in no_retry).
+    if getattr(task, "_retries_transient_parse_error", False) is True and isinstance(exc, TransientParseError):
+        return not max_is_int or not retries_is_int or retries >= max_retries
     if no_retry and isinstance(exc, no_retry):
         return True
-    max_retries = getattr(task, "max_retries", None)
-    if not isinstance(max_retries, int) or isinstance(max_retries, bool):
+    if not max_is_int:
         # No retry settings (a stand-in, a task that retries forever is not ours): never retried.
         return True
-    retries = getattr(getattr(task, "request", None), "retries", 0) or 0
-    return not isinstance(retries, int) or retries >= max_retries
+    return not retries_is_int or retries >= max_retries
 
 
 def _apply_archive_outcomes(

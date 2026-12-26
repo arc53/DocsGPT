@@ -631,6 +631,77 @@ class TestDurableTaskRetryPolicy:
                 mock_retry.assert_not_called()
 
 
+class TestFinalAttemptForTransientRetry:
+    """``_is_final_attempt`` agrees with the ``_DurableTask`` transient retry."""
+
+    @staticmethod
+    def _task(retries, max_retries=3, durable=True):
+        from types import SimpleNamespace
+
+        from docsgpt.parser.file.base_parser import DocumentParseError
+
+        return SimpleNamespace(
+            _retries_transient_parse_error=durable,
+            dont_autoretry_for=(DocumentParseError,),
+            max_retries=max_retries,
+            request=SimpleNamespace(retries=retries),
+        )
+
+    @pytest.mark.unit
+    def test_transient_before_the_last_retry_is_not_final(self):
+        from docsgpt.parser.file.base_parser import TransientParseError
+        from docsgpt.worker import _is_final_attempt
+
+        assert _is_final_attempt(self._task(0), TransientParseError("503")) is False
+        assert _is_final_attempt(self._task(2), TransientParseError("503")) is False
+
+    @pytest.mark.unit
+    def test_transient_with_retries_spent_is_final(self):
+        from docsgpt.parser.file.base_parser import TransientParseError
+        from docsgpt.worker import _is_final_attempt
+
+        assert _is_final_attempt(self._task(3), TransientParseError("503")) is True
+
+    @pytest.mark.unit
+    def test_permanent_error_is_final(self):
+        from docsgpt.parser.file.base_parser import DocumentParseError
+        from docsgpt.worker import _is_final_attempt
+
+        assert _is_final_attempt(self._task(0), DocumentParseError("no text")) is True
+
+    @pytest.mark.unit
+    def test_transient_without_the_durable_base_is_final(self):
+        from docsgpt.parser.file.base_parser import TransientParseError
+        from docsgpt.worker import _is_final_attempt
+
+        # Falls back to dont_autoretry_for (the DocumentParseError base): not retried.
+        assert _is_final_attempt(self._task(0, durable=False), TransientParseError("503")) is True
+
+    @pytest.mark.unit
+    def test_archive_member_reraises_a_transient_error_before_recording(self):
+        from docsgpt.parser.file.base_parser import TransientParseError
+        from docsgpt.worker import archive_member_worker
+
+        member = {"filename": "x.pdf", "attachment_id": "a1", "path": "/tmp/x.pdf", "metadata": {}}
+        with patch(
+            "docsgpt.worker._single_attachment_worker", side_effect=TransientParseError("503")
+        ), patch("docsgpt.worker._record_archive_member_outcome") as record:
+            with pytest.raises(TransientParseError):
+                archive_member_worker(self._task(0), member, "u1")
+            record.assert_not_called()
+
+    @pytest.mark.unit
+    def test_connector_failure_is_not_counted_while_retries_remain(self):
+        from docsgpt.parser.file.base_parser import TransientParseError
+        from docsgpt.worker import _record_sync_failure
+
+        with patch("docsgpt.worker.db_session") as db:
+            _record_sync_failure(
+                self._task(0), {"id": "s1"}, "u1", TransientParseError("503"), None, final=False,
+            )
+            db.assert_not_called()
+
+
 class TestProcessAgentWebhookIdempotency:
     """Wrapper short-circuits a second call with the same key on the durable webhook task."""
 

@@ -84,6 +84,8 @@ logger = logging.getLogger(__name__)
 class _DurableTask(celery.Task):
     """Celery base that retries a transient parse failure but not a permanent one."""
 
+    _retries_transient_parse_error = True
+
     def _retry_transient(self, exc: TransientParseError):
         countdown = None
         if getattr(self, "retry_backoff", None):
