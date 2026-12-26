@@ -105,6 +105,8 @@ BUILD_FAILED = "build_failed"
 _RETRIED = ("backend_error", "bad_item")
 #: SSE event emitted once per (user_id, agent_id) when a sweep changes conversation insights labels.
 INSIGHTS_UPDATED = "insights.updated"
+#: Redis set holding agent IDs whose Insights recipient lookup failed so the next sweep retries them.
+PENDING_AGENTS_KEY = "analytics:insights_pending_agents"
 
 TURN_QUESTIONS = {"answer_status": schema.ANSWER_STATUS, "unanswered_reason": schema.UNANSWERED_REASON}
 REACTION_QUESTIONS = {"reaction": schema.REACTION, "frustrated": schema.FRUSTRATED,
@@ -859,8 +861,41 @@ class Sweep:
         if agent_id:
             self._touched_agents.add(str(agent_id))
 
-    def _resolve_agent_recipients(self, agent_id: str, *, retries: int = 3) -> list[str]:
-        """Resolve current authorized Insights readers for ``agent_id`` (team-aware); retries and never raises."""
+    def _load_pending_agents(self) -> set[str]:
+        """Read agent IDs queued from earlier sweeps whose recipient lookup failed; never raises."""
+        try:
+            from docsgpt.cache import get_redis_instance
+
+            redis = get_redis_instance()
+            if redis is None:
+                return set()
+            raw = redis.smembers(PENDING_AGENTS_KEY) or set()
+            return {v.decode("utf-8") if isinstance(v, (bytes, bytearray)) else str(v) for v in raw}
+        except Exception:  # noqa: BLE001
+            logger.debug("Analytics: failed to read %s", PENDING_AGENTS_KEY, exc_info=True)
+            return set()
+
+    def _update_pending_agent(self, agent_id: str, *, failed: bool) -> None:
+        """Persist or clear an agent ID in the retry set; never raises."""
+        try:
+            from docsgpt.cache import get_redis_instance
+
+            redis = get_redis_instance()
+            if redis is None:
+                return
+            if failed:
+                redis.sadd(PENDING_AGENTS_KEY, agent_id)
+            else:
+                redis.srem(PENDING_AGENTS_KEY, agent_id)
+        except Exception:  # noqa: BLE001
+            logger.debug("Analytics: failed to update %s for agent %s", PENDING_AGENTS_KEY, agent_id, exc_info=True)
+
+    def _resolve_agent_recipients(self, agent_id: str, *, retries: int = 3) -> tuple[list[str], bool]:
+        """Resolve current authorized Insights readers for ``agent_id`` (team-aware); retries and never raises.
+
+        Returns:
+            Tuple of ``(recipient_ids, ok)`` where ``ok`` is ``False`` only when all attempts raised.
+        """
         from docsgpt.analytics.digest import editor_ids
 
         for attempt in range(retries):
@@ -868,8 +903,8 @@ class Sweep:
                 with db_readonly() as conn:
                     agent = AgentsRepository(conn).get_by_id(agent_id)
                     if agent is None:
-                        return []
-                    return editor_ids(conn, agent)
+                        return ([], True)
+                    return (editor_ids(conn, agent), True)
             except Exception:  # noqa: BLE001 - lookup failure must not abort the sweep or other notifications
                 if attempt + 1 < retries:
                     logger.debug(
@@ -886,11 +921,13 @@ class Sweep:
                         retries,
                         exc_info=True,
                     )
-        return []
+        return ([], False)
 
     def _publish_insights_updated(self) -> None:
         """Emit ``insights.updated`` once per touched ``(user_id, agent_id)`` and authorized agent reader."""
-        if not self._touched and not self._touched_agents:
+        pending_before = self._load_pending_agents()
+        agents_to_notify = set(self._touched_agents) | pending_before
+        if not self._touched and not agents_to_notify:
             return
         try:
             from docsgpt.events.publisher import publish_user_event
@@ -898,9 +935,15 @@ class Sweep:
             logger.debug("Analytics: could not import event publisher", exc_info=True)
             return
         targets: set[tuple[str, Optional[str]]] = set(self._touched)
-        for agent_id in sorted(self._touched_agents):
-            for recipient in self._resolve_agent_recipients(agent_id):
-                targets.add((str(recipient), agent_id))
+        for agent_id in sorted(agents_to_notify):
+            recipients, ok = self._resolve_agent_recipients(agent_id)
+            if ok:
+                for recipient in recipients:
+                    targets.add((str(recipient), agent_id))
+                if agent_id in pending_before:
+                    self._update_pending_agent(agent_id, failed=False)
+            else:
+                self._update_pending_agent(agent_id, failed=True)
         for user_id, agent_id in sorted(targets, key=lambda pair: (pair[0], pair[1] or "")):
             try:
                 payload = {"agent_id": agent_id} if agent_id else {}

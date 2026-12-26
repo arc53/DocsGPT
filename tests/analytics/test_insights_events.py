@@ -13,7 +13,8 @@ def test_publish_insights_updated_deduplicates_and_includes_authorized_agent_rea
     sweep._touch("user-b", None)
 
     with (
-        patch.object(sweep, "_resolve_agent_recipients", return_value=["owner-1", "editor-2", "user-a"]),
+        patch.object(sweep, "_load_pending_agents", return_value=set()),
+        patch.object(sweep, "_resolve_agent_recipients", return_value=(["owner-1", "editor-2", "user-a"], True)),
         patch("docsgpt.events.publisher.publish_user_event") as mock_publish,
     ):
         sweep._publish_insights_updated()
@@ -54,7 +55,7 @@ def test_publish_insights_updated_runs_even_if_later_step_raises():
 def test_resolve_agent_recipients_guards_lookup_failures():
     sweep = Sweep(model_version="test-model")
     with patch("docsgpt.analytics.tasks.db_readonly", side_effect=RuntimeError("db down")):
-        assert sweep._resolve_agent_recipients("agent-1") == []
+        assert sweep._resolve_agent_recipients("agent-1") == ([], False)
 
 
 def test_resolve_agent_recipients_retries_transient_failure():
@@ -71,7 +72,39 @@ def test_resolve_agent_recipients_retries_transient_failure():
         patch("docsgpt.analytics.tasks.AgentsRepository", return_value=fake_repo),
         patch("docsgpt.analytics.digest.editor_ids", return_value=["owner-1", "editor-1"]),
     ):
-        assert sweep._resolve_agent_recipients("agent-1") == ["owner-1", "editor-1"]
+        assert sweep._resolve_agent_recipients("agent-1") == (["owner-1", "editor-1"], True)
+
+
+def test_publish_insights_updated_persists_failed_lookup_and_recovers_next_sweep():
+    sweep1 = Sweep(model_version="test-model")
+    sweep1._touch("user-a", "agent-team")
+    with (
+        patch.object(sweep1, "_load_pending_agents", return_value=set()),
+        patch.object(sweep1, "_resolve_agent_recipients", return_value=([], False)),
+        patch.object(sweep1, "_update_pending_agent") as mock_update,
+        patch("docsgpt.events.publisher.publish_user_event") as mock_publish,
+    ):
+        sweep1._publish_insights_updated()
+    mock_update.assert_called_once_with("agent-team", failed=True)
+    mock_publish.assert_called_once_with(
+        "user-a", INSIGHTS_UPDATED, {"agent_id": "agent-team"}, scope={"kind": "agent", "id": "agent-team"}
+    )
+
+    # Next sweep has NO new label changes, but recovers agent-team from Redis.
+    sweep2 = Sweep(model_version="test-model")
+    with (
+        patch.object(sweep2, "_load_pending_agents", return_value={"agent-team"}),
+        patch.object(sweep2, "_resolve_agent_recipients", return_value=(["owner-1", "editor-1"], True)),
+        patch.object(sweep2, "_update_pending_agent") as mock_update2,
+        patch("docsgpt.events.publisher.publish_user_event") as mock_publish2,
+    ):
+        sweep2._publish_insights_updated()
+    mock_update2.assert_called_once_with("agent-team", failed=False)
+    calls = [(c.args, c.kwargs) for c in mock_publish2.call_args_list]
+    assert calls == [
+        (("editor-1", INSIGHTS_UPDATED, {"agent_id": "agent-team"}), {"scope": {"kind": "agent", "id": "agent-team"}}),
+        (("owner-1", INSIGHTS_UPDATED, {"agent_id": "agent-team"}), {"scope": {"kind": "agent", "id": "agent-team"}}),
+    ]
 
 
 def test_pending_pass_touches_outcome_deletion():

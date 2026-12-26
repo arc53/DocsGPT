@@ -469,4 +469,48 @@ describe('useConversationInsights refresh while labelling', () => {
     expect(getConversationInsights).toHaveBeenCalledTimes(3);
     expect(seen.data?.coverage.labelled_turns).toBe(14);
   });
+
+  it('skips the transient background retry when stream health drops to unhealthy before it fires', async () => {
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 0,
+      insightsVersionsByAgent: {},
+    };
+    getConversationInsights
+      .mockReturnValueOnce(respond(body(2, 40)))
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+      .mockReturnValueOnce(respond(body(16, 26)));
+
+    await mount();
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 1,
+      insightsVersionsByAgent: { 'agent-1': 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+
+    // Stream switches healthy -> unhealthy before the 5s retry timer fires.
+    store.notifications = {
+      health: 'unhealthy',
+      insightsVersion: 1,
+      insightsVersionsByAgent: { 'agent-1': 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    await tick(10_000);
+    // Scheduled 5s retry was skipped (no fetch before the 60s unhealthy poll).
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+
+    // Reconnecting healthy triggers catch-up from the preserved pendingRefresh flag.
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 1,
+      insightsVersionsByAgent: { 'agent-1': 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(3);
+    expect(seen.data?.coverage.labelled_turns).toBe(16);
+  });
 });
