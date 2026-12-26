@@ -1,0 +1,110 @@
+# Any id from https://api.trustedrouter.com/v1/models works here. The registry
+# `id` is prefixed so it never replaces the same model from another provider;
+# `upstream_model_id` is the name sent to TrustedRouter.
+provider: openai_compatible
+display_provider: trustedrouter
+api_key_env: TRUSTEDROUTER_API_KEY
+base_url: https://api.trustedrouter.com/v1
+
+defaults:
+  supports_tools: true
+  supports_structured_output: true
+  attachments: [image]
+  context_window: 1048576
+
+models:
+  - id: trustedrouter/deepseek/deepseek-v4-flash
+    display_name: DeepSeek V4 Flash (via TrustedRouter)
+    description: Low-cost 1M-context model for chat and tool use
+    upstream_model_id: deepseek/deepseek-v4-flash
+    attachments: []
+    input_cost_per_million: 0.09495
+    output_cost_per_million: 0.1899
+    cached_input_cost_per_million: 0.01899
+
+  - id: trustedrouter/anthropic/claude-sonnet-5.5
+    display_name: Claude Sonnet 5.5 (via TrustedRouter)
+    description: Anthropic's Sonnet 5.5 for agentic work, coding and vision
+    upstream_model_id: anthropic/claude-sonnet-5.5
+    context_window: 1000000
+    input_cost_per_million: 2.11
+    output_cost_per_million: 10.55
+    cached_input_cost_per_million: 0.1055
+
+  - id: trustedrouter/openai/gpt-6.2-sol
+    display_name: GPT-6.2 Sol (via TrustedRouter)
+    description: OpenAI's GPT-6.2 Sol for reasoning, tool use and vision
+    upstream_model_id: openai/gpt-6.2-sol
+    context_window: 1050000
+    input_cost_per_million: 2.11
+    output_cost_per_million: 10.55
+    cached_input_cost_per_million: 0.1055
+
+  - id: trustedrouter/google/gemini-4-hydrogen
+    display_name: Gemini 4 Hydrogen (via TrustedRouter)
+    description: Google's Gemini 4 Hydrogen, multimodal with 1M context
+    upstream_model_id: google/gemini-4-hydrogen
+    input_cost_per_million: 1.5825
+    output_cost_per_million: 7.9125
+    cached_input_cost_per_million: 0.079125
+
+  - id: trustedrouter/x-ai/grok-4.7
+    display_name: Grok 4.7 (via TrustedRouter)
+    description: xAI's Grok 4.7 for reasoning and tool use
+    upstream_model_id: x-ai/grok-4.7
+    context_window: 500000
+    input_cost_per_million: 2.11
+    output_cost_per_million: 6.33
+    cached_input_cost_per_million: 0.5275
+
+  - id: trustedrouter/qwen/qwen4-max
+    display_name: Qwen4 Max (via TrustedRouter)
+    description: Alibaba's Qwen4 Max for complex reasoning and multilingual work
+    upstream_model_id: qwen/qwen4-max
+    context_window: 1000000
+    input_cost_per_million: 1.490715
+    output_cost_per_million: 4.4732
+    cached_input_cost_per_million: 0.074905
+
+  - id: trustedrouter/moonshotai/kimi-k3.1-pro
+    display_name: Kimi K3.1 Pro (via TrustedRouter)
+    description: Moonshot AI's Kimi K3.1 Pro for long-horizon agentic work
+    upstream_model_id: moonshotai/kimi-k3.1-pro
+    input_cost_per_million: 0.199395
+    output_cost_per_million: 4.1567
+    cached_input_cost_per_million: 0.1899
+
+  - id: trustedrouter/z-ai/glm-5.4
+    display_name: GLM 5.4 (via TrustedRouter)
+    description: Z.ai's GLM 5.4 for agentic coding and reasoning
+    upstream_model_id: z-ai/glm-5.4
+    input_cost_per_million: 0.7385
+    output_cost_per_million: 2.321
+    cached_input_cost_per_million: 0.13715
+
+  - id: trustedrouter/mistralai/mistral-large-4
+    display_name: Mistral Large 4 (via TrustedRouter)
+    description: Mistral's Large 4 for general reasoning and tool use
+    upstream_model_id: mistralai/mistral-large-4
+    # Mistral refuses `reasoning_content` on assistant messages.
+    send_reasoning_content: false
+    input_cost_per_million: 0.7385
+    output_cost_per_million: 2.2155
+    cached_input_cost_per_million: 0.07385
+
+  - id: trustedrouter/meta-llama/llama-4-maverick
+    display_name: Llama 4 Maverick (via TrustedRouter)
+    description: Meta's open-weight Llama 4 Maverick
+    upstream_model_id: meta-llama/llama-4-maverick
+    context_window: 524288
+    supports_structured_output: false
+    input_cost_per_million: 0.5275
+    output_cost_per_million: 1.5825
+
+  - id: trustedrouter/minimax/minimax-m4
+    display_name: MiniMax M4 (via TrustedRouter)
+    description: MiniMax's M4 for agentic and coding work
+    upstream_model_id: minimax/minimax-m4
+    input_cost_per_million: 0.844
+    output_cost_per_million: 3.2705
+    cached_input_cost_per_million: 0.05275

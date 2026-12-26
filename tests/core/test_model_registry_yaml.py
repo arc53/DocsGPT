@@ -62,6 +62,17 @@ EXPECTED_IDS = {
         "deepseek-v4-pro",
         "qwen3.8-max",
         "glm-5.3",
+        "trustedrouter/deepseek/deepseek-v4-flash",
+        "trustedrouter/anthropic/claude-sonnet-5.5",
+        "trustedrouter/openai/gpt-6.2-sol",
+        "trustedrouter/google/gemini-4-hydrogen",
+        "trustedrouter/x-ai/grok-4.7",
+        "trustedrouter/qwen/qwen4-max",
+        "trustedrouter/moonshotai/kimi-k3.1-pro",
+        "trustedrouter/z-ai/glm-5.4",
+        "trustedrouter/mistralai/mistral-large-4",
+        "trustedrouter/meta-llama/llama-4-maverick",
+        "trustedrouter/minimax/minimax-m4",
     },
     "docsgpt": {"docsgpt-local"},
 }
@@ -308,12 +319,28 @@ class TestRegistryPermutations:
         ids = {m.id for m in reg.get_all_models()}
         assert ids == EXPECTED_IDS["docsgpt"]
 
+    def test_trustedrouter_leaves_other_providers_alone(self, monkeypatch):
+        monkeypatch.setenv("TRUSTEDROUTER_API_KEY", "tr-test")
+        s = _make_settings(OPEN_ROUTER_API_KEY="or-test")
+        with patch("docsgpt.core.settings.settings", s):
+            reg = ModelRegistry()
+        models = [m for m in reg.get_all_models() if m.display_provider == "trustedrouter"]
+        assert {m.id for m in models} == {
+            i for i in EXPECTED_IDS["openai_compatible"] if i.startswith("trustedrouter/")
+        }
+        for m in models:
+            assert m.id == f"trustedrouter/{m.upstream_model_id}"
+            assert m.base_url == "https://api.trustedrouter.com/v1"
+            assert m.api_key == "tr-test"
+        assert EXPECTED_IDS["openrouter"] <= {m.id for m in reg.get_all_models()}
+
     def test_everything_set(self, monkeypatch):
         # Every openai_compatible catalog reads its own key from the
         # environment, so each needs one here for "everything" to mean it.
         monkeypatch.setenv("DEEPSEEK_API_KEY", "x")
         monkeypatch.setenv("DASHSCOPE_API_KEY", "x")
         monkeypatch.setenv("ZAI_API_KEY", "x")
+        monkeypatch.setenv("TRUSTEDROUTER_API_KEY", "x")
         s = _make_settings(
             OPENAI_API_KEY="x",
             ANTHROPIC_API_KEY="x",

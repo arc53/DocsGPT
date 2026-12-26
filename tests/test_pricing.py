@@ -118,7 +118,17 @@ class TestCatalogFields:
             self._load(tmp_path, "provider: openai\nmodels:\n  - id: m\n    input_cost_per_million: -1\n")
 
     def test_hosted_builtin_models_are_priced(self):
-        hosted = {"anthropic", "deepseek", "docsgpt", "google", "groq", "novita", "openai", "openrouter"}
+        hosted = {
+            "anthropic",
+            "deepseek",
+            "docsgpt",
+            "google",
+            "groq",
+            "novita",
+            "openai",
+            "openrouter",
+            "trustedrouter",
+        }
         catalogs = [
             c for c in load_model_yamls([BUILTIN_MODELS_DIR]) if c.source_path.stem in hosted
         ]
