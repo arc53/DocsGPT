@@ -48,6 +48,8 @@ Presets need no URL entry. Most sign in with OAuth; draw.io, CoinGecko and Excal
 
 Composio Connect sits between DocsGPT and the apps connected through Composio, exposing their tools through one MCP connection. After connecting the preset, an agent can search Composio’s tool catalog. When an app such as Gmail needs to be connected, the agent displays an authorization link in chat. The user opens the link and approves access on the provider’s sign-in page. Allowing the agent to use Composio’s execute tool lets it use tools across the apps linked to that Composio connection, according to the granted access and the agent’s permissions; each app does not need to be enabled separately in DocsGPT.
 
+Claude-Mem gives agents persistent cross-session memory over Streamable HTTP OAuth 2.1 (`https://cmem.ai/api/mcp`) with dynamic client registration (no static API key required). Agents can store and search observations and prior project decisions across conversations using the granted memory permissions.
+
 A server's tool descriptions reach the model verbatim, so a hostile server can plant instructions in them. While an admin has turned on **Warn about tool descriptions that look like prompt injection** in **Admin > Guardrails**, and the operator has turned the decision model on, each action is scored when the server is saved or refreshed, and an action that reads like a prompt injection is marked in the tool's permissions. Nothing is turned off; check the action under **Customize** before you allow it. See [MCP tool descriptions](/Agents/guardrails#mcp-tool-descriptions).
 
 ## Choosing a transport

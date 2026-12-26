@@ -4059,6 +4059,7 @@
         "mcp_atlassian": "Search and update Jira issues and Confluence pages.",
         "mcp_calcom": "Read and manage your Cal.com bookings, event types, availability and schedules.",
         "mcp_canva": "Work with Canva designs, export them and use brand templates.",
+        "mcp_claude-mem": "Persistent cross-session memory and observation search for AI agents.",
         "mcp_clickup": "Search, read and update ClickUp tasks, docs and lists, and add comments.",
         "mcp_cloudflare": "Manage Workers, DNS, R2 and more through the Cloudflare API.",
         "mcp_coingecko": "Look up live crypto prices, market caps, volumes, trending coins and price history.",

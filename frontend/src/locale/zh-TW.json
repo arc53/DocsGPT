@@ -4000,6 +4000,7 @@
         "mcp_atlassian": "搜尋和更新 Jira 議題與 Confluence 頁面。",
         "mcp_calcom": "讀取並管理您的 Cal.com 預約、活動類型、空閒時間和排程。",
         "mcp_canva": "處理 Canva 設計，匯出並使用品牌範本。",
+        "mcp_claude-mem": "為 AI 代理程式提供跨工作階段的持久記憶與觀察紀錄搜尋。",
         "mcp_clickup": "搜尋、讀取和更新 ClickUp 任務、文件與清單，並新增留言。",
         "mcp_cloudflare": "透過 Cloudflare API 管理 Workers、DNS、R2 等。",
         "mcp_coingecko": "查詢即時加密貨幣價格、市值、交易量、熱門幣種和價格歷史。",

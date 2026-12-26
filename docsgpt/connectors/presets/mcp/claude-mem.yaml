@@ -1,0 +1,9 @@
+key: mcp:claude-mem
+name: Claude-Mem
+description: Persistent cross-session memory and observation search for AI agents.
+icon: claude-mem
+category: knowledge
+mcp_url: https://cmem.ai/api/mcp
+auth_kind: mcp_oauth
+capabilities: [read, write]
+docs_url: https://github.com/thedotmack/claude-mem
