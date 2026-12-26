@@ -35,6 +35,8 @@ MAX_TITLE_CHARS = 200
 _SHOWN_EARLIER = "Shown to the user, in your answer."
 #: What the model reads right after its call. Without the second sentence small models write the page into the reply too.
 SHOWN = f"{_SHOWN_EARLIER} Go on in words: no HTML, and don't repeat its table."
+#: What a later turn reads of one that went with its answer: the reader retried or edited the question.
+_GONE = "This visual is no longer shown to the user."
 #: How much of the newest visual, and of each older one, a later turn is told (tokens).
 NEWEST_TOKENS = 4_000
 OLDER_TOKENS = 200
@@ -134,7 +136,7 @@ def _shown_before(text: str, max_tokens: int) -> str:
 
 
 def with_visual_texts(history: List[Dict], conversation_id: Optional[str]) -> List[Dict]:
-    """The chat's earlier turns, each visual's call with what the visual says.
+    """The chat's earlier turns, each visual's call with what the visual says, or that it is gone.
 
     Args:
         history: The turns, oldest first. Not changed; it is returned itself when it shows no visual.
@@ -162,7 +164,11 @@ def with_visual_texts(history: List[Dict], conversation_id: Optional[str]) -> Li
 
     def told(call: Any) -> Any:
         visual = call.get("visual") if isinstance(call, dict) else None
-        text = said.get(str(visual.get("id"))) if isinstance(visual, dict) else None
+        if not isinstance(visual, dict):
+            return call
+        text = said.get(str(visual.get("id")))
+        if text is None and call.get("result") == SHOWN:
+            text = _GONE
         return {**call, "result": text} if text else call
 
     return [

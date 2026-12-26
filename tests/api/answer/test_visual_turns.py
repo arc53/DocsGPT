@@ -191,6 +191,16 @@ class TestDeleted:
         shown.ask("Something else", index=1)
         assert _holding(shown.engine, MARK) == set()
 
+    @pytest.mark.parametrize("question", ["Show it", "Show it again"])
+    def test_the_model_is_not_told_that_it_is_still_there(self, shown, question):
+        shown.rounds = [("", [_call("c2")]), ("Done.", [])]
+        shown.ask(question, index=1)
+        first, second = shown.sent[-2:]
+        [result] = [message["content"] for message in first["messages"] if message["role"] == "tool"]
+        assert result == "This visual is no longer shown to the user."
+        # The new one is.
+        assert second["messages"][-1]["content"].startswith("Shown to the user, in your answer. Go on in words")
+
     def test_not_when_a_later_question_is_edited(self, shown):
         shown.ask("Third")
         shown.ask("Third, edited", index=2)
