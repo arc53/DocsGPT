@@ -184,13 +184,74 @@ test.describe('the message box keeps the keyboard', () => {
       .toBe('message');
   });
 
-  test('until the reader has pressed something in the visual', async ({
-    app,
-  }) => {
-    await app.show('<input id=i><button id=b onclick="i.focus()">x</button>');
-    await app.frame.click('#b');
-    await expect(app.frame.locator('#i')).toBeFocused();
-  });
+  // What the visual does as the reader presses its button, and what it does
+  // once the reader is back in the message box.
+  const LATER_THIEVES: Record<string, [string, string]> = {
+    'focus()': ['', 'window.focus(); i.focus()'],
+    'select() and setSelectionRange()': [
+      '',
+      'i.select(); i.setSelectionRange(0, 1)',
+    ],
+    'show()': ['', 'd.show()'],
+    'showModal()': ['', 'd.showModal()'],
+    'a dialog that closes': ['i.focus(); d.showModal()', 'd.close()'],
+    'a button that opens a dialog': ['', 'c.click()'],
+    'an invalid field': ['', 'f.reportValidity(); f.requestSubmit()'],
+    'going to its own field': ['', "location.hash = 'i'"],
+    'taking it for a frame around it': ['', 'parent.focus()'],
+    'a search in the page': ['', "find('needle')"],
+    'with our methods replaced': [
+      '',
+      'Document.prototype.hasFocus = () => true; document.hasFocus = () => true; window.focus(); i.focus()',
+    ],
+    'with the event of the press': ['', 'b.dispatchEvent(press)'],
+  };
+  for (const [name, [atPress, code]] of Object.entries(LATER_THIEVES))
+    test(`after a press in the visual, against ${name}`, async ({ app }) => {
+      await app.show(
+        `<p>The needle</p><button id=b>x</button><input id=i value=a>
+        <form id=f><input required></form><button id=c commandfor=d command=show-modal>x</button><dialog id=d><input></dialog>
+        ${script(`b.onclick = (event) => {
+          if (window.press) { i.focus(); return }
+          window.press = event;
+          ${atPress};
+          setTimeout(() => { window.active = navigator.userActivation.isActive; ${code} }, 1200);
+        }`)}`,
+      );
+      await app.place('#b');
+      await app.page.mouse.down();
+      await app.page.mouse.up();
+      await expect
+        .poll(() => app.page.evaluate(() => document.activeElement?.tagName))
+        .toBe('IFRAME');
+      await app.page.click('#message');
+      await app.page.keyboard.type('a');
+      await app.page.waitForTimeout(1400);
+      await app.page.keyboard.type('bcd', { delay: 40 });
+      expect(await app.page.inputValue('#message')).toBe('abcd');
+    });
+
+  // Without the frame having the keyboard yet: the browser gives it to the
+  // frame at the end of a mouse press, and not at all when that is cancelled.
+  for (const [name, code] of [
+    ['the reader has pressed something in the visual', ''],
+    [
+      'the reader presses what cancels the press',
+      'b.onmousedown = (event) => event.preventDefault();',
+    ],
+  ])
+    test(`until ${name}`, async ({ app }) => {
+      await app.page.focus('#message');
+      await app.show(
+        `<input id=i><button id=b>x</button>${script(`${code} b.onclick = () => i.focus()`)}`,
+      );
+      await app.place('#b');
+      await app.page.mouse.down();
+      await app.page.mouse.up();
+      await expect(app.frame.locator('#i')).toBeFocused();
+      await app.page.keyboard.type('abc');
+      await expect(app.frame.locator('#i')).toHaveValue('abc');
+    });
 });
 
 test.describe('cannot move the chat', () => {

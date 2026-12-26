@@ -487,16 +487,26 @@ window.MutationObserver = class extends MutationObserver {
   }
 };
 
-// ---------- Guard: until the reader has pressed something in the visual, it can't take the keyboard from the message
-// box or move the chat
+// ---------- Guard: a visual can't take the keyboard from the message box or move the chat, only do so inside itself
+// while the reader is in it
 
 const activation = navigator.userActivation;
 const activationIsActive = savedGetter(UserActivation.prototype, 'isActive');
+const hasFocus = saved(Document.prototype.hasFocus);
+const phaseOf = savedGetter(Event.prototype, 'eventPhase');
+/**
+ * Whether the reader has just pressed something here and has not left since. An activation goes on for seconds after
+ * the reader clicked the message box, so the frame must have the keyboard too. It has none yet in a press that the
+ * visual cancels. An event that a script sends again is no longer trusted.
+ */
+const readerIsHere = () =>
+  activationIsActive(activation) && (hasFocus(document) || (!!press?.isTrusted && phaseOf(press) > 0));
+const focusFrame = saved(window.focus);
 const afterPress = (prototype, name, instead = () => {}) => {
   const method = prototype?.[name];
   if (!method) return;
   lock(prototype, name, function (...args) {
-    return apply(activationIsActive(activation) ? method : instead, this, args);
+    return apply(readerIsHere() ? method : instead, this, args);
   });
 };
 afterPress(window, 'focus');
@@ -516,7 +526,7 @@ for (const type of ['invalid', 'command'])
   addEventListener(
     type,
     (event) => {
-      if (!activationIsActive(activation)) preventDefault(event);
+      if (!readerIsHere()) preventDefault(event);
     },
     true,
   );
@@ -546,7 +556,7 @@ let unaskedMoves = 0;
 addEventListener(
   'hashchange',
   () => {
-    if (!activationIsActive(activation) && ++unaskedMoves > MAX_UNASKED_MOVES) send('stopped');
+    if (!readerIsHere() && ++unaskedMoves > MAX_UNASKED_MOVES) send('stopped');
   },
   true,
 );
@@ -639,7 +649,8 @@ const sendSlider = (slider) => {
   const name = label ? labelWords(label) : slider.getAttribute('aria-label');
   if (!name) return;
   if (!sliderNumbers.has(slider)) sliderNumbers.set(slider, movedSliders++);
-  if (!document.hasFocus()) window.focus(); // a finger moves a slider without giving the frame the focus
+  // A finger moves a slider without giving the frame the focus.
+  if (!hasFocus(document) && activationIsActive(activation)) focusFrame(window);
   send('slider', { slider: sliderNumbers.get(slider), label: name, value: slider.valueAsNumber, shown });
 };
 addEventListener(

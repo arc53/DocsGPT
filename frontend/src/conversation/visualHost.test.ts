@@ -224,6 +224,28 @@ it('waits for a click when the visual froze its tab last time', async () => {
   expect(frame()).not.toBeNull();
 });
 
+it.each([
+  ['gives the keyboard back to the field', 'mouse', '', true],
+  ['leaves it where a finger may have put it', 'touch', '', false],
+  ['leaves it where the Tab key may have put it', 'mouse', 'Tab', false],
+])('a frame takes the keyboard: %s', async (_, pointerType, key, back) => {
+  const field = document.body.appendChild(document.createElement('textarea'));
+  await started();
+  const moved = new MouseEvent('pointermove');
+  Object.defineProperty(moved, 'pointerType', { value: pointerType });
+  window.dispatchEvent(moved);
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: key || 'a' }));
+  field.focus();
+  field.blur(); // the simulated browser doesn't do it by itself
+  const focused = vi.spyOn(document, 'activeElement', 'get');
+  focused.mockReturnValue(frame());
+  window.dispatchEvent(new Event('blur'));
+  await vi.advanceTimersByTimeAsync(10);
+  focused.mockRestore();
+  expect(document.activeElement === field).toBe(back);
+  field.remove();
+});
+
 it('takes an export only as the answer to its question', async () => {
   await started();
   tell('export', { format: 'csv', data: 'unasked' });

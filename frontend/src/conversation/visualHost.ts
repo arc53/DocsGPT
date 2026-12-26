@@ -35,6 +35,7 @@ const EXPORT_TIMEOUT_MS = 5000;
 const RELOAD_TRIES = 3;
 const MAX_FOCUS_TAKEN = 3;
 const FOCUS_WINDOW_MS = 10_000;
+const SAME_MOMENT_MS = 100;
 
 /**
  * What happens in a visual. `message` and `host` come from its own code: show
@@ -139,10 +140,41 @@ function startWatching() {
     document.hidden ? rest() : running().forEach((visual) => visual.resume()),
   );
 
-  // Firefox tells who has the keyboard now only after the event.
-  addEventListener('blur', () =>
-    setTimeout(() => running().forEach((visual) => visual.checkFocus())),
+  // The field that a frame took the keyboard from. Only for a reader with a
+  // mouse: a finger on the frame, the Tab key and a screen reader can also move
+  // the focus there, and the app can't tell them from the visual.
+  let byMouse = false;
+  let left: { field: EventTarget | null; at: number } | undefined;
+  for (const type of ['pointermove', 'pointerdown'] as const)
+    addEventListener(
+      type,
+      (event) => (byMouse = event.pointerType === 'mouse'),
+      true,
+    );
+  addEventListener(
+    'keydown',
+    (event) => {
+      if (event.key === 'Tab') byMouse = false;
+    },
+    true,
   );
+  addEventListener('focusout', ({ target }) => {
+    left = { field: target, at: now() };
+  });
+  // Firefox tells who has the keyboard now only after the event.
+  addEventListener('blur', () => {
+    const field = left?.field;
+    const lostByMouse =
+      byMouse &&
+      now() - (left?.at ?? 0) < SAME_MOMENT_MS &&
+      (field instanceof HTMLTextAreaElement ||
+        field instanceof HTMLInputElement);
+    setTimeout(() =>
+      running().forEach((visual) =>
+        visual.checkFocus(lostByMouse ? field : undefined),
+      ),
+    );
+  });
 
   // No frame may take a file dragged over the window: the browser would open
   // it in a new tab.
@@ -295,11 +327,11 @@ export class Visual {
   }
 
   /**
-   * In Firefox a frame can take the keyboard by itself, and the frame can't
-   * prevent it. One that takes it again and again is stopped: nobody could
-   * write a message.
+   * A frame has ways to take the keyboard by itself that nothing in it can
+   * prevent. So `field`, which lost it, gets it back, and a visual that takes it
+   * again and again is stopped: nobody could write a message.
    */
-  checkFocus() {
+  checkFocus(field?: HTMLElement) {
     const { run } = this;
     if (!run || !this.hasFocus(run) || run.frame.matches(':hover')) return;
     run.focusTaken = [
@@ -307,6 +339,7 @@ export class Visual {
       now(),
     ];
     if (run.focusTaken.length > MAX_FOCUS_TAKEN) this.stop('loop');
+    field?.focus({ preventScroll: true });
   }
 
   letPointerPast(past: boolean) {

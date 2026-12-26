@@ -53,7 +53,7 @@ told about must keep working.
 | Open a link, a window or a download | The sandbox. Links are shown as text with the address next to it, and a click that a script makes on one is cancelled before it starts: Safari connects to a link's host before the sandbox stops the new window. A video can't go into a window of its own |
 | Ask for a password, a card, a code or a file | Such fields are removed, also when a script makes them later. No field can become a file field, and no script can click one |
 | Read or fill the clipboard | The clipboard interface is removed. The reader can still copy text |
-| Take the keyboard or move the chat by itself | Focus and scrolling wait for the reader's first press in the visual |
+| Take the keyboard or move the chat by itself | Focus and scrolling need a press of the reader in the visual, just before, and that the reader is still there. What `inner-frame.js` can't prevent `visualHost.ts` undoes: it gives the keyboard back to the message box |
 | Grow without end, or flood the app | `visualHost.ts` limits the height and the number of messages |
 | Hold the browser with a loop | `loop-guard.js` stops it after a second; `visualHost.ts` removes a frame that doesn't answer |
 
@@ -96,8 +96,12 @@ It then stands above the message box like any other label.
   that backtracks for ever, a function that awaits and calls itself, code made from a string, one huge built-in call.
   Chrome and Edge run the frame in a process of its own and stay usable. After a freeze the visual doesn't start by
   itself again.
-- **In Firefox a visual can still take the keyboard a few times,** with `location.hash` or `parent.focus()`. What is
-  typed there stays in the frame. One that does it again and again is stopped.
+- **A visual can still take the keyboard for a moment,** with `location.hash`, `parent.focus()` or a dialog that closes:
+  in Firefox at any time, in other browsers in the seconds after a press. The app gives it back, but a letter typed at
+  that moment lands in the visual. On a touch screen, after the Tab key, or while the mouse rests on the visual, the
+  app can't tell this from the reader's own step, and the visual has the keyboard until the reader goes back to the
+  message box. What is typed there stays in the frame, or gets into a slider's label (see above). A visual that does it
+  again and again is stopped.
 - **A visual can give the keyboard to another frame in the chat** that isn't a visual, in every browser.
 - **A visual can add steps to the history of the tab** with `location.hash`, so that the reader has to press Back more
   than once.
