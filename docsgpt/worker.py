@@ -46,7 +46,12 @@ from docsgpt.parser.embedding_pipeline import (
     embed_and_store_documents,
     sanitize_content,
 )
-from docsgpt.parser.file.base_parser import DocumentParseError, NoTextLayerError, OcrRefusedError
+from docsgpt.parser.file.base_parser import (
+    DocumentParseError,
+    NoTextLayerError,
+    OcrRefusedError,
+    TransientParseError,
+)
 from docsgpt.parser.file.bulk import SimpleDirectoryReader, get_default_file_extractor
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS, is_attachment_archive
 from docsgpt.parser.file.ocr_parser import OcrLanguageError
@@ -438,8 +443,10 @@ def _celery_will_retry(task: Any, error: Optional[BaseException]) -> bool:
     """Whether Celery's autoretry runs ``task`` again after ``error``.
 
     Mirrors ``celery.app.autoretry``: an error in ``autoretry_for`` and not
-    in ``dont_autoretry_for``, with attempts left. Anything it can't read
-    (a direct call, a test double) counts as the last attempt.
+    in ``dont_autoretry_for``, with attempts left. A durable task that
+    re-issues ``TransientParseError`` itself still has attempts left at the
+    same point ``_is_final_attempt`` says otherwise. Anything it can't
+    read (a direct call, a test double) counts as the last attempt.
 
     Args:
         task: The bound Celery task (the worker's ``self``).
@@ -454,6 +461,11 @@ def _celery_will_retry(task: Any, error: Optional[BaseException]) -> bool:
         return False
     if retries >= max_retries:
         return False
+    if (
+        getattr(task, "_retries_transient_parse_error", False) is True
+        and isinstance(error, TransientParseError)
+    ):
+        return True
     autoretry_for = getattr(task, "autoretry_for", ())
     dont_autoretry_for = getattr(task, "dont_autoretry_for", ())
     if not isinstance(autoretry_for, tuple) or not isinstance(dont_autoretry_for, tuple):
@@ -1637,19 +1649,20 @@ def ingest_worker(
             raise
         logging.error(f"Error in ingest_worker: {e}", exc_info=True)
         close_failed_ingest_progress(source_id_for_events, task=self, error=e)
-        _publish_source_event(
-            user,
-            actor_id,
-            "source.ingest.failed",
-            {
-                "source_id": source_id_for_events,
-                "filename": filename,
-                "operation": "upload",
-                "error": str(e)[:1024],
-                **_source_failure_fields(e, file_name_map),
-            },
-            scope={"kind": "source", "id": source_id_for_events},
-        )
+        if not _celery_will_retry(self, e):
+            _publish_source_event(
+                user,
+                actor_id,
+                "source.ingest.failed",
+                {
+                    "source_id": source_id_for_events,
+                    "filename": filename,
+                    "operation": "upload",
+                    "error": str(e)[:1024],
+                    **_source_failure_fields(e, file_name_map),
+                },
+                scope={"kind": "source", "id": source_id_for_events},
+            )
         raise
     return {
         "directory": directory,
@@ -2228,6 +2241,10 @@ def reingest_source_worker(
                                     finally:
                                         # Spent whether or not every file parsed.
                                         _save_source_ocr(str(source_id), user, ocr_tally)
+                            except TransientParseError:
+                                # Let it out: the retry reads them again, and the
+                                # edited files' old chunks stay searchable until then.
+                                raise
                             except DocumentParseError:
                                 # None of them could be parsed; each is listed below.
                                 raw_docs_new = []
@@ -2328,6 +2345,8 @@ def reingest_source_worker(
                             logging.info(
                                 f"Added {added} chunks from {len(files_to_embed)} new or edited files"
                             )
+                    except TransientParseError:
+                        raise
                     except Exception as e:
                         logging.error(
                             f"Error during ingestion of new files: {e}", exc_info=True
@@ -2468,19 +2487,20 @@ def reingest_source_worker(
     except Exception as e:
         logging.error(f"Error in reingest_source_worker: {e}", exc_info=True)
         close_failed_ingest_progress(source_id, task=self, error=e)
-        _publish_source_event(
-            user, actor_id,
-            "source.ingest.failed",
-            {
-                "source_id": str(source_id),
-                "name": source_name,
-                "filename": source_name,
-                "operation": "reingest",
-                "error": str(e)[:1024],
-                **_source_failure_fields(e, file_name_map),
-            },
-            scope={"kind": "source", "id": str(source_id)},
-        )
+        if not _celery_will_retry(self, e):
+            _publish_source_event(
+                user, actor_id,
+                "source.ingest.failed",
+                {
+                    "source_id": str(source_id),
+                    "name": source_name,
+                    "filename": source_name,
+                    "operation": "reingest",
+                    "error": str(e)[:1024],
+                    **_source_failure_fields(e, file_name_map),
+                },
+                scope={"kind": "source", "id": str(source_id)},
+            )
         raise
     finally:
         held.close()
@@ -6976,16 +6996,17 @@ def _single_attachment_worker(self, file_info, user, *, emit_events: bool = True
             extra={"user": user},
         )
         record_attachment_failure(user, file_info, e, parser=parser_name)
-        publish(
-            user,
-            "attachment.failed",
-            {
-                "attachment_id": str(attachment_id),
-                "filename": filename,
-                **attachment_failure(e, filename),
-            },
-            scope={"kind": "attachment", "id": str(attachment_id)},
-        )
+        if not _celery_will_retry(self, e):
+            publish(
+                user,
+                "attachment.failed",
+                {
+                    "attachment_id": str(attachment_id),
+                    "filename": filename,
+                    **attachment_failure(e, filename),
+                },
+                scope={"kind": "attachment", "id": str(attachment_id)},
+            )
         raise
 
 
@@ -7219,14 +7240,21 @@ def _is_final_attempt(task: Any, exc: BaseException) -> bool:
         True when the exception is not retried or the retries are spent.
     """
     no_retry = tuple(getattr(task, "dont_autoretry_for", None) or ())
+    max_retries = getattr(task, "max_retries", None)
+    max_is_int = isinstance(max_retries, int) and not isinstance(max_retries, bool)
+    retries = getattr(getattr(task, "request", None), "retries", 0) or 0
+    retries_is_int = isinstance(retries, int) and not isinstance(retries, bool)
+    # ``_DurableTask`` re-issues a ``TransientParseError`` retry in ``__call__``,
+    # out of band of ``dont_autoretry_for``, so its transient failure is only
+    # final once the retries are spent (its base class is otherwise in no_retry).
+    if getattr(task, "_retries_transient_parse_error", False) is True and isinstance(exc, TransientParseError):
+        return not max_is_int or not retries_is_int or retries >= max_retries
     if no_retry and isinstance(exc, no_retry):
         return True
-    max_retries = getattr(task, "max_retries", None)
-    if not isinstance(max_retries, int) or isinstance(max_retries, bool):
+    if not max_is_int:
         # No retry settings (a stand-in, a task that retries forever is not ours): never retried.
         return True
-    retries = getattr(getattr(task, "request", None), "retries", 0) or 0
-    return not isinstance(retries, int) or retries >= max_retries
+    return not retries_is_int or retries >= max_retries
 
 
 def _apply_archive_outcomes(
