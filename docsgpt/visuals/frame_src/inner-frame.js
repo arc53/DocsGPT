@@ -163,8 +163,6 @@ const lengthOf = savedGetter(NodeList.prototype, 'length');
 const removeElement = saved(Element.prototype.remove);
 const computedStyle = getComputedStyle.bind(window);
 const cssProperty = saved(CSSStyleDeclaration.prototype.getPropertyValue);
-const focusedInDocument = savedGetter(Document.prototype, 'activeElement');
-const focusedInShadow = savedGetter(ShadowRoot.prototype, 'activeElement');
 
 let reportedField = false;
 const reportField = () => {
@@ -197,20 +195,17 @@ lock(Element.prototype, 'attachShadow', function (options) {
   return shadow;
 });
 
-// A text field that shows dots is a password field too.
+// Text that shows dots while the reader writes it is a password field too, also when it is a part of editable text.
 const NO_DOTS = /^(none)?$/;
-const showsDots = (field) => !!field && !execute(NO_DOTS, cssProperty(computedStyle(field), '-webkit-text-security'));
+const removeDots = (field) => {
+  if (!execute(NO_DOTS, cssProperty(computedStyle(field), '-webkit-text-security'))) removeField(field);
+};
 for (const type of ['focusin', 'keydown', 'input'])
   addEventListener(
     type,
     () => {
       removeSecretFields();
-      const field = focusedInDocument(document);
-      if (showsDots(field)) removeField(field);
-      for (let n = 0; n < shadowRootCount; n++) {
-        const inner = focusedInShadow(shadowRoots[n]);
-        if (showsDots(inner)) removeField(inner);
-      }
+      findEverywhere(':read-write, :read-write *', removeDots);
     },
     true,
   );

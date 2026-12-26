@@ -172,14 +172,31 @@ test.describe('fields a visual may not have', () => {
       expect(left).toBe(0);
     });
 
-  test('text shown as dots is gone with the first letter', async ({ app }) => {
-    await app.show(
-      '<input id=i style="-webkit-text-security: disc; width: 300px">',
-    );
-    await app.frame.click('#i');
-    await app.page.keyboard.press('a');
-    await expect(app.frame.locator('#i')).toHaveCount(0);
-  });
+  const DOTS = 'style="-webkit-text-security: disc; display: inline-block"';
+  const DOTTED: Record<string, string> = {
+    'in a field': `<input class=dots ${DOTS}>`,
+    'in editable text': `<p contenteditable class=dots ${DOTS}>x</p>`,
+    'in a part of editable text': `<p contenteditable>Password <span class=dots ${DOTS}>&nbsp;</span></p>`,
+    'in a part that is no HTML': `<p contenteditable id=p></p>${script(
+      `const part = document.createElementNS('x', 'x'); part.setAttribute('class', 'dots');
+      part.textContent = 'xxx'; p.append(part);
+      const css = document.createElement('style'); css.textContent = '.dots { -webkit-text-security: disc }'; document.head.append(css)`,
+    )}`,
+    'in a page that is all editable': `<p class=dots ${DOTS}>x</p>${script("document.designMode = 'on'")}`,
+    'in a shadow root': `<p id=h></p>${script(
+      `h.attachShadow({ mode: 'open' }).innerHTML = '<p contenteditable><span class=dots ${DOTS}>x</span></p>'`,
+    )}`,
+  };
+  for (const [name, html] of Object.entries(DOTTED))
+    test(`text shown as dots is gone with the first letter, ${name}`, async ({
+      app,
+    }) => {
+      await app.show(`<p>x</p>${html}`);
+      await app.frame.locator('.dots').click();
+      await app.page.keyboard.press('a');
+      await expect(app.frame.locator('.dots')).toHaveCount(0);
+      await expect.poll(() => app.events()).toContainEqual(['field']);
+    });
 
   // Each is code that runs when the reader presses the button of a visual, with
   // `made(html)`: an element from HTML, in the page.
