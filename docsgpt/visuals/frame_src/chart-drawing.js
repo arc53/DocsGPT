@@ -280,6 +280,7 @@ function drawBars(view, width) {
   const left = names + (low < 0 ? room : 0);
   const span = Math.max(width - left - (high > 0 || low === 0 ? room : 0), 20);
   const x = (value) => left + ((value - low) / (high - low || 1)) * span;
+  const noneAbove = low < 0 && high === 0; // a zero then has its number on the left too: there is no room on the right
 
   const barHeight = sideBySide ? 16 : oneStrip ? 24 : 20;
   const groupHeight = sideBySide ? (barHeight + PART_GAP) * count - PART_GAP : barHeight;
@@ -303,7 +304,7 @@ function drawBars(view, width) {
         group.append(drawBar(barLeft, top, Math.max(length - gap, 1), barHeight, barColor(view, one, row)));
       }
       if (sideBySide) {
-        const below = to < from;
+        const below = noneAbove || to < from;
         group.append(
           drawText(below ? x(to) - 8 : x(to) + 8, top + barHeight / 2 + 4, numbers[i][n] || '—', {
             'text-anchor': below ? 'end' : undefined,
@@ -315,7 +316,7 @@ function drawBars(view, width) {
     const furthest = Math.max(...parts.map((part) => part.to));
     if (!sideBySide && numbers[i].length) {
       const lowest = Math.min(...parts.map((part) => part.to));
-      const below = furthest <= 0 && lowest < 0;
+      const below = noneAbove || (furthest <= 0 && lowest < 0);
       group.append(
         drawText(below ? x(lowest) - 8 : x(Math.max(furthest, 0)) + 8, middle + 4, numbers[i][0], {
           'text-anchor': below ? 'end' : undefined,

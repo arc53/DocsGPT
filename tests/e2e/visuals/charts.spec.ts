@@ -249,6 +249,31 @@ for (const width of [330, 720])
       }
   });
 
+test('a zero stays in a chart whose other numbers are below zero', async ({
+  app,
+}) => {
+  for (const [head, ...rows] of [
+    ['<th>Change', '<td>-12.4%', '<td>0%', '<td>n/a'],
+    ['<th>2025<th>2026', '<td>-9%<td>-4%', '<td>0%<td>0%', '<td><td>-1%'],
+  ]) {
+    await app.show(
+      `<table data-chart="bars"><tr><th>Team${head}${rows
+        .map((cells, i) => `<tr><td>${'ABC'[i]}${cells}`)
+        .join('')}</table>`,
+    );
+    const { ends, right } = await app.frame
+      .locator('.chart-plot')
+      .evaluate((plot) => ({
+        ends: [...plot.querySelectorAll('text')].map(
+          (text) => text.getBoundingClientRect().right,
+        ),
+        right: plot.getBoundingClientRect().right,
+      }));
+    expect(ends.length).toBeGreaterThan(5);
+    expect(Math.max(...ends)).toBeLessThan(right);
+  }
+});
+
 test('a new theme or width needs no second chart', async ({ app }) => {
   await app.show(FEES);
   const fill = () =>
