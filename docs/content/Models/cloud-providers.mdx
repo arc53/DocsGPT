@@ -59,7 +59,7 @@ DocsGPT offers direct, streamlined support for the following cloud LLM providers
 
 The Google provider uses a Gemini API key from Google AI Studio. Vertex AI credentials (a project, a location and a service account) are not supported.
 
-DocsGPT also ships a **model catalog** (`docsgpt/core/models/*.yaml`) that the in-app model picker reads. It includes DeepSeek, Alibaba Qwen, Z.ai GLM and [TrustedRouter](https://trustedrouter.com?utm_source=docsgpt) models, which appear once their key is set; see the table below.
+DocsGPT also ships a **model catalog** (`docsgpt/core/models/*.yaml`) that the in-app model picker reads. It includes DeepSeek, Alibaba Qwen, Z.ai GLM and [TrustedRouter](https://trustedrouter.com) models, which appear once their key is set; see the table below.
 
 ## Provider API keys
 
@@ -80,7 +80,7 @@ Each provider's models are registered when its key is set. `API_KEY` counts as t
 
 With `LLM_NAME` unset, `LLM_PROVIDER` decides the default. With `LLM_PROVIDER=openai`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` both set, both providers appear in the picker and `gpt-5.5` is the default. To make a DeepSeek, Qwen or GLM model the default, set `LLM_NAME` to its id (for example `LLM_NAME=deepseek-v4-flash`).
 
-TrustedRouter ids carry a `trustedrouter/` prefix so they never replace the same model from another provider. To offer another model from [its list](https://api.trustedrouter.com/v1/models), copy an entry of `trustedrouter.yaml` into a model YAML and change `upstream_model_id`.
+TrustedRouter ids carry a `trustedrouter/` prefix so they never replace the same model from another provider. To offer another model from [its list](https://api.trustedrouter.com/v1/models), copy an entry of `trustedrouter.yaml` into a model YAML and change both `id` (to a new `trustedrouter/...` id) and `upstream_model_id`, then update its name, capabilities and pricing. An entry that keeps the old `id` replaces the built-in model instead of adding one.
 
 To add a provider or model that is not in the catalog, write a model YAML and load it with [`MODELS_CONFIG_DIR`](/Deploying/DocsGPT-Settings#adding-custom-models-models_config_dir).
 
