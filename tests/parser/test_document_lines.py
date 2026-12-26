@@ -171,6 +171,25 @@ def mixed_ocr_enabled(monkeypatch):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("empty", ["", "  \n\t"])
+def test_empty_selective_ocr_marks_page_incomplete(monkeypatch, mixed_ocr_enabled, empty):
+    from docsgpt.parser import document_reader
+
+    class _Parser:
+        ocr_enabled = True
+        parser_config_set = True
+
+        def ocr_pages(self, path, indices, skip_failed=False):
+            assert indices == [1, 2]
+            return {1: "Recognised", 2: empty}
+
+    monkeypatch.setattr(document_reader, "_pick_parser", lambda *a, **kw: _Parser())
+    result = extract_document_lines(_mixed_pdf_bytes(two_scans=True), "mixed.pdf")
+    assert result["lines"] == ["(p.1) First text", "(p.2) Recognised", "(p.4) Last text"]
+    assert result["ocr_skipped"] == {"reason": "failed", "pages": 1}
+
+
+@pytest.mark.unit
 def test_mixed_pdf_rate_limit_keeps_text_and_marks_ocr_skipped(monkeypatch, mixed_ocr_enabled):
     from docsgpt.parser import document_reader
     from docsgpt.parser.file.ocr_parser import OcrRateLimitedError

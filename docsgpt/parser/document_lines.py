@@ -404,6 +404,8 @@ def _ocr_missing_pdf_pages(data: bytes, safe_name: str, indices: List[int]) -> D
             _ocr_skipped.set({"reason": "failed", "pages": len(indices)})
             return {}
         # Cleanup can fail after OCR succeeded. Keep the paid results.
+    # An empty OCR response cannot establish that a scanned page was read.
+    texts = {index: text for index, text in texts.items() if text and text.strip()}
     refused = getattr(parser, "last_ocr_refused", None)
     warning = (getattr(parser, "last_ocr_usage", None) or {}).get("ocr_language_warning")
     if refused:

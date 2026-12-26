@@ -664,7 +664,10 @@ class TestExtractorWiring:
 @pytest.mark.unit
 class TestScannedPageProbe:
     @pytest.mark.parametrize("lock_wait", [0, 1])
-    def test_reader_resumes_shared_pages_after_rate_limit_without_redis(self, tmp_path, monkeypatch, settings, lock_wait):
+    @pytest.mark.parametrize("separate_runs", [False, True])
+    def test_reader_resumes_shared_pages_after_rate_limit_without_redis(
+        self, tmp_path, monkeypatch, settings, lock_wait, separate_runs,
+    ):
         from docsgpt.parser import parse_cache
         from docsgpt.parser.file import bulk
         from tests.parser.file.test_deepseek_ocr_api import _image_pdf as tagged_pdf
@@ -696,6 +699,16 @@ class TestScannedPageProbe:
         reader = bulk.SimpleDirectoryReader(
             input_files=[str(pdf)], file_extractor={".pdf": parser}, parse_cache_user="alice", build_structure=False,
         )
+        if separate_runs:
+            # A new parser and reader have no attempt-local progress to reuse.
+            with pytest.raises(op.OcrRateLimitedError):
+                reader._read_file(pdf)
+            assert set(checkpoint) == {0, 1, 2, 3}
+            parser = op.NativeOcrPdfParser(engine=engine)
+            reader = bulk.SimpleDirectoryReader(
+                input_files=[str(pdf)], file_extractor={".pdf": parser},
+                parse_cache_user="alice", build_structure=False,
+            )
         docs = reader.load_data()
         assert engine.sent == [0, 1, 2, 3, 4, 4]
         assert set(writes[0]) == {0, 1, 2, 3}
