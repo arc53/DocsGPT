@@ -169,8 +169,8 @@ export default function AgentPreview() {
     } else setLastQueryReturnedErr(false);
   }, [queries]);
   return (
-    <div className="relative h-full w-full">
-      <div className="scrollbar-overlay absolute inset-0 bottom-[180px] overflow-hidden px-4 pt-4 [&>div>div]:w-full! [&>div>div]:max-w-none!">
+    <div className="flex h-full w-full flex-col">
+      <div className="scrollbar-overlay min-h-0 flex-1 overflow-hidden px-4 pt-4 [&>div>div]:w-full! [&>div>div]:max-w-none!">
         {queries.length === 0 ? (
           <section className="flex h-full flex-col">
             <div className="flex grow items-center justify-center">
@@ -201,7 +201,7 @@ export default function AgentPreview() {
           </MovedSlidersContext.Provider>
         )}
       </div>
-      <div className="absolute right-0 bottom-0 left-0 flex w-full flex-col gap-4 pb-2">
+      <div className="flex w-full flex-col gap-4 pb-2">
         <div className="flex w-full flex-col items-start px-4">
           {sliders.values.length > 0 && !answeringQuestion && (
             <SliderValues

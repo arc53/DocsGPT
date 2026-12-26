@@ -123,6 +123,16 @@ describe('AgentPreview starters', () => {
     expect(redux.dispatch).toHaveBeenCalledWith(addQuery({ prompt: QUESTION }));
   });
 
+  // Of any height: moved sliders or files make the composer's part taller.
+  it('gives the messages the room above the composer, never under it', async () => {
+    await render();
+    const [messages, below] = container.firstElementChild!.children;
+    expect(messages.className).toMatch(/min-h-0 flex-1/);
+    expect(below.textContent).toContain('agents.preview.testMessage');
+    for (const part of [messages, below])
+      expect(part.className).not.toContain('absolute');
+  });
+
   it('shows a moved slider and sends it with the next question', async () => {
     redux.values.set(selectPreviewQueries, [{ prompt: 'q', response: 'a' }]);
     await render();
