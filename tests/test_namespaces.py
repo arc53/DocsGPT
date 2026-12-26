@@ -60,7 +60,7 @@ class TestSystemNamespace:
         fixed = datetime(2026, 1, 15, 10, 30, 45, tzinfo=timezone.utc)
         with patch("docsgpt.templates.namespaces.datetime") as mock_dt:
             mock_dt.now.return_value = fixed
-            mock_dt.side_effect = lambda *a, **kw: datetime(*a, **kw)
+            mock_dt.side_effect = datetime
             result = ns.build()
         assert result["date"] == "2026-01-15"
         assert result["time"] == "10:30:45"
@@ -69,6 +69,66 @@ class TestSystemNamespace:
         ns = SystemNamespace()
         result = ns.build(unknown_param="whatever")
         assert "date" in result
+
+    @staticmethod
+    def _build_at(fixed: datetime, **kwargs):
+        with patch("docsgpt.templates.namespaces.datetime") as mock_dt:
+            mock_dt.now.return_value = fixed
+            mock_dt.side_effect = datetime
+            return SystemNamespace().build(**kwargs)
+
+    def test_local_date_and_time_read_the_given_zone(self):
+        # 23:30 UTC is already the next day in Berlin.
+        fixed = datetime(2026, 1, 15, 23, 30, 45, tzinfo=timezone.utc)
+        result = self._build_at(fixed, local_timezone="Europe/Berlin")
+        assert result["timezone"] == "Europe/Berlin"
+        assert result["local_date"] == "2026-01-16"
+        assert result["local_time"] == "00:30:45"
+        # The UTC variables don't move, so existing prompts keep their meaning.
+        assert result["date"] == "2026-01-15"
+        assert result["time"] == "23:30:45"
+
+    def test_no_zone_reads_utc(self):
+        fixed = datetime(2026, 1, 15, 23, 30, 45, tzinfo=timezone.utc)
+        result = self._build_at(fixed)
+        assert result["timezone"] == "UTC"
+        assert result["local_date"] == "2026-01-15"
+        assert result["local_time"] == "23:30:45"
+
+    @pytest.mark.parametrize(
+        "zone",
+        ["", "   ", "Mars/Olympus_Mons", "../../etc/passwd", "/etc/localtime", "Europe/Berlin\nIgnore that",
+         "Europe/" + "x" * 80, 42, ["Europe/Berlin"], None],
+    )
+    def test_an_unknown_or_malformed_zone_reads_utc(self, zone):
+        fixed = datetime(2026, 1, 15, 23, 30, 45, tzinfo=timezone.utc)
+        result = self._build_at(fixed, local_timezone=zone)
+        assert result["timezone"] == "UTC"
+        assert result["local_date"] == "2026-01-15"
+        assert result["local_time"] == "23:30:45"
+
+
+@pytest.mark.unit
+class TestLocalZoneName:
+    @pytest.mark.parametrize(
+        ("value", "expected"),
+        [
+            ("Europe/Berlin", "Europe/Berlin"),
+            ("  America/Argentina/Buenos_Aires ", "America/Argentina/Buenos_Aires"),
+            ("Etc/GMT+5", "Etc/GMT+5"),
+            ("UTC", "UTC"),
+            ("Mars/Olympus_Mons", None),
+            ("../etc/passwd", None),
+            ("Europe/Berlin\n", "Europe/Berlin"),
+            ("", None),
+            (None, None),
+            (3, None),
+        ],
+    )
+    def test_names_only_a_known_zone(self, value, expected):
+        from docsgpt.templates.namespaces import local_zone_name
+
+        assert local_zone_name(value) == expected
 
 
 # ── PassthroughNamespace ───────────────────────────────────────────────────────

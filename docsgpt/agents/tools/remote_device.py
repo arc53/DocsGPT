@@ -231,20 +231,18 @@ class RemoteDeviceTool(Tool):
             "approval_mode": effective_mode,
             "issued_at": datetime.now(timezone.utc).isoformat(),
         }
-        broker = get_broker()
-        # A command that may become a background job keeps its broker keys for the job's lifetime.
-        ttl = (device_job_max_ms() // 1000 + KEY_MARGIN_SECONDS) if explicit else None
-        inv = broker.dispatch_invocation(self.device_id, self.user_id, envelope, ttl_seconds=ttl)
-        dispatched_at = time.time()
+        invocation_id = envelope["invocation_id"]
 
         from docsgpt.monitors.secret_refs import redact_active
 
+        # The row goes in before the command is queued: the device's answer
+        # (record_decision) can arrive before this process runs another line.
         try:
             with db_session() as conn:
                 DeviceAuditLogRepository(conn).record_dispatch(
                     device_id=self.device_id,
                     user_id=self.user_id,
-                    invocation_id=inv.invocation_id,
+                    invocation_id=invocation_id,
                     # A secret filled into the command is recorded as its reference.
                     command=redact_active(command),
                     working_dir=redact_active(working_directory),
@@ -254,7 +252,22 @@ class RemoteDeviceTool(Tool):
                     issued_at=datetime.now(timezone.utc),
                 )
         except Exception:
-            logger.exception("audit record_dispatch failed for %s", inv.invocation_id)
+            logger.exception("audit record_dispatch failed for %s", invocation_id)
+
+        broker = get_broker()
+        # A command that may become a background job keeps its broker keys for the job's lifetime.
+        ttl = (device_job_max_ms() // 1000 + KEY_MARGIN_SECONDS) if explicit else None
+        inv = broker.dispatch_invocation(self.device_id, self.user_id, envelope, ttl_seconds=ttl)
+        dispatched_at = time.time()
+        if inv.completed and inv.error:
+            # The command never reached the queue: say so on its row.
+            try:
+                with db_session() as conn:
+                    DeviceAuditLogRepository(conn).record_result(
+                        invocation_id, finished_at=datetime.now(timezone.utc), error=inv.error,
+                    )
+            except Exception:
+                logger.exception("audit record_result (dispatch failed) failed for %s", invocation_id)
 
         if call is not None:
             return self._follow(broker, inv, device, timeout_ms, call, dispatched_at)

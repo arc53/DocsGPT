@@ -29,7 +29,7 @@ class SearchResource(Resource):
                 required=True, description="API key for authentication"
             ),
             "chunks": fields.Integer(
-                required=False, default=5, description="Number of results to return"
+                required=False, default=5, description="Number of results to return, at most 50"
             ),
         },
     )

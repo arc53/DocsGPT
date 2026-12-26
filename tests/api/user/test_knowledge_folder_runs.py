@@ -163,6 +163,7 @@ class TestWorkflowNodes:
         engine = WorkflowEngine.__new__(WorkflowEngine)
         engine.agent = SimpleNamespace(
             workflow_row=WorkflowsRepository(pg_conn).get_by_id(str(wf["id"])),
+            model_id="run-model", model_user_id=OWNER,
             _resolve_owner_id=lambda: OWNER, user=OWNER, decoded_token={"sub": OWNER},
         )
         return engine
@@ -198,6 +199,8 @@ class TestWorkflowNodes:
         ) as create:
             engine._retrieve_node_sources(AgentNodeConfig(folders=[folder]))
         assert create.call_args.kwargs["source"] == {"active_docs": [sid]}
+        assert create.call_args.kwargs["model_id"] == "run-model"
+        assert create.call_args.kwargs["model_user_id"] == OWNER
 
 
 class TestAgentlessChat:

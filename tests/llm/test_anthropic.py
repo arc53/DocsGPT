@@ -10,15 +10,13 @@ Covers the migration off the retired Text Completions API:
   - provider-reported token usage
 """
 
-import sys
 import types
 
 import pytest
-from anthropic import transform_schema as _real_transform_schema
 
 
 # ---------------------------------------------------------------------------
-# Fake anthropic module
+# Fake Anthropic client
 # ---------------------------------------------------------------------------
 
 
@@ -162,24 +160,10 @@ class _FakeAnthropic:
 
 
 @pytest.fixture(autouse=True)
-def patch_anthropic():
-    fake = types.ModuleType("anthropic")
-    fake.Anthropic = _FakeAnthropic
-    fake.DefaultHttpxClient = lambda **kwargs: kwargs
-    # The real schema transformer: pure, and it is what pins the wire shape.
-    fake.transform_schema = _real_transform_schema
-
-    modules_to_remove = [key for key in sys.modules if key.startswith("anthropic")]
-    for key in modules_to_remove:
-        sys.modules.pop(key, None)
-    sys.modules["anthropic"] = fake
-
-    if "docsgpt.llm.anthropic" in sys.modules:
-        del sys.modules["docsgpt.llm.anthropic"]
-    yield
-    sys.modules.pop("anthropic", None)
-    if "docsgpt.llm.anthropic" in sys.modules:
-        del sys.modules["docsgpt.llm.anthropic"]
+def patch_anthropic(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Stub the SDK clients while keeping the registered provider and real schema transformer."""
+    monkeypatch.setattr("docsgpt.llm.anthropic.Anthropic", _FakeAnthropic)
+    monkeypatch.setattr("docsgpt.llm.anthropic.DefaultHttpxClient", lambda **kwargs: kwargs)
 
 
 def _ctx_manager(data):

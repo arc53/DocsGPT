@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
 import userService from '../api/services/userService';
+import { Alert, AlertDescription } from '../components/ui/alert';
 import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
@@ -34,6 +35,13 @@ interface ParsedResult {
     description: string;
     version: string;
     base_url: string;
+    /** A missing reason means a query key conflicts with a URL placeholder or path parameter. */
+    warnings?: {
+      action: string;
+      action_index?: number;
+      parameter: string;
+      reason?: 'duplicate_credential';
+    }[];
   };
   actions: APIActionType[];
 }
@@ -156,6 +164,19 @@ export default function ImportSpecModal({
     }
   };
 
+  // Older APIs identify warnings by name. Normalized names can coincide,
+  // so prefer the exact row whenever the parser supplies it.
+  const selectedNames = new Set(
+    parsedResult?.actions
+      .filter((_, i) => selectedActions.has(i))
+      .map((action) => action.name),
+  );
+  const warnings = (parsedResult?.metadata.warnings ?? []).filter((warning) =>
+    warning.action_index === undefined
+      ? selectedNames.has(warning.action)
+      : selectedActions.has(warning.action_index),
+  );
+
   const handleImport = () => {
     if (!parsedResult) return;
     const actionsToImport = parsedResult.actions
@@ -256,6 +277,28 @@ export default function ImportSpecModal({
                 />
               </FormField>
             </Card>
+
+            {warnings.length ? (
+              <Alert variant="warning">
+                <AlertDescription className="min-w-0">
+                  {warnings.map((warning, index) => (
+                    <p key={index} className="wrap-anywhere">
+                      {t(
+                        warning.reason === 'duplicate_credential'
+                          ? 'modals.importSpec.authConflict'
+                          : 'modals.importSpec.authNotImported',
+                        {
+                          action: warning.action,
+                          parameter: warning.parameter,
+                          // React escapes the text; names come from the spec.
+                          interpolation: { escapeValue: false },
+                        },
+                      )}
+                    </p>
+                  ))}
+                </AlertDescription>
+              </Alert>
+            ) : null}
 
             <div className="flex items-center justify-between px-1">
               <p className="text-foreground text-sm font-medium">

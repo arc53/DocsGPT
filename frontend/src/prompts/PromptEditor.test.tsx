@@ -19,12 +19,8 @@ const checks = vi.hoisted(() => ({
   check: vi.fn(),
 }));
 vi.mock('./promptChecks', () => ({ checkPrompt: checks.check }));
-vi.mock('../api/services/userService', () => ({
-  default: {
-    getUserTools: () =>
-      Promise.resolve({ json: () => Promise.resolve({ success: false }) }),
-  },
-}));
+const service = vi.hoisted(() => ({ getUserTools: vi.fn() }));
+vi.mock('../api/services/userService', () => ({ default: service }));
 
 import { PromptEditor, type PromptEditorProps } from './PromptEditor';
 
@@ -46,6 +42,10 @@ describe('PromptEditor', () => {
   beforeEach(() => {
     checks.check.mockReset();
     checks.check.mockResolvedValue([]);
+    service.getUserTools.mockReset();
+    service.getUserTools.mockResolvedValue({
+      json: () => Promise.resolve({ success: false }),
+    });
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -93,7 +93,8 @@ describe('PromptEditor', () => {
     expect(menus()).toHaveLength(2);
   });
 
-  // A workflow step's own text: no name, and the step's variables first.
+  // A workflow step's own text: no name, the step's variables first, and no
+  // Tool variables, which a step doesn't fill in.
   it('leaves the name out and leads the menus with the host one, in its groups', async () => {
     const setContent = vi.fn();
     await render({
@@ -114,8 +115,10 @@ describe('PromptEditor', () => {
       'modals.prompts.promptText',
     ]);
     expect(container.querySelector('input')).toBeNull();
-    expect(menus()).toHaveLength(3);
-    expect(menus()[0].textContent).toBe('Workflow variables');
+    expect(Array.from(menus()).map((menu) => menu.textContent)).toEqual([
+      'Workflow variables',
+      'modals.prompts.systemVariablesDropdownLabel',
+    ]);
     await act(async () => {
       menus()[0].dispatchEvent(
         new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
@@ -131,6 +134,124 @@ describe('PromptEditor', () => {
     ).find((el) => el.textContent === 'agent.ticket')!;
     await act(async () => ticket.click());
     expect(setContent).toHaveBeenCalledWith('Route it. {{ agent.ticket }}');
+  });
+
+  it('lists the local date and time after the UTC ones in System variables', async () => {
+    const setContent = vi.fn();
+    await render({ content: 'Today:', setContent });
+    const system = Array.from(menus()).find(
+      (menu) =>
+        menu.textContent === 'modals.prompts.systemVariablesDropdownLabel',
+    )!;
+    await act(async () => {
+      system.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const items = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-slot="select-item"]'),
+    );
+    const prefix = 'modals.prompts.systemVariableOptions.';
+    const keys = items.map((el) => el.textContent!.replace(prefix, ''));
+    const at = keys.indexOf('systemDate');
+    expect(keys.slice(at, at + 6)).toEqual([
+      'systemDate',
+      'systemTime',
+      'systemLocalDate',
+      'systemLocalTime',
+      'systemTimezone',
+      'systemTimestamp',
+    ]);
+    await act(async () => items[at + 2].click());
+    expect(setContent).toHaveBeenCalledWith('Today: {{ system.local_date }}');
+  });
+
+  // A prompt runs nothing else: any other variable would render empty.
+  it('offers only the actions a prompt can run in Tool variables', async () => {
+    const action = (name: string, access: string, flags = {}) => ({
+      name,
+      access,
+      active: true,
+      ...flags,
+    });
+    /** One required argument, as Settings › Tools saves it. */
+    const needs = (name: string, value = '') => ({
+      parameters: {
+        properties: { [name]: { value, filled_by_llm: !value } },
+        required: [name],
+      },
+    });
+    service.getUserTools.mockResolvedValue({
+      json: () =>
+        Promise.resolve({
+          success: true,
+          tools: [
+            {
+              id: 'notes-id',
+              name: 'notes',
+              displayName: 'Notes',
+              status: true,
+              actions: [
+                action('note_view', 'read'),
+                action('note_overwrite', 'write'),
+                action('search', 'read', { require_approval: true }),
+                action('list', 'read', { active: false }),
+              ],
+            },
+            {
+              id: 'web-id',
+              name: 'web',
+              displayName: 'Web',
+              status: true,
+              config: { site: 'docsgpt.cloud' },
+              actions: [
+                action('memory_view', 'read', needs('path')),
+                action('search', 'read', needs('query')),
+                action('read_page', 'read', needs('url', 'https://a.com')),
+                action('read_site', 'read', needs('site')),
+              ],
+            },
+            {
+              id: 'mail-id',
+              name: 'mail',
+              displayName: 'Mail',
+              status: true,
+              connection_id: 'connection-id',
+              actions: [action('read_mail', 'read')],
+            },
+            {
+              id: 'mcp-id',
+              name: 'mcp_tool',
+              displayName: 'Older server',
+              status: true,
+              actions: [action('list_items', 'read')],
+            },
+          ],
+        }),
+    });
+    const setContent = vi.fn();
+    await render({ content: 'Notes:', setContent });
+    const tools = Array.from(menus()).find(
+      (menu) => menu.textContent === 'modals.prompts.toolVariables',
+    )!;
+    await act(async () => {
+      tools.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const items = Array.from(
+      document.querySelectorAll<HTMLElement>('[data-slot="select-item"]'),
+    );
+    expect(items.map((el) => el.textContent)).toEqual([
+      'note_view (Notes)',
+      'memory_view (Web)',
+      'read_page (Web)',
+      'read_site (Web)',
+    ]);
+    await act(async () => items[0].click());
+    expect(setContent).toHaveBeenCalledWith(
+      "Notes: {{ tools['notes-id'].note_view }}",
+    );
   });
 
   it("sits on the page's background", async () => {

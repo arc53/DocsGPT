@@ -19,6 +19,7 @@ from docsgpt.storage.db.repositories.conversations import ConversationsRepositor
 from docsgpt.storage.db.repositories.team_item_shares import TeamItemSharesRepository
 from docsgpt.workspaces.context import WORKSPACE_HEADER
 from tests.workspaces.move_support import prompt, source, team, tool
+from docsgpt.api.answer.services.stream_processor import AgentUnavailableError
 
 
 @pytest.fixture
@@ -190,7 +191,7 @@ class TestWhenItStops:
                 text("DELETE FROM team_members WHERE team_id = CAST(:t AS uuid) AND user_id = 'rita'"),
                 {"t": world["dev"]},
             )
-        with pytest.raises(Exception, match="Unauthorized"):
+        with pytest.raises(AgentUnavailableError):
             _chat(world)
 
     def test_unlocking_lets_the_old_chat_go_on(self, use_conn, world):
@@ -199,7 +200,7 @@ class TestWhenItStops:
             "rita", "Chat", team_id=world["dev"], agent_id=world["agent"]
         )["id"])
         _policy(use_conn, world["ops"], "locked")
-        with pytest.raises(Exception, match="Unauthorized"):
+        with pytest.raises(AgentUnavailableError):
             _chat(world, conversation_id=cid)
         _policy(use_conn, world["ops"], "admins")
         assert _chat(world, conversation_id=cid).workspace_team_id == world["dev"]

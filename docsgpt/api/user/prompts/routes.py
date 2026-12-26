@@ -7,6 +7,7 @@ from flask import current_app, jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
 
 from docsgpt.api import api
+from docsgpt.api.audit import record_event
 from docsgpt.api.pat.rules import filter_listing, used_by_agent_allowlist
 from docsgpt.api.user.folders.service import FolderError, ItemFiling, filing_folder, filing_owner
 from docsgpt.api.user.resource_access import (
@@ -30,7 +31,7 @@ from docsgpt.prompts.composer import compose_preset, is_composed_preset
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.utils import check_required_fields
 from docsgpt.workspaces.context import current_workspace, require_workspace_role, WorkspaceError
-from docsgpt.workspaces.principal import is_principal_id
+from docsgpt.workspaces.principal import is_principal_id, team_of_principal
 
 prompts_ns = Namespace(
     "prompts", description="Prompt management operations", path="/api"
@@ -62,6 +63,22 @@ def prompt_preview(content: Optional[str]) -> str:
         str: The preview; empty for an empty prompt.
     """
     return " ".join((content or "").split())[:PREVIEW_LENGTH]
+
+
+def _record_prompt_event(conn, event: str, *, actor: str, prompt: dict, **extra) -> None:
+    """Record a prompt event: which prompt, by name, in which team; never its text.
+
+    Args:
+        conn: Open connection inside the write's transaction.
+        event: ``prompt.created``, ``prompt.updated`` or ``prompt.deleted``.
+        actor: Who made the change.
+        prompt: The prompt row (``id``, ``user_id``, ``name``).
+        **extra: The changed field names, for an update.
+    """
+    record_event(
+        conn, event, actor=actor, prompt_id=str(prompt["id"]), name=prompt.get("name"),
+        team_id=team_of_principal(prompt.get("user_id")), **extra,
+    )
 
 
 def _iso(value):
@@ -116,6 +133,7 @@ class CreatePrompt(Resource):
                 prompt = PromptsRepository(conn).create(owner_id, data["name"], data["content"], created_by=created_by)
                 if folder_pg:
                     FolderItemsRepository(conn).file(owner_id, "prompt", str(prompt["id"]), folder_pg)
+                _record_prompt_event(conn, "prompt.created", actor=user, prompt=prompt)
             new_id = str(prompt["id"])
         except (WorkspaceError, FolderError) as err:
             return err.response()
@@ -327,9 +345,14 @@ class DeletePrompt(Resource):
         try:
             with db_session() as conn:
                 ra = require(conn, "prompt", data["id"], user, "delete")
+                repo = PromptsRepository(conn)
+                # Locked until the delete commits: the event names the row the delete removes.
+                prompt = repo.get(ra.resource_id, ra.owner_id, for_update=True)
                 # Grants go with the row (delete trigger); switches have no FK.
-                PromptsRepository(conn).delete(ra.resource_id, ra.owner_id)
+                repo.delete(ra.resource_id, ra.owner_id)
                 delete_settings(conn, "prompt", ra.resource_id)
+                if prompt:
+                    _record_prompt_event(conn, "prompt.deleted", actor=user, prompt=prompt)
         except AccessDenied as err:
             return _denied(err)
         except Exception as err:
@@ -384,7 +407,10 @@ class UpdatePrompt(Resource):
                 # A team's prompt is filed in the team's tree, anyone else's in the caller's own.
                 tree_owner = filing_owner(ra, user)
                 folder_pg = filing_folder(conn, tree_owner, data["folder_id"]) if "folder_id" in data else None
-                result = PromptsRepository(conn).update_by_id(
+                repo = PromptsRepository(conn)
+                # Locked until the save commits, so the audit diff is against the row it overwrites.
+                before = repo.get(ra.resource_id, ra.owner_id, for_update=True) or {}
+                result = repo.update_by_id(
                     ra.resource_id,
                     data["name"],
                     data["content"],
@@ -401,8 +427,17 @@ class UpdatePrompt(Resource):
                         ),
                         409,
                     )
+                if result is False:
+                    return make_response(jsonify({"success": False, "message": "Prompt not found"}), 404)
                 if "folder_id" in data:
                     FolderItemsRepository(conn).file(tree_owner, "prompt", ra.resource_id, folder_pg)
+                # Names only: the text is the prompt's own. A save that changed neither is not an event.
+                changed = [field for field in ("content", "name") if before.get(field) != data[field]]
+                if changed:
+                    _record_prompt_event(
+                        conn, "prompt.updated", actor=user,
+                        prompt={**before, "id": ra.resource_id, "name": data["name"]}, fields=changed,
+                    )
         except AccessDenied as err:
             return _denied(err)
         except FolderError as err:

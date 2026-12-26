@@ -14,11 +14,15 @@ You can turn a conversation into a public page at `<your DocsGPT address>/share/
 
 ## Share a conversation
 
+Check the citations before sharing. Both kinds of public page show the links saved with each answer, even if you turn off [Link to the original files](/Sources/Per-source-configuration#link-to-the-original-files) before you share.
+
 1. Open the conversation and choose **Share** at the top right, or open **Share** from the conversation's menu in the sidebar.
-2. To make the link promptable, turn on **Allow users to prompt further** and choose a **Source document**. Leave the switch off for a read-only link.
-3. Choose **Create**, then copy the link.
+2. To make the link promptable, turn on **Allow users to prompt further**, choose a **Source document** and, if you like, change **Chunks to retrieve (top-k)** (1 to 500, 6 by default). Leave the switch off for a read-only link.
+3. Choose **Create**, then copy the link. Changing the source or the chunk count after that drops the link shown, so choose **Create** again for a link with the new settings.
 
 The page shows the messages that existed when you created the link: each question and answer, with its reasoning, cited sources, tool calls and the names of attached files. Messages you add later don't appear. Sharing the same conversation again after new messages creates a new link, and the old link keeps showing the earlier messages. Sharing it again with no new messages and the same settings returns the same link.
+
+Only the conversation's owner can share it. In a team workspace the link is always read-only, and the team's [outside policy](/Using/team-workspaces#who-can-take-items-outside) decides which roles may create one. When you can't share a conversation, the dialog says why.
 
 ## What a promptable link runs on
 
@@ -26,11 +30,17 @@ A promptable link doesn't reuse the agent you chatted with. DocsGPT creates a pu
 
 - the source you chose in the dialog,
 - the prompt your chats use, picked in **Settings → Prompts**, and
-- 6 chunks per query (the default; the web app has no setting to change it).
+- the chunks per query set in the dialog (6 by default). A source keeps its own chunk count for the link instead when its **Chunks to retrieve (top-k)**, **Similarity threshold** or **Rephrase query before search** was changed from the default, when its **LLM screening** is on, or, for a GraphRAG source, when its **Graph retrieval** settings were changed ([Retrieval configuration](/Sources/Per-source-configuration#retrieval-configuration)). Its other settings, such as **Link to the original files**, leave the dialog's count in place.
 
 If you already own an agent with an API key, exactly the same prompt, source and chunk settings, and no retriever set, DocsGPT uses that agent's key instead of creating a new one. Later links with the same settings share that agent too.
 
-Questions asked on the page go through that agent's key. They are not saved as conversations, but their tokens are recorded against the agent, count toward your [usage quota](/Deploying/Usage-Quotas), and are subject to the agent's own **Token limiting** and **Request limiting**. The `(shared)` agent appears in your agent list, where you can edit it like any other agent.
+While a promptable link uses an agent's key, that key can continue only hidden conversations. If an integration uses the key and continues conversations it created with [`visibility: "listed"`](/API/agent-api), don't share a promptable link that uses the same agent: give the integration an agent of its own. Otherwise it can no longer continue those conversations, or answer a turn in them that is waiting on a tool decision. The key also can't read those conversations' artifacts or rate their answers, and it can't use a file that was sent in any conversation other than that agent's hidden ones: the answer is written without it, and the model is told that the file is still being processed or wasn't found.
+
+Each visit to the page is its own conversation. The model knows the shared messages and what was asked earlier in that visit, so follow-up questions work. Reloading the page, opening it in another tab or opening it as someone else starts a new visit, which shows only the shared messages.
+
+Each visit's questions and answers are saved as one conversation in the agent's **Logs**, not in your chat list. To read a visit from start to end, open one of its rows and select the ID beside **Conversation** ([Logs](/Using/analytics-and-logs#logs)).
+
+Questions asked on the page go through that agent's key. Their tokens are recorded against the agent, count toward your [usage quota](/Deploying/Usage-Quotas), and are subject to the agent's own **Token limiting** and **Request limiting**. The `(shared)` agent appears in your agent list, where you can edit it like any other agent.
 
 <Callout type="warning">
   A promptable link hands the agent's API key to every browser that opens the page. Anyone who has the link can read the key and call the agent directly through the [Agent API](/API/agent-api), the [OpenAI-compatible API](/API/openai-compatible) or the [MCP server](/API/mcp-server), including `POST /api/search`, which returns raw chunks from the source. Share promptable links only for sources you're willing to make public, and set token or request limits on the `(shared)` agent.
@@ -38,15 +48,19 @@ Questions asked on the page go through that agent's key. They are not saved as c
 
 ## Stop a link
 
-There is no button or endpoint that revokes a single share link. Use these instead:
+The share dialog lists the conversation's **Active links**, newest first, to its owner. Open a link's menu to choose **Copy link** or **Revoke**. A revoked link stops opening at once and returns "not found", and this can't be undone. The conversation and its other links stay. You can revoke links on your own conversation even when your team role or a locked team keeps you from creating new ones, as long as you're still a member of the team.
+
+Revoke a team conversation's links before you leave the team. After that you can no longer list or revoke them, and nobody else can revoke them for you. They stay public until the team is locked or deleted, or until you're added back to the team and revoke them.
 
 | To | Do this | Effect |
 | --- | --- | --- |
-| Take a page down | Delete the conversation | Every link to that conversation, read-only or promptable, stops working at once and returns "not found". The `(shared)` agent and its key are not deleted. |
+| Take one page down | **Revoke** the link in the share dialog | That page stops opening. For a promptable link, the agent and its key are not changed: anyone who copied the key can keep asking questions. |
+| Take every page of a conversation down | Delete the conversation | Every link to that conversation, read-only or promptable, stops working at once and returns "not found". The `(shared)` agent and its key are not deleted. |
+| Stop a copied key | **Reset key** in the agent's **Access details** | The old key stops working. Links you haven't revoked move to the new key. A widget or integration that uses the key needs the new one. |
 | Stop people asking questions | Delete the `(shared)` agent (or the agent whose key the link uses) | The page still shows the conversation, but new questions fail with an invalid-key error. Its key stops working everywhere, including for anyone who copied it. |
-| Both | Delete the conversation and the agent | The page and the key are gone. |
+| Both | Revoke the link or delete the conversation, and delete the agent | The page and the key are gone. |
 
-**Reset key** in the agent's **Access Details** does **not** stop a promptable link: DocsGPT moves existing links to the new key, so they keep working. Switching the agent back to a draft doesn't stop the link either.
+**Reset key** in the agent's **Access details** does **not** stop a promptable link by itself: DocsGPT moves existing links to the new key, so they keep working. Switching the agent back to a draft doesn't stop the link either.
 
 A `(shared)` agent can back several links, for example links from different conversations that use the same source and prompt. Deleting it stops all of them.
 
@@ -54,10 +68,28 @@ A `(shared)` agent can back several links, for example links from different conv
 
 | Method | Path | Auth | Description |
 | --- | --- | --- | --- |
-| `POST` | `/api/share?isPromptable=true\|false` | Signed-in session (not a personal access token) | Create a link. The body takes `conversation_id` and, for a promptable link, `source`, `prompt_id`, `chunks` and `retriever`. Returns `{"success": true, "identifier": "<id>"}`. |
+| `POST` | `/api/share?isPromptable=true\|false` | Signed-in session (not a personal access token) | Create a link. The body takes `conversation_id` and, for a promptable link, `source`, `prompt_id`, `chunks` (held to 1 to 500; a value that isn't a number uses 6) and `retriever`. Returns `{"success": true, "identifier": "<id>"}`, or `403` with the error `not_owner` when you don't own the conversation. |
+| `GET` | `/api/share?conversation_id=<id>` | Signed-in session (not a personal access token) | List the conversation's links, newest first, for its owner. Returns `links` (`identifier`, `is_promptable`, `first_n_queries`, `created_at`, `agent`, `other_links`), and `can_create`, `can_prompt`, `reason` and `who`, which say whether you can create a link and why not. |
+| `DELETE` | `/api/share/<id>` | Signed-in session (not a personal access token) | Revoke one link of a conversation you own. Returns `{"success": true}`, or `404` for an unknown, already revoked or someone else's link. |
 | `GET` | `/api/shared_conversation/<id>` | None | Read a shared conversation: `title`, `timestamp`, `queries`, and `api_key` for a promptable link. |
 
 The page for an identifier is `/share/<id>` on the web app.
+
+## Limits
+
+- A shared conversation link shows the messages that existed when it was created; messages added later never appear on it.
+- Anyone who has a shared conversation link can open it without signing in; a link can't be limited to certain people.
+- A shared conversation link has no expiry: it works until you revoke it or delete the conversation (see [Stop a link](#stop-a-link)).
+- Revoking a promptable link takes down its page only. The `(shared)` agent and its API key keep working for anyone who copied the key, until you reset the key or delete the agent.
+- A shared conversation page shows the names of attached files but not the files, leaves out interactive MCP App views, and shows of a run waiting for a person's answer only that it waits, never who was asked or the answer.
+- A chat in a team workspace can be shared only as a read-only link, only by the people the team's [setting for taking items outside](/Using/team-workspaces#who-can-take-items-outside) allows, and its links stop opening while the team is locked. The same lock stops links to chats with the locked team's agents.
+- A promptable link can't use a source someone else shared with you, because anyone who opens the link can search it.
+- A promptable link doesn't reuse the agent you chatted with: it runs on a `(shared)` agent, or on one you already own with exactly the same settings, with your chat prompt, the source you picked and 1 to 500 chunks per query, 6 by default (see [What a promptable link runs on](#what-a-promptable-link-runs-on)).
+- Questions asked on a promptable page are saved in the agent's **Logs**, not in your chat list, and reloading the page starts a new conversation.
+- While a promptable link uses an agent's API key, an integration can't use that key to continue conversations created with `visibility: "listed"`, read their artifacts or rate their answers, or to use a file sent outside that agent's hidden conversations (see [What a promptable link runs on](#what-a-promptable-link-runs-on)).
+- A promptable page never asks [clarifying questions](/Using/web-app#clarifying-questions).
+- Only the conversation's owner can revoke its links. After leaving a team, you can't list or revoke the links of your chats there, and nobody else can revoke them for you (see [Stop a link](#stop-a-link)).
+- A share link is created, listed and revoked only in a signed-in session; a [personal access token](/API/personal-access-tokens) can't do any of these.
 
 ## Related
 

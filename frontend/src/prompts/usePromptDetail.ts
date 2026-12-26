@@ -6,6 +6,7 @@ import userService from '../api/services/userService';
 import type { Prompt } from '../models/misc';
 import { showActionToast } from '../notifications/actionToastSlice';
 import { selectToken } from '../preferences/preferenceSlice';
+import { captureWorkspace } from '../workspace/requestWorkspace';
 import { canEditPrompt, copyName } from './promptAccess';
 import { templateBroken } from './promptTemplate';
 
@@ -28,11 +29,18 @@ type PromptDetailOptions = {
   /** The listed prompts: a name must not repeat one, and a copy's is free. */
   prompts: Prompt[];
   /**
-   * A save went through: the prompt's id and name, and whether the opening
+   * A save went through: the prompt's id and name, whether the opening
    * that saved is still the open one (`current`; false once it was closed,
-   * or another prompt opened, while the save ran).
+   * or another prompt opened, while the save ran), and whether the app is
+   * still in the workspace the save was sent in (`sameWorkspace`; false
+   * after a switch, when the lists on hand are another workspace's).
    */
-  onSaved: (saved: { id: string; name: string; current: boolean }) => void;
+  onSaved: (saved: {
+    id: string;
+    name: string;
+    current: boolean;
+    sameWorkspace: boolean;
+  }) => void;
   /**
    * The folder of the workspace's tree a new prompt (Add, a copy) is filed
    * in: the one the page has open. None files it nowhere.
@@ -276,6 +284,7 @@ export function usePromptDetail({
     if (!target || !canSave || saving) return 'failed';
     setSaving(true);
     const current = opening.current;
+    const workspace = captureWorkspace();
     let result: PromptSaveResult = 'failed';
     let savedId: string | null = null;
     let savedName = name;
@@ -330,7 +339,12 @@ export function usePromptDetail({
       const stillOpen = opening.current === current;
       if (stillOpen) setBaseline({ name, content });
       rememberVersion(savedId, version, current);
-      onSaved({ id: savedId, name: savedName, current: stillOpen });
+      onSaved({
+        id: savedId,
+        name: savedName,
+        current: stillOpen,
+        sameWorkspace: workspace.isCurrent(),
+      });
     } else if (!quiet) {
       showError(
         t(

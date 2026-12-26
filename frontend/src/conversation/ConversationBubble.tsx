@@ -51,6 +51,7 @@ import {
   toolCallTitle,
 } from '../utils/streamingStatusUtils';
 import AnswerFlow from './AnswerFlow';
+import AnswerBy from './AnswerBy';
 import ConnectToolCallBar from './ConnectToolCallBar';
 import ConnectorIcon from '../connectors/ConnectorIcon';
 import { connectorIconKey } from '../connectors/i18n';
@@ -84,6 +85,7 @@ import SourcesPanel from './SourcesPanel';
 import ToolCallCard from './ToolCallCard';
 import QuestionBlock from './QuestionBlock';
 import type { QuestionAction } from './questionCall';
+import type { EditConfirmation } from './useConfirmSkip';
 import { shownArguments, ToolCallsType } from './types';
 import { approveAllToolCalls, decideToolCall } from './conversationSlice';
 import { formatCount } from '../utils/dateTimeUtils';
@@ -145,9 +147,12 @@ const ConversationBubble = forwardRef<
       updated?: boolean,
       index?: number,
     ) => void;
-    filesAttached?: { id: string; fileName: string }[];
+    editConfirmation?: EditConfirmation;
+    filesAttached?: { id?: string; fileName: string }[];
     /** A question may be edited (default); see ConversationMessages. */
     canEdit?: boolean;
+    /** A missing selection pauses editing without discarding an open draft. */
+    needsModel?: boolean;
     /**
      * Every artifact in the conversation, for resolving inline links. Refs
      * are conversation-scoped, so a link may point at an earlier turn's file.
@@ -195,8 +200,10 @@ const ConversationBubble = forwardRef<
     questionNumber,
     isStreaming,
     handleUpdatedQuestionSubmission,
+    editConfirmation,
     filesAttached,
     canEdit = true,
+    needsModel = false,
     conversationArtifacts,
     jobArtifacts,
     onOpenArtifact,
@@ -267,7 +274,15 @@ const ConversationBubble = forwardRef<
     syncArtifactList?.(artifactListKey, artifactCards);
   }, [syncArtifactList, artifactListKey, artifactCards]);
 
-  useOutsideAlerter(editableQueryRef, () => setIsEditClicked(false), [], true);
+  useOutsideAlerter(
+    editableQueryRef,
+    () => {
+      // A click in the model picker or the skip dialog leaves the edit intact.
+      if (!needsModel && !editConfirmation?.open) setIsEditClicked(false);
+    },
+    [],
+    true,
+  );
 
   useEffect(() => {
     if (messageRef.current) {
@@ -276,15 +291,19 @@ const ConversationBubble = forwardRef<
     }
   }, [message]);
 
+  const canSubmitEdit =
+    canEdit &&
+    !needsModel &&
+    !!editInputBox.trim() &&
+    editInputBox.trim() !== (message ?? '').trim();
   const handleEditClick = () => {
-    if (
-      !canEdit ||
-      !editInputBox.trim() ||
-      editInputBox.trim() === (message ?? '').trim()
-    )
-      return;
-    setIsEditClicked(false);
-    handleUpdatedQuestionSubmission?.(editInputBox, true, questionNumber);
+    if (!canSubmitEdit) return;
+    const submit = () => {
+      setIsEditClicked(false);
+      handleUpdatedQuestionSubmission?.(editInputBox, true, questionNumber);
+    };
+    if (editConfirmation) editConfirmation.confirm(submit);
+    else submit();
   };
   // A workflow run that answered only with files: nothing to show until it
   // has one (or its list failed), once it has finished.
@@ -382,6 +401,7 @@ const ConversationBubble = forwardRef<
                         label={t('conversation.edit.label')}
                         icon={ACTIONS.edit.icon}
                         variant="ghost-muted"
+                        disabled={needsModel}
                         onClick={() => {
                           setIsEditClicked(true);
                           setEditInputBox(message ?? '');
@@ -428,10 +448,7 @@ const ConversationBubble = forwardRef<
                   place="row"
                   type="button"
                   onClick={handleEditClick}
-                  disabled={
-                    !editInputBox.trim() ||
-                    editInputBox.trim() === (message ?? '').trim()
-                  }
+                  disabled={!canSubmitEdit}
                 >
                   {t('conversation.edit.update')}
                 </Button>
@@ -916,8 +933,7 @@ function ToolCallApprovalBar({
   const secretRefs = toolCall.secret_refs ?? [];
   // A call that fills in a link secret is approved one at a time, never as a sticky pattern.
   const offerSticky = isRemoteDevice && secretRefs.length === 0;
-  // The command is auto-approved on the device only once the server has
-  // taken this approval (see submitTurnDecisions), so Undo leaves nothing.
+  // The device learns the command after it completes (see sendToolActions).
   const handleApproveSticky = () => {
     if (!onToolAction) return;
     void dispatch(
@@ -1017,6 +1033,7 @@ function ToolCallApprovalBar({
           )
         }
       >
+        {toolCall.expires_at && <AnswerBy expiresAt={toolCall.expires_at} />}
         {held && undecided > 0 && <WaitingForOthersNote />}
         {secretRefs.length > 0 && (
           <p

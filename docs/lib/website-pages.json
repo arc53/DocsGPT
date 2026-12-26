@@ -1,0 +1,22 @@
+{
+  "/product": "DocsGPT, the open-source AI agent platform for enterprise documents",
+  "/product/agents": "Private AI agents over company data",
+  "/product/workflows": "AI document workflow automation with human approval",
+  "/product/guardrails": "LLM guardrails with PII redaction and human approval",
+  "/product/benchmarking": "RAG evaluation benchmarks for test-driven quality",
+  "/product/insights": "Conversation insights and docs gaps for your AI assistant",
+  "/product/knowledge": "A private AI knowledge base from documents, sites and wikis",
+  "/product/search": "RAG with citations, hybrid search and GraphRAG",
+  "/product/connectors": "Connectors for SharePoint, Google Drive, GitHub and more",
+  "/product/artifacts": "AI that generates DOCX, PPTX and XLSX from company documents",
+  "/product/cli": "DocsGPT CLI, a terminal AI agent with approvals",
+  "/product/models": "Bring your own model: RAG on local or cloud LLMs",
+  "/product/integrations": "OpenAI-compatible API, MCP server and widgets",
+  "/product/admin": "SSO, SCIM, RBAC and audit log for a private AI assistant",
+  "/tools/hardware": "Local LLM hardware: GPU requirements for RAG",
+  "/deploy": "Private AI deployment options, from cloud to air-gapped",
+  "/deploy/self-hosted": "Self-hosted AI chatbot, open source under MIT",
+  "/deploy/on-premises": "On-premise AI: RAG and an AI assistant for companies",
+  "/deploy/air-gapped": "Air-gapped LLM deployment for regulated teams",
+  "/security": "DocsGPT security: posture, controls and disclosure"
+}

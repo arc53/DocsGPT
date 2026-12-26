@@ -1,4 +1,5 @@
 import { envVar } from '@/env';
+import i18next from 'i18next';
 import {
   AsyncThunkPayloadCreator,
   createAsyncThunk,
@@ -9,6 +10,7 @@ import {
 
 import type { Agent } from '../agents/types';
 import activityService from '../api/services/activityService';
+import { ApiError } from '../api/services/apiError';
 import conversationService from '../api/services/conversationService';
 import devicesService from '../api/services/devicesService';
 import {
@@ -21,10 +23,13 @@ import { getConversations } from '../preferences/preferenceApi';
 import {
   receiveConversations,
   renameConversation,
+  selectChatModelId,
   setSelectedAgent,
+  setSelectedModel,
 } from '../preferences/preferenceSlice';
 import type { RootState } from '../store';
 import {
+  addAttachment,
   clearAttachments,
   selectSendableAttachmentIds,
 } from '../upload/uploadSlice';
@@ -49,6 +54,7 @@ import {
   type ErrorParams,
   readStreamError,
   setErrorDetail,
+  type StreamError,
 } from './curatedError';
 import {
   handleFetchAnswer,
@@ -65,12 +71,20 @@ import {
   Query,
   ResearchStep,
   Status,
+  TERMINATED_RESPONSE_PLACEHOLDER,
 } from './conversationModels';
 import {
+  answeredCall,
   findQuestionCall,
   type QuestionAction,
-  resumeQuestionCall,
 } from './questionCall';
+import {
+  canApproveAll,
+  needsDecision,
+  pauseForToolActions,
+  expireToolPause as expirePause,
+  pauseExpired,
+} from './toolPause';
 import { lastShownIndex } from './shownQueries';
 import { ToolCallsType } from './types';
 import { readJobArtifacts } from './artifactChips';
@@ -81,10 +95,6 @@ import {
   WorkflowStepEvent,
 } from './workflowProgress';
 
-// Maps a server message dict into the client ``Query`` shape. Only
-// terminal ``complete`` rows expose ``response``; non-terminal rows
-// would carry the WAL placeholder text, which must never render.
-// ``failed`` rows surface as ``error`` so they pick up Retry.
 // The API stores feedback lowercase ('like' / 'dislike') so analytics can
 // count it; the thumbs compare against the uppercase FEEDBACK union.
 function toClientFeedback(value: unknown): FEEDBACK | undefined {
@@ -117,6 +127,20 @@ export function readStoredError(
   }
   const stored = readStreamError({ error, code, params });
   return { ...stored, message: stored.message || FAILED_FALLBACK };
+}
+
+// Timeouts and workflows can save the work completed before an error.
+// A terminated producer may instead have left its reservation placeholder.
+function keepsFailedAnswer(
+  code: string | undefined,
+  workflowRunId: string | undefined,
+  response: unknown,
+): boolean {
+  if (response === TERMINATED_RESPONSE_PLACEHOLDER) return false;
+  return (
+    code === 'time_limit' ||
+    (Boolean(workflowRunId) && typeof response === 'string' && response !== '')
+  );
 }
 
 export function mapServerQueryToClient(raw: any): Query {
@@ -154,18 +178,6 @@ export function mapServerQueryToClient(raw: any): Query {
   const jobArtifacts = readJobArtifacts(metadata.job_artifacts);
   if (jobArtifacts) query.job_artifacts = jobArtifacts;
 
-  if (
-    isTerminalComplete ||
-    (isFailed && metadata.error_code === 'time_limit')
-  ) {
-    query.response = raw?.response ?? '';
-    // The order the parts streamed in, saved with the message.
-    query.segments = hydrateSegments(
-      raw?.segments ?? metadata.segments,
-      query.response,
-      query.thought,
-    );
-  }
   if (isFailed) {
     const stored = readStoredError(
       metadata.error,
@@ -174,6 +186,19 @@ export function mapServerQueryToClient(raw: any): Query {
     );
     query.error = stored.message;
     setErrorDetail(query, stored.code, stored.params);
+  }
+  if (
+    isTerminalComplete ||
+    (isFailed &&
+      keepsFailedAnswer(query.errorCode, query.workflow_run_id, raw?.response))
+  ) {
+    query.response = raw?.response ?? '';
+    // The order the parts streamed in, saved with the message.
+    query.segments = hydrateSegments(
+      raw?.segments ?? metadata.segments,
+      query.response,
+      query.thought,
+    );
   }
   return query;
 }
@@ -197,6 +222,7 @@ const initialState: ConversationState = {
 const API_STREAMING = envVar('VITE_API_STREAMING') === 'true';
 const USE_V1_API = envVar('VITE_USE_V1_API') === 'true';
 
+let loadSeq = 0;
 let abortController: AbortController | null = null;
 export function handleAbort() {
   if (abortController) {
@@ -213,6 +239,9 @@ function streamed<Arg, Result, Api>(
   body: (arg: Arg, api: Api, signal: AbortSignal) => Promise<Result>,
 ): (arg: Arg, api: Api) => Promise<Result> {
   return async (arg, api) => {
+    // A reload can outlive Stop. Discard its snapshot before it replaces
+    // the new answer and resets the chat to idle.
+    ++loadSeq;
     if (abortController) abortController.abort();
     const controller = new AbortController();
     abortController = controller;
@@ -302,7 +331,7 @@ async function stop(
 }
 
 // Loads a conversation and applies it to the slice. Returns
-// ``{data, stale}``: ``stale`` true means a newer load has superseded
+// ``{data, stale}``: ``stale`` true means a newer load or stream has superseded
 // this one (or Redux already matches), so callers should not react to
 // the returned data; ``data`` null with ``stale`` false means 404.
 export type LoadConversationResult = {
@@ -330,9 +359,15 @@ export type LoadConversationArgs = {
   // A reload of the open chat: dropped when another chat (or a new one) is
   // open by the time it lands, which it would otherwise replace.
   whileOpen?: boolean;
+  // Show a notice on the last visible turn when the reload applies.
+  notice?: string;
+  // A dropped approval may be settled by this read or its message tail.
+  autoApprove?: {
+    messageId?: string;
+    index: number;
+    commands: PendingCommands;
+  };
 };
-
-let loadSeq = 0;
 
 /** The workspace a loaded chat lives in, or null when it doesn't say. */
 function chatWorkspaceId(data: {
@@ -346,8 +381,9 @@ function chatWorkspaceId(data: {
 export const loadConversation = createAsyncThunk<
   LoadConversationResult,
   LoadConversationArgs
->('loadConversation', async (args, { dispatch, getState }) => {
-  const { id, force, resolveAgent, unlessStreaming, whileOpen } = args;
+>('loadConversation', async (args, { dispatch, getState, signal }) => {
+  const { id, force, resolveAgent, unlessStreaming, whileOpen, autoApprove } =
+    args;
   const seq = ++loadSeq;
   const workspace = captureWorkspace();
   const state = getState() as RootState;
@@ -359,13 +395,37 @@ export const loadConversation = createAsyncThunk<
   // A switch while the chat was out (or a newer load) leaves this one
   // behind: following the chat into its workspace would undo the switch,
   // and a refusal must not send the new workspace's page to a new chat.
-  if (seq !== loadSeq || !workspace.isCurrent()) {
+  // A recovery read can still confirm the original message's commands
+  // after another chat opened. Its contents must never replace that chat.
+  if ((seq !== loadSeq && !autoApprove?.messageId) || !workspace.isCurrent()) {
     return { data: null, stale: true };
   }
   if (!response.ok) {
-    return { data: null, stale: false };
+    return { data: null, stale: seq !== loadSeq };
   }
   const data = await response.json();
+  let approvedIndex = -1;
+  const current = getState() as RootState;
+  if (
+    autoApprove &&
+    !signal.aborted &&
+    workspace.isCurrent() &&
+    current.preference.token === token &&
+    current.conversation.conversationId &&
+    Array.isArray(data?.queries)
+  ) {
+    approvedIndex = autoApprove.messageId
+      ? data.queries.findIndex(
+          (query: { message_id?: string }) =>
+            query.message_id === autoApprove.messageId,
+        )
+      : autoApprove.index;
+    settleCommands(
+      autoApprove.commands,
+      data.queries[approvedIndex]?.tool_calls,
+      token,
+    );
+  }
   if (seq !== loadSeq || !workspace.isCurrent()) {
     return { data: null, stale: true };
   }
@@ -380,8 +440,7 @@ export const loadConversation = createAsyncThunk<
     throw error;
   }
 
-  // A later loadConversation has been issued; drop our writes so its
-  // result wins, and tell the caller not to navigate off our return.
+  // A later load or stream wins. Tell the caller not to navigate away.
   if (seq !== loadSeq) {
     return { data: null, stale: true };
   }
@@ -401,6 +460,8 @@ export const loadConversation = createAsyncThunk<
     return { data: null, stale: true };
 
   const mappedQueries = (data.queries || []).map(mapServerQueryToClient);
+  if (args.notice && mappedQueries.length)
+    mappedQueries[lastShownIndex(mappedQueries)].notice = args.notice;
   if (agent !== undefined) dispatch(setSelectedAgent(agent));
   dispatch(conversationSlice.actions.setConversation(mappedQueries));
   dispatch(
@@ -423,16 +484,32 @@ export const loadConversation = createAsyncThunk<
         messageId: lastQuery.messageId,
         index: lastIdx,
         conversationId: id,
+        commands: lastIdx === approvedIndex ? autoApprove?.commands : undefined,
       }),
     );
   }
   return { data, stale: false };
 });
 
+/** Keep a rejected send visible when the server's chat replaces its local row. */
+export function reloadAfterRejectedSkip(id: string, question: string) {
+  return loadConversation({
+    id,
+    force: true,
+    whileOpen: true,
+    unlessStreaming: true,
+    notice: i18next.t('conversation.toolApproval.skipChanged', {
+      question,
+      interpolation: { escapeValue: false },
+    }),
+  });
+}
+
 type FetchAnswerArgs = {
   question: string;
   indx?: number;
   attachmentIds?: string[];
+  skipPauseExpiresAt?: string;
 };
 
 export const fetchAnswer = createAsyncThunk<Answer, FetchAnswerArgs>(
@@ -472,7 +549,7 @@ async function answerQuestion(
   let currentConversationId = state.conversation.conversationId;
   const modelId =
     state.preference.selectedAgent?.default_model_id ||
-    state.preference.selectedModel?.id;
+    selectChatModelId(state);
 
   // Reuse the key on the target Query when present (retry path),
   // else mint and persist so a later retry can re-send it.
@@ -490,6 +567,34 @@ async function answerQuestion(
     );
   }
 
+  // HTTP and streamed refusals belong to the same turn. A late response
+  // must not displace a newer choice or a different chat's answer.
+  const failTurn = (error: StreamError) => {
+    const current = getState() as RootState;
+    const { conversation } = current;
+    if (
+      signal.aborted ||
+      conversation.conversationId !== currentConversationId ||
+      conversation.queries[targetIndexForKey]?.idempotencyKey !== idempotencyKey
+    )
+      return;
+    dispatch(conversationSlice.actions.setStatus('failed'));
+    dispatch(
+      conversationSlice.actions.raiseError({
+        conversationId: currentConversationId,
+        index: targetIndexForKey,
+        ...error,
+      }),
+    );
+    if (
+      error.code === 'model_unavailable' &&
+      !state.preference.selectedAgent &&
+      selectChatModelId(current) === modelId
+    )
+      dispatch(setSelectedModel(null));
+  };
+
+  let rejectedSkip: string | undefined;
   if (state.preference) {
     const agentKey = state.preference.selectedAgent?.key;
     if (USE_V1_API && agentKey) {
@@ -591,7 +696,10 @@ async function answerQuestion(
               );
             } else if (data.type === 'tool_calls_pending') {
               dispatch(
-                conversationSlice.actions.setStatus('awaiting_tool_actions'),
+                conversationSlice.actions.pauseForToolActions({
+                  index: targetIndex,
+                  pending: data.data?.pending_tool_calls,
+                }),
               );
             } else if (data.type === 'person_request') {
               dispatch(
@@ -748,7 +856,10 @@ async function answerQuestion(
               );
             } else if (data.type === 'tool_calls_pending') {
               dispatch(
-                conversationSlice.actions.setStatus('awaiting_tool_actions'),
+                conversationSlice.actions.pauseForToolActions({
+                  index: targetIndex,
+                  pending: data.data?.pending_tool_calls,
+                }),
               );
             } else if (data.type === 'workflow_run') {
               dispatch(
@@ -831,16 +942,14 @@ async function answerQuestion(
                   conversationId: currentConversationId,
                 }),
               );
+            } else if (
+              data.type === 'error' &&
+              arg.skipPauseExpiresAt !== undefined &&
+              data.code === NOT_PENDING_CODE
+            ) {
+              rejectedSkip = readStreamError(data).message;
             } else if (data.type === 'error') {
-              // set status to 'failed'
-              dispatch(conversationSlice.actions.setStatus('failed'));
-              dispatch(
-                conversationSlice.actions.raiseError({
-                  conversationId: currentConversationId,
-                  index: targetIndex,
-                  ...readStreamError(data),
-                }),
-              );
+              failTurn(readStreamError(data));
             } else if (data.type === 'structured_answer') {
               dispatch(
                 updateStreamingQuery({
@@ -871,6 +980,7 @@ async function answerQuestion(
         modelId,
         idempotencyKey,
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
+        arg.skipPauseExpiresAt,
       );
     } else {
       const answer = await handleFetchAnswer(
@@ -886,7 +996,14 @@ async function answerQuestion(
         modelId,
         idempotencyKey,
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
-      );
+        arg.skipPauseExpiresAt,
+      ).catch((error: unknown) => {
+        if (!(error instanceof ApiError)) throw error;
+        if (error.code === NOT_PENDING_CODE) rejectedSkip = error.message;
+        else if (error.code === 'model_unavailable')
+          failTurn({ message: error.message || error.code, code: error.code });
+        else throw error;
+      });
       if (answer) {
         // A title is a name, not a path: shown whole (`API / Authentication`).
         const sourcesPrepped = answer.sources;
@@ -915,6 +1032,44 @@ async function answerQuestion(
         dispatch(conversationSlice.actions.setStatus('idle'));
       }
     }
+    // The server refused the skip before saving anything. Restore the
+    // actual chat, including turns an optimistic edit may have removed.
+    const { conversation: current, upload } = getState() as RootState;
+    if (
+      rejectedSkip !== undefined &&
+      !signal.aborted &&
+      currentConversationId &&
+      current.conversationId === currentConversationId &&
+      current.queries[targetIndexForKey]?.idempotencyKey === idempotencyKey
+    ) {
+      // The pre-send snapshot still has the cleared files and their draft
+      // keys. Reattach only those sent from the composer, leaving newer
+      // selections and files belonging to an edited turn alone.
+      if (
+        attachmentIds.length &&
+        (indx === undefined || arg.attachmentIds === undefined)
+      ) {
+        const missing = new Set(attachmentIds);
+        for (const file of upload.attachments)
+          missing.delete(file.attachmentId ?? file.id);
+        for (const file of state.upload.attachments) {
+          const id = file.attachmentId ?? file.id;
+          if (file.status !== 'completed' || !missing.has(id)) continue;
+          missing.delete(id);
+          dispatch(addAttachment(file));
+        }
+      }
+      dispatch(conversationSlice.actions.setStatus('failed'));
+      dispatch(
+        conversationSlice.actions.raiseError({
+          conversationId: currentConversationId,
+          index: targetIndexForKey,
+          message: rejectedSkip,
+          code: NOT_PENDING_CODE,
+        }),
+      );
+      await dispatch(reloadAfterRejectedSkip(currentConversationId, question));
+    }
   }
   return {
     conversationId: null,
@@ -928,9 +1083,8 @@ async function answerQuestion(
   };
 }
 
-// Tail-polls the placeholder until terminal status, navigation away,
-// or hard timeout. First poll fires immediately so rows that are
-// already terminal resolve without delay.
+// Poll until terminal status or timeout. Leaving the chat stops polling
+// unless a device command still needs confirmation.
 const TAIL_POLL_INTERVAL_MS = 2000;
 const TAIL_MAX_POLL_DURATION_MS = 10 * 60 * 1000;
 
@@ -938,7 +1092,12 @@ const TAIL_MAX_POLL_DURATION_MS = 10 * 60 * 1000;
 export const NOT_PENDING_CODE = 'tool_call_not_pending';
 
 /** Why a ``tool.approval.cleared`` means the open chat shows a stale approval. */
-const APPROVAL_RETIRED_REASONS = new Set(['moved_on', 'expired']);
+const APPROVAL_RETIRED_REASONS = new Set([
+  'moved_on',
+  'expired',
+  'decided',
+  'interrupted',
+]);
 
 /** Whether a turn's calls include one paused for the user to decide, answer or run. */
 export function isWaitingOnUser(toolCalls: unknown): boolean {
@@ -958,22 +1117,54 @@ const reloadedForGoneMessage = new Set<string>();
 
 export const tailInFlightMessage = createAsyncThunk<
   void,
-  { messageId: string; index: number; conversationId: string }
+  {
+    messageId: string;
+    index: number;
+    conversationId: string;
+    commands?: PendingCommands;
+  }
 >(
   'tailInFlightMessage',
-  async ({ messageId, index, conversationId }, { dispatch, getState }) => {
+  async (
+    { messageId, index, conversationId, commands },
+    { dispatch, getState, signal },
+  ) => {
     const initialState = getState() as RootState;
     const token = initialState.preference.token;
+    const workspace = captureWorkspace();
     const start = Date.now();
-    dispatch(conversationSlice.actions.setStatus('loading'));
+    const canFollow = () => {
+      const now = getState() as RootState;
+      return (
+        !signal.aborted &&
+        workspace.isCurrent() &&
+        now.preference.token === token &&
+        !!now.conversation.conversationId
+      );
+    };
+    const showingMessage = () => {
+      const now = (getState() as RootState).conversation;
+      return (
+        now.conversationId === conversationId &&
+        now.queries[index]?.messageId === messageId
+      );
+    };
+    const setStatus = (status: Status) => {
+      // A late poll may still settle its command after another answer starts.
+      const { queries } = (getState() as RootState).conversation;
+      if (showingMessage() && index === lastShownIndex(queries))
+        dispatch(conversationSlice.actions.setStatus(status));
+    };
+    setStatus('loading');
 
     while (Date.now() - start < TAIL_MAX_POLL_DURATION_MS) {
-      const cur = (getState() as RootState).conversation.conversationId;
-      if (cur !== conversationId) return;
+      if (!canFollow()) return;
+      if (!showingMessage() && !commands?.size) return;
 
       let resp: Response;
       try {
         resp = await conversationService.tailMessage(messageId, token);
+        if (!canFollow()) return;
       } catch {
         await new Promise((r) => setTimeout(r, TAIL_POLL_INTERVAL_MS));
         continue;
@@ -1015,74 +1206,85 @@ export const tailInFlightMessage = createAsyncThunk<
       }
 
       const data = await resp.json();
-      // The user may have opened another chat, or a newer answer may own
-      // this row, while the request was out: leave their state alone.
-      const now = (getState() as RootState).conversation;
-      if (
-        now.conversationId !== conversationId ||
-        now.queries[index]?.messageId !== messageId
-      )
-        return;
-      dispatch(
-        conversationSlice.actions.applyMessageTail({ index, tail: data }),
-      );
+      if (!canFollow()) return;
+      if (data?.message_id && data.message_id !== messageId) return;
+      // A device preference survives opening another chat. Only update the
+      // visible row and its status if this is still the same message.
+      if (commands?.size) settleCommands(commands, data?.tool_calls, token);
+      if (showingMessage())
+        dispatch(
+          conversationSlice.actions.applyMessageTail({ index, tail: data }),
+        );
+      else if (!commands?.size) return;
 
       const status = data?.status as MessageStatus | undefined;
       if (status === 'complete' || status === 'failed') {
-        dispatch(
-          conversationSlice.actions.setStatus(
-            status === 'failed' ? 'failed' : 'idle',
-          ),
-        );
+        setStatus(status === 'failed' ? 'failed' : 'idle');
         return;
       }
       // Paused for the user (an approval, a client-side tool): nothing is
       // generating, so wait as a live pause does, not with "Generating…"
       // and Stop. The decision resumes the turn in a new stream.
       if (isWaitingOnUser(data?.tool_calls)) {
-        dispatch(conversationSlice.actions.setStatus('awaiting_tool_actions'));
+        setStatus('awaiting_tool_actions');
         return;
       }
       await new Promise((r) => setTimeout(r, TAIL_POLL_INTERVAL_MS));
     }
     // Hard timeout: drop status to idle so the user can interact again.
-    dispatch(conversationSlice.actions.setStatus('idle'));
+    setStatus('idle');
   },
 );
 
-/** A remote device's command approved with "don't ask again". */
-type AutoApprove = { callId: string; deviceId: string; command: string };
+/** Commands approved with "don't ask again", keyed by call id for one submission. */
+type PendingCommands = Map<string, { deviceId: string; command: string }>;
 
 type SubmitToolActionsArgs = {
   toolActions: ToolAction[];
   // The paused turn; the latest shown turn when not given.
   index?: number;
-  // Auto-approved on their device once the server takes the request.
-  autoApprove?: AutoApprove[];
+  // Auto-approved on their device once the server confirms each command.
+  autoApprove?: PendingCommands;
 };
 
-/** Let each device run its approved command without asking again. */
-async function registerAutoApprove(
-  commands: AutoApprove[],
+/** A claim or a pending event can still precede a dispatch-time refusal. */
+function commandCompleted(call: ToolCallsType | undefined): boolean {
+  return (
+    (call?.status === 'completed' || call?.status === 'success') &&
+    !call.not_run &&
+    !call.error_type
+  );
+}
+
+/** Consume the first result, including a refusal, across stream, reload and repeated polls. */
+function settleCommands(
+  commands: PendingCommands,
+  calls: ToolCallsType[] | undefined,
   token: string | null,
-): Promise<void> {
-  for (const { deviceId, command } of commands) {
-    try {
-      await devicesService.addAutoApprovePattern(deviceId, command, token);
-    } catch (err) {
-      console.error('auto-approve register failed', err);
-    }
+): void {
+  if (!Array.isArray(calls)) return;
+  for (const call of calls) {
+    const command = commands.get(call?.call_id);
+    if (!command || call.status === 'pending') continue;
+    commands.delete(call.call_id);
+    if (commandCompleted(call))
+      void devicesService
+        .addAutoApprovePattern(command.deviceId, command.command, token)
+        .catch((err) => console.error('auto-approve register failed', err));
   }
 }
 
 /**
  * How a tool-actions request went: `ran` once the server took it (the resumed
- * run may still fail later) or the pause was already over (the turn reloads),
+ * run may still fail later), `closed` if the pause was already over (the turn reloads),
  * `refused` when it was turned away before anything ran (an error frame
  * first: a 400, a 429), `lost` when the connection dropped before the server
- * answered, so it may or may not have taken it.
+ * answered, `polling` when its message tail took over, `stopped` when this side
+ * closed the request (Stop, New chat) before the server answered: the same
+ * doubt, and the user asked to stop, so the turn reloads rather than retries.
  */
-export type ToolActionsOutcome = 'ran' | 'refused' | 'lost';
+export type ToolActionsOutcome =
+  'ran' | 'closed' | 'refused' | 'lost' | 'polling' | 'stopped';
 
 export const submitToolActions = createAsyncThunk<
   ToolActionsOutcome,
@@ -1091,7 +1293,7 @@ export const submitToolActions = createAsyncThunk<
 
 /**
  * The latest turn holding ``callId`` (a provider may reuse a call id across
- * turns) and its calls still waiting on an approval or a Connect card.
+ * turns) and its calls still waiting on approval, a connection or an answer.
  */
 function approvalTurn(
   queries: Query[],
@@ -1100,12 +1302,11 @@ function approvalTurn(
   const index = queries.findLastIndex((query) =>
     query.tool_calls?.some((call) => call.call_id === callId),
   );
-  if (index === -1) return null;
+  if (index === -1 || pauseExpired(queries[index].tool_calls, Date.now()))
+    return null;
   return {
     index,
-    waiting: (queries[index].tool_calls ?? []).filter(
-      (call) => call.status === 'awaiting_approval',
-    ),
+    waiting: (queries[index].tool_calls ?? []).filter(needsDecision),
   };
 }
 
@@ -1129,9 +1330,17 @@ const submitTurnDecisions = createAsyncThunk<void, { callId: string }>(
       return;
     const { index } = turn;
     const toolActions = turn.waiting.map((call) => {
-      const { decision, comment } = call.local_decision!;
-      return {
+      const held = call.local_decision!;
+      // Providers may reuse the same call ID in another round. Echo the
+      // exact server timestamp without losing its sub-millisecond precision.
+      const target = {
         call_id: call.call_id,
+        ...(call.expires_at ? { expires_at: call.expires_at } : {}),
+      };
+      if (held.decision === 'answered') return { ...target, ...held.action };
+      const { decision, comment } = held;
+      return {
+        ...target,
         decision,
         ...(comment ? { comment } : {}),
       };
@@ -1158,22 +1367,28 @@ const submitTurnDecisions = createAsyncThunk<void, { callId: string }>(
           },
         }),
       );
-    // The commands to auto-approve on their device once this is taken.
-    const autoApprove = turn.waiting.flatMap((call): AutoApprove[] => {
+    // Remember which commands the user wants to auto-approve after they run.
+    const autoApprove: PendingCommands = new Map();
+    for (const call of turn.waiting) {
       const command = call.arguments?.command;
-      return call.local_decision!.decision === 'approved' &&
-        call.local_decision!.sticky &&
+      const held = call.local_decision!;
+      if (
+        held.decision === 'approved' &&
+        held.sticky &&
         call.device_id &&
         typeof command === 'string' &&
         command
-        ? [{ callId: call.call_id, deviceId: call.device_id, command }]
-        : [];
-    });
+      )
+        autoApprove.set(call.call_id, { deviceId: call.device_id, command });
+    }
     const sent = await dispatch(
       submitToolActions({ toolActions, index, autoApprove }),
     );
     const outcome: ToolActionsOutcome | 'failed' =
       submitToolActions.fulfilled.match(sent) ? sent.payload : 'failed';
+    // A competing tab's result or the message tail replaces this whole turn.
+    // Do not fold a local answer into it or start a second read.
+    if (outcome === 'closed' || outcome === 'polling') return;
     // Only on this turn of the chat that sent them.
     const stillOpen = () =>
       (getState() as RootState).conversation.conversationId === conversationId;
@@ -1200,15 +1415,45 @@ const submitTurnDecisions = createAsyncThunk<void, { callId: string }>(
     const callNow = (callId: string) =>
       sentTurn()?.tool_calls?.find((call) => call.call_id === callId);
     const stillWaiting = () =>
-      toolActions.some(
-        (action) => callNow(action.call_id)?.status === 'awaiting_approval',
-      );
-    // Turned away before anything ran: let the user decide again.
-    if (outcome === 'refused') {
-      if (stillOpen()) clearDecisions();
+      toolActions.some(({ call_id }) => {
+        const call = callNow(call_id);
+        return call && needsDecision(call);
+      });
+    // Refusals and unanswered standalone questions can be retried. For
+    // uncertain tool decisions, and anything stopped before an answer,
+    // check the saved outcome first (below).
+    if (
+      outcome === 'refused' ||
+      (outcome !== 'ran' &&
+        outcome !== 'stopped' &&
+        turn.waiting.every((call) => call.status === 'awaiting_answer'))
+    ) {
+      if (sentTurn()) clearDecisions();
       return;
     }
-    if (outcome === 'ran' && !stillWaiting()) return;
+    if (outcome === 'ran') {
+      // Questions fold while held. Keep that answer when the resumed stream
+      // omits the question's result, but never overwrite a server record.
+      for (const { call_id } of toolActions) {
+        const call = callNow(call_id);
+        const held = call?.local_decision;
+        if (
+          call?.status === 'awaiting_answer' &&
+          held?.decision === 'answered' &&
+          held.sent
+        )
+          dispatch(
+            updateToolCall({
+              index,
+              tool_call: {
+                ...answeredCall(call, held.action),
+                local_decision: undefined,
+              },
+            }),
+          );
+      }
+      if (!stillWaiting() && !autoApprove.size) return;
+    }
     // The request ended without settling the cards: stopped or dropped
     // before an answer, so the server may or may not have taken it. Its
     // record says which; when it cannot be read, the cards ask again (a
@@ -1221,28 +1466,13 @@ const submitTurnDecisions = createAsyncThunk<void, { callId: string }>(
         force: true,
         unlessStreaming: true,
         whileOpen: true,
+        autoApprove: autoApprove.size
+          ? { messageId, index, commands: autoApprove }
+          : undefined,
       }),
     );
     if (!stillOpen()) return;
-    // Taken after all, with no answer to say so on the way: only a call
-    // the record shows run in this turn (not expired, moved on, missing or
-    // still waiting) is auto-approved.
-    const ran = (callId: string) => {
-      const call = callNow(callId);
-      return (
-        !!call &&
-        !call.not_run &&
-        call.status !== 'awaiting_approval' &&
-        call.status !== 'denied'
-      );
-    };
-    const taken =
-      outcome === 'ran' ? [] : autoApprove.filter((item) => ran(item.callId));
     if (stillWaiting()) clearDecisions();
-    await registerAutoApprove(
-      taken,
-      (getState() as RootState).preference.token,
-    );
   },
 );
 
@@ -1265,7 +1495,12 @@ export const decideToolCall = createAsyncThunk<
     );
     const call = turn?.waiting.find((c) => c.call_id === callId);
     // Already sent with the turn's other decisions.
-    if (!turn || call?.local_decision?.sent) return;
+    if (
+      !turn ||
+      call?.status !== 'awaiting_approval' ||
+      call.local_decision?.sent
+    )
+      return;
     dispatch(
       conversationSlice.actions.setToolDecision({
         callId,
@@ -1293,58 +1528,40 @@ export const approveAllToolCalls = createAsyncThunk<void, { callId: string }>(
       callId,
     );
     if (!turn) return;
-    // A Connect card waits on an account, not a yes: it is left to the user.
-    turn.waiting
-      .filter((call) => !call.local_decision && !call.connection_required)
-      .forEach((call) =>
-        dispatch(
-          conversationSlice.actions.setToolDecision({
-            callId: call.call_id,
-            index: turn.index,
-            decision: { decision: 'approved' },
-          }),
-        ),
-      );
+    turn.waiting.filter(canApproveAll).forEach((call) =>
+      dispatch(
+        conversationSlice.actions.setToolDecision({
+          callId: call.call_id,
+          index: turn.index,
+          decision: { decision: 'approved' },
+        }),
+      ),
+    );
     await dispatch(submitTurnDecisions({ callId }));
   },
 );
 
-/**
- * Resume a turn paused on clarifying questions (`ask_user`) with the user's
- * answers, or with Just answer. The cards fold into their record at once
- * (`answeredCall`); the resumed stream then writes the answer below them.
- */
+/** Hold an answer or skip exactly as an approval until the turn can resume. */
 export const resumeQuestion = createAsyncThunk<
   void,
   { callId: string; action: QuestionAction }
 >('resumeQuestion', async ({ callId, action }, { dispatch, getState }) => {
   const { queries } = (getState() as RootState).conversation;
   const { index, call } = findQuestionCall(queries, callId);
-  await resumeQuestionCall({
-    turn: queries[index],
-    call,
-    action,
-    updateQuery: (query) =>
-      dispatch(conversationSlice.actions.updateQuery({ index, query })),
-    updateToolCall: (toolCall) =>
-      dispatch(
-        conversationSlice.actions.updateToolCall({
-          index,
-          tool_call: toolCall,
-        }),
-      ),
-    send: async () => {
-      const sent = await dispatch(
-        submitToolActions({
-          toolActions: [{ call_id: callId, ...action }],
-          index,
-        }),
-      );
-      return submitToolActions.rejected.match(sent)
-        ? !sent.meta.aborted
-        : sent.payload !== 'ran';
-    },
-  });
+  if (
+    call?.status !== 'awaiting_answer' ||
+    call.local_decision ||
+    pauseExpired(queries[index].tool_calls, Date.now())
+  )
+    return;
+  dispatch(
+    conversationSlice.actions.setToolDecision({
+      callId,
+      index,
+      decision: { decision: 'answered', action },
+    }),
+  );
+  await dispatch(submitTurnDecisions({ callId }));
 });
 
 async function sendToolActions(
@@ -1359,6 +1576,7 @@ async function sendToolActions(
   const conversationId = state.conversation.conversationId;
   // A stored compression summary after the paused turn is not the turn.
   const pausedIndex = index ?? lastShownIndex(state.conversation.queries);
+  const messageId = state.conversation.queries[pausedIndex]?.messageId;
   if (!conversationId) {
     const targetIndex = pausedIndex;
     if (targetIndex >= 0) {
@@ -1388,18 +1606,56 @@ async function sendToolActions(
     (event) => {
       const data = JSON.parse(event.data);
       const targetIndex = pausedIndex;
-      // The first frame tells whether the server took the request.
+      if (
+        signal.aborted ||
+        outcome === 'closed' ||
+        outcome === 'refused' ||
+        outcome === 'polling'
+      )
+        return;
+      if (
+        data.type === 'error' &&
+        (data.code === NOT_PENDING_CODE || data.code === 'resume_in_progress')
+      ) {
+        outcome = 'closed';
+        return;
+      }
+      // The first frame tells whether the server took the request, whichever
+      // chat is open by then.
       if (outcome === null) {
         outcome =
-          data.type !== 'error' || data.code === NOT_PENDING_CODE
+          data.type !== 'error'
             ? 'ran'
             : data.code === CONNECTION_LOST
               ? 'lost'
               : 'refused';
-        // Taken: from here on the device runs these commands unasked.
-        if (data.type !== 'error' && autoApprove?.length)
-          void registerAutoApprove(autoApprove, state.preference.token);
       }
+      // Follow this command even if the user switched chats. A lost stream
+      // hands its remaining commands to the message tail, with no second read.
+      if (outcome === 'ran' && data.type === 'tool_call' && autoApprove?.size)
+        settleCommands(autoApprove, [data.data], state.preference.token);
+      if (
+        data.type === 'error' &&
+        data.code === CONNECTION_LOST &&
+        data.message_id &&
+        (!messageId || messageId === data.message_id)
+      ) {
+        outcome = 'polling';
+        dispatch(
+          tailInFlightMessage({
+            messageId: data.message_id,
+            index: targetIndex,
+            conversationId,
+            commands: autoApprove,
+          }),
+        );
+        return;
+      }
+      // The rest writes the turn: only into the chat that sent it.
+      if (
+        (getState() as RootState).conversation.conversationId !== conversationId
+      )
+        return;
 
       if (data.type === 'end') {
         dispatch(conversationSlice.actions.setStatus('idle'));
@@ -1449,7 +1705,12 @@ async function sendToolActions(
           }),
         );
       } else if (data.type === 'tool_calls_pending') {
-        dispatch(conversationSlice.actions.setStatus('awaiting_tool_actions'));
+        dispatch(
+          conversationSlice.actions.pauseForToolActions({
+            index: targetIndex,
+            pending: data.data?.pending_tool_calls,
+          }),
+        );
       } else if (data.type === 'notice') {
         dispatch(
           conversationSlice.actions.raiseNotice({
@@ -1470,24 +1731,6 @@ async function sendToolActions(
             }),
           );
         }
-      } else if (data.type === 'error' && data.code === NOT_PENDING_CODE) {
-        // The approval is over (another tab moved on, decided it, or it
-        // expired); nothing ran. Show the turn as it ended, not a failure.
-        dispatch(loadConversation({ id: conversationId, force: true }));
-      } else if (
-        data.type === 'error' &&
-        data.code === CONNECTION_LOST &&
-        data.message_id
-      ) {
-        // The server took the decision and may still finish the turn;
-        // follow it by polling, as a lost chat stream does.
-        dispatch(
-          tailInFlightMessage({
-            messageId: data.message_id,
-            index: targetIndex,
-            conversationId,
-          }),
-        );
       } else if (data.type === 'error') {
         dispatch(conversationSlice.actions.setStatus('failed'));
         dispatch(
@@ -1509,6 +1752,53 @@ async function sendToolActions(
     },
     idempotencyKey,
   );
+  if (signal.aborted) autoApprove?.clear();
+  if (
+    outcome === 'closed' &&
+    !signal.aborted &&
+    (getState() as RootState).conversation.conversationId === conversationId
+  ) {
+    // A competing submission can still be running. Loading a streaming
+    // message follows its tail until the result or the next pause.
+    const refreshed = await dispatch(
+      loadConversation({ id: conversationId, force: true, whileOpen: true }),
+    );
+    if (
+      loadConversation.rejected.match(refreshed) ||
+      (!refreshed.payload.stale && !refreshed.payload.data)
+    ) {
+      const current = (getState() as RootState).conversation;
+      if (!signal.aborted && current.conversationId === conversationId) {
+        const messageId = current.queries[pausedIndex]?.messageId;
+        if (messageId) {
+          dispatch(
+            tailInFlightMessage({
+              messageId,
+              index: pausedIndex,
+              conversationId,
+            }),
+          );
+        } else {
+          // Older streams without a message id have no tail to fall back to.
+          // A failed read must not leave the losing answer on screen.
+          const calls = current.queries[pausedIndex]?.tool_calls;
+          dispatch(
+            updateQuery({
+              index: pausedIndex,
+              query: {
+                tool_calls: calls?.filter((call) => !needsDecision(call)),
+                notice: i18next.t('personRequests.loadError'),
+              },
+            }),
+          );
+          dispatch(conversationSlice.actions.setStatus('idle'));
+        }
+      }
+    }
+  }
+  // Closed before any frame: the server may still hold the pause, or have
+  // taken it and saved the turn as stopped. Its record decides.
+  if (outcome === null && signal.aborted) return 'stopped';
   return outcome ?? 'ran';
 }
 
@@ -1516,6 +1806,8 @@ export const conversationSlice = createSlice({
   name: 'conversation',
   initialState,
   reducers: {
+    pauseForToolActions,
+    expireToolPause: expirePause,
     addQuery(state, action: PayloadAction<Query>) {
       state.queries.push(action.payload);
     },
@@ -1676,10 +1968,9 @@ export const conversationSlice = createSlice({
 
       if (existingIndex !== -1) {
         const existingCall = state.queries[index].tool_calls[existingIndex];
-        state.queries[index].tool_calls[existingIndex] = {
-          ...existingCall,
-          ...tool_call,
-        };
+        const updated = { ...existingCall, ...tool_call };
+        if (!needsDecision(updated)) delete updated.local_decision;
+        state.queries[index].tool_calls[existingIndex] = updated;
       } else state.queries[index].tool_calls.push(tool_call);
 
       if (!state.queries[index].segments) state.queries[index].segments = [];
@@ -1882,8 +2173,15 @@ export const conversationSlice = createSlice({
       const status = tail?.status as MessageStatus | undefined;
       query.messageStatus = status;
       query.lastHeartbeatAt = tail?.last_heartbeat_at ?? query.lastHeartbeatAt;
+      // Even a failed run can settle a pause in another tab. Its saved
+      // calls (including an empty list) replace our waiting decisions.
+      if (
+        Array.isArray(tail?.tool_calls) &&
+        (tail.tool_calls.length > 0 || isWaitingOnUser(query.tool_calls))
+      ) {
+        query.tool_calls = tail.tool_calls;
+      }
       if (status === 'failed') {
-        // Surface as error so the placeholder text never renders.
         const stored = readStoredError(
           tail?.error,
           tail?.error_code,
@@ -1891,12 +2189,16 @@ export const conversationSlice = createSlice({
         );
         query.error = stored.message;
         setErrorDetail(query, stored.code, stored.params);
-        if (stored.code !== 'time_limit') {
+        if (
+          !keepsFailedAnswer(
+            stored.code,
+            tail?.workflow_run_id ?? query.workflow_run_id,
+            tail?.response,
+          )
+        ) {
           delete query.response;
           return;
         }
-        // A failed time-limit tail still carries the saved answer's details.
-        // Apply them below, preserving already streamed text if it is absent.
       }
       // /tail returns reconstructed partials mid-stream so a second tab
       // can render the in-flight bubble; spinner is driven by status.
@@ -1911,9 +2213,6 @@ export const conversationSlice = createSlice({
       }
       if (Array.isArray(tail?.sources) && tail.sources.length > 0) {
         query.sources = tail.sources;
-      }
-      if (Array.isArray(tail?.tool_calls) && tail.tool_calls.length > 0) {
-        query.tool_calls = tail.tool_calls;
       }
       // The order the turn streamed in, rebuilt by the server from its
       // journal: without it every tool card renders above the text.
@@ -2042,6 +2341,10 @@ export const conversationSlice = createSlice({
             if (isWaitingOnUser([call])) {
               call.status = 'denied';
               call.not_run = 'moved_on';
+              delete call.local_decision;
+              delete query.error;
+              delete query.errorCode;
+              delete query.errorParams;
             }
           });
         });
@@ -2098,6 +2401,7 @@ export const selectTurnToolCalls = (
   )?.tool_calls ?? NO_CALLS;
 
 export const {
+  expireToolPause,
   addQuery,
   updateQuery,
   resendQuery,
@@ -2236,10 +2540,8 @@ conversationListenerMiddleware.startListening({
   },
 });
 
-// A turn this chat shows waiting on an approval was moved past in another tab
-// (or the request expired): reload it so the card becomes the call that never
-// ran. Never mid-stream: a reload then would drop the stream's later chunks,
-// so it waits for the stream (or a tail that may still hold the old turn) to end.
+// Another tab answered or moved past a paused turn, or its deadline passed.
+// Never replace a local stream with a snapshot that would drop later chunks.
 conversationListenerMiddleware.startListening({
   actionCreator: sseEventReceived,
   effect: async (action: PayloadAction<SSEEvent>, listenerApi) => {
@@ -2252,6 +2554,17 @@ conversationListenerMiddleware.startListening({
     const state = listenerApi.getState() as RootState;
     if (!conversationId || state.conversation.conversationId !== conversationId)
       return;
+    if (payload.reason === 'decided') {
+      // A decision event also reaches the tab that sent it. Its own stream
+      // already has the result. Only refresh another tab still showing the
+      // matching cards, even when the stream's end left its status idle.
+      const waiting = state.conversation.queries.some(
+        (query) =>
+          (!payload.message_id || query.messageId === payload.message_id) &&
+          query.tool_calls?.some(needsDecision),
+      );
+      if (!waiting || state.conversation.status === 'loading') return;
+    }
     if (state.conversation.status === 'loading') {
       const ended = await listenerApi.condition(
         (_, current) =>
@@ -2262,7 +2575,14 @@ conversationListenerMiddleware.startListening({
       if (!ended || after.conversation.conversationId !== conversationId)
         return;
     }
-    listenerApi.dispatch(loadConversation({ id: conversationId, force: true }));
+    listenerApi.dispatch(
+      loadConversation({
+        id: conversationId,
+        force: true,
+        whileOpen: true,
+        unlessStreaming: true,
+      }),
+    );
   },
 });
 

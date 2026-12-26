@@ -139,7 +139,7 @@ describe('useMcpOAuth', () => {
       vi.advanceTimersByTime(5000);
     });
     await serverEvent('mcp.oauth.failed', { error: 'OAuth timeout' });
-    expect(onError).toHaveBeenCalledWith('OAuth timeout');
+    expect(onError).toHaveBeenCalledWith('OAuth timeout', undefined, false);
     expect(onDone).not.toHaveBeenCalled();
     expect(pending()).toBe('false');
     open.mockRestore();

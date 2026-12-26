@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from unittest.mock import patch
 
+import httpx
 import pytest
 
 from docsgpt import tracing
@@ -160,24 +161,41 @@ class TestStreaming:
             list(_stream(_LLM(), "m", [], True, None))
         assert trace.spans[0].status == "error"
 
-    def test_primary_and_fallback_are_siblings(self, trace, metrics):
-        @stream_token_usage
-        def _primary(self, model, messages, stream, tools, **kwargs):
-            raise ConnectionError("down")
-            yield  # pragma: no cover
+    @pytest.mark.parametrize("retry", [False, True], ids=["fallback", "retry"])
+    def test_recovered_stream_attempts_are_siblings(self, trace: tracing.Trace, retry: bool) -> None:
+        """Run the usage decorator on the real reader thread for both attempts."""
+        from tests.llm.test_fallback import FakeLLM
 
-        @stream_token_usage
-        def _fallback(self, model, messages, stream, tools, **kwargs):
-            yield "ok"
+        primary = FakeLLM(
+            model_id="primary", fail_schedule=[0, None], error_class=httpx.ReadError if retry else RuntimeError
+        )
+        backup = FakeLLM(model_id="backup")
+        backup._token_usage_source = "fallback"
+        primary._fallback_llm = backup
 
         with tracing.span(tracing.KIND_AGENT, "agent"):
-            with pytest.raises(ConnectionError):
-                list(_primary(_LLM(), "m", [], True, None))
-            list(_fallback(_LLM(source="fallback"), "m2", [], True, None))
-        agent, primary, fallback = trace.spans
-        assert primary.parent_id == agent.id == fallback.parent_id
-        assert primary.status == "error"
-        assert fallback.attributes["docsgpt.token_source"] == "fallback"
+            assert list(primary.gen_stream("primary", [], tools=[])) == ["chunk1", "chunk2"]
+        trace.finish()
+        agent, first, second = trace.spans
+        assert first.parent_id == agent.id == second.parent_id
+        assert (first.status, second.status) == ("error", "ok")
+        assert second.attributes["docsgpt.token_source"] == ("agent_stream" if retry else "fallback")
+        assert trace.status == "ok"
+        assert trace.summary()["errors"] == 1
+
+    def test_exhausted_fallback_fails_the_agent(self, trace: tracing.Trace) -> None:
+        """An unrecovered failure still reaches the request through its agent."""
+        from tests.llm.test_fallback import FakeLLM
+
+        primary = FakeLLM(model_id="primary", fail_at=0)
+        primary._fallback_llm = FakeLLM(model_id="backup", fail_at=0)
+        with pytest.raises(RuntimeError, match="mid-stream failure"):
+            with tracing.span(tracing.KIND_AGENT, "agent"):
+                list(primary.gen_stream("primary", [], tools=[]))
+        trace.finish()
+        agent, first, second = trace.spans
+        assert first.parent_id == agent.id == second.parent_id
+        assert agent.status == first.status == second.status == trace.status == "error"
 
 
 class _FakeRedis:

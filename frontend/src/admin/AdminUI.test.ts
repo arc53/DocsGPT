@@ -36,6 +36,27 @@ describe('eventLabel', () => {
     );
   });
 
+  it('names the prompt and tool change events', () => {
+    expect(eventLabel('prompt.created')).toBe('Prompt created');
+    expect(eventLabel('prompt.updated')).toBe('Prompt updated');
+    expect(eventLabel('prompt.deleted')).toBe('Prompt deleted');
+    expect(eventLabel('tool.created')).toBe('Tool added');
+    expect(eventLabel('tool.updated')).toBe('Tool updated');
+    expect(eventLabel('tool.config_changed')).toBe('Tool settings changed');
+    expect(eventLabel('tool.actions_changed')).toBe('Tool actions changed');
+    expect(eventLabel('tool.deleted')).toBe('Tool deleted');
+  });
+
+  it('says which way a tool was switched', () => {
+    expect(eventLabel('tool.status_changed', { status: true })).toBe(
+      'Tool switched on',
+    );
+    expect(eventLabel('tool.status_changed', { status: false })).toBe(
+      'Tool switched off',
+    );
+    expect(eventLabel('tool.status_changed')).toBe('Tool switched on or off');
+  });
+
   it('names the team workspace events', () => {
     expect(eventLabel('team.member_role_changed')).toBe('Member role changed');
     // Rows written before the rename keep their label.
@@ -91,6 +112,15 @@ describe('eventLabel', () => {
     expect(eventLabel('team.model_removed')).toBe('Team model removed');
   });
 
+  it("names an agent webhook's reset and turn off", () => {
+    expect(eventLabel('agent.webhook_regenerated')).toBe(
+      'Agent webhook URL reset',
+    );
+    expect(eventLabel('agent.webhook_turned_off')).toBe(
+      'Agent webhook turned off',
+    );
+  });
+
   it('stays legible for an event a newer release added', () => {
     expect(eventLabel('source.archived')).toBe('Source archived');
     expect(eventLabel('brand_new_event')).toBe('Brand new event');
@@ -106,6 +136,8 @@ describe('eventTone', () => {
   it('flags revocations as a warning, not a failure', () => {
     expect(eventTone('role_revoked')).toBe('warning');
     expect(eventTone('agent.key_regenerated')).toBe('warning');
+    expect(eventTone('agent.webhook_regenerated')).toBe('warning');
+    expect(eventTone('agent.webhook_turned_off')).toBe('warning');
     expect(eventTone('team.item_unshared_from_team')).toBe('warning');
   });
 
@@ -113,6 +145,13 @@ describe('eventTone', () => {
     expect(eventTone('team.connection_removed')).toBe('warning');
     expect(eventTone('team.connection_disconnected')).toBe('warning');
     expect(eventTone('team.connection_added')).toBe('neutral');
+  });
+
+  it('flags a deleted prompt or tool, not its other changes', () => {
+    expect(eventTone('prompt.deleted')).toBe('destructive');
+    expect(eventTone('tool.deleted')).toBe('destructive');
+    expect(eventTone('prompt.updated')).toBe('neutral');
+    expect(eventTone('tool.config_changed')).toBe('neutral');
   });
 
   it("flags a team model's removal", () => {
@@ -156,14 +195,21 @@ describe('categoryTone', () => {
 
 describe('outcomeTone', () => {
   // The values below are the only ones the writers produce: guardrails emit
-  // triggered/not_evaluated, the device feed emits dispatched.
+  // triggered/not_evaluated, the device feed emits dispatched until the
+  // device answers accepted, denied or auto_approved.
   it('flags a guardrail that fired', () => {
     expect(outcomeTone('triggered')).toBe('destructive');
   });
 
   // Activity.test covers Not evaluated, the sole status among these events.
-  it('reads a dispatched device command as a success', () => {
-    expect(outcomeTone('dispatched')).toBe('success');
+  it('gives each device answer its own tone', () => {
+    expect(outcomeTone('accepted')).toBe('success');
+    expect(outcomeTone('denied')).toBe('destructive');
+    expect(outcomeTone('auto_approved')).toBe('info');
+  });
+
+  it('keeps an unanswered device command from reading as an approval', () => {
+    expect(outcomeTone('dispatched')).toBe('neutral');
   });
 
   it('leaves an unfamiliar outcome muted', () => {
@@ -175,6 +221,9 @@ describe('outcomeLabel', () => {
   it('humanizes the values the journals write', () => {
     expect(outcomeLabel('not_evaluated')).toBe('Not evaluated');
     expect(outcomeLabel('dispatched')).toBe('Dispatched');
+    expect(outcomeLabel('accepted')).toBe('Approved');
+    expect(outcomeLabel('denied')).toBe('Denied');
+    expect(outcomeLabel('auto_approved')).toBe('Auto-approved');
   });
 
   it('stays legible for an unknown value', () => {

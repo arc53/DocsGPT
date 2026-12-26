@@ -337,7 +337,7 @@ class TestStuckMessages:
         assert "reconcile_attempts" not in row[1]
 
     @pytest.mark.unit
-    def test_stale_resuming_does_not_skip(self, pg_conn):
+    def test_stale_resuming_waits_for_pause_recovery(self, pg_conn):
         from docsgpt.api.user.reconciliation import run_reconciliation
 
         msg = _seed_pending_message(pg_conn)
@@ -354,8 +354,7 @@ class TestStuckMessages:
             ),
             {"id": msg["id"]},
         ).fetchone()
-        # Stale resuming shouldn't shield: attempt counter must have moved.
-        assert row[0].get("reconcile_attempts") == 1
+        assert "reconcile_attempts" not in (row[0] or {})
 
     @pytest.mark.unit
     def test_fresh_message_left_alone(self, pg_conn):
@@ -410,11 +409,7 @@ class TestStuckMessages:
         assert "reconcile_attempts" not in row[1]
 
     @pytest.mark.unit
-    def test_expired_pending_state_does_not_skip(self, pg_conn):
-        """When the PT row's TTL has expired but the cleanup janitor
-        hasn't reaped it yet, the message becomes eligible immediately
-        — we don't wait an extra ~60s for janitor cadence to align.
-        """
+    def test_expired_pending_state_waits_for_retirement(self, pg_conn):
         from docsgpt.api.user.reconciliation import run_reconciliation
 
         msg = _seed_pending_message(pg_conn)
@@ -430,7 +425,7 @@ class TestStuckMessages:
             ),
             {"id": msg["id"]},
         ).fetchone()
-        assert row[0].get("reconcile_attempts") == 1
+        assert "reconcile_attempts" not in (row[0] or {})
 
 
 # ---------------------------------------------------------------------------
@@ -1096,23 +1091,25 @@ class TestStuckIdempotencyPending:
 
 class TestApprovalClearedEvents:
     @pytest.mark.unit
-    def test_message_failed_clears_pending_approval(self, pg_conn):
-        """A reconciled-to-failed message deletes its resumable state and
-        publishes ``tool.approval.cleared`` so the approval toast doesn't
-        linger after reconnect.
-        """
+    def test_only_pause_cleanup_retires_an_expired_approval(self, pg_conn):
+        """Repeated reconciliation cannot lose an expired turn before its sweep commits."""
+        from contextlib import nullcontext
+
         from docsgpt.api.user import reconciliation as recon
+        from docsgpt.api.user.tasks import cleanup_pending_tool_state
 
         msg = _seed_pending_message(pg_conn)
-        # Expired PT row: doesn't shield the message (past TTL) but is the
-        # resumable state the failure path must delete + revoke.
         _seed_pending_state(pg_conn, msg, expires_in_minutes=-1)
-
         ctx, published = _capture_published(pg_conn)
-        with _route_engine_to(pg_conn), ctx:
-            recon.run_reconciliation()
-            recon.run_reconciliation()
-            recon.run_reconciliation()
+        engine = MagicMock()
+        engine.begin.side_effect = lambda: nullcontext(pg_conn)
+        with _route_engine_to(pg_conn), ctx, patch(
+            "docsgpt.storage.db.engine.get_engine", return_value=engine
+        ), patch("docsgpt.background.wake.schedule_pending"):
+            for _ in range(3):
+                assert recon.run_reconciliation()["messages_failed"] == 0
+            assert not published
+            assert cleanup_pending_tool_state.run()["deleted"] == 1
 
         status = pg_conn.execute(
             text(
@@ -1121,7 +1118,7 @@ class TestApprovalClearedEvents:
             ),
             {"id": msg["id"]},
         ).scalar()
-        assert status == "failed"
+        assert status == "complete"
 
         # Resumable state is gone.
         pt_count = pg_conn.execute(
@@ -1139,7 +1136,7 @@ class TestApprovalClearedEvents:
         assert user_id == msg["user_id"]
         assert payload["conversation_id"] == msg["conversation_id"]
         assert payload["message_id"] == msg["id"]
-        assert payload["reason"] == "failed"
+        assert payload["reason"] == "expired"
         assert scope == {"kind": "conversation", "id": msg["conversation_id"]}
 
     @pytest.mark.unit

@@ -176,12 +176,24 @@ const EVENT_LABELS: Record<string, string> = {
   'agent.updated': 'Agent updated',
   'agent.deleted': 'Agent deleted',
   'agent.key_regenerated': 'Agent key rotated',
+  'agent.webhook_regenerated': 'Agent webhook URL reset',
+  'agent.webhook_turned_off': 'Agent webhook turned off',
+  'prompt.created': 'Prompt created',
+  'prompt.updated': 'Prompt updated',
+  'prompt.deleted': 'Prompt deleted',
   'conversation.deleted': 'Conversation deleted',
   'conversation.deleted_all': 'All conversations deleted',
   'device.run_command': 'Device command',
   'tool_call.approved': 'Tool call approved',
   'tool_call.denied': 'Tool call denied',
   'tool.action_permission_changed': 'Tool permission changed',
+  'tool.created': 'Tool added',
+  'tool.updated': 'Tool updated',
+  'tool.config_changed': 'Tool settings changed',
+  'tool.actions_changed': 'Tool actions changed',
+  // Read as "switched on" or "switched off" when the row's detail says which.
+  'tool.status_changed': 'Tool switched on or off',
+  'tool.deleted': 'Tool deleted',
   'request.created': 'Request made',
   'request.answered': 'Request answered',
   'request.expired': 'Request expired',
@@ -195,7 +207,8 @@ const EVENT_LABELS: Record<string, string> = {
 
 /**
  * How an audit event reads. A team model added by copying a person's own
- * (`detail.copied`) says so.
+ * (`detail.copied`) says so, and a tool switch says which way it went
+ * (`detail.status`).
  *
  * Args:
  *   event: The event name.
@@ -210,6 +223,8 @@ export function eventLabel(
 ): string {
   if (event === 'team.model_added' && detail?.copied === true)
     return 'Team model copied from Personal';
+  if (event === 'tool.status_changed' && typeof detail?.status === 'boolean')
+    return detail.status ? 'Tool switched on' : 'Tool switched off';
   const known = EVENT_LABELS[event];
   if (known) return known;
   // "source.reingested" -> "Source reingested"
@@ -223,6 +238,8 @@ const DANGER_EVENTS = new Set([
   'scim_deactivated',
   'source.deleted',
   'agent.deleted',
+  'prompt.deleted',
+  'tool.deleted',
   'conversation.deleted',
   'conversation.deleted_all',
   'team.delete',
@@ -233,6 +250,8 @@ const WARNING_EVENTS = new Set([
   'admin_sessions_revoked',
   'pat_revoked',
   'agent.key_regenerated',
+  'agent.webhook_regenerated',
+  'agent.webhook_turned_off',
   'quota_policy_deleted',
   'team.member_remove',
   'team.unshare',
@@ -264,11 +283,16 @@ export function categoryTone(category: string): Tone {
   return CATEGORY_TONES[category] ?? 'neutral';
 }
 
-// Successful dispatches and guardrail triggers are event categories.
+// Device answers and guardrail triggers are event categories.
 // Activity renders Not evaluated separately as a failure status.
+// A device command reads dispatched until the device answers (old rows, or a
+// device that never did), so it must not look like an approval.
 const OUTCOME_TONES: Record<string, Tone> = {
   triggered: 'destructive',
-  dispatched: 'success',
+  accepted: 'success',
+  denied: 'destructive',
+  auto_approved: 'info',
+  dispatched: 'neutral',
 };
 
 export function outcomeTone(outcome: string): Tone {
@@ -279,6 +303,9 @@ const OUTCOME_LABELS: Record<string, string> = {
   triggered: 'Triggered',
   not_evaluated: 'Not evaluated',
   dispatched: 'Dispatched',
+  accepted: 'Approved',
+  denied: 'Denied',
+  auto_approved: 'Auto-approved',
 };
 
 export function outcomeLabel(outcome: string): string {

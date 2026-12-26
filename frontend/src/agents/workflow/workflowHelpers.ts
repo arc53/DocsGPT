@@ -12,7 +12,8 @@ export const NO_ESCAPE = { interpolation: { escapeValue: false } } as const;
 export interface AgentNodeConfig {
   agent_type: 'classic' | 'research';
   llm_name?: string;
-  model_id?: string;
+  /** Null explicitly inherits the run's model. An empty picker still needs a choice. */
+  model_id?: string | null;
   /** The step's own prompt text, run while `prompt_id` is unset. */
   system_prompt: string;
   /**

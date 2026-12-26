@@ -1,5 +1,6 @@
 import apiClient from '../client';
 import endpoints from '../endpoints';
+import { ApiError } from './apiError';
 import type {
   ScheduleCreatePayload,
   ScheduleListResponse,
@@ -17,9 +18,21 @@ const json = async (response: Response | unknown) => {
   return r.json();
 };
 
+/**
+ * A refused schedule call: the server's `error` code (`schedule_too_frequent`,
+ * say) and its whole answer ride along with the message.
+ */
+export class ScheduleApiError extends ApiError {
+  constructor(...args: ConstructorParameters<typeof ApiError>) {
+    super(...args);
+    this.name = 'ScheduleApiError';
+  }
+}
+
 const jsonOrUndefined = async (response: Response | unknown) => {
   try {
-    return (await json(response)) as { message?: string } | undefined;
+    return (await json(response)) as
+      { message?: string; error?: unknown } | undefined;
   } catch {
     // A proxy's HTML error page (a 502, say) is not JSON.
     return undefined;
@@ -27,15 +40,23 @@ const jsonOrUndefined = async (response: Response | unknown) => {
 };
 
 /**
- * Return a schedule response body or reject with the server's message on
- * HTTP errors. A non-JSON body leaves the Error message empty so callers
- * can show their own fallback text instead of a JSON parse error.
+ * Return a schedule response body or reject with the server's message (and
+ * its `error` code, when it sent one) on HTTP errors. A non-JSON body leaves
+ * the message empty so callers can show their own fallback text instead of a
+ * JSON parse error.
  */
 const bodyOrThrow = async (response: Response | unknown) => {
   const r = response as Response;
   if (r && r.ok === false) {
     const body = await jsonOrUndefined(r);
-    throw new Error(body?.message || '');
+    throw new ScheduleApiError(
+      r.status,
+      body?.message || '',
+      typeof body?.error === 'string' ? body.error : undefined,
+      body && typeof body === 'object'
+        ? (body as Record<string, unknown>)
+        : undefined,
+    );
   }
   const body = await jsonOrUndefined(r);
   if (body === undefined) throw new Error('');

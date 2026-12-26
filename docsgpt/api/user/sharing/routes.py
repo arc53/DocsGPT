@@ -2,16 +2,15 @@
 
 import logging
 import uuid
-from typing import Any, Dict, Optional
+from typing import Any, NamedTuple, Optional
 
 from flask import current_app, jsonify, make_response, request
 from flask_restx import fields, inputs, Namespace, Resource
 from sqlalchemy import text as _sql_text
 
 from docsgpt.api import api
-from docsgpt.api.answer.services.compression.types import is_compression_summary_row
 from docsgpt.api.user.resource_access import borrowed_refs, borrowed_refusal
-from docsgpt.person_requests.chat import is_request_event, outside_card
+from docsgpt.api.user.sharing.snapshot import link_conversation, public_turn, snapshot_messages
 from docsgpt.storage.db import agent_defaults
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.agents import STORED_PROMPT_PRESETS, AgentsRepository
@@ -25,6 +24,9 @@ from docsgpt.utils import check_required_fields
 from docsgpt.workspaces.outside import CODE_TEAM_LOCKED, POLICY_LOCKED, may_take_outside, outside_minimum, team_policy
 
 logger = logging.getLogger(__name__)
+
+#: Error code of sharing a chat the caller can open but doesn't own.
+CODE_NOT_OWNER = "not_owner"
 
 
 sharing_ns = Namespace(
@@ -110,6 +112,36 @@ def _authorized_source(conn, row, user):
         )
         return None
     return resolved
+
+
+#: A promptable link's chunk count when none, or none readable, is sent.
+SHARE_DEFAULT_CHUNKS = 6
+#: The most chunks a link's agent retrieves, as a source's own setting allows.
+SHARE_MAX_CHUNKS = 500
+
+
+def _share_chunks(raw: Any) -> int:
+    """The chunk count a promptable link's agent runs on, held to 1 to 500.
+
+    The count was stored as sent, negative or huge. It is clamped rather than
+    refused, as the runtime clamps an agent's ``chunks`` and a source's
+    ``RetrievalConfig`` does, so a count that would run the same way is stored
+    the same way and doesn't make another hidden agent. 0 (no retrieval) is
+    raised to 1: a link that names a source should search it.
+
+    Args:
+        raw: The request's ``chunks``: a number, a numeric string, or anything else.
+
+    Returns:
+        The count, or ``SHARE_DEFAULT_CHUNKS`` when ``raw`` isn't a number.
+    """
+    if isinstance(raw, bool):
+        return SHARE_DEFAULT_CHUNKS
+    try:
+        value = int(raw)
+    except (TypeError, ValueError, OverflowError):
+        return SHARE_DEFAULT_CHUNKS
+    return max(1, min(value, SHARE_MAX_CHUNKS))
 
 
 def _find_reusable_share_agent(
@@ -221,69 +253,99 @@ def chat_link_paused(conn, conversation: dict) -> bool:
     )
 
 
-def _team_chat_share_refusal(conn, conversation: dict, user: str, is_promptable: bool):
-    """The 403 for sharing a team chat other than as a read-only snapshot the team's outside policy allows, or None.
+class _ShareRefusal(NamedTuple):
+    """Why a chat can't be shared: an error code, its message, and which team roles could."""
 
-    Who may make the link follows the policy: Admins, or Editors too under
-    ``editors``; nobody while the team is locked (``team_locked``). Any
-    chat, Personal included, also waits while the team that owns its agent is
-    locked (``team_locked``). The policy rows are held until the share is
-    written, so a lock set meanwhile lands first or waits for it.
+    code: str
+    message: str
+    who: Optional[str] = None
+
+
+def _share_refusal(
+    conn, conversation: dict, user: str, is_promptable: bool = False, *, lock: Optional[str] = None
+) -> Optional[_ShareRefusal]:
+    """Why the owner of a chat may not share it, or None.
+
+    Who may make a team chat's link follows the team's outside policy: Admins,
+    or Editors too under ``editors``; nobody while the team is locked
+    (``team_locked``). Any chat, Personal included, also waits while the team
+    that owns its agent is locked (``team_locked``).
 
     Args:
         conn: Open connection.
         conversation: The conversation row (the caller's own).
         user: The caller.
         is_promptable: A promptable link was asked for.
+        lock: ``share`` to hold the policy rows until the share is written, so
+            a lock set meanwhile lands first or waits for it.
 
     Returns:
-        A Flask response, or None when the share may go ahead.
+        The refusal, or None when the share may go ahead.
     """
     from docsgpt.workspaces.roles import role_at_least, team_role_for
 
-    if agent_team_locked(conn, conversation.get("agent_id"), lock="share"):
-        return make_response(
-            jsonify({
-                "success": False,
-                "error": CODE_TEAM_LOCKED,
-                "message": "The team that owns this chat's agent is locked: its answers can't be shared outside.",
-            }),
-            403,
+    if agent_team_locked(conn, conversation.get("agent_id"), lock=lock):
+        return _ShareRefusal(
+            CODE_TEAM_LOCKED, "The team that owns this chat's agent is locked: its answers can't be shared outside."
         )
     team_id = conversation.get("team_id")
     if not team_id:
         return None
     if is_promptable:
-        return make_response(
-            jsonify({
-                "success": False,
-                "error": "promptable_share_personal_only",
-                "message": "A chat in a team workspace can only be shared as a read-only link.",
-            }),
-            403,
+        return _ShareRefusal(
+            "promptable_share_personal_only", "A chat in a team workspace can only be shared as a read-only link."
         )
     role = team_role_for(conn, user, str(team_id))
-    policy = team_policy(conn, str(team_id), lock="share")
+    policy = team_policy(conn, str(team_id), lock=lock)
     if may_take_outside(role, policy):
         return None
     if policy == POLICY_LOCKED and role_at_least(role, "editor"):
-        return make_response(
-            jsonify({
-                "success": False,
-                "error": CODE_TEAM_LOCKED,
-                "message": "This team is locked: its chats can't be shared outside it.",
-            }),
-            403,
-        )
+        return _ShareRefusal(CODE_TEAM_LOCKED, "This team is locked: its chats can't be shared outside it.")
     who = "admins and editors" if outside_minimum(policy) == "editor" else "admins"
-    return make_response(
-        jsonify({
-            "success": False,
-            "error": "workspace_role_required",
-            "message": f"Only the team's {who} can share a chat from its workspace.",
-        }),
-        403,
+    return _ShareRefusal(
+        "workspace_role_required", f"Only the team's {who} can share a chat from its workspace.", who
     )
+
+
+def _active_links(conn, conversation_id: str, user: str) -> list:
+    """A chat's links as its owner's share dialog lists them, newest first.
+
+    Args:
+        conn: Open connection.
+        conversation_id: The chat's id.
+        user: The chat's owner.
+
+    Returns:
+        One dict per link. A promptable link names the caller's agent whose key
+        it hands out (None for another person's, or a deleted one) and the
+        caller's other links on that key.
+    """
+    shared_repo = SharedConversationsRepository(conn)
+    agents_repo = AgentsRepository(conn)
+    links = []
+    for share in shared_repo.list_for_conversation(conversation_id):
+        agent, other_links = None, []
+        key = share.get("api_key") if share["is_promptable"] else None
+        if key:
+            row = agents_repo.find_by_key(key)
+            if row and row.get("user_id") == user:
+                agent = {"id": str(row["id"]), "name": row.get("name"), "agent_type": row.get("agent_type")}
+            other_links = [
+                {"conversation_name": other.get("conversation_name"), "created_at": other["created_at"]}
+                for other in shared_repo.list_by_api_key(key, user)
+                if other["id"] != share["id"]
+            ]
+        links.append(
+            {
+                "identifier": str(share["uuid"]),
+                "is_promptable": bool(share["is_promptable"]),
+                "first_n_queries": share.get("first_n_queries") or 0,
+                "created_at": share["created_at"],
+                "agent": agent,
+                "other_links": other_links,
+            }
+        )
+    return links
 
 
 @sharing_ns.route("/share")
@@ -296,9 +358,50 @@ class ShareConversation(Resource):
             ),
             "user": fields.String(description="User ID (optional)"),
             "prompt_id": fields.String(description="Prompt ID (optional)"),
-            "chunks": fields.Integer(description="Chunks count (optional)"),
+            "chunks": fields.Integer(
+                description="Chunks a promptable link retrieves, 1 to 500 (optional, default 6; clamped)"
+            ),
         },
     )
+
+    @api.doc(
+        description="List a conversation's public links (its owner only) and what the caller may create",
+        params={"conversation_id": "Conversation ID"},
+    )
+    def get(self):
+        """The chat's active links, newest first, and whether the caller may make another."""
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        conversation_id = request.args.get("conversation_id")
+        if not conversation_id:
+            return make_response(jsonify({"success": False, "message": "conversation_id is required"}), 400)
+        try:
+            with db_readonly() as conn:
+                conversation = ConversationsRepository(conn).get_any(conversation_id, user)
+                if conversation is None:
+                    return make_response(
+                        jsonify({"status": "error", "message": "Conversation does not exist"}), 404
+                    )
+                if conversation["user_id"] != user:
+                    body = {
+                        "can_create": False, "can_prompt": False, "reason": CODE_NOT_OWNER, "who": None, "links": [],
+                    }
+                else:
+                    refusal = _share_refusal(conn, conversation, user)
+                    body = {
+                        "can_create": refusal is None,
+                        # A team chat's links are read-only whoever makes them.
+                        "can_prompt": refusal is None and not conversation.get("team_id"),
+                        "reason": refusal.code if refusal else None,
+                        "who": refusal.who if refusal else None,
+                        "links": _active_links(conn, str(conversation["id"]), user),
+                    }
+            return make_response(jsonify({"success": True, **body}), 200)
+        except Exception as err:
+            current_app.logger.error(f"Error listing share links: {err}", exc_info=True)
+            return make_response(jsonify({"success": False}), 400)
 
     @api.expect(share_conversation_model)
     @api.doc(description="Share a conversation")
@@ -336,21 +439,30 @@ class ShareConversation(Resource):
                         ),
                         404,
                     )
+                if conversation["user_id"] != user:
+                    return make_response(
+                        jsonify(
+                            {
+                                "success": False,
+                                "error": CODE_NOT_OWNER,
+                                "message": "Only the chat's owner can share it.",
+                            }
+                        ),
+                        403,
+                    )
                 conv_pg_id = str(conversation["id"])
                 # Outward exposure belongs to the team: a team chat's link is
                 # a read-only snapshot made by whom its outside policy allows;
                 # the promptable link, which mints an agent and key, stays Personal.
-                if refusal := _team_chat_share_refusal(conn, conversation, user, is_promptable):
-                    return refusal
+                if refusal := _share_refusal(conn, conversation, user, is_promptable, lock="share"):
+                    return make_response(
+                        jsonify({"success": False, "error": refusal.code, "message": refusal.message}), 403
+                    )
                 current_n_queries = conv_repo.message_count(conv_pg_id)
 
                 if is_promptable:
                     prompt_id_raw = data.get("prompt_id", "default")
-                    chunks_raw = data.get("chunks", "6")
-                    try:
-                        chunks_int = int(chunks_raw) if chunks_raw not in (None, "") else None
-                    except (TypeError, ValueError):
-                        chunks_int = None
+                    chunks_int = _share_chunks(data.get("chunks"))
 
                     prompt_pg_id = _resolve_prompt_pg_id(conn, prompt_id_raw, user)
                     prompt_preset = (
@@ -443,72 +555,29 @@ class ShareConversation(Resource):
             return make_response(jsonify({"success": False}), 400)
 
 
-def _shared_tool_calls(tool_calls: Any) -> list:
-    """A message's tool calls as a share shows them: without MCP App views, which a viewer can't open."""
-    if not isinstance(tool_calls, list):
-        return []
-    return [
-        {key: value for key, value in call.items() if key != "ui"} if isinstance(call, dict) else call
-        for call in tool_calls
-    ]
-
-
-def _shared_person_request(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """``{"person_request": {status, title, deadline}}`` for a turn that stopped to ask a person, else ``{}``.
-
-    A share's reader is an outside caller: it learns that the run waits (or
-    no longer does), never who was asked, the message, the answer or the
-    request's id (CONTRACT §11.6).
-
-    Args:
-        metadata: The message's ``message_metadata``.
-
-    Returns:
-        The keys to merge into the shared query.
-    """
-    card = outside_card(metadata.get("person_request")) if isinstance(metadata, dict) else None
-    return {"person_request": card} if card is not None else {}
-
-
-def _shared_wake(metadata: Optional[Dict[str, Any]]) -> Dict[str, Any]:
-    """``{"wake": {source, count}}`` for a continuation turn, else ``{}``.
-
-    A woken turn's prompt is the background event, not something the user
-    wrote; the share says so, without the internal ids (``ref_id``,
-    ``dedupe_key``) the owner's metadata keeps.
-
-    Args:
-        metadata: The message's ``message_metadata``.
-
-    Returns:
-        The keys to merge into the shared query.
-    """
-    if not isinstance(metadata, dict):
-        return {}
-    wake = metadata.get("wake")
-    if not isinstance(wake, dict) and metadata.get("continuation") is not True:
-        return {}
-    source = wake.get("source") if isinstance(wake, dict) else None
-    wakes = metadata.get("wakes")
-    count = len(wakes) if isinstance(wakes, list) and wakes else 1
-    shared: Dict[str, Any] = {"source": str(source) if source else "event", "count": count}
-    # What a person reads about each event (label, status, detail); never the model's prompt. A request's
-    # detail is its answer and who gave it, which a share's reader never learns (CONTRACT §11.6).
-    entries = wakes if isinstance(wakes, list) and wakes else [wake] if isinstance(wake, dict) else []
-    events = [
-        {
-            key: entry[key]
-            for key in ("label", "status", "detail")
-            if isinstance(entry.get(key), str)
-            and entry[key]
-            and not (key == "detail" and is_request_event(entry, source))
-        }
-        for entry in entries
-        if isinstance(entry, dict)
-    ]
-    if any(events):
-        shared["events"] = events
-    return {"wake": shared}
+@sharing_ns.route("/share/<string:identifier>")
+class RevokeShareLink(Resource):
+    @api.doc(description="Revoke one public link of a conversation the caller owns")
+    def delete(self, identifier: str):
+        """Delete one link. The chat, its other links and the agent behind a promptable one stay."""
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        try:
+            with db_session() as conn:
+                shared_repo = SharedConversationsRepository(conn)
+                share = shared_repo.find_by_uuid(identifier)
+                # Owning the chat is enough, whatever the team's role or policy:
+                # nobody else could take the page down. Someone else's link
+                # answers like one that doesn't exist.
+                owned = share and ConversationsRepository(conn).get_owned(str(share["conversation_id"]), user)
+                if not owned or not shared_repo.delete(identifier):
+                    return make_response(jsonify({"success": False, "error": "not_found"}), 404)
+            return make_response(jsonify({"success": True}), 200)
+        except Exception as err:
+            current_app.logger.error(f"Error revoking a share link: {err}", exc_info=True)
+            return make_response(jsonify({"success": False}), 400)
 
 
 @sharing_ns.route("/shared_conversation/<string:identifier>")
@@ -535,27 +604,17 @@ class GetPubliclySharedConversations(Resource):
                 conv_pg_id = str(shared["conversation_id"])
                 owner_user = shared.get("user_id")
 
-                conversation = conv_repo.get_owned(conv_pg_id, owner_user) if owner_user else None
+                conversation = link_conversation(conn, shared)
                 if conversation is None:
-                    # Fall back to any-user lookup in case shared row's
-                    # user_id is missing — still keyed by PG UUID.
-                    row = conn.execute(
-                        _sql_text(
-                            "SELECT * FROM conversations WHERE id = CAST(:id AS uuid)"
+                    return make_response(
+                        jsonify(
+                            {
+                                "success": False,
+                                "error": "might have broken url or the conversation does not exist",
+                            }
                         ),
-                        {"id": conv_pg_id},
-                    ).fetchone()
-                    if row is None:
-                        return make_response(
-                            jsonify(
-                                {
-                                    "success": False,
-                                    "error": "might have broken url or the conversation does not exist",
-                                }
-                            ),
-                            404,
-                        )
-                    conversation = dict(row._mapping)
+                        404,
+                    )
                 if chat_link_paused(conn, conversation):
                     # Answered like a link that doesn't exist: a locked team's chats, and its agent's answers,
                     # don't leave it.
@@ -570,34 +629,9 @@ class GetPubliclySharedConversations(Resource):
                     )
 
                 messages = conv_repo.get_messages(conv_pg_id)
-                first_n = shared.get("first_n_queries") or 0
                 conversation_queries = []
-                # ``first_n_queries`` counts stored rows, so slice before
-                # dropping the compression summaries earlier versions stored.
-                for msg in messages[:first_n]:
-                    if is_compression_summary_row(msg):
-                        continue
-                    wake = _shared_wake(msg.get("metadata"))
-                    query = {
-                        # A woken turn's prompt is the event text written for the model; the share shows the event.
-                        "prompt": "" if wake else msg.get("prompt"),
-                        "response": msg.get("response"),
-                        "thought": msg.get("thought"),
-                        "sources": msg.get("sources") or [],
-                        "tool_calls": _shared_tool_calls(msg.get("tool_calls")),
-                        # Only the order, not the rest of the private metadata.
-                        "segments": (msg.get("metadata") or {}).get("segments"),
-                        # What woke the agent, so the prompt reads as an event row.
-                        **wake,
-                        # A turn that waits for a person: only that it waits.
-                        **_shared_person_request(msg.get("metadata")),
-                        "timestamp": (
-                            msg["timestamp"].isoformat()
-                            if hasattr(msg.get("timestamp"), "isoformat")
-                            else msg.get("timestamp")
-                        ),
-                        "feedback": msg.get("feedback"),
-                    }
+                for msg in snapshot_messages(messages, shared.get("first_n_queries")):
+                    query = public_turn(msg)
                     attachments = msg.get("attachments") or []
                     if attachments:
                         attachment_details = []
@@ -607,9 +641,9 @@ class GetPubliclySharedConversations(Resource):
                                     str(attachment_id), owner_user,
                                 ) if owner_user else None
                                 if attachment:
+                                    # The name only: the id would let a promptable link's key open the file.
                                     attachment_details.append(
                                         {
-                                            "id": str(attachment["id"]),
                                             "fileName": attachment.get(
                                                 "filename", "Unknown file"
                                             ),

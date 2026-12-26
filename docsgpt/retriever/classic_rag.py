@@ -47,11 +47,11 @@ class ClassicRAG(BaseRetriever):
         prompt="",
         chunks=6,
         doc_token_limit=50000,
-        model_id="docsgpt-local",
+        model_id=None,
         user_api_key=None,
         agent_id=None,
-        llm_name=settings.LLM_PROVIDER,
-        api_key=settings.API_KEY,
+        llm_name=None,
+        api_key=None,
         decoded_token=None,
         model_user_id=None,
         defer_rephrase=False,
@@ -84,23 +84,10 @@ class ClassicRAG(BaseRetriever):
         self.agent_id = agent_id
         self.llm_name = llm_name
         self.api_key = api_key
-        # Forward model_id + model_user_id so LLMCreator resolves BYOM
-        # base_url / api_key / upstream id for the rephrase client.
-        self.llm = LLMCreator.create_llm(
-            self.llm_name,
-            api_key=self.api_key,
-            user_api_key=self.user_api_key,
-            decoded_token=decoded_token,
-            model_id=self.model_id,
-            agent_id=self.agent_id,
-            model_user_id=self.model_user_id,
-            stateless=True,
-        )
-        # Query-rephrase LLM is a side channel — tag it so its rows
-        # land as ``source='rag_condense'`` in cost-attribution, and stamp
-        # the originating request so the rows correlate to it.
-        self.llm._token_usage_source = "rag_condense"
-        self.llm._request_id = request_id
+        # A first turn, an internal search or a retrieval test can run without any chat model.
+        self.llm = None
+        self.decoded_token = decoded_token
+        self.request_id = request_id
 
         if "active_docs" in source and source["active_docs"] is not None:
             if isinstance(source["active_docs"], list):
@@ -125,7 +112,6 @@ class ClassicRAG(BaseRetriever):
         else:
             self.question = self._rephrase_query()
             self._rephrased_question = self.question
-        self.decoded_token = decoded_token
         self._validate_vectorstore_config()
 
     @property
@@ -153,12 +139,16 @@ class ClassicRAG(BaseRetriever):
                 vs_id for vs_id in self.vectorstores if vs_id and vs_id.strip()
             ]
 
-    def _rephrase_query(self):
-        """Rephrase user query with chat history context for better retrieval"""
+    def _rephrase_query(self) -> str:
+        """Rewrite a follow-up with the selected model only when there is history to use.
+
+        Returns:
+            The standalone search query, or the original when no rephrase is possible.
+        """
         if (
             not self.original_question
             or not self.chat_history
-            or self.chat_history == []
+            or not self.model_id
             or self.chunks == 0
             or not self.vectorstores
         ):
@@ -179,7 +169,20 @@ class ClassicRAG(BaseRetriever):
         ]
 
         try:
-            # Send upstream id (resolved by LLMCreator), not registry UUID.
+            if self.llm is None:
+                self.llm = LLMCreator.create_llm(
+                    self.llm_name,
+                    api_key=self.api_key,
+                    user_api_key=self.user_api_key,
+                    decoded_token=self.decoded_token,
+                    model_id=self.model_id,
+                    agent_id=self.agent_id,
+                    model_user_id=self.model_user_id,
+                    stateless=True,
+                )
+                self.llm._token_usage_source = "rag_condense"
+                self.llm._request_id = self.request_id
+            # Send the upstream name resolved from the owner's registry id.
             rephrased_query = self.llm.gen(
                 model=getattr(self.llm, "model_id", None) or self.model_id,
                 messages=messages,

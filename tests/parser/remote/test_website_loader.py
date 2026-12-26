@@ -685,6 +685,7 @@ class TestParseWebsiteConfig:
             }],
             "skip": ["https://x.io/a"],
             "keep_links": False,
+            "respect_robots": False,
         }
 
     def test_a_page_entry_keeps_only_its_url(self):
@@ -1510,7 +1511,10 @@ class TestBoundedFetching:
         assert sources(docs) == ["https://x.io/a", "https://x.io/b"]
         assert loader.report["limit_reached"] is True
         assert loader.report["sites"] == [
-            {"url": "https://y.io/", "found_with": None, "pages": 0, "limit_reached": True},
+            {
+                **SITE_SETTINGS, "url": "https://y.io/", "found_with": None, "pages": 0, "limit_reached": True,
+                "robots_skipped": 0,
+            },
         ]
 
     def test_what_the_load_deadline_left_out_is_kept_by_a_sync(self, web):
@@ -2062,3 +2066,496 @@ class TestCapCountsUnchangedPages:
         assert len(loader.not_modified) == 2
         # Two unchanged pages fill the 2-page cap: the second site adds none.
         assert docs == []
+
+
+# What a report says of a site entry that sets nothing but its address.
+SITE_SETTINGS = {
+    "path_prefix": "", "include_subdomains": False, "discovery": "auto", "sitemap_url": None, "max_pages": None,
+}
+
+
+class TestRespectRobots:
+    """``respect_robots``: a site's crawl leaves out what its robots.txt disallows for DocsGPT."""
+
+    SITE = {"url": "https://x.io/", "mode": "site"}
+    ROBOTS = "https://x.io/robots.txt"
+    DISALLOW_PRIVATE = "User-agent: *\nDisallow: /private\n"
+
+    @staticmethod
+    def _load(*entries, on=True, **extra):
+        loader = WebsiteLoader()
+        docs = loader.load_data({"entries": list(entries), "respect_robots": on, **extra})
+        return loader, docs
+
+    @staticmethod
+    def _text(body):
+        return "text/plain", body
+
+    @staticmethod
+    def _status(code):
+        error = requests.HTTPError(f"{code} Server Error")
+        error.response = requests.Response()
+        error.response.status_code = code
+        return error
+
+    @pytest.mark.parametrize("discovery", ["auto", "sitemap", "links"])
+    def test_disallowed_pages_are_left_out_however_they_are_found(self, web, discovery):
+        fake = web({
+            self.ROBOTS: self._text(self.DISALLOW_PRIVATE + "Sitemap: https://x.io/map.xml\n"),
+            "https://x.io/map.xml": urlset("https://x.io/", "https://x.io/private/a", "https://x.io/b"),
+            "https://x.io/": page("Home", links=["/private/a", "/b", "/private/a#top"]),
+            "https://x.io/private/a": page("Private"),
+            "https://x.io/b": page("B"),
+        })
+
+        loader, docs = self._load({**self.SITE, "discovery": discovery})
+
+        assert sources(docs) == ["https://x.io/", "https://x.io/b"]
+        assert "https://x.io/private/a" not in fake.fetched
+        assert fake.fetched.count(self.ROBOTS) == 1
+        assert loader.report["sites"][0]["robots_skipped"] == 1
+        # What the site lists and links to besides is all it has.
+        assert loader.incomplete_scopes == []
+
+    @pytest.mark.parametrize("discovery", ["sitemap", "links"])
+    def test_a_site_stopped_at_its_page_limit_keeps_no_page_for_a_disallowed_one(self, web, discovery):
+        # The limit left the others out, not robots.txt: they would pile up past it.
+        web({
+            self.ROBOTS: self._text(self.DISALLOW_PRIVATE + "Sitemap: https://x.io/map.xml\n"),
+            "https://x.io/map.xml": urlset("https://x.io/private/a", "https://x.io/", "https://x.io/b"),
+            "https://x.io/": page("Home", links=["/private/a", "/b"]),
+            "https://x.io/b": page("B"),
+        })
+
+        loader, docs = self._load({**self.SITE, "discovery": discovery, "max_pages": 1})
+
+        assert sources(docs) == ["https://x.io/"] and loader.report["sites"][0]["limit_reached"] is True
+        assert loader.incomplete_scopes == []
+
+    def test_disallowed_pages_do_not_count_toward_the_page_limit(self, web):
+        web({
+            self.ROBOTS: self._text(self.DISALLOW_PRIVATE + "Sitemap: https://x.io/map.xml\n"),
+            "https://x.io/map.xml": urlset("https://x.io/private/a", "https://x.io/private/b", "https://x.io/c"),
+            "https://x.io/c": page("C"),
+        })
+
+        loader, docs = self._load({**self.SITE, "discovery": "sitemap", "max_pages": 1})
+
+        assert sources(docs) == ["https://x.io/c"]
+        report = loader.report["sites"][0]
+        assert (report["robots_skipped"], report["limit_reached"]) == (2, False)
+
+    @pytest.mark.parametrize("discovery", ["sitemap", "links"])
+    def test_a_page_that_redirects_into_a_disallowed_path_is_dropped_and_counted(self, web, discovery):
+        fake = web({
+            self.ROBOTS: self._text(self.DISALLOW_PRIVATE + "Sitemap: https://x.io/map.xml\n"),
+            "https://x.io/map.xml": urlset("https://x.io/", "https://x.io/a"),
+            "https://x.io/": page("Home", links=["/a"]),
+            "https://x.io/a": (302, "/private/a"),
+            "https://x.io/private/a": page("Private"),
+        })
+
+        loader, docs = self._load({**self.SITE, "discovery": discovery})
+
+        assert sources(docs) == ["https://x.io/"]
+        assert loader.report["sites"][0]["robots_skipped"] == 1
+        # Nothing is asked of the disallowed address, and the page did not fail: it is left out.
+        assert "https://x.io/private/a" not in fake.fetched
+        assert (loader.fetch_failed, loader.gone, loader.incomplete_scopes) == ({}, set(), [])
+
+    @pytest.mark.parametrize("discovery", ["sitemap", "links"])
+    @pytest.mark.parametrize("hop, rules_of", [
+        ("https://x.io/private/a", "https://x.io/robots.txt"), ("https://go.y.io/private/a", "https://go.y.io/robots.txt"),
+    ])
+    @pytest.mark.parametrize("refresh", [False, True])
+    def test_a_disallowed_address_between_two_allowed_ones_is_not_requested(
+        self, web, discovery, hop, rules_of, refresh,
+    ):
+        stub = (HTML, f"<html><head><meta http-equiv='refresh' content='0; url={hop}'></head></html>")
+        fake = web({
+            self.ROBOTS: robots("https://x.io/map.xml"),
+            rules_of: self._text(self.DISALLOW_PRIVATE + "Sitemap: https://x.io/map.xml\n"),
+            "https://x.io/map.xml": urlset("https://x.io/", "https://x.io/a"),
+            "https://x.io/": page("Home", links=["/a"]),
+            "https://x.io/a": stub if refresh else (302, hop),
+            hop: (302, "https://x.io/b"),
+            "https://x.io/b": page("B"),
+        })
+
+        loader, docs = self._load({**self.SITE, "discovery": discovery})
+
+        assert sources(docs) == ["https://x.io/"]
+        assert not {hop, "https://x.io/b"} & set(fake.fetched)
+        # What another site disallows is none of this one's pages.
+        assert loader.report["sites"][0]["robots_skipped"] == (1 if hop.startswith("https://x.io/") else 0)
+        assert (loader.fetch_failed, loader.incomplete_scopes) == ({}, [])
+
+    @pytest.mark.parametrize("discovery", ["sitemap", "links"])
+    def test_a_page_that_redirects_where_robots_txt_is_out_of_reach_failed_for_now(self, web, discovery):
+        fake = web({
+            self.ROBOTS: robots("https://x.io/map.xml"),
+            "https://x.io/map.xml": urlset("https://x.io/", "https://x.io/a"),
+            "https://go.y.io/robots.txt": requests.Timeout("read timed out"),
+            "https://x.io/": page("Home", links=["/a"]),
+            "https://x.io/a": (302, "https://go.y.io/a"),
+            "https://go.y.io/a": page("Elsewhere"),
+        })
+
+        loader, docs = self._load({**self.SITE, "discovery": discovery})
+
+        assert sources(docs) == ["https://x.io/"] and "https://go.y.io/a" not in fake.fetched
+        assert "robots.txt could not be read" in loader.fetch_failed["https://x.io/a"]
+
+    def test_a_page_entry_follows_its_redirects_whatever_robots_txt_says(self, web):
+        fake = web({
+            self.ROBOTS: self._text("User-agent: *\nDisallow: /\n"),
+            "https://x.io/a": (302, "/private/a"), "https://x.io/private/a": page("Private"),
+        })
+
+        _, docs = self._load({"url": "https://x.io/a", "mode": "page"})
+
+        assert sources(docs) == ["https://x.io/private/a"] and self.ROBOTS not in fake.fetched
+
+    def test_a_start_page_that_redirects_into_a_disallowed_path_leads_nowhere(self, web):
+        fake = web({
+            self.ROBOTS: self._text(self.DISALLOW_PRIVATE),
+            "https://x.io/": (302, "/private"),
+            "https://x.io/private": page("Private", links=["/b"]),
+            "https://x.io/b": page("B"),
+        })
+
+        loader, docs = self._load({**self.SITE, "discovery": "links"})
+
+        assert docs == [] and not {"https://x.io/private", "https://x.io/b"} & set(fake.fetched)
+        assert loader.report["sites"][0]["robots_skipped"] == 1
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/b")
+
+    def test_a_start_page_that_redirects_to_another_site_that_disallows_it_is_no_proof(self, web):
+        # A sign-in host that disallows everything says nothing of this site's pages: they are kept.
+        fake = web({
+            "https://x.io/": (302, "https://login.y.io/"),
+            "https://login.y.io/robots.txt": self._text("User-agent: *\nDisallow: /\n"),
+            "https://login.y.io/": page("Sign in", links=["https://x.io/a"]),
+            "https://x.io/a": page("A"),
+        })
+
+        loader, docs = self._load({**self.SITE, "discovery": "links"})
+
+        assert docs == [] and not {"https://login.y.io/", "https://x.io/a"} & set(fake.fetched)
+        assert loader.report["sites"][0]["robots_skipped"] == 0
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/a")
+
+    @pytest.mark.parametrize("answer", [None, 401, 403, 410])
+    def test_a_missing_or_refused_robots_txt_disallows_nothing(self, web, answer):
+        sites = {"https://x.io/": page("Home", links=["/a"]), "https://x.io/a": page("A")}
+        if answer:
+            sites[self.ROBOTS] = self._status(answer)
+        web(sites)
+
+        loader, docs = self._load({**self.SITE, "discovery": "links"})
+
+        assert sources(docs) == ["https://x.io/", "https://x.io/a"]
+        assert loader.incomplete_scopes == [] and loader.report["sites"][0]["robots_skipped"] == 0
+
+    def test_a_robots_txt_that_redirects_in_a_circle_disallows_nothing(self, web):
+        # It never answers, so waiting for it would hold the site back for good.
+        web({self.ROBOTS: (301, self.ROBOTS), "https://x.io/": page("Home")})
+
+        loader, docs = self._load({**self.SITE, "discovery": "links"})
+
+        assert sources(docs) == ["https://x.io/"] and loader.incomplete_scopes == []
+
+    @pytest.mark.parametrize("discovery", ["auto", "sitemap", "links"])
+    @pytest.mark.parametrize("failure", ["timeout", 429, 500, 503])
+    def test_a_robots_txt_out_of_reach_postpones_the_site(self, web, failure, discovery):
+        answer = requests.Timeout("read timed out") if failure == "timeout" else self._status(failure)
+        fake = web({
+            self.ROBOTS: answer,
+            "https://x.io/sitemap.xml": urlset("https://x.io/a"),
+            "https://x.io/": page("Home", links=["/a"]),
+            "https://x.io/a": page("A"),
+        })
+
+        loader, docs = self._load({**self.SITE, "discovery": discovery})
+
+        assert docs == [] and fake.fetched == [self.ROBOTS]
+        assert (loader.gone, loader.fetch_failed) == (set(), {})
+        assert len(loader.incomplete_scopes) == 1
+        scope = loader.incomplete_scopes[0]
+        assert scope("https://x.io/a") and not scope("https://y.io/a")
+        assert scope.reason == "robots.txt could not be read"
+        assert loader.report["sites"] == [
+            {
+                **SITE_SETTINGS, "url": "https://x.io/", "found_with": None, "pages": 0, "limit_reached": False,
+                "robots_skipped": 0, "discovery": discovery,
+            },
+        ]
+
+    def test_a_postponed_site_holds_back_no_other(self, web):
+        web({
+            self.ROBOTS: requests.Timeout("read timed out"),
+            "https://x.io/": page("X"),
+            "https://y.io/": page("Y"),
+        })
+
+        loader, docs = self._load(
+            {**self.SITE, "discovery": "links"}, {"url": "https://y.io/", "mode": "site", "discovery": "links"},
+        )
+
+        assert sources(docs) == ["https://y.io/"] and len(loader.incomplete_scopes) == 1
+
+    @pytest.mark.parametrize("discovery", ["auto", "sitemap", "links"])
+    def test_a_site_that_disallows_everything_holds_no_pages(self, web, discovery):
+        fake = web({
+            self.ROBOTS: self._text("User-agent: *\nDisallow: /\nSitemap: https://x.io/map.xml\n"),
+            "https://x.io/map.xml": urlset("https://x.io/", "https://x.io/a"),
+            "https://x.io/": page("Home", links=["/a"]),
+            "https://x.io/a": page("A"),
+        })
+
+        loader, docs = self._load({**self.SITE, "discovery": discovery})
+
+        assert docs == [] and not any(scope("https://x.io/a") for scope in loader.incomplete_scopes)
+        assert loader.disallows("https://x.io/a")
+        # A sitemap of disallowed pages is a whole listing; from a disallowed start page nothing can be found.
+        found_out = (None, 1) if discovery == "links" else (True, 0)
+        assert (loader.listing_complete, len(loader.incomplete_scopes)) == found_out
+        assert not {"https://x.io/", "https://x.io/a"} & set(fake.fetched)
+        assert loader.report["sites"][0]["robots_skipped"] == (1 if discovery == "links" else 2)
+
+    def test_a_site_with_no_sitemap_that_disallows_everything_holds_no_pages(self, web):
+        web({self.ROBOTS: self._text("User-agent: *\nDisallow: /\n")})
+
+        loader, docs = self._load({**self.SITE, "discovery": "sitemap"})
+
+        assert docs == [] and not any(scope("https://x.io/a") for scope in loader.incomplete_scopes)
+        assert loader.disallows("https://x.io/a")
+
+    def test_a_disallowed_start_address_is_not_fetched_for_its_links(self, web):
+        # Outside "Stay under" the start page is normally read for its links only.
+        fake = web({
+            self.ROBOTS: self._text("User-agent: *\nDisallow: /$\n"),
+            "https://x.io/": page("Home", links=["/docs/a"]),
+            "https://x.io/docs/a": page("A"),
+        })
+
+        loader, docs = self._load({**self.SITE, "discovery": "links", "path_prefix": "/docs"})
+
+        assert docs == [] and fake.fetched == [self.ROBOTS]
+        assert loader.report["sites"][0]["robots_skipped"] == 1
+
+    def test_a_disallowed_start_address_leaves_the_sitemap_pages(self, web):
+        fake = web({
+            self.ROBOTS: self._text("User-agent: *\nDisallow: /$\nSitemap: https://x.io/map.xml\n"),
+            "https://x.io/map.xml": urlset("https://x.io/", "https://x.io/a"),
+            "https://x.io/a": page("A"),
+        })
+
+        loader, docs = self._load(self.SITE)
+
+        assert sources(docs) == ["https://x.io/a"] and "https://x.io/" not in fake.fetched
+        assert loader.incomplete_scopes == []
+        assert loader.report["sites"][0]["robots_skipped"] == 1
+
+    def test_sitemap_files_are_read_though_disallowed(self, web):
+        web({
+            self.ROBOTS: self._text("User-agent: *\nDisallow: /*.xml\n"),
+            "https://x.io/map.xml": index("https://x.io/child.xml"),
+            "https://x.io/child.xml": urlset("https://x.io/a"),
+            "https://x.io/a": page("A"),
+        })
+
+        for entry in (
+            {"url": "https://x.io/map.xml", "mode": "site"},
+            {**self.SITE, "discovery": "sitemap", "sitemap_url": "https://x.io/map.xml"},
+        ):
+            loader, docs = self._load(entry)
+            assert sources(docs) == ["https://x.io/a"]
+            assert loader.report["sites"][0]["robots_skipped"] == 0
+
+    def test_page_entries_are_fetched_on_a_host_that_disallows_them(self, web):
+        fake = web({
+            self.ROBOTS: self._text("User-agent: *\nDisallow: /\n"), "https://x.io/a": page("A"),
+        })
+
+        loader, docs = self._load({"url": "https://x.io/a", "mode": "page"})
+
+        assert sources(docs) == ["https://x.io/a"] and fake.fetched == ["https://x.io/a"]
+
+    def test_a_page_entry_stays_beside_a_site_that_disallows_it(self, web):
+        web({
+            self.ROBOTS: self._text(self.DISALLOW_PRIVATE),
+            "https://x.io/": page("Home", links=["/private"]),
+            "https://x.io/private": page("Private"),
+        })
+
+        _, docs = self._load({"url": "https://x.io/private", "mode": "page"}, {**self.SITE, "discovery": "links"})
+
+        assert sources(docs) == ["https://x.io/private", "https://x.io/"]
+
+    def test_the_docsgpt_group_is_the_one_obeyed(self, web):
+        web({
+            self.ROBOTS: self._text("User-agent: DocsGPT\nDisallow: /private\n\nUser-agent: *\nDisallow: /\n"),
+            "https://x.io/": page("Home", links=["/a", "/private"]),
+            "https://x.io/a": page("A"),
+            "https://x.io/private": page("Private"),
+        })
+
+        _, docs = self._load({**self.SITE, "discovery": "links"})
+
+        assert sources(docs) == ["https://x.io/", "https://x.io/a"]
+
+    def test_two_crawls_of_one_address_are_told_apart_in_the_report(self, web):
+        web({
+            self.ROBOTS: self._text(self.DISALLOW_PRIVATE),
+            "https://x.io/": page("Home", links=["/private/a", "/public/b"]),
+            "https://x.io/public/b": page("B"),
+        })
+        site = {**self.SITE, "discovery": "links"}
+
+        loader, _ = self._load(
+            {**site, "path_prefix": "/private/"}, {**site, "path_prefix": "/public/", "max_pages": 5},
+        )
+
+        assert [
+            (report["path_prefix"], report["max_pages"], report["robots_skipped"]) for report in loader.report["sites"]
+        ] == [("/private/", None, 1), ("/public/", 5, 0)]
+
+    @pytest.mark.parametrize("discovery", ["auto", "sitemap", "links"])
+    def test_switched_off_nothing_changes(self, web, discovery):
+        sites = {
+            self.ROBOTS: self._text("User-agent: *\nDisallow: /\nSitemap: https://x.io/map.xml\n"),
+            "https://x.io/map.xml": urlset("https://x.io/", "https://x.io/a"),
+            "https://x.io/": page("Home", links=["/a"]),
+            "https://x.io/a": page("A"),
+        }
+        entry = {**self.SITE, "discovery": discovery}
+        fake = web(sites)
+
+        loader, docs = self._load(entry, entry, on=False)
+
+        assert sources(docs) == ["https://x.io/", "https://x.io/a"]
+        assert loader.report["sites"][0]["robots_skipped"] == 0
+        pages_fetched = ["https://x.io/", "https://x.io/a"]
+        found_with = [] if discovery == "links" else [self.ROBOTS, "https://x.io/map.xml"]
+        assert fake.fetched == (found_with + pages_fetched) * 2
+
+    @pytest.mark.parametrize("discovery", ["auto", "links"])
+    def test_one_robots_txt_per_origin_serves_the_whole_load(self, web, discovery):
+        fake = web({
+            self.ROBOTS: self._text(self.DISALLOW_PRIVATE),
+            "https://x.io/": page("Home", links=["/docs/a", "/private"]),
+            "https://x.io/docs/": page("Docs", links=["/docs/a"]),
+            "https://x.io/docs/a": page("A"),
+        })
+
+        self._load(
+            {**self.SITE, "discovery": discovery},
+            {"url": "https://x.io/docs/", "mode": "site", "path_prefix": "/docs", "discovery": discovery},
+        )
+
+        assert fake.fetched.count(self.ROBOTS) == 1
+
+    def test_each_subdomain_has_its_own_rules(self, web):
+        fake = web({
+            self.ROBOTS: self._text(self.DISALLOW_PRIVATE),
+            "https://blog.x.io/robots.txt": self._text("User-agent: *\nDisallow: /drafts\n"),
+            "https://x.io/": page("Home", links=["https://blog.x.io/private", "https://blog.x.io/drafts"]),
+            "https://blog.x.io/private": page("Post"),
+            "https://blog.x.io/drafts": page("Draft"),
+        })
+
+        loader, docs = self._load({**self.SITE, "discovery": "links", "include_subdomains": True})
+
+        assert sources(docs) == ["https://x.io/", "https://blog.x.io/private"]
+        assert "https://blog.x.io/drafts" not in fake.fetched
+        assert loader.report["sites"][0]["robots_skipped"] == 1
+
+    @pytest.mark.parametrize("discovery", ["sitemap", "links"])
+    def test_a_subdomain_whose_robots_txt_is_out_of_reach_keeps_its_own_pages(self, web, discovery):
+        blog = ["https://blog.x.io/a", "https://blog.x.io/b"]
+        fake = web({
+            self.ROBOTS: robots("https://x.io/map.xml"),
+            "https://x.io/map.xml": urlset("https://x.io/", *blog, "https://x.io/c"),
+            "https://blog.x.io/robots.txt": requests.Timeout("read timed out"),
+            "https://x.io/": page("Home", links=[*blog, "/c"]),
+            "https://x.io/c": page("C"),
+            **{url: page("Post") for url in blog},
+        })
+
+        loader, docs = self._load({**self.SITE, "discovery": discovery, "include_subdomains": True})
+
+        assert sources(docs) == ["https://x.io/", "https://x.io/c"]
+        assert fake.fetched.count("https://blog.x.io/robots.txt") == 1
+        unread, site = loader.incomplete_scopes
+        assert unread.reason == "robots.txt could not be read"
+        assert unread("https://blog.x.io/a") and not unread("https://x.io/c")
+        assert site("https://x.io/c") and not getattr(site, "reason", None)
+
+    def test_links_to_many_hosts_read_a_robots_txt_only_when_reached(self, web):
+        links = [f"https://s{i}.x.io/" for i in range(50)]
+        fake = web({"https://x.io/": page("Home", links=links), **{link: page(link) for link in links}})
+
+        _, docs = self._load({**self.SITE, "discovery": "links", "include_subdomains": True, "max_pages": 3})
+
+        assert len(docs) == 3
+        assert sum(url.endswith("/robots.txt") for url in fake.fetched) == 3
+
+    def test_a_site_not_listed_whole_does_not_keep_a_disallowed_page(self, web):
+        # /down failed for now, so pages it leads to are kept; /private is ruled out all the same.
+        web({
+            self.ROBOTS: self._text(self.DISALLOW_PRIVATE),
+            "https://x.io/": page("Home", links=["/down", "/private"]),
+            "https://x.io/down": self._status(503),
+        })
+
+        loader, _ = self._load({**self.SITE, "discovery": "links"})
+
+        assert len(loader.incomplete_scopes) == 1
+        scope = loader.incomplete_scopes[0]
+        assert scope("https://x.io/below-down") and not scope("https://x.io/private/a")
+
+    def test_the_robots_fetch_is_charged_to_the_budget(self, web):
+        fake = web({self.ROBOTS: robots(), "https://x.io/": page("Home", links=["/a"]), "https://x.io/a": page("A")})
+        with patch.object(website_loader, "fetch_budget_for", return_value=2):
+            loader, docs = self._load({**self.SITE, "discovery": "links"})
+
+        assert fake.fetched == [self.ROBOTS, "https://x.io/"] and len(docs) == 1
+        assert len(loader.incomplete_scopes) == 1
+
+    def test_the_rules_are_not_checked_past_the_load_deadline(self, web):
+        # A sitemap of millions of addresses must not outlast the load's own time limit.
+        web({
+            self.ROBOTS: robots("https://x.io/map.xml"),
+            "https://x.io/map.xml": urlset("https://x.io/a"),
+            "https://x.io/a": page("A"),
+        })
+        collect = SitemapLoader.collect_urls
+
+        def late(loader, sitemaps):
+            budget, loader.budget = loader.budget, None
+            budget.deadline = time.monotonic() - 1
+            return collect(loader, sitemaps)
+
+        with patch.object(SitemapLoader, "collect_urls", late):
+            loader, docs = self._load({**self.SITE, "discovery": "sitemap"})
+
+        assert docs == [] and loader.report["sites"][0]["robots_skipped"] == 0
+        assert len(loader.incomplete_scopes) == 1 and loader.incomplete_scopes[0]("https://x.io/a")
+
+    def test_a_file_cut_at_the_size_cap_loses_its_last_line(self, web):
+        # ``Disallow: /private`` cut to ``Disallow: /`` would rule out the whole site.
+        rule = "Disallow: /private"
+        cap = website_loader._ROBOTS_MAX_BYTES
+        head = "User-agent: *\nDisallow: /a\n#"
+        text = head + "x" * (cap - len(head) - len("\nDisallow: /")) + "\n" + rule
+        web({self.ROBOTS: self._text(text), "https://x.io/": page("Home", links=["/a"]), "https://x.io/a": page("A")})
+
+        _, docs = self._load({**self.SITE, "discovery": "links"})
+
+        assert sources(docs) == ["https://x.io/"]
+
+    def test_a_config_without_the_setting_reads_as_off(self):
+        entries = [{"url": "https://x.io/", "mode": "site"}]
+        assert parse_website_config({"entries": entries})["respect_robots"] is False
+        assert parse_website_config({"entries": entries, "respect_robots": True})["respect_robots"] is True

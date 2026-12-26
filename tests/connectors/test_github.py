@@ -6,8 +6,8 @@ from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
-from flask import Flask
-from sqlalchemy import text
+from flask import Flask, Response
+from sqlalchemy import Connection, text
 
 from docsgpt.connectors import catalog, service
 from docsgpt.security.encryption import encrypt_json
@@ -44,8 +44,12 @@ def _db(conn):
         yield
 
 
-def _call(app, resource, method, path, user="alice", body=None, args=(), query=None):
-    with app.test_request_context(path, method=method.upper(), json=body, query_string=query):
+def _call(
+    app: Flask, resource: type, method: str, path: str, user: str | None = "alice", body: dict | None = None,
+    args: tuple | list = (), query: dict | None = None, headers: dict[str, str] | None = None,
+) -> Response:
+    """Run the resource in a request context with the caller's identity and headers."""
+    with app.test_request_context(path, method=method.upper(), json=body, query_string=query, headers=headers):
         from flask import request
 
         request.decoded_token = {"sub": user} if user else None
@@ -301,7 +305,15 @@ class TestRepositories:
 
 
 class TestSetup:
-    def test_sync_queues_the_repository_with_the_connection(self, app, pg_conn):
+    @pytest.mark.parametrize("address", [
+        "https://github.com/octocat/private.git",
+        "https://github.com/octocat/private?tab=readme-ov-file#readme",
+        "https://github.com/octoc%61t/privat%65%2Egit",
+    ])
+    def test_sync_queues_the_repository_with_the_connection(
+        self, app: Flask, pg_conn: Connection, address: str,
+    ) -> None:
+        """The connection queues just the repository name."""
         from docsgpt.api.connector.connections import ConnectionSetup
 
         cid = _connection(pg_conn)
@@ -309,7 +321,7 @@ class TestSetup:
                                  return_value=MagicMock(id="t")) as apply:
             resp = _call(app, ConnectionSetup, "post", f"/api/connections/{cid}/setup", body={
                 "create_tools": False,
-                "sync": {"items": {"repo_url": "https://github.com/octocat/private.git"}, "frequency": "daily"},
+                "sync": {"items": {"repo_url": address}, "frequency": "daily"},
             }, args=[cid])
         assert resp.status_code == 200
         kwargs = apply.call_args.kwargs["kwargs"]
@@ -320,15 +332,111 @@ class TestSetup:
         # Named after the repository, not the connector.
         assert resp.get_json()["sources"][0]["name"] == "octocat/private"
 
-    def test_not_a_repository_is_a_bad_request(self, app, pg_conn):
+    def test_a_path_inside_a_repository_queues_nothing(self, app: Flask, pg_conn: Connection) -> None:
+        """A path cannot select a repository for a new sync or trigger tool setup."""
         from docsgpt.api.connector.connections import ConnectionSetup
 
         cid = _connection(pg_conn)
-        with _db(pg_conn):
+        with _db(pg_conn), patch("docsgpt.connectors.mcp._discover") as discover, \
+                patch("docsgpt.api.user.tasks.ingest_remote.apply_async") as apply:
             resp = _call(app, ConnectionSetup, "post", f"/api/connections/{cid}/setup", body={
-                "create_tools": False, "sync": {"items": {"repo_url": "https://example.com/x"}},
+                "create_tools": True,
+                "sync": {"items": {"repo_url": "https://github.com/octocat/private/wiki/Home"}},
             }, args=[cid])
         assert resp.status_code == 400
+        assert resp.json["code"] == "github_branch_or_folder"
+        assert resp.json["repo"] == "octocat/private"
+        apply.assert_not_called()
+        discover.assert_not_called()
+
+    @pytest.mark.parametrize(("status", "name"), [("pending", ""), ("completed", "Handbook")])
+    def test_a_path_accepted_before_upgrade_replays_the_same_sync(
+        self, app: Flask, pg_conn: Connection, status: str, name: str,
+    ) -> None:
+        """Recover the original task and source without claiming or dispatching another sync."""
+        from docsgpt.api.connector.connections import ConnectionSetup
+        from docsgpt.storage.db.source_ids import derive_source_id
+
+        cid = _connection(pg_conn)
+        pg_conn.execute(text(
+            "INSERT INTO task_dedup (idempotency_key, task_name, task_id, status) "
+            "VALUES ('alice:accepted', 'connection_setup_sync', 'original', :status)"
+        ), {"status": status})
+        with _db(pg_conn), patch("docsgpt.api.user.sources.upload._claim_task_or_get_cached") as claim, \
+                patch("docsgpt.api.user.tasks.ingest_remote.apply_async") as apply:
+            resp = _call(app, ConnectionSetup, "post", f"/api/connections/{cid}/setup", body={
+                "create_tools": False,
+                "sync": {"items": {"repo_url": "https://github.com/octocat/private/tree/dev"}, "name": name},
+            }, args=[cid], headers={"Idempotency-Key": "accepted"})
+        assert resp.status_code == 200
+        assert resp.json["sources"] == [{
+            "id": str(derive_source_id("alice:accepted")), "task_id": "original", "name": name or "octocat/private",
+        }]
+        claim.assert_not_called()
+        apply.assert_not_called()
+
+    @pytest.mark.parametrize("key", ["missing", "failed", "expired", "other-user"])
+    def test_a_refused_path_cannot_claim_or_reclaim_a_key(
+        self, app: Flask, pg_conn: Connection, key: str,
+    ) -> None:
+        """Only an unexpired, accepted task for this caller can be replayed."""
+        from docsgpt.api.connector.connections import ConnectionSetup
+
+        cid = _connection(pg_conn)
+        pg_conn.execute(text(
+            "INSERT INTO task_dedup (idempotency_key, task_name, task_id, status, created_at) VALUES "
+            "('alice:failed', 'connection_setup_sync', 'failed-task', 'failed', now()), "
+            "('alice:expired', 'connection_setup_sync', 'old-task', 'completed', now() - interval '25 hours'), "
+            "('bob:other-user', 'connection_setup_sync', 'other-task', 'pending', now())"
+        ))
+        with _db(pg_conn), patch("docsgpt.api.user.sources.upload._claim_task_or_get_cached") as claim, \
+                patch("docsgpt.connectors.mcp._discover") as discover, \
+                patch("docsgpt.api.user.tasks.ingest_remote.apply_async") as apply:
+            resp = _call(app, ConnectionSetup, "post", f"/api/connections/{cid}/setup", body={
+                "create_tools": True, "sync": {"items": {"repo_url": "octocat/private/tree/dev"}},
+            }, args=[cid], headers={"Idempotency-Key": key})
+        assert resp.status_code == 400
+        assert resp.json["code"] == "github_branch_or_folder"
+        claim.assert_not_called()
+        discover.assert_not_called()
+        apply.assert_not_called()
+
+    def test_a_root_and_legacy_path_replay_the_same_source(self, app: Flask, pg_conn: Connection) -> None:
+        """The setup response keeps its shape for a cached sync regardless of the address spelling."""
+        from docsgpt.api.connector.connections import ConnectionSetup
+
+        cid = _connection(pg_conn)
+
+        def setup(address: str) -> Response:
+            """Repeat a sync with one key, changing only the pasted address."""
+            return _call(app, ConnectionSetup, "post", f"/api/connections/{cid}/setup", body={
+                "create_tools": False, "sync": {"items": {"repo_url": address}},
+            }, args=[cid], headers={"Idempotency-Key": "repeated"})
+
+        with _db(pg_conn), patch("docsgpt.api.user.tasks.ingest_remote.apply_async") as apply:
+            created = setup("octocat/private")
+            root = setup("octocat/private")
+            path = setup("octocat/private/wiki")
+            invalid = setup("https://example.com/repo")
+        assert created.status_code == root.status_code == path.status_code == 200
+        assert path.json == root.json
+        assert path.json["sources"][0]["id"] == created.json["sources"][0]["id"]
+        assert path.json["sources"][0]["task_id"] == created.json["sources"][0]["task_id"]
+        assert invalid.status_code == 400
+        apply.assert_called_once()
+
+    @pytest.mark.parametrize("address", ["https://example.com/x", "octocat/private.git.git", "octocat/priv%2Fate"])
+    def test_not_a_repository_is_a_bad_request(self, app: Flask, pg_conn: Connection, address: str) -> None:
+        """Do not start a sync with a missing or ambiguous repository name."""
+        from docsgpt.api.connector.connections import ConnectionSetup
+
+        cid = _connection(pg_conn)
+        with _db(pg_conn), patch("docsgpt.api.user.tasks.ingest_remote.apply_async") as apply:
+            resp = _call(app, ConnectionSetup, "post", f"/api/connections/{cid}/setup", body={
+                "create_tools": False, "sync": {"items": {"repo_url": address}},
+            }, args=[cid])
+        assert resp.status_code == 400
+        apply.assert_not_called()
 
     def test_a_repository_already_added_is_refused_before_any_tool_is_made(self, app, pg_conn):
         """A refusal answers with no tools, so none may have been made by the time it is given."""

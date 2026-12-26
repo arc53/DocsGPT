@@ -10,6 +10,7 @@ GENERIC_ERROR_MESSAGE = "Please try again later. We apologize for any inconvenie
 
 CONTEXT_LENGTH_EXCEEDED = "context_length_exceeded"
 IMAGE_UNREADABLE = "image_unreadable"
+MODEL_UNAVAILABLE = "model_unavailable"
 NO_ANSWER = "no_answer"
 SERVER_ERROR = "server_error"
 
@@ -188,6 +189,7 @@ def user_facing_error(
     from docsgpt.core.run_budget import is_budget_exhausted
 
     from docsgpt.llm.deadlines import StreamNoAnswerError
+    from docsgpt.llm.llm_creator import ModelNotAvailableError
     from docsgpt.quotas.run_limits import RunLimitReached
 
     # Ahead of the time limit: a stop by a limit also escapes recovery, but says why.
@@ -195,6 +197,12 @@ def user_facing_error(
         return run_limit_error(error)
     if is_budget_exhausted(error):
         return UserFacingError("time_limit", "Stopped: time limit.")
+    if isinstance(error, ModelNotAvailableError):
+        return UserFacingError(
+            MODEL_UNAVAILABLE,
+            "No usable model is selected. Choose an available model or ask an administrator to check the "
+            "agent and default model settings.",
+        )
     if isinstance(error, StreamNoAnswerError):
         return UserFacingError(
             NO_ANSWER,

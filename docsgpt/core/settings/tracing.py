@@ -36,6 +36,15 @@ class TracingSettings(SettingsGroup):
     TRACES_RETENTION_DAYS: int = Field(
         default=30, ge=1, description="Days stored traces are kept before the cleanup task removes them."
     )
+    REQUEST_LOGS_RETENTION_DAYS: int = Field(
+        default=0,
+        ge=0,
+        description=(
+            "Days the request logs (the user_logs and stack_logs tables) are kept before the daily "
+            "cleanup-request-logs task removes them. 0 keeps them forever. Request traces follow "
+            "TRACES_RETENTION_DAYS; token usage and tool-call records are not affected."
+        ),
+    )
     TRACES_OTEL_EXPORT: bool = Field(
         default=True,
         description=(

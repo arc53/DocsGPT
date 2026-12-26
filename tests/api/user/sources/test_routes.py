@@ -1835,6 +1835,40 @@ class TestReingestRemovesHandAddedChunks:
         assert (repeat.status_code, repeat.json) == (200, {"success": True, "task_id": first.json["task_id"]})
         assert mocks["task_ids"] == [first.json["task_id"]]
 
+    def test_a_same_key_rebuild_that_removes_nothing_claims_while_the_removal_holds_the_lock(self, app, pg_conn):
+        """A request that removes nothing claims the key without the lock; one that removes then answers with its task.
+
+        The second request comes in after the first looked the key up under
+        the lock and before it claimed it. The chunks the first was asked to
+        remove are gone, the first answers with the second's task and how
+        many it removed, and one rebuild is queued.
+        """
+        user = "u-rebuild-same-key-unlocked"
+        src = self._site_or_files(pg_conn, user, "website")
+        store = _ManualStore([_manual("m1"), {"doc_id": "f1", "text": "fetched", "metadata": {"source": "a.md"}}])
+        headers = {"Idempotency-Key": "rebuild-same-key"}
+        mocks = {"reingest": MagicMock(), "sync": MagicMock(), "connector": MagicMock(), "task_ids": []}
+        replies = []
+        delete_chunks = store.delete_chunks
+
+        def _delete_then_the_plain_request_arrives(chunk_ids):
+            removed = delete_chunks(chunk_ids)
+            replies.append(self._run(app, pg_conn, user, src, store, headers=headers, mocks=mocks)[0])
+            return removed
+
+        store.delete_chunks = _delete_then_the_plain_request_arrives
+        first, _ = self._run(app, pg_conn, user, src, store, body={"remove_manual": True}, headers=headers,
+                             mocks=mocks)
+
+        (plain,) = replies
+        assert (plain.status_code, plain.json["success"]) == (200, True)
+        assert (first.status_code, first.json) == (
+            200, {"success": True, "task_id": plain.json["task_id"], "manual_chunks_removed": 1},
+        )
+        assert set(store.chunks) == {"f1"}
+        assert mocks["task_ids"] == [plain.json["task_id"]]
+        assert not mocks["reingest"].called
+
     @pytest.mark.parametrize("kind", ["files", "website"])
     def test_a_repeat_while_the_reingest_holds_the_source_answers_with_its_task(self, app, pg_conn, kind):
         """The worker holds the source's lock for its whole run: a repeat sent meanwhile is not refused as busy."""

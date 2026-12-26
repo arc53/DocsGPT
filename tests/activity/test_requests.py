@@ -10,10 +10,11 @@ import uuid
 from datetime import datetime, timedelta, timezone
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from docsgpt.activity import history
 from docsgpt.activity import now as activity_now
+from docsgpt.activity.common import approval_tools
 from docsgpt.activity.waiting import waiting_for_you
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
@@ -377,6 +378,130 @@ class TestTeamWebhookRuns:
         monkeypatch.setattr(activity_now, "PER_KIND_LIMIT", 1)
         snap = activity_now.build_now(pg_conn, "lena", workspace=_ws(tid, "admin"))
         assert [item["run_id"] for item in snap["running"] if item["kind"] == "workflow"] == [mine]
+
+
+class TestPausedChatTurns:
+    """Needs you, the chat mark and workspace counts read the same saved pause."""
+
+    def test_only_valid_approval_lists_supply_tool_names(self) -> None:
+        """Ignore malformed saved calls and show each approval once in its original order."""
+        mail = {"pause_type": "awaiting_approval", "tool_name": "mail"}
+        files = {"pause_type": "awaiting_approval", "name": "files"}
+        assert approval_tools(mail) == []
+        assert approval_tools([None, mail, files, mail]) == ["mail", "files"]
+
+    @pytest.mark.parametrize("team", [False, True], ids=["personal", "team"])
+    @pytest.mark.parametrize(
+        ("calls", "kind", "tools"),
+        [
+            (["connect"], "approval", ["drive"]),
+            (["connect", "question"], "question", None),
+            (["connect", "question", "approve", "client"], "approval", ["mail"]),
+            (["client"], None, None),
+        ],
+    )
+    def test_one_action_per_turn(
+        self, pg_conn: Connection, team: bool, calls: list[str], kind: str | None, tools: list[str] | None
+    ) -> None:
+        """Real approvals take priority over questions, then Connect. Client work needs no person."""
+        tid = _team(pg_conn) if team else None
+        chat = str(ConversationsRepository(pg_conn).create("lena", "Renewal", team_id=tid)["id"])
+        actions = {
+            "connect": {
+                "pause_type": "awaiting_approval",
+                "tool_name": "drive",
+                "connection_required": {"connector_name": "Drive"},
+            },
+            "question": {"pause_type": "awaiting_answer", "tool_name": "ask_user"},
+            "approve": {"pause_type": "awaiting_approval", "tool_name": "mail"},
+            "client": {"pause_type": "requires_client_execution", "tool_name": "lookup"},
+        }
+        state = PendingToolStateRepository(pg_conn).save_state(
+            chat, "lena", messages=[], tools_dict={}, tool_schemas=[], agent_config={},
+            pending_tool_calls=[{"call_id": name, **actions[name]} for name in calls],
+            ttl_seconds=72 * 3600 if "question" in calls else 1800,
+        )
+        snapshot = activity_now.build_now(pg_conn, "lena", workspace=_ws(tid) if tid else None)
+        waiting = waiting_for_you(pg_conn, "lena")
+        if kind is None:
+            assert snapshot["needs_you"] == snapshot["approval_conversations"] == waiting["items"] == []
+            assert waiting["counts"]["total"] == 0
+            return
+
+        for rows in (snapshot["needs_you"], waiting["items"]):
+            (row,) = rows
+            assert row["id"] == f"{kind}:{chat}"
+            assert row.get("tools") == tools
+            assert row["expires_at"] == state["expires_at"]
+        assert snapshot["approval_conversations"] == [chat]
+        assert waiting["counts"] == {
+            "workspaces": {tid or "personal": {"requests": 0, "turns": 1, "total": 1}},
+            "total": 1,
+        }
+
+    @pytest.mark.parametrize("team", [False, True], ids=["personal", "team"])
+    @pytest.mark.parametrize(("kind", "pause"), [("approval", "awaiting_approval"), ("question", "awaiting_answer")])
+    @pytest.mark.parametrize(
+        ("age", "ttl", "outcome"),
+        [
+            (timedelta(minutes=31), 72 * 3600, "claimed"),
+            (timedelta(hours=24), 72 * 3600, "new_turn"),
+            (timedelta(hours=72) - timedelta(minutes=1), 72 * 3600, "claimed"),
+            (timedelta(hours=72), 72 * 3600, "expired"),
+            (timedelta(minutes=30), 1800, "expired"),
+        ],
+    )
+    def test_row_and_marks_follow_the_saved_deadline(
+        self, pg_conn: Connection, team: bool, kind: str, pause: str, age: timedelta, ttl: int, outcome: str
+    ) -> None:
+        """Reopening, settling and expiring a pause keep Now and the switcher in agreement."""
+        tid = _team(pg_conn) if team else None
+        workspace = _ws(tid) if tid else None
+        chat = str(ConversationsRepository(pg_conn).create("lena", "Renewal", team_id=tid)["id"])
+        repo = PendingToolStateRepository(pg_conn)
+        from docsgpt.api.answer.services.continuation_service import ContinuationService
+        from tests.api.answer.services.test_continuation_service_pg import _patch_db
+
+        calls = [{"call_id": "call", "pause_type": pause}]
+        if ttl == 1800:
+            # A pre-upgrade row, with its existing short deadline.
+            repo.save_state(chat, "lena", messages=[], tools_dict={}, tool_schemas=[], agent_config={},
+                            pending_tool_calls=calls, ttl_seconds=ttl)
+        else:
+            with _patch_db(pg_conn):
+                ContinuationService().save_state(chat, "lena", [], calls, {}, [], {})
+        # Move the stored round relative to the database clock, retaining its actual duration.
+        pg_conn.execute(text("""
+            UPDATE pending_tool_state SET created_at = now() - CAST(:age AS interval),
+                expires_at = now() - CAST(:age AS interval) + (expires_at - created_at)
+            WHERE conversation_id = :chat
+        """), {"age": age, "chat": chat})
+        state = repo.load_state_any(chat, "lena")
+        if outcome == "expired":
+            # The cleanup sweep hasn't run.
+            assert repo.claim_state(chat, "lena") is None
+        else:
+            snapshot = activity_now.build_now(pg_conn, "lena", workspace=workspace)
+            (row,) = snapshot["needs_you"]
+            assert row["expires_at"] == state["expires_at"]
+            assert snapshot["stats"]["soonest_deadline"] == {
+                "kind": kind, "id": f"{kind}:{chat}", "at": state["expires_at"],
+            }
+            assert snapshot["approval_conversations"] == [chat]
+            assert waiting_for_you(pg_conn, "lena")["counts"]["workspaces"][tid or "personal"]["turns"] == 1
+            assert activity_now.build_now(pg_conn, "julia", workspace=workspace)["needs_you"] == []
+            if team:
+                assert activity_now.build_now(pg_conn, "lena")["needs_you"] == []
+            if outcome == "new_turn":
+                assert repo.abandon(chat, "lena") is not None
+            else:
+                assert repo.claim_state(chat, "lena", ["call"]) is not None
+                assert repo.claim_state(chat, "lena", ["call"]) is None
+
+        settled = activity_now.build_now(pg_conn, "lena", workspace=workspace)
+        assert settled["needs_you"] == settled["approval_conversations"] == []
+        assert settled["stats"]["soonest_deadline"] is None
+        assert waiting_for_you(pg_conn, "lena") == {"items": [], "counts": {"workspaces": {}, "total": 0}, "more": 0}
 
 
 class TestCountsAcrossWorkspaces:

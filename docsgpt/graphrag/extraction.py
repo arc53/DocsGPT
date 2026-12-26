@@ -125,8 +125,7 @@ def _evidence_quote(quote: Any, text: str) -> Optional[str]:
 def _disabled_in_registry(model_id: str, user: Optional[str]) -> bool:
     """Whether the registry holds ``model_id`` (for ``user``) and it is disabled.
 
-    A model the registry doesn't know is not disabled: it still goes to
-    ``LLM_PROVIDER`` (see :func:`~docsgpt.llm.llm_creator.create_stateless_llm`).
+    An unknown id reaches the dispatch check, which refuses it without substituting another model.
     """
     from docsgpt.core.model_registry import ModelRegistry
 
@@ -152,9 +151,7 @@ def _resolve_extraction_model(config: SourceConfig, user: Optional[str]) -> str:
         The model id to extract with.
 
     Raises:
-        ModelNotAvailableError: No step names a model that can run. Built
-            without a model, the LLM would answer with ``LLM_PROVIDER``'s own
-            (the hosted ``docsgpt`` one, possibly the disabled default).
+        ModelNotAvailableError: No extraction override or task model is available. Stop before dispatch.
     """
     for label, choice in (
         ("the source's extraction model", config.graph.extraction_model),

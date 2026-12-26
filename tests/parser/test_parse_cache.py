@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import io
+import sys
 from contextlib import contextmanager
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Dict, List, Optional, Union
 
 import pytest
@@ -257,6 +259,61 @@ class TestWhatIsStored:
         _read(_folder(tmp_path, "two", {"a.pdf": b"x"}), partial)
         assert partial.calls == 2
 
+    @pytest.mark.parametrize(("second_scan_fails", "conversions"), [(False, 2), (True, 4)])
+    def test_a_blank_page_does_not_make_a_mixed_pdf_ocr_again(
+        self, tmp_path, cache_db, monkeypatch, second_scan_fails, conversions,
+    ):
+        """anydoc over docling: only a page that failed leaves the file partial, uncached and due for another read."""
+        from docsgpt import worker
+        from docsgpt.parser.file.anydoc_parser import AnydocParser
+        from docsgpt.parser.file.docling_parser import DoclingPDFParser
+
+        converted = []
+
+        def convert(source, page_range=None):
+            converted.append(page_range)
+            if second_scan_fails and page_range == (3, 3):
+                raise RuntimeError("boom")
+            return SimpleNamespace(document=SimpleNamespace(texts=[], export_to_markdown=lambda: "<!-- image -->"))
+
+        fallback = DoclingPDFParser(ocr_engine="auto")
+        fallback._converter = SimpleNamespace(convert=convert)
+        monkeypatch.setattr(fallback, "_init_parser", lambda: {})
+        monkeypatch.setitem(sys.modules, "anydoc", SimpleNamespace(
+            to_markdown=lambda path: "the text page", ResourceLimitError=OSError, ConvertError=ValueError,
+        ))
+        monkeypatch.setattr(settings, "PDF_TRUST_CHECK", False)
+        monkeypatch.setattr("docsgpt.parser.file.ocr_parser.scanned_page_indices", lambda path: [1, 2])
+        parser = AnydocParser(fallback_parser=fallback)
+
+        for name in ("one", "two"):
+            folder = _folder(tmp_path, name, {"a.pdf": b"x"})
+            reader, docs = _read(folder, parser)
+            assert docs[0].text.strip() == "the text page"
+            assert bool(reader.parse_records["a.pdf"].get("partial")) is second_scan_fails
+            # The sync downloads these files again next time (``failed_files``).
+            assert bool(worker._incomplete_files(docs, str(folder))) is second_scan_fails
+
+        assert len(converted) == conversions
+        assert _rows(cache_db) == (0 if second_scan_fails else 1)
+
+    def test_a_missing_language_never_masks_a_repaired_extraction(self, tmp_path, cache_db):
+        partial = CountingParser(metadata={"ocr_pages": 2, "ocr_language_warning": {"unavailable": ["deu"]}})
+        _read(_folder(tmp_path, "one", {"a.pdf": b"x"}), partial)
+        assert _rows(cache_db) == 0
+        fixed = CountingParser(output="all the text")
+        _, docs = _read(_folder(tmp_path, "two", {"a.pdf": b"x"}), fixed)
+        assert docs[0].text == "all the text"
+        assert _rows(cache_db) == 1
+
+    def test_a_cached_incomplete_row_is_not_reused(self, tmp_path, cache_db):
+        parser = CountingParser()
+        _read(_folder(tmp_path, "one", {"a.pdf": b"x"}), parser)
+        cache_db.execute(text("""UPDATE parsed_files SET parser_metadata =
+            '{"ocr_language_warning": {"unverified": ["eng"]}}'::jsonb"""))
+        _read(_folder(tmp_path, "two", {"a.pdf": b"x"}), parser)
+        assert parser.calls == 2
+
     def test_cheap_text_formats_are_not_cached(self, tmp_path, cache_db):
         parser = CountingParser()
         _read(_folder(tmp_path, "one", {"a.md": b"# hi"}), parser, suffix=".md")
@@ -476,3 +533,41 @@ class TestRecognisedPagesOfAnUnfinishedParse:
             kept.load()
             monkeypatch.setattr(parse_cache, "db_session", lambda: pytest.fail("a query for nothing"))
             kept.save({})
+
+
+def test_parser_keys_include_language_overrides_through_delegates() -> None:
+    """A per-parser language choice must survive a wrapper's fingerprint."""
+    from docsgpt.parser.file.anydoc_parser import AnydocParser
+    from docsgpt.parser.file.docling_parser import DoclingPDFParser
+    from docsgpt.parser.file.ocr_parser import NativeOcrImageParser, NativeOcrPdfParser, TesseractEngine
+
+    for build in (
+        lambda lang: NativeOcrPdfParser(engine=TesseractEngine(languages=[lang])),
+        lambda lang: NativeOcrImageParser(engine=TesseractEngine(languages=[lang])),
+        lambda lang: DoclingPDFParser(ocr_languages=[lang]),
+    ):
+        de = AnydocParser(fallback_parser=build("deu"))
+        fr = AnydocParser(fallback_parser=build("fra"))
+        assert parse_cache.parser_key(de) != parse_cache.parser_key(fr)
+
+    parser = NativeOcrPdfParser()
+    key = parse_cache.parser_key(parser)
+    parser.init_parser()
+    assert parse_cache.parser_key(parser) == key
+
+
+def test_same_reader_cannot_reuse_a_key_after_a_language_override_changes(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An in-place override or an updated OCR_LANGS affects the next file."""
+    from docsgpt.parser.file.anydoc_parser import AnydocParser
+    from docsgpt.parser.file.docling_parser import DoclingPDFParser
+
+    cache = parse_cache.ParseCache("alice")
+    parser = AnydocParser(fallback_parser=DoclingPDFParser(ocr_languages=["deu"]))
+    initial = cache.key_for(parser)
+    parser.fallback_parser.ocr_languages.append("eng")
+    assert cache.key_for(parser) != initial
+    parser.fallback_parser.ocr_languages = None
+    monkeypatch.setattr(parse_cache.settings, "OCR_LANGS", "eng")
+    english = cache.key_for(parser)
+    monkeypatch.setattr(parse_cache.settings, "OCR_LANGS", "eng+chi_sim")
+    assert cache.key_for(parser) != english
