@@ -3361,6 +3361,9 @@ class ToolExecutor:
                 # scope only; workflow nodes bridge attachments up front).
                 if self.attachments:
                     tool_config["attachments"] = self.attachments
+            elif tool_data["name"] == "wiki":
+                # A workflow step has no conversation; its wiki writes still name the turn.
+                tool_config["message_id"] = self.message_id
             # Workflow agent nodes run-scope their artifact tools so a short
             # ref (A1) and edit_artifact resolve against the workflow run.
             if self.workflow_run_id:

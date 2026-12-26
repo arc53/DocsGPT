@@ -42,6 +42,13 @@ const WORKSPACE_ERROR_CODES: ReadonlySet<string> = new Set([
   'workspace_not_found',
 ]);
 
+/** Refusals sent as JSON whose ``code`` the chat words in the user's language. */
+const WORDED_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  'model_unavailable',
+  'conversation_not_found',
+  'share_link_not_found',
+]);
+
 /**
  * Tells the usage slice a turn ended, from its terminal stream frame: a stop
  * for the person's allowance reads the quota at once, any other end after a
@@ -114,7 +121,7 @@ async function _handlePreStreamHttpError(
           code = 'agent-limit-exceeded';
         } else if (parsed && typeof parsed === 'object') {
           // Keep the codes for refusals the chat can word and fix.
-          if (parsed.code === 'model_unavailable') code = parsed.code;
+          if (WORDED_REFUSAL_CODES.has(parsed.code)) code = parsed.code;
           else if (
             typeof parsed.error === 'string' &&
             WORKSPACE_ERROR_CODES.has(parsed.error)
@@ -1152,107 +1159,107 @@ export function handleSendFeedback(
     });
 }
 
-export function handleFetchSharedAnswerStreaming(
+/**
+ * A question on a promptable share page. The server puts the link's shared
+ * chat and the visit's earlier turns in front of it, so only their ids go out.
+ */
+export async function handleFetchSharedAnswerStreaming(
   question: string,
   signal: AbortSignal,
   apiKey: string,
-  history: Array<any> = [],
+  shareLinkId: string,
+  conversationId: string | null,
   attachments: string[] = [],
   onEvent: (event: MessageEvent) => void,
-): Promise<Answer> {
-  history = history.map((item) => {
-    return {
-      prompt: item.prompt,
-      response: item.response,
-      tool_calls: item.tool_calls,
-    };
-  });
+): Promise<void> {
+  const payload = {
+    question: question,
+    api_key: apiKey,
+    share_link_id: shareLinkId,
+    conversation_id: conversationId,
+    visibility: 'hidden',
+    attachments: attachments.length > 0 ? attachments : undefined,
+  };
 
-  return new Promise<Answer>((resolve, reject) => {
-    const payload = {
-      question: question,
-      history: JSON.stringify(history),
-      api_key: apiKey,
-      save_conversation: false,
-      visibility: 'hidden',
-      attachments: attachments.length > 0 ? attachments : undefined,
-    };
-    conversationService
-      .answerStream(payload, null, signal)
-      .then((response) => {
-        if (!response.body) throw Error('No response body');
+  let ended = false;
+  const dispatch = (data: string) => {
+    try {
+      const type = JSON.parse(data)?.type;
+      if (type === 'end' || type === 'error') ended = true;
+    } catch {
+      // Not JSON: the caller decides what to do with it.
+    }
+    onEvent(new MessageEvent('message', { data }));
+  };
 
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder('utf-8');
-        let counterrr = 0;
-        let buffer = '';
-        const processStream = ({
-          done,
-          value,
-        }: ReadableStreamReadResult<Uint8Array>) => {
-          if (done) {
-            console.log(counterrr);
-            return;
-          }
+  // Cuts a stream gone silent: a dead socket never errors on its own.
+  const watchdog = _idleWatchdog(signal, STREAM_IDLE_TIMEOUT_MS);
+  try {
+    const response: Response = await conversationService.answerStream(
+      payload,
+      null,
+      watchdog.signal,
+    );
+    watchdog.heard();
+    if (await _handlePreStreamHttpError(response, dispatch)) return;
+    if (!response.body) throw new Error('No response body');
+    try {
+      await _drainSseBody(
+        response.body,
+        watchdog.signal,
+        dispatch,
+        () => undefined,
+        undefined,
+        watchdog.heard,
+      );
+    } catch (error) {
+      // What ``dispatch`` threw is no network failure, but the turn has no
+      // terminal frame either: both end as a lost connection below.
+      console.warn('Shared answer stream failed mid-flight:', error);
+    }
+  } catch (error) {
+    if (signal.aborted) return;
+    console.error('Connection failed:', error);
+    throw error;
+  } finally {
+    watchdog.stop();
+  }
 
-          counterrr += 1;
-
-          buffer += decoder.decode(value, { stream: true });
-
-          // A read can end mid-line; keep that tail for the next one.
-          const lines = buffer.split('\n');
-          buffer = lines.pop() ?? '';
-
-          for (let line of lines) {
-            if (line.trim() == '') {
-              continue;
-            }
-            if (line.startsWith('data:')) {
-              line = line.substring(5);
-            }
-
-            const messageEvent: MessageEvent = new MessageEvent('message', {
-              data: line,
-            });
-
-            onEvent(messageEvent); // handle each message
-          }
-
-          reader.read().then(processStream).catch(reject);
-        };
-
-        reader.read().then(processStream).catch(reject);
-      })
-      .catch((error) => {
-        console.error('Connection failed:', error);
-        reject(error);
-      });
-  });
+  // No terminal frame. The journal replay needs the chat owner's login, which
+  // a visitor doesn't have, so the turn fails here, without the message id
+  // the main chat would follow it by.
+  if (!ended && !signal.aborted) {
+    dispatch(
+      JSON.stringify({
+        type: 'error',
+        error:
+          'Connection lost. The response could not be resumed; please try again.',
+        code: CONNECTION_LOST,
+      }),
+    );
+  }
 }
 
 export function handleFetchSharedAnswer(
   question: string,
   signal: AbortSignal,
   apiKey: string,
+  shareLinkId: string,
+  conversationId: string | null,
   attachments?: string[],
-): Promise<
-  | {
-      result: any;
-      answer: any;
-      sources: any;
-      query: string;
-    }
-  | {
-      result: any;
-      answer: any;
-      sources: any;
-      query: string;
-      title: any;
-    }
-> {
+): Promise<{
+  result: any;
+  answer: any;
+  sources: any;
+  query: string;
+  toolCalls: any;
+  conversationId: string | null;
+}> {
   const payload = {
     question: question,
     api_key: apiKey,
+    share_link_id: shareLinkId,
+    conversation_id: conversationId,
     visibility: 'hidden',
     attachments:
       attachments && attachments.length > 0 ? attachments : undefined,
@@ -1260,12 +1267,14 @@ export function handleFetchSharedAnswer(
 
   return conversationService
     .answer(payload, null, signal)
-    .then((response) => {
-      if (response.ok) {
-        return response.json();
-      } else {
-        return Promise.reject(new Error(response.statusText));
-      }
+    .then(async (response) => {
+      // A refusal is read as the stream's is; the frame goes along as `body`.
+      await _handlePreStreamHttpError(response, (data) => {
+        const frame = JSON.parse(data);
+        throw new ApiError(response.status, frame.error, frame.code, frame);
+      });
+      if (!response.ok) throw new Error(response.statusText);
+      return response.json();
     })
     .then((data) => {
       const result = data.answer;
@@ -1275,6 +1284,7 @@ export function handleFetchSharedAnswer(
         result,
         sources: data.sources,
         toolCalls: data.tool_calls,
+        conversationId: data.conversation_id ?? null,
       };
     });
 }

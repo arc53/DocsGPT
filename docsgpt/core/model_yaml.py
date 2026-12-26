@@ -140,6 +140,8 @@ class _ModelEntry(_CapabilityFields):
     display_name: Optional[str] = None
     description: str = ""
     enabled: bool = True
+    # Not offered in listings, still runs for whatever names it. ``enabled: false`` wins.
+    hidden: bool = False
     base_url: Optional[str] = None
     upstream_model_id: Optional[str] = None
     aliases: List[str] = Field(default_factory=list)
@@ -332,6 +334,7 @@ def _build_model(
         description=entry.description,
         capabilities=caps,
         enabled=entry.enabled,
+        hidden=entry.hidden,
         base_url=entry.base_url,
         upstream_model_id=entry.upstream_model_id,
         display_provider=display_provider,

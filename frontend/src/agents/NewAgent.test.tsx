@@ -67,6 +67,7 @@ const mocks = vi.hoisted(() => {
     ),
     tools: null as unknown[] | null,
     models: [] as unknown[],
+    hiddenModels: [] as unknown[],
     defaultModelId: '',
     connections: [] as unknown[],
     catalog: [] as unknown[],
@@ -223,6 +224,7 @@ vi.mock('../api/services/modelService', () => ({
     getModels: () =>
       mocks.jsonResponse({
         models: mocks.models,
+        hidden_models: mocks.hiddenModels,
         default_model_id: mocks.defaultModelId,
       }),
     transformModels: (models: unknown[]) => models,
@@ -525,6 +527,7 @@ describe('NewAgent form', () => {
     mocks.tools = null;
     mocks.models = [];
     mocks.defaultModelId = '';
+    mocks.hiddenModels = [];
     mocks.connections = [];
     mocks.catalog = [];
     media.isMobile = false;
@@ -1188,6 +1191,37 @@ describe('NewAgent form', () => {
     expect(container.textContent).toContain(
       'conversation.models.hostedDocsGPT',
     );
+  });
+
+  it('names a saved hidden model with no warning, and lets it be ticked again', async () => {
+    mocks.models = [{ id: 'acme-2', display_name: 'Acme 2', provider: 'x' }];
+    mocks.hiddenModels = [
+      { id: 'acme-1', display_name: 'Acme 1', provider: 'x', hidden: true },
+      { id: 'acme-0', display_name: 'Acme 0', provider: 'x', hidden: true },
+    ];
+    await renderEdit({ models: ['acme-1'], default_model_id: 'acme-1' });
+    expect(container.textContent).not.toContain(
+      'agents.form.modelsPopup.unavailable',
+    );
+    expect(defaultModel().textContent).toBe('Acme 1');
+    const offered = (id: string) =>
+      container.querySelector(`[data-toggle="${id}"]`) !== null;
+    // Only the one this agent saved.
+    expect(offered('acme-0')).toBe(false);
+    await toggleModel('acme-1');
+    expect(offered('acme-1')).toBe(true);
+    await toggleModel('acme-1');
+    expect(defaultModel().textContent).toBe('Acme 1');
+  });
+
+  it('does not offer a hidden model to a new agent', async () => {
+    mocks.models = [{ id: 'acme-2', display_name: 'Acme 2', provider: 'x' }];
+    mocks.hiddenModels = [
+      { id: 'acme-1', display_name: 'Acme 1', provider: 'x', hidden: true },
+    ];
+    await render();
+    expect(container.querySelector('[data-toggle="acme-2"]')).not.toBeNull();
+    expect(container.querySelector('[data-toggle="acme-1"]')).toBeNull();
   });
 
   it("takes the instance's default model with no uncontrolled Select warning", async () => {

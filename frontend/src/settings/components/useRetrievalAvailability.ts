@@ -4,6 +4,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import modelService from '../../api/services/modelService';
 import userService from '../../api/services/userService';
 import { selectFolderWorkspaceId } from '../../components/folders/folderWorkspace';
+import { withHiddenModels } from '../../models/modelGroups';
 import type { Model } from '../../models/types';
 import {
   selectVectorStore,
@@ -78,7 +79,9 @@ export default function useRetrievalAvailability(
       .then((response) => (response.ok ? response.json() : null))
       .then((data) => {
         if (!cancelled && data)
-          setAvailableModels(modelService.transformModels(data.models || []));
+          setAvailableModels(
+            modelService.transformModels(withHiddenModels(data)),
+          );
       })
       .catch(() => undefined);
     return () => {

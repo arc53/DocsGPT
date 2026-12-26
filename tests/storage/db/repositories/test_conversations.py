@@ -470,6 +470,16 @@ class TestCompressionMetadata:
         points = fetched["compression_metadata"]["compression_points"]
         assert [p["summary"] for p in points] == ["p2", "p3", "p4"]
 
+    def test_append_compression_point_keeps_the_same_words_about_another_snapshot(self, pg_conn):
+        """The saved point is ignored where the new one is used, so it can't stand in for it."""
+        repo = _repo(pg_conn)
+        conv = repo.create("user-1", "test")
+        point = {"query_index": 1, "compressed_summary": "s"}
+        for snapshot in (None, "a", "a", "b"):
+            repo.append_compression_point(conv["id"], {**point, "history_snapshot": snapshot}, max_points=5)
+        points = repo.get(conv["id"], "user-1")["compression_metadata"]["compression_points"]
+        assert [p["history_snapshot"] for p in points] == [None, "a", "b"]
+
     def test_append_compression_point_ignores_an_identical_point(self, pg_conn):
         repo = _repo(pg_conn)
         conv = repo.create("user-1", "c")

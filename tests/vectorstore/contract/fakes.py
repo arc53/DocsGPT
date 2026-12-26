@@ -31,6 +31,8 @@ class FakeElasticsearch:
 
     def __init__(self) -> None:
         self.docs: Dict[str, Dict[str, Any]] = {}
+        # Deleted without a refresh: a search or scan still finds them until the next one.
+        self.unrefreshed: Dict[str, Dict[str, Any]] = {}
         self._indices: set = set()
         self.indices = types.SimpleNamespace(exists=self._exists, create=self._create)
 
@@ -70,7 +72,7 @@ class FakeElasticsearch:
 
     def scan(self, query: Dict[str, Any]) -> Iterator[Dict[str, Any]]:
         """Every matching document as a hit, as ``helpers.scan`` would."""
-        for doc_id, doc in list(self.docs.items()):
+        for doc_id, doc in [*self.docs.items(), *self.unrefreshed.items()]:
             if self._matches(doc_id, doc, query["query"]):
                 yield {"_id": doc_id, "_source": copy.deepcopy({"text": doc["text"], "metadata": doc["metadata"]})}
 
@@ -95,7 +97,9 @@ class FakeElasticsearch:
     def delete_by_query(self, index: str, query: Dict[str, Any], refresh: Any = None) -> Dict[str, int]:
         doomed = [doc_id for doc_id, doc in self.docs.items() if self._matches(doc_id, doc, query)]
         for doc_id in doomed:
-            del self.docs[doc_id]
+            self.unrefreshed[doc_id] = self.docs.pop(doc_id)
+        if refresh:
+            self.unrefreshed.clear()
         return {"deleted": len(doomed)}
 
     #: The one script the store runs through ``update_by_query``: dropping a chunk's parent window.

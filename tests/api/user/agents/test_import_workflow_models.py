@@ -21,6 +21,8 @@ from docsgpt.api.user.agents.portability import (
     plan_import,
     serialize_agent,
 )
+from docsgpt.core.model_registry import ModelRegistry
+from docsgpt.core.model_settings import AvailableModel, ModelProvider
 from docsgpt.core.settings import settings
 from docsgpt.llm.credential_scope import DOCSGPT_BASE_URL
 from docsgpt.storage.db.repositories.agents import AgentsRepository
@@ -367,6 +369,26 @@ def test_a_catalog_replacement_is_explicit_and_never_chosen_by_a_display_name_co
         apply_import(pg_conn, EDITOR, doc, _replace("catalog-choice"))
     config = _node_config(pg_conn, agent["workflow_id"], EDITOR)
     assert config["model_id"] == "catalog-choice" and not config.get("llm_name")
+
+
+def test_a_file_naming_a_hidden_model_imports_cleanly(pg_conn: Connection) -> None:
+    """A hidden model still runs, so a file that names one needs no decision; it is no suggested replacement."""
+    hidden = AvailableModel("acme-1", ModelProvider.OPENAI, "Acme 1", hidden=True)
+    offered = AvailableModel("acme-2", ModelProvider.OPENAI, "Acme 2")
+    registry = ModelRegistry.get_instance()
+    with patch.object(registry, "models", {m.id: m for m in (hidden, offered)}), \
+            patch.object(registry, "default_model_id", "acme-2"):
+        doc = serialize_agent(pg_conn, _published(pg_conn, EDITOR, "acme-1"), EDITOR)
+        plan = plan_import(pg_conn, EDITOR, doc)
+        assert plan["model_choices"] == []
+        # A step that needs another model is offered the visible ones alone.
+        _config(doc)["model_id"] = "gone"
+        plan = plan_import(pg_conn, EDITOR, doc)
+        assert plan["model_choices"] == CHOICES
+        assert [m["id"] for m in plan["replacement_models"]] == ["acme-2"]
+        _config(doc)["model_id"] = "acme-1"
+        doc["metadata"] = {}
+        assert apply_import(pg_conn, EDITOR, doc)["action"] == "created"
 
 
 def test_creating_a_custom_model_from_a_key_resolves_the_step(pg_conn: Connection) -> None:

@@ -112,6 +112,17 @@ class TestMessageEventsRepository:
         assert partial["sources"] == []
         assert partial["tool_calls"] == []
 
+    def test_reconstruct_partial_reads_a_structured_answer(self, pg_conn):
+        """It is the turn's whole text, sent just before the row is finalized."""
+        message_id = _seed_message(pg_conn)
+        repo = MessageEventsRepository(pg_conn)
+        repo.record(message_id, 0, "structured_answer", {"type": "structured_answer", "answer": "{}"})
+
+        partial = repo.reconstruct_partial(message_id)
+
+        assert partial["response"] == "{}"
+        assert partial["segments"] == [{"kind": "text", "length": 2}]
+
     def test_reconstruct_partial_last_wins_for_source_and_tool_calls(self, pg_conn):
         message_id = _seed_message(pg_conn)
         repo = MessageEventsRepository(pg_conn)

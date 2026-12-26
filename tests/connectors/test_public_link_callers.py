@@ -18,6 +18,7 @@ import pytest
 from sqlalchemy import text
 
 from docsgpt.security.encryption import encrypt_json
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 ACTION = "telegram_send_message"
 
@@ -213,7 +214,7 @@ class TestWorkflowNodes:
         from docsgpt.agents.workflows.schemas import NodeType, Workflow, WorkflowGraph, WorkflowNode
         from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 
-        class _Base:
+        class _Base(StandInNodeAgent):
             def __init__(self, decoded_token=None, **_kwargs):
                 self.tool_executor = ToolExecutor(user=(decoded_token or {}).get("sub"))
 
@@ -231,7 +232,7 @@ class TestWorkflowNodes:
             user="stranger", headless=True, tool_allowlist=["t9"], external_caller=True,
             public_link_caller=True, api_write_allowlist=[f"tool-1:{ACTION}"],
         )
-        agent = SimpleNamespace(
+        agent = StandInRunAgent(
             endpoint="stream", llm_name="openai", model_id="gpt-4o-mini", api_key="k", chat_history=[],
             decoded_token={"sub": "stranger"}, user="stranger", _resolve_owner_id=lambda: "alice",
             tool_executor=run_executor,

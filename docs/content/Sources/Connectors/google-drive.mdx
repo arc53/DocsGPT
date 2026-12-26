@@ -2,6 +2,7 @@
 title: Google Drive Connector
 sidebarTitle: 🔗 Google Drive
 description: Connect your Google Drive as an external knowledge base to upload and process files directly from your Google Drive account.
+website: /product/connectors
 lastUpdated: 2026-11-27
 ---
 
@@ -102,7 +103,7 @@ Members pick a folder as before. DocsGPT then shows the service account's email:
 How folders stay private:
 
 - DocsGPT reads a folder only after the member's own sign-in can open it. With `drive.file`, that is a folder they picked, so a folder ID alone is not enough.
-- Inside it, items whose sharing is restricted apart from the folder (limited access) are left out, and so are shortcuts to anything the member cannot open themselves.
+- Inside it, items whose sharing is restricted apart from the folder (limited access) are left out, and so are shortcuts to anything the member's own sign-in cannot open. With `drive.file`, that is everything they didn't pick, so a shortcut is followed only when they also picked the file or folder it points to.
 - The service account only ever reads. Anything shared with it can be synced by any member who can also open it, so share the folders you mean to sync, not whole drives you don't.
 
 A folder that is not shared with the service account is skipped and the rest of the source still syncs. Once it is shared, the next sync picks it up. Without `GOOGLE_SERVICE_ACCOUNT_KEY`, the picker offers files only.
@@ -145,3 +146,15 @@ If another Admin later chooses **Reconnect** and signs in with their own Google 
 <Callout type="idea">
 For production deployments, add your actual domain to the OAuth consent screen and authorized origins/redirect URIs.
 </Callout>
+
+## Limits
+
+- With `GOOGLE_DRIVE_ACCESS=file` (the default), Google Drive gives DocsGPT only the files and folders a member picks in Google's file picker, not the rest of the Drive (see [Picked files or the whole Drive](#picked-files-or-the-whole-drive)).
+- With `GOOGLE_DRIVE_ACCESS=file`, a picked folder's contents are read only through a service account the folder is shared with. Without `GOOGLE_SERVICE_ACCOUNT_KEY` the picker offers files only, and a folder not shared with the service account is skipped (see [Sync whole folders with a service account](#sync-whole-folders-with-a-service-account)).
+- When the service account reads a folder, items whose sharing is restricted apart from the folder are left out, and so is a shortcut unless the member also picked the file or folder it points to.
+- `GOOGLE_DRIVE_ACCESS=readonly` asks for Google's restricted `drive.readonly` scope, which an **External** app can use freely only after Google's verification.
+- A Google Drive connection keeps the access it signed in with: after the operator switches `GOOGLE_DRIVE_ACCESS`, it reads as before until the member reconnects.
+- A Google Drive source reads PDF, Google Docs, Sheets and Slides (exported as `.docx`, `.xlsx` and `.pptx`), Word, PowerPoint and Excel (current and older formats), plain text, CSV, HTML, Markdown, reStructuredText, JSON, EPUB, RTF, JPEG and PNG. Forms, Drawings and every other type are skipped.
+- A Google Drive file that Google refuses because of the file itself, such as a Doc over Google's export size limit or a file Google reports as not downloadable, is not tried again until the file is edited, the OCR or parser settings change, or someone chooses **Sync now** or **Try again now**.
+- A Google Drive download refused for another reason, such as a sharing change or a rate limit, is tried again at later syncs until it has failed three times in all for that version of the file (see [Sync](#sync)).
+- The limits every connector shares, such as sync schedules, skipped folders and the file size cap, are in [Connectors](/Sources/Connectors#limits).

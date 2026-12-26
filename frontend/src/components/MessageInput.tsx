@@ -375,6 +375,8 @@ type MessageInputProps = {
   /** Hold a ready send, including its draft cleanup, until the user confirms. */
   confirmSend?: (send: () => void) => void;
   loading: boolean;
+  /** Stops this chat's answer; the main chat's own stop when left out. */
+  onStop?: () => void;
   showSourceButton?: boolean;
   showToolButton?: boolean;
   autoFocus?: boolean;
@@ -419,6 +421,7 @@ export default function MessageInput({
   onSubmit,
   confirmSend,
   loading,
+  onStop,
   showSourceButton = true,
   showToolButton = true,
   autoFocus = true,
@@ -1830,6 +1833,7 @@ export default function MessageInput({
   };
 
   const handleCancel = () => {
+    if (onStop) return onStop();
     void (dispatch as AppDispatch)(stopAnswer());
   };
 

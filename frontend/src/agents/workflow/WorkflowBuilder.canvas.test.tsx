@@ -269,7 +269,10 @@ vi.mock('../../api/services/userService', () => ({
     getWorkflow: (...a: unknown[]) => api.getWorkflow(...a),
   },
 }));
-const modelList = vi.hoisted(() => ({ defaultId: 'm1' as string | null }));
+const modelList = vi.hoisted(() => ({
+  defaultId: 'm1' as string | null,
+  hidden: [] as unknown[],
+}));
 const MODEL = {
   id: 'm1',
   value: 'm1',
@@ -284,7 +287,11 @@ const MODEL = {
 vi.mock('../../api/services/modelService', () => ({
   default: {
     getModels: () =>
-      ok({ models: [MODEL], default_model_id: modelList.defaultId }),
+      ok({
+        models: [MODEL],
+        hidden_models: modelList.hidden,
+        default_model_id: modelList.defaultId,
+      }),
     transformModels: (models: unknown[]) => models,
   },
 }));
@@ -301,6 +308,7 @@ describe('WorkflowBuilder canvas', () => {
   beforeEach(() => {
     api.limits = { visits: 50, fileNodes: 50 };
     modelList.defaultId = 'm1';
+    modelList.hidden = [];
     api.workflow = workflowWith({
       model_id: 'm1',
       llm_name: 'openai',
@@ -479,6 +487,25 @@ describe('WorkflowBuilder canvas', () => {
       pills.mockRestore();
       panel.mockRestore();
     }
+  });
+
+  it('tells the step panel about hidden models and never offers one for a run', async () => {
+    modelList.hidden = [{ ...MODEL, id: 'old', value: 'old', hidden: true }];
+    await render();
+    await select('agent');
+    expect(
+      (panel.props!.availableModels as { id: string }[]).map((m) => m.id),
+    ).toEqual(['m1', 'old']);
+    await act(async () =>
+      [...container.querySelectorAll('button')]
+        .find((b) => b.textContent === 'agents.form.sections.preview')!
+        .click(),
+    );
+    expect(
+      vi
+        .mocked(WorkflowPreview)
+        .mock.lastCall?.[0].runModels.map((model) => model.id),
+    ).toEqual(['m1']);
   });
 
   describe('a node without a model', () => {

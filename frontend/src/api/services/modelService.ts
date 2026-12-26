@@ -40,6 +40,7 @@ const modelService = {
         supports_structured_output: model.supports_structured_output,
         supports_streaming: model.supports_streaming,
         source: model.source,
+        hidden: model.hidden,
       })),
 };
 
