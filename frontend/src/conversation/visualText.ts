@@ -8,6 +8,14 @@ const MAX_CELLS = 20;
 
 const INLINE =
   /^(a|abbr|b|bdi|bdo|br|cite|code|em|i|img|kbd|mark|output|q|s|small|span|strong|sub|sup|time|u|var)$/;
+
+/** The name of a card or a step, with its text right behind it. */
+const isName = (element: Element) =>
+  element.matches('.card > :is(b, strong), .steps > li > :is(b, strong)') &&
+  !element.previousElementSibling &&
+  !element.previousSibling?.nodeValue?.trim() &&
+  /^[^\p{Ll}\p{P}\s]/u.test(element.nextSibling?.nodeValue ?? '');
+
 const oneLine = (text: string | null) =>
   (text ?? '').replace(/\s+/g, ' ').trim();
 
@@ -57,7 +65,9 @@ export function visualText(html: string): VisualBlock[] {
       return;
     }
     const isBlock =
-      !INLINE.test(node.localName) || node.matches('.steps > li > small');
+      !INLINE.test(node.localName) ||
+      node.matches('.steps > li > small') ||
+      isName(node);
     if (isBlock) endLine();
     node.childNodes.forEach(walk);
     if (isBlock) endLine();

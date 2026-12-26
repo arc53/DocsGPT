@@ -187,6 +187,67 @@ test('a mark on every row or every column marks nothing', async ({ app }) => {
   await expect(app.frame.locator('.chart-plot svg')).toContainText(/9$/);
 });
 
+test('a mark on a cell counts for its row', async ({ app }) => {
+  const fills = () =>
+    bars(app).evaluateAll((all) => all.map((bar) => bar.getAttribute('fill')));
+  await app.show(
+    '<table data-chart="bars"><tr><th>Name<th>Change<tr><td>A<td data-tone="bad">+38%<tr><td data-tone="good">B<td>-7%</table>',
+  );
+  expect(await fills()).toEqual(['var(--destructive)', 'var(--success)']);
+
+  await app.show(
+    '<table data-chart="columns"><tr><th>Month<th>Fees<tr><td>Aug<td data-focus>8,900<tr><td>Sep<td>12,600</table>',
+  );
+  expect(await fills()).toEqual(['var(--chart-1)', 'var(--chart-quiet)']);
+  await expect(app.frame.locator('.chart-plot svg')).toContainText('8,900');
+});
+
+test('reads thousands with the sign the language has for decimals', async ({
+  app,
+}) => {
+  await app.show(
+    '<table data-chart="line" lang="de"><tr><th>Quartal<th>Gesamt<tr><td>Q1<td>38,450<tr><td>Q2<td>41,250<tr><td>Q3<td>47,450</table>',
+  );
+  await expect(app.frame.locator('.chart-plot svg')).toContainText('40,000');
+
+  await app.show(
+    '<table data-chart="line" lang="de"><tr><th>Tag<th>Kurs<tr><td>1<td>1,083<tr><td>2<td>1,091<tr><td>3<td>1,100</table>',
+  );
+  await expect(app.frame.locator('.chart-plot svg')).not.toContainText('000');
+
+  await app.show(
+    '<table data-chart="columns" lang="en"><tr><th>Day<th>Weight in kg<tr><td>Mon<td>1.250<tr><td>Tue<td>1.500<tr><td>Wed<td>1.620</table>',
+  );
+  await expect(app.frame.locator('.chart-plot svg')).toContainText('0.5');
+});
+
+test('writes a bare number from a script as the axis does', async ({ app }) => {
+  await app.show(
+    '<table data-chart="columns"><tr><th>Day<th>Fee<tr><td>5<td>888<tr><td>10<td>1775</table>',
+  );
+  await expect(app.frame.locator('.chart-plot svg')).toContainText('1,775');
+});
+
+test('gives the name of a card or a step a line of its own', async ({
+  app,
+}) => {
+  await app.show(
+    '<div class="card"><b>Accepted</b>Payment in <b>14</b> days</div><div class="card"><b>S</b>pecific</div><div class="card"><b>Plan S</b>€9 a month</div><div class="card"><b>5</b>% off</div><ol class="steps"><li><strong>Filed</strong>By day 30</li></ol>',
+  );
+  expect(
+    await app.frame.evaluate(() => document.body.innerText.split(/\n+/)),
+  ).toEqual([
+    'Accepted',
+    'Payment in 14 days',
+    'Specific',
+    'Plan S',
+    '€9 a month',
+    '5% off',
+    'Filed',
+    'By day 30',
+  ]);
+});
+
 test('text in a table never becomes markup', async ({ app }) => {
   await app.show(
     '<table data-chart="bars"><tr><th>A<th>B<tr><td>&lt;img src=x&gt;<td>5<tr><td>y<td>6</table>',

@@ -81,8 +81,8 @@ def checked_page(arguments: Dict[str, Any]) -> Tuple[str, str, str]:
         ) from None
     if broken_table:
         raise VisualRefused(
-            "Not shown: a table has text outside its cells. Call show_visual again with a whole <table> and "
-            "every row like <tr><td>name</td><td>number</td></tr>."
+            "Not shown: a table has text outside its cells, or a row with more cells than the first. Call show_visual "
+            "again with a whole <table> and every row like <tr><td>name</td><td>number</td></tr>."
         )
     return title, html, text
 

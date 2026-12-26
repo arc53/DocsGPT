@@ -341,8 +341,14 @@ function markOverflow() {
   });
 }
 
+// "<b>Accepted</b>Payment in 14 days": the name of a card or a step gets a line of its own.
+function breakAfterName(name) {
+  const isFirst = !name.previousElementSibling && !trimText(name.previousSibling?.nodeValue);
+  if (isFirst && /^[^\p{Ll}\p{P}\s]/u.test(name.nextSibling?.nodeValue || '')) name.style.display = 'block';
+}
+
 /**
- * Takes care of every table, slider and drawing in the page, now and when a script adds one.
+ * Takes care of every table, slider, drawing and name in the page, now and when a script adds one.
  *
  * `onCount(number)` is told how many charts there are whenever that changes.
  */
@@ -422,6 +428,7 @@ function startCharts(onCount) {
       drawingSizes.observe(svg);
     });
     document.querySelectorAll('input[type=range]').forEach(fillSlider);
+    document.querySelectorAll('.card > :is(b, strong), .steps > li > :is(b, strong)').forEach(breakAfterName);
     reportCount();
   };
   scan();

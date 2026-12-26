@@ -68,6 +68,9 @@ describe('curatedErrorText', () => {
     expect(curatedErrorText(t, 'x', 'server_error')).toBe(
       'conversation.errors.serverError',
     );
+    expect(curatedErrorText(t, 'x', 'model_limit')).toBe(
+      'conversation.errors.modelLimit',
+    );
     expect(curatedErrorText(t, 'x', 'client_disconnect')).toBe(
       'conversation.errors.clientDisconnect',
     );

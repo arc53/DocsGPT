@@ -48,6 +48,18 @@ describe('layoutAnswer', () => {
     ).toEqual(['thought', 'group(call,call,call)', 'text']);
   });
 
+  it('hides a failed visual once the model has drawn it after all', () => {
+    const failed = call('v', { tool_name: 'show_visual', status: 'error' });
+    const drawn = call('w', {
+      tool_name: 'show_visual',
+      visual: { id: 'v1', title: 'Fees' },
+    });
+    expect(layout([tool('v'), tool('w')], [failed, drawn])).toEqual([
+      { kind: 'call', call: drawn, index: 1 },
+    ]);
+    expect(layout([tool('w'), tool('v')], [failed, drawn])).toHaveLength(2);
+  });
+
   it('keeps a visual out of the group, and a failed one too', () => {
     const visual = (id: string, status: ToolCallsType['status']) =>
       call(id, { tool_name: 'show_visual', status });

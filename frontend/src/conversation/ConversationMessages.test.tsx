@@ -1023,6 +1023,35 @@ describe('ConversationMessages', () => {
     },
   );
 
+  it.each(['Here is the chart.', undefined])(
+    'keeps the visual the reader saw above an error that came after it: %s',
+    (response) => {
+      render([
+        {
+          prompt: 'q',
+          response,
+          error: 'x',
+          errorCode: 'server_error',
+          tool_calls: [
+            {
+              call_id: 'drawn',
+              tool_name: 'show_visual',
+              action_name: 'show_visual',
+              arguments: { title: 'Fees' },
+              status: 'completed',
+              visual: { id: 'v1', title: 'Fees' },
+            },
+          ],
+        },
+      ]);
+      expect(container.textContent).toContain('drawn');
+      expect(container.textContent).toContain(response ?? 'drawn');
+      expect(container.textContent).toContain(
+        'conversation.errors.serverError',
+      );
+    },
+  );
+
   it('keeps a failed workflow’s steps above its error', () => {
     render([
       {

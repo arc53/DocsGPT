@@ -42,7 +42,7 @@ import WorkspaceMismatchAction from './WorkspaceMismatchAction';
 import StreamingStatusLine from './StreamingStatusLine';
 import { pendingQuestionCall, type QuestionAction } from './questionCall';
 import type { EditConfirmation } from './useConfirmSkip';
-import { isVisualCall } from './visualCall';
+import { hasVisual, isVisualCall } from './visualCall';
 import { cn } from '@/lib/utils';
 
 type ConversationMessagesProps = {
@@ -539,6 +539,7 @@ export default function ConversationMessages({
         // Text a guardrail took back is already gone from the query.
         ((keepsPartialAnswer || query.errorCode === CONNECTION_LOST) &&
           Boolean(partialResponse)) ||
+        hasVisual(query.tool_calls) ||
         Boolean(query.workflow?.steps.length) ||
         waitingQuestions ||
         waitingApprovals;

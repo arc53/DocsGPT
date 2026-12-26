@@ -1828,6 +1828,7 @@
       "contextLengthSized": "This message and its attached files need about {{needed, number}} tokens, more than the model can take ({{available, number}} tokens). Send fewer or smaller files.",
       "contextLengthSizedKnowledge": "This message and its attached files need about {{needed, number}} tokens, more than the model can take ({{available, number}} tokens). Send fewer or smaller files, or make them a Knowledge source the chat can search instead of sending them whole.",
       "conversationNotFound": "This chat isn't there, or you no longer have access to it.",
+      "modelLimit": "The model has reached its usage limit. Try again later, or choose another model.",
       "modelUnavailable": "No usable model is selected. Choose an available model or ask an administrator to check the agent and default model settings.",
       "noAnswer": "The model kept reasoning without starting an answer, so it was stopped. Try again, or choose a different model.",
       "requestCheckFailed": "Couldn't check whether this chat is waiting for a person's answer, so nothing was changed. Try again.",

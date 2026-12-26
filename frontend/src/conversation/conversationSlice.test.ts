@@ -1592,6 +1592,43 @@ describe('time limit partial answers', () => {
   });
 });
 
+it('keeps the text and order of a failed answer that shows a visual', () => {
+  const saved = {
+    prompt: 'q',
+    response: 'Here is the chart.',
+    status: 'failed',
+    tool_calls: [
+      {
+        call_id: 'drawn',
+        tool_name: 'show_visual',
+        action_name: 'show_visual',
+        arguments: { title: 'Fees' },
+        status: 'completed',
+        visual: { id: 'v1', title: 'Fees' },
+      },
+    ],
+    segments: [
+      { kind: 'text', length: 18 },
+      { kind: 'tool', call_id: 'drawn' },
+    ],
+  };
+  const failure = { error: 'x', error_code: 'server_error' };
+  const reloaded = mapServerQueryToClient({ ...saved, metadata: failure });
+  const polled = reducer(
+    seedSlice(),
+    applyMessageTail({ index: 0, tail: { ...saved, ...failure } }),
+  ).queries[0];
+  for (const query of [reloaded, polled])
+    expect(query).toMatchObject({
+      response: 'Here is the chart.',
+      errorCode: 'server_error',
+      segments: [
+        { kind: 'text', text: 'Here is the chart.' },
+        { kind: 'tool', call_id: 'drawn' },
+      ],
+    });
+});
+
 it('hydrates supporting details and order from a failed time-limit tail', () => {
   const tool = {
     call_id: 'done',

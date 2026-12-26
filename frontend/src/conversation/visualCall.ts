@@ -6,6 +6,10 @@ import type { ToolCallsType } from './types';
 export const isVisualCall = (call: Pick<ToolCallsType, 'tool_name'>) =>
   call.tool_name === SHOW_VISUAL;
 
+/** Whether one of an answer's calls drew a visual. */
+export const hasVisual = (calls: Pick<ToolCallsType, 'visual'>[] | undefined) =>
+  !!calls?.some((call) => call.visual);
+
 /**
  * Notes on a turn that the model has begun to write a visual, until the
  * stream's next event.

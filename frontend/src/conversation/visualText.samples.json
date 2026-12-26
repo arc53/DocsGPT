@@ -609,6 +609,21 @@
     ]
   },
   {
+    "name": "keeps the name of a card or a step apart from its text",
+    "html": "<div class=\"card\"><b>Accepted</b>Payment in <b>14</b> days</div><div class=\"card\"><b>S</b>pecific</div><div class=\"card\"><b>Plan S</b>€9 a month</div><div class=\"card\"><b>5</b>% off</div><ol class=\"steps\"><li>\n<strong>承認</strong>支払い</li></ol><p><b>H</b>2O</p>",
+    "blocks": [
+      { "kind": "text", "text": "Accepted" },
+      { "kind": "text", "text": "Payment in 14 days" },
+      { "kind": "text", "text": "Specific" },
+      { "kind": "text", "text": "Plan S" },
+      { "kind": "text", "text": "€9 a month" },
+      { "kind": "text", "text": "5% off" },
+      { "kind": "text", "text": "承認" },
+      { "kind": "text", "text": "支払い" },
+      { "kind": "text", "text": "H2O" }
+    ]
+  },
+  {
     "name": "gives nothing for a page without text",
     "html": "<canvas></canvas><script>draw(\"<p>no</p>\")</script>",
     "blocks": []

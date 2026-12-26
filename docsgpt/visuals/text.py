@@ -14,6 +14,7 @@ import re
 from html import unescape
 from html.parser import HTMLParser
 from typing import Any, Dict, Iterable, Iterator, List, Optional, Sequence, Union
+from unicodedata import category
 
 #: Past these a browser is slow to read a page too, and no visual needs them.
 MAX_ELEMENTS = 10_000
@@ -61,7 +62,7 @@ class PageTooComplex(ValueError):
 
 
 class _Element:
-    __slots__ = ("tag", "children", "classes", "is_stat_label", "is_block")
+    __slots__ = ("tag", "children", "classes", "is_stat_label", "is_block", "may_be_name")
 
     def __init__(self, tag: str, classes: Iterable[str] = (), parents: Sequence["_Element"] = ()) -> None:
         self.tag = tag
@@ -70,6 +71,7 @@ class _Element:
         self.is_stat_label = tag == "span" and bool(parents) and "stat" in parents[-1].classes
         in_step = len(parents) > 1 and parents[-1].tag == "li" and "steps" in parents[-2].classes
         self.is_block = tag not in _INLINE or (tag == "small" and in_step)
+        self.may_be_name = tag in ("b", "strong") and (in_step or (bool(parents) and "card" in parents[-1].classes))
 
     def elements(self) -> Iterator["_Element"]:
         return (child for child in self.children if isinstance(child, _Element))
@@ -87,6 +89,8 @@ class _Reader(HTMLParser):
         self._count = 0
         self._unclosed = dict.fromkeys(_FORMATTING, 0)
         self.broken_table = False
+        self._charts: List[_Element] = []
+        self._has_wide_cells = False
 
     def handle_starttag(self, tag: str, attrs: List[tuple[str, Optional[str]]]) -> None:
         if tag in ("html", "head", "body"):
@@ -114,6 +118,9 @@ class _Reader(HTMLParser):
                 self._close(_HEADINGS)
         values = dict(attrs)
         element = _Element(tag, (values.get("class") or "").split(), self._open)
+        self._has_wide_cells |= tag in _CELLS and "colspan" in values
+        if tag == "table" and "data-chart" in values:
+            self._charts.append(element)
         if tag == "br":
             element.children.append(" ")
         if tag == "img":
@@ -158,7 +165,10 @@ class _Reader(HTMLParser):
     def _add(self, child: Union[str, _Element], belongs_in_table: bool = False) -> None:
         """Put ``child`` in the innermost open element, or before the table it can't be in."""
         if belongs_in_table or self._open[-1].tag not in _TABLE_ONLY:
-            self._open[-1].children.append(child)
+            siblings = self._open[-1].children
+            if isinstance(child, str) and _is_name(siblings, child):
+                siblings[-1].is_block = True
+            siblings.append(child)
             return
         index = max(i for i, element in enumerate(self._open) if element.tag == "table")
         table, siblings = self._open[index], self._open[index - 1].children
@@ -198,6 +208,19 @@ class _Reader(HTMLParser):
         if self.cdata_elem or not re.match("<([a-z!?]|/.)", rest, re.IGNORECASE | re.DOTALL):
             self.handle_data(unescape(rest))
         self._close_from(1)
+        if not self._has_wide_cells:
+            for widths in ([len(row) for row in _rows(chart)] for chart in self._charts):
+                self.broken_table |= any(width > widths[0] for width in widths)
+
+
+def _is_name(before: List[Union[str, _Element]], text: str) -> bool:
+    """Whether ``text`` starts a new line after the name of a card or a step: "<b>Accepted</b>Payment in 14 days"."""
+    name = before[-1] if before else ""
+    is_first = len(before) == 1 or (len(before) == 2 and isinstance(before[0], str) and not before[0].strip())
+    return (
+        is_first and isinstance(name, _Element) and name.may_be_name
+        and bool(text[:1].strip()) and not text[0].islower() and category(text[0])[0] != "P"
+    )
 
 
 def _one_line(text: str) -> str:
@@ -357,10 +380,11 @@ def visual_text(html: str) -> str:
 
 
 def has_broken_table(html: str) -> bool:
-    """Whether a table has text in none of its cells, or cells are in no table.
+    """Whether a table has text in none of its cells, cells are in no table, or a chart's row has more than the first.
 
     A browser moves such text to before the table, so the row loses a name or a number, or its numbers move to other
-    names. Of a cell in no table it keeps only the text, and all cells run together.
+    names. Of a cell in no table it keeps only the text, and all cells run together. A chart has no place for a cell
+    without a heading.
 
     Args:
         html: The page.

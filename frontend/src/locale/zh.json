@@ -1794,6 +1794,7 @@
       "contextLengthSized": "此消息及其附件大约需要 {{needed, number}} 个 token，超出了模型可接受的上限（{{available, number}} 个 token）。请发送更少或更小的文件。",
       "contextLengthSizedKnowledge": "此消息及其附件大约需要 {{needed, number}} 个 token，超出了模型可接受的上限（{{available, number}} 个 token）。请发送更少或更小的文件，或将它们设为聊天可检索的知识源，而不是整个发送。",
       "conversationNotFound": "此聊天不存在，或您已无权访问。",
+      "modelLimit": "该模型已达到使用上限。请稍后重试，或选择其他模型。",
       "modelUnavailable": "尚未选择可用的模型。请选择可用的模型，或联系管理员检查智能体和默认模型的设置。",
       "noAnswer": "模型一直在推理却没有开始回答，因此已停止。请重试，或选择其他模型。",
       "requestCheckFailed": "无法检查此聊天是否在等待某人的回答，因此未做任何更改。请重试。",

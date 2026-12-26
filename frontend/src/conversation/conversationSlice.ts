@@ -88,7 +88,7 @@ import {
 import { lastShownIndex } from './shownQueries';
 import { ToolCallsType } from './types';
 import { readJobArtifacts } from './artifactChips';
-import { noteVisualStart } from './visualCall';
+import { hasVisual, noteVisualStart } from './visualCall';
 import {
   applyLoopItem,
   applyWorkflowStep,
@@ -130,16 +130,19 @@ export function readStoredError(
   return { ...stored, message: stored.message || FAILED_FALLBACK };
 }
 
-// Timeouts and workflows can save the work completed before an error.
+// Timeouts and workflows can save the work completed before an error, and a
+// visual the reader saw stays with the text around it.
 // A terminated producer may instead have left its reservation placeholder.
 function keepsFailedAnswer(
   code: string | undefined,
   workflowRunId: string | undefined,
   response: unknown,
+  toolCalls: ToolCallsType[] | undefined,
 ): boolean {
   if (response === TERMINATED_RESPONSE_PLACEHOLDER) return false;
   return (
     code === 'time_limit' ||
+    hasVisual(toolCalls) ||
     (Boolean(workflowRunId) && typeof response === 'string' && response !== '')
   );
 }
@@ -192,7 +195,12 @@ export function mapServerQueryToClient(raw: any): Query {
   if (
     isTerminalComplete ||
     (isFailed &&
-      keepsFailedAnswer(query.errorCode, query.workflow_run_id, raw?.response))
+      keepsFailedAnswer(
+        query.errorCode,
+        query.workflow_run_id,
+        raw?.response,
+        toolCalls,
+      ))
   ) {
     query.response = raw?.response ?? '';
     // The order the parts streamed in, saved with the message.
@@ -2175,6 +2183,7 @@ export const conversationSlice = createSlice({
             stored.code,
             tail?.workflow_run_id ?? query.workflow_run_id,
             tail?.response,
+            query.tool_calls,
           )
         ) {
           delete query.response;

@@ -1807,6 +1807,7 @@
       "contextLengthSized": "Diese Nachricht und ihre angehängten Dateien brauchen etwa {{needed, number}} Tokens, mehr als das Modell aufnehmen kann ({{available, number}} Tokens). Sende weniger oder kleinere Dateien.",
       "contextLengthSizedKnowledge": "Diese Nachricht und ihre angehängten Dateien brauchen etwa {{needed, number}} Tokens, mehr als das Modell aufnehmen kann ({{available, number}} Tokens). Sende weniger oder kleinere Dateien oder mach daraus eine Wissensquelle, die der Chat durchsuchen kann, statt sie vollständig zu senden.",
       "conversationNotFound": "Dieser Chat ist nicht vorhanden oder du hast keinen Zugriff mehr darauf.",
+      "modelLimit": "Das Modell hat sein Nutzungslimit erreicht. Versuche es später erneut oder wähle ein anderes Modell.",
       "modelUnavailable": "Es ist kein nutzbares Modell ausgewählt. Wähle ein verfügbares Modell oder bitte einen Administrator, die Einstellungen für den Agenten und das Standardmodell zu prüfen.",
       "noAnswer": "Das Modell hat immer weiter nachgedacht, ohne mit einer Antwort zu beginnen, und wurde deshalb gestoppt. Versuche es erneut oder wähle ein anderes Modell.",
       "requestCheckFailed": "Es ließ sich nicht prüfen, ob dieser Chat auf die Antwort einer Person wartet, daher wurde nichts geändert. Versuche es erneut.",

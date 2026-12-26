@@ -51,7 +51,7 @@ class TestWithoutPages:
         from docsgpt.llm.handlers.openai import OpenAILLMHandler
 
         handler = OpenAILLMHandler()
-        monkeypatch.setattr("docsgpt.core.model_utils.get_provider_from_model_id", MagicMock(side_effect=RuntimeError))
+        monkeypatch.setattr(handler, "_carry_current_summary", MagicMock(side_effect=RuntimeError))  # stops there
         read = MagicMock(wraps=handler._build_conversation_from_messages)
         monkeypatch.setattr(handler, "_build_conversation_from_messages", read)
         handler._perform_in_memory_compression(AGENT, _messages(json.dumps({"title": "Fees", "html": PAGE})))

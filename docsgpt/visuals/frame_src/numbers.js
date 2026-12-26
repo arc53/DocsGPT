@@ -49,12 +49,13 @@ function numberSeparators(cells, lang) {
       if (after.length !== 3 || /^0?$/.test(before) || before.length > 3) decimal = signs[0];
       else {
         unsure = signs[0];
-        thousandsScore += after.endsWith('00') ? 1 : -1;
+        thousandsScore += after.endsWith(unsure === ',' ? '0' : '00') ? 1 : -1;
       }
     } else if (/^[1-9]\d{0,2}$/.test(digits)) hasShortWhole = true;
   }
   if (!decimal && unsure) {
     // Nobody writes 4.200 with three decimals beside a plain 900, and numbers that mostly end in 00 are thousands.
+    // For a comma 0 is enough: models write 41,250 in any language, but 1.250 kg in an English page is a decimal.
     const thousands = hasShortWhole || thousandsScore > 0 || unsure !== usual.decimal;
     decimal = thousands ? otherSeparator(unsure) : unsure;
   }

@@ -46,6 +46,10 @@ def test_a_table_without_cells_is_no_markdown_table():
     ("<table><tr><td>Sep<td>12,600<tr><td>Oct<td>9,800</table> after", False),
     ("<template><tr><td>Sep</td></tr></template>", False),
     ("<table>\n<caption>Fees</caption> <tr> <td>1</td> </tr>\n</table>", False),
+    ("<table data-chart=bars><tr><th>Status<th>Claims<tr><td>Open<td>12<td>Disputed</table>", True),
+    ("<table data-chart=bars><tr><th>Status<th>Claims<tr><td>Open<td>12<tr><td>Disputed</table>", False),
+    ("<table data-chart=grouped><tr><th><th colspan=2>2026<tr><td>Fees<td>12<td>5</table>", False),
+    ("<table><tr><th>Fees<tr><td>Jan<td>4,200</table>", False),
     ("<p>Sep</p><script>const row = `<table><tr>Sep</td>`</script>", False),
 ])
 def test_a_table_a_browser_would_take_apart(html, broken):

@@ -102,6 +102,8 @@ export function curatedErrorText(
     }
     case 'model_unavailable':
       return t('conversation.errors.modelUnavailable');
+    case 'model_limit':
+      return t('conversation.errors.modelLimit');
     case 'server_error':
       return t('conversation.errors.serverError');
     case 'client_disconnect':

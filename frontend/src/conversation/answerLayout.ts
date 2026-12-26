@@ -75,6 +75,10 @@ export function layoutAnswer(
   // only if another call follows.
   let trailing: GroupEntry[] = [];
 
+  const lastDrawn = steps.findLastIndex(
+    (step) => step.kind === 'tool' && callById.get(step.call_id)?.visual,
+  );
+
   const flush = () => {
     const calls = run.filter((entry) => entry.kind === 'call').length;
     if (calls >= MIN_GROUP_CALLS)
@@ -90,6 +94,9 @@ export function layoutAnswer(
       const call = callById.get(step.call_id);
       // A refused question round is the model's business, not the user's.
       if (!call || isHiddenCall(call)) return;
+      // Nor is a visual it had to write again.
+      if (isVisualCall(call) && call.status === 'error' && index < lastDrawn)
+        return;
       if (!isGroupable(call)) {
         flush();
         items.push({ kind: 'call', call, index });

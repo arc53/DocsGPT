@@ -57,6 +57,9 @@ function readTable(table) {
   const isLone = ({ cells: [cell, ...rest] }) => cell && !rest.length && cell.colSpan === 1;
   if (body.some((row) => isLone(row) && readNumber(row.cells[0].textContent, separators)))
     throw new Error('A number without a name in the table');
+  // A script writes 1775 where a person writes 1,775.
+  const writeBare = numberWriter(separators, lang, '', '');
+  const shownText = (text) => (/^\d{4,}$/.test(text) ? writeBare(Number(text)) : text);
   const headings = [...(head || first).cells];
   let columns = headings
     .slice(1)
@@ -67,7 +70,7 @@ function readTable(table) {
         name: head ? trimText(heading.textContent) : '',
         tone: heading.dataset.tone,
         focus: 'focus' in heading.dataset,
-        texts,
+        texts: texts.map(shownText),
         cells,
         values: cells.map((cell) => cell?.value ?? null),
       };
@@ -95,6 +98,8 @@ function readTable(table) {
   columns = columns.filter((column) => column !== totals);
 
   const rowName = (row) => trimText(row.cells[0].textContent);
+  // Models put a mark on the row, its name or its number. All mean the row.
+  const rowMark = (row, name) => [row, ...row.cells].find((element) => name in element.dataset)?.dataset[name];
   const kept = lines.map((_, i) => i).filter((i) => !(lines.length > 2 && IS_TOTAL.test(rowName(lines[i]))));
   if (!kept.length) return null;
   const pick = (list) => kept.map((i) => list[i]);
@@ -112,8 +117,8 @@ function readTable(table) {
     rows: withoutFocusOnAll(
       kept.map((i) => ({
         name: rowName(lines[i]),
-        tone: lines[i].dataset.tone,
-        focus: 'focus' in lines[i].dataset || 'focus' in lines[i].cells[0].dataset,
+        tone: rowMark(lines[i], 'tone'),
+        focus: rowMark(lines[i], 'focus') !== undefined,
         total: totals?.texts[i],
       })),
     ),
