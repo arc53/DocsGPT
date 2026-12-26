@@ -34,7 +34,7 @@ import { Visual as VisualHost, type VisualEvent } from './visualHost';
 import { rememberedHeight } from './visualMemory';
 import { cleanLabel } from './visualMessages';
 import { useReadVisual, type VisualPage } from './visualPage';
-import { type VisualBlock, visualText } from './visualText';
+import type { VisualBlock } from './visualText';
 import { visualTheme, type VisualTheme } from './visualTheme';
 
 /** A visual that loads faster than this says nothing about it. */
@@ -351,11 +351,11 @@ const Visual = memo(function Visual({
   };
   const words = line();
   const blocks =
-    page && page !== 'failed' && page.mode === 'off'
+    page &&
+    page !== 'failed' &&
+    (mode === 'off' || (isFailed && troubles.stopped !== 'froze'))
       ? page.blocks
-      : isFailed && html && troubles.stopped !== 'froze'
-        ? visualText(html)
-        : null;
+      : null;
   // Needing the internet doesn't pass; anything else may work the next time.
   const canRetry =
     isFailed && (troubles.stopped || troubles.blocked === undefined);

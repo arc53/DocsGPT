@@ -590,7 +590,13 @@ describe('ConversationBubble', () => {
 
     getVisual.mockResolvedValue({
       ok: true,
-      json: async () => ({ visual: { mode: 'on', html: '<p>Paid</p>' } }),
+      json: async () => ({
+        visual: {
+          mode: 'on',
+          html: '',
+          blocks: [{ kind: 'text', text: 'Paid' }],
+        },
+      }),
     });
     vi.stubGlobal('ClipboardItem', undefined);
     await act(async () => container.querySelector('button')?.click());

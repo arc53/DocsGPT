@@ -1,7 +1,6 @@
 """What a visual says: its visible text and tables, read from its HTML without a browser.
 
-``visual_blocks`` and ``visual_markdown`` follow ``visualText`` and
-``visualMarkdown`` in the web app
+``visual_markdown`` follows ``visualMarkdown`` in the web app
 (``frontend/src/conversation/visualText.ts``); both are tested with
 ``visualText.samples.json`` beside it. The reader builds the elements a
 browser builds from the markup models write, end tags left out included, in

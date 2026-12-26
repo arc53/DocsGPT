@@ -4,15 +4,13 @@ import Markdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import samples from './visualText.samples.json';
-import { type VisualBlock, visualMarkdown, visualText } from './visualText';
+import { type VisualBlock, visualMarkdown } from './visualText';
 
-// The server's test of the same rules reads these too. The DOM of the tests
-// builds the marked ones in another way than browsers do.
-it.each(samples.filter((sample) => !sample.onlyInBrowsers))(
-  '$name',
-  ({ html, blocks, markdown }) => {
-    expect(visualText(html)).toEqual(blocks);
-    if (markdown) expect(visualMarkdown(visualText(html))).toBe(markdown);
+// The server's test of the same rules reads these too, and their pages.
+it.each(samples.filter((sample) => sample.markdown))(
+  'as Markdown: $name',
+  ({ blocks, markdown }) => {
+    expect(visualMarkdown(blocks as VisualBlock[])).toBe(markdown);
   },
 );
 

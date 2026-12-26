@@ -1,4 +1,4 @@
-"""The visible text of a visual, read by the rules of the web app's ``visualText``."""
+"""The visible text of a visual, tested with the samples that the web app's Markdown is tested with."""
 
 from __future__ import annotations
 

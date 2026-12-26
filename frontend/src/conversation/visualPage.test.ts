@@ -14,10 +14,25 @@ const call = (id: string, visual = true): ToolCallsType => ({
 const pages: Record<string, VisualPage> = {
   'v-a': {
     mode: 'on',
-    html: '<table data-chart="line"><tr><th>Month<th>Fee<tr><td>Jan<td>4</table><script>go()</script>',
+    html: '<table></table><script>fill()</script>',
+    blocks: [
+      {
+        kind: 'table',
+        rows: [
+          [
+            { text: 'Month', head: true },
+            { text: 'Fee', head: true },
+          ],
+          [
+            { text: 'Jan', head: false },
+            { text: '4', head: false },
+          ],
+        ],
+      },
+    ],
   },
   'v-b': { mode: 'off', blocks: [{ kind: 'text', text: 'Paid' }] },
-  'v-c': { mode: 'no_scripts', html: '<svg></svg>' },
+  'v-c': { mode: 'no_scripts', html: '<svg></svg>', blocks: [] },
 };
 const read = vi.fn(async (id: string) => {
   if (!pages[id]) throw new Error();

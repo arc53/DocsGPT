@@ -196,8 +196,7 @@
           ]
         ]
       }
-    ],
-    "onlyInBrowsers": true
+    ]
   },
   {
     "name": "leaves out a table that a script would fill",
@@ -240,8 +239,7 @@
           ]
         ]
       }
-    ],
-    "onlyInBrowsers": true
+    ]
   },
   {
     "name": "ends a cell with markup left open inside it",
@@ -266,8 +264,7 @@
         "kind": "text",
         "text": "After"
       }
-    ],
-    "onlyInBrowsers": true
+    ]
   },
   {
     "name": "puts text that is loose in a table before it",
@@ -288,8 +285,7 @@
           ]
         ]
       }
-    ],
-    "onlyInBrowsers": true
+    ]
   },
   {
     "name": "keeps words apart at a line break in a cell",
@@ -422,8 +418,7 @@
         "kind": "text",
         "text": "Two three four"
       }
-    ],
-    "onlyInBrowsers": true
+    ]
   },
   {
     "name": "decodes entities and never gives markup",
@@ -461,8 +456,7 @@
         "kind": "text",
         "text": "four"
       }
-    ],
-    "onlyInBrowsers": true
+    ]
   },
   {
     "name": "reads nested bold and lists the way people write them",
@@ -498,8 +492,7 @@
         "kind": "text",
         "text": "After"
       }
-    ],
-    "onlyInBrowsers": true
+    ]
   },
   {
     "name": "ends a heading with the end tag or the start of another one",
@@ -521,8 +514,7 @@
         "kind": "text",
         "text": "July"
       }
-    ],
-    "onlyInBrowsers": true
+    ]
   },
   {
     "name": "leaves out markup the page ends inside, and keeps text that only looks like it",
@@ -532,8 +524,7 @@
         "kind": "text",
         "text": "1 < 2 & 3 &x"
       }
-    ],
-    "onlyInBrowsers": true
+    ]
   },
   {
     "name": "keeps text that is written like Markdown, or like markup, as text",

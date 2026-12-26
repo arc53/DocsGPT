@@ -1611,6 +1611,13 @@ class TestPersonalAccessTokenDownload:
 
 class TestGetVisual:
     PAGE = "<h2>Fees</h2><table><tr><th>Month<th>Late<tr><td>May<td>3</table><script>draw()</script>"
+    BLOCKS = [
+        {"kind": "text", "text": "Fees"},
+        {"kind": "table", "rows": [
+            [{"text": "Month", "head": True}, {"text": "Late", "head": True}],
+            [{"text": "May", "head": False}, {"text": "3", "head": False}],
+        ]},
+    ]
 
     @pytest.fixture
     def shown(self, _patch_db, monkeypatch):
@@ -1640,7 +1647,7 @@ class TestGetVisual:
         assert resp.status_code == 200
         assert resp.json == {
             "success": True,
-            "visual": {"id": visual_id, "title": "Late fees", "mode": "on", "html": self.PAGE, "blocks": None},
+            "visual": {"id": visual_id, "title": "Late fees", "mode": "on", "html": self.PAGE, "blocks": self.BLOCKS},
         }
 
     def test_the_admins_choice_counts_at_once(self, shown, _patch_db, flask_app, token_owner):
@@ -1649,19 +1656,13 @@ class TestGetVisual:
         _conv, visual_id, _later, share = shown
         mode.save(_patch_db, "no_scripts")
         visual = self._get(flask_app, visual_id, token=token_owner).json["visual"]
-        assert (visual["mode"], visual["html"], visual["blocks"]) == ("no_scripts", self.PAGE, None)
+        assert (visual["mode"], visual["html"], visual["blocks"]) == ("no_scripts", self.PAGE, self.BLOCKS)
 
         mode.save(_patch_db, "off")
         for reader in ({"token": token_owner}, {"query": {"share_token": share}}):
             assert self._get(flask_app, visual_id, **reader).json["visual"] == {
                 "id": visual_id, "title": "Late fees", "mode": "off", "html": None,
-                "blocks": [
-                    {"kind": "text", "text": "Fees"},
-                    {"kind": "table", "rows": [
-                        [{"text": "Month", "head": True}, {"text": "Late", "head": True}],
-                        [{"text": "May", "head": False}, {"text": "3", "head": False}],
-                    ]},
-                ],
+                "blocks": self.BLOCKS,
             }
 
     def test_a_link_reads_only_the_answers_it_shares(self, shown, flask_app):

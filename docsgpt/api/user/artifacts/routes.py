@@ -361,7 +361,7 @@ class GetVisual(Resource):
     @api.doc(
         description=(
             "Get a visual shown in an answer, for whoever may read that answer. ``mode`` is the instance's setting "
-            "now: with ``off``, ``html`` is null and ``blocks`` has the page's text and tables."
+            "now: with ``off``, ``html`` is null. ``blocks`` has the page's text and tables."
         ),
         params={"share_token": "A share link's token, for a visual in the answers it shares."},
     )
@@ -375,13 +375,12 @@ class GetVisual(Resource):
                 if not authorize_artifact(conn, visual, principal):
                     return make_response(jsonify({"success": False, "message": "Forbidden"}), 403)
                 mode = visuals_mode.read(conn)
-            off = mode == visuals_mode.OFF
             payload = {
                 "id": visual_id,
                 "title": visual["title"],
                 "mode": mode,
-                "html": None if off else visual["html"],
-                "blocks": visual_blocks(visual["html"]) if off else None,
+                "html": None if mode == visuals_mode.OFF else visual["html"],
+                "blocks": visual_blocks(visual["html"]),
             }
             return make_response(jsonify({"success": True, "visual": payload}), 200)
         except Exception as err:

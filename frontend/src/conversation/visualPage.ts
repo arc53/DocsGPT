@@ -5,12 +5,12 @@ import conversationService from '../api/services/conversationService';
 import { selectToken } from '../preferences/preferenceSlice';
 import { type AnswerSegment, getAnswerSegments } from './answerSegments';
 import type { ToolCallsType } from './types';
-import { type VisualBlock, visualMarkdown, visualText } from './visualText';
+import { type VisualBlock, visualMarkdown } from './visualText';
 
-/** What the server keeps of a visual. With `off` it sends text, not the page. */
-export type VisualPage =
-  | { mode: 'on' | 'no_scripts'; html: string }
-  | { mode: 'off'; blocks: VisualBlock[] };
+/** What the server keeps of a visual, and what it says. With `off` it sends no page. */
+export type VisualPage = { blocks: VisualBlock[] } & (
+  { mode: 'on' | 'no_scripts'; html: string } | { mode: 'off' }
+);
 
 /** The link a shared chat was opened with; it also opens the chat's visuals. */
 export const ShareTokenContext = createContext<string | undefined>(undefined);
@@ -55,13 +55,9 @@ export async function answerMarkdown(
       (call) => call.call_id === segment.call_id,
     )?.visual;
     if (!visual) continue;
-    const said = readVisual(visual.id).then(
-      (page) =>
-        visualMarkdown(
-          page.mode === 'off' ? page.blocks : visualText(page.html),
-        ),
-      () => '',
-    );
+    const said = readVisual(visual.id)
+      .then((page) => visualMarkdown(page.blocks))
+      .catch(() => '');
     parts.push(
       text,
       said.then(

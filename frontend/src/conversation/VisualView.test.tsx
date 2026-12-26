@@ -61,6 +61,8 @@ import VisualView from './VisualView';
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
 const HTML = '<h2>Late fee</h2><p>420 euro</p>';
+// What the server reads in it: never the page's own text.
+const BLOCKS = [{ kind: 'text', text: 'The fee is 420 euro' }];
 const call: ToolCallsType = {
   tool_name: 'show_visual',
   action_name: 'show_visual',
@@ -73,7 +75,14 @@ const answer = (visual: object) => ({
   ok: true,
   json: async () => ({
     success: true,
-    visual: { id: 'v1', title: 'Late fee', mode: 'on', html: HTML, ...visual },
+    visual: {
+      id: 'v1',
+      title: 'Late fee',
+      mode: 'on',
+      html: HTML,
+      blocks: BLOCKS,
+      ...visual,
+    },
   }),
 });
 
@@ -356,7 +365,7 @@ describe('VisualView', () => {
     );
     expect(text()).toContain('conversation.visual.failed');
     expect(text()).toContain('conversation.visual.asText');
-    expect(text()).toContain('420 euro');
+    expect(text()).toContain('The fee is 420 euro');
     expect(text()).toContain('conversation.visual.reported');
     expect(text()).toContain('x is not defined');
     expect(text()).not.toContain('a later one');

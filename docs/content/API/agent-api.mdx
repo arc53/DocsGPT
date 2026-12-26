@@ -511,7 +511,9 @@ The response's `visual` has the instance's `mode` and the page:
 | --- | --- |
 | `on` | `html`, the content of the page's body. |
 | `no_scripts` | `html`, without running its scripts. |
-| `off` | `html` is `null`. `blocks` has the page's text and tables. |
+| `off` | `blocks`. `html` is `null`. |
+
+`blocks` has the page's text and tables in every mode.
 
 <Callout type="warning">
 The model writes `html`, so treat it as code from a stranger: show it only in an `<iframe>` with `sandbox` and
