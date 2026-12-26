@@ -524,6 +524,8 @@ const removeAutofocus = () => findEverywhere('[autofocus]', (element) => removeA
 addEventListener('beforetoggle', removeAutofocus, true); // a popover is about to open
 afterPress(Element.prototype, 'scrollIntoView');
 afterPress(Element.prototype, 'scrollIntoViewIfNeeded');
+afterPress(Selection.prototype, 'modify'); // Firefox scrolls to its end
+lock(window, 'find', () => false); // scrolls to what it finds, and in Firefox takes the keyboard
 afterPress(window.SpeechSynthesis?.prototype, 'speak');
 
 // A video can also leave the frame, for a window above all others or for the whole screen.

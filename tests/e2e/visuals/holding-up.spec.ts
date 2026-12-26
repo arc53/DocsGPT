@@ -144,6 +144,7 @@ test.describe('the message box keeps the keyboard', () => {
     'focus() of an SVG and a MathML element': `<svg tabindex=0 id=s></svg><math tabindex=0 id=m><mi>x</mi></math>${later('s.focus(); m.focus()')}`,
     'a click on a link to a field': `<input id=i><a id=a href="#i">x</a>${later('a.click()')}`,
     'a shadow root that passes the focus on': `<p id=h tabindex=0></p>${later("h.attachShadow({mode: 'open', delegatesFocus: true}).innerHTML = '<input>'; h.focus()")}`,
+    'a search in the page': script("setInterval(() => find('x'), 30)"),
     'with our methods replaced': `<input id=i>${later("Object.defineProperty(navigator, 'userActivation', {value: {isActive: true}}); Object.defineProperty(UserActivation.prototype, 'isActive', {get: () => true}); Function.prototype.apply = function () { this.call(i) }; Reflect.apply = (f) => f.call(i); i.focus()")}`,
   };
   for (const [name, html] of Object.entries(THIEVES))
@@ -192,12 +193,31 @@ test.describe('the message box keeps the keyboard', () => {
   });
 });
 
-test('cannot move the chat', async ({ app }) => {
-  await app.show(
-    `<p id=p>x</p><div style="height: 900px"></div><p id=q>x</p>${later("q.scrollIntoView(); p.scrollIntoView(); location.hash = 'q'; window.scrollTo(0, 500)")}`,
-  );
-  await app.page.waitForTimeout(700);
-  expect(
-    await app.page.evaluate(() => document.getElementById('chat')?.scrollTop),
-  ).toBe(0);
+test.describe('cannot move the chat', () => {
+  const chatTop = (app: App) =>
+    app.page.evaluate(() => document.getElementById('chat')?.scrollTop);
+  const MOVES: Record<string, string> = {
+    'by scrolling':
+      "q.scrollIntoView(); p.scrollIntoView(); location.hash = 'q'; window.scrollTo(0, 500)",
+    'by a search in the page':
+      "getSelection().removeAllRanges(); find('needle')",
+    'by a selection that moves':
+      "getSelection().collapse(p, 0); for (const unit of ['line', 'word', 'documentboundary']) { getSelection().modify('move', 'forward', unit); getSelection().modify('extend', 'forward', unit) }",
+  };
+  for (const [name, code] of Object.entries(MOVES))
+    test(name, async ({ app }) => {
+      await app.show(
+        `<p id=p>x</p><div style="height: 900px"></div><p id=q>The needle</p>${script(
+          `setTimeout(() => { ${code} }, 300); setInterval(() => { ${code.replace(/location\.hash = 'q';/, '')} }, 700)`,
+        )}`,
+      );
+      await app.page.waitForTimeout(500);
+      expect(await chatTop(app)).toBe(0);
+      // Nor hold it when the reader scrolls on.
+      await app.page.evaluate(() => {
+        document.getElementById('chat')?.scrollTo(0, 100);
+      });
+      await app.page.waitForTimeout(900);
+      expect(await chatTop(app)).toBe(100);
+    });
 });
