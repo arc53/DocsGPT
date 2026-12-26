@@ -359,28 +359,36 @@ function nearest(colour: string, series: string[]): string | null {
 const STYLED =
   /^(?:flowchart|swimlane|state|class|er$|block|requirement|treemap|usecase)/;
 
-/** Where words can look like a style line: front matter, notes, comments, quotes and brackets. */
+/**
+ * Where words can look like a style line: front matter, notes, comments, quotes and brackets. Notes and
+ * brackets end somewhere, or many open ones would hold the page.
+ */
 const WORDS = [
   /^---\n[\s\S]*?\n---$/,
-  /^[ \t]*note\b[^:\n]*\n[\s\S]*?\bend note\b/,
+  /^[ \t]*note\b[^:\n]*\n[\s\S]{0,2000}?\bend note\b/,
   /%%.*/,
   /"[^"]*"/,
-  /[[(][^\])"]*[\])]/,
+  /[[(][^\])"]{0,500}[\])]/,
 ]
   .map((part) => part.source)
   .join('|');
-/** Not an arrow: `style --> color: next` joins two boxes. */
-const ID = String.raw`(?!\S*(?:--|\.\.))[^\s,:;"]+`;
+const ID = String.raw`[^\s,:;"]+`;
+/** `style --> color: next` joins two boxes. */
+const NO_ARROW = String.raw`(?!\S*(?:--|\.\.))`;
 /** `style A fill:#f00`, `classDef a,b fill:#f00;`: what it is for, its rules and the semicolon. */
 const STYLE_LINE =
-  String.raw`(?<=^|;)([ \t]*(?:style|classDef|linkStyle)[ \t]+${ID}(?:[ \t]*,[ \t]*${ID})*[ \t]+)` +
+  String.raw`(?<=^|;)([ \t]*(?:style|classDef|linkStyle)[ \t]+${NO_ARROW}${ID}(?:[ \t]*,[ \t]*${ID})*[ \t]+)` +
   String.raw`([\w-]+[ \t]*:[^;\n]*);?`;
+
+/** Mermaid's `maxTextSize`, which a drawing can't change: it refuses a longer text. */
+const MAX_LENGTH = 50_000;
 
 /**
  * Swap the colours a drawing brings along for the nearest of ours: red stays red, but in our red, and
  * the text on it is always ours. Sizes, fonts and shadows in a style line are left out.
  */
 export function recolour(code: string, kind: string, dark: boolean): string {
+  if (code.length > MAX_LENGTH) return code;
   const { foreground, line, series, soft } = readPalette(dark);
   const solid = (colour: string) => nearest(colour, series) ?? line;
 
@@ -410,7 +418,7 @@ export function recolour(code: string, kind: string, dark: boolean): string {
       if (!head || !rules) return all;
       const parts = rules
         .toLowerCase()
-        .split(/(?<!\\),(?![^(]*\))/)
+        .split(/(?<!\\),(?![^(]{0,100}\))/)
         .map((rule) => rule.split(/[:!]/).map((part) => part.trim()));
       // A member of a class called "style" is no style line.
       if (!(parts[0][0] in document.body.style)) return all;

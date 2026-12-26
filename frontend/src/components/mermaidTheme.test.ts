@@ -133,6 +133,21 @@ describe('recolour', () => {
     );
   });
 
+  it.each(['(', '[', 'note\n', 'style ', 'style a,', 'style a:,', 'style a\n'])(
+    'takes a long text of %j in no time',
+    (piece) => {
+      const long = (length: number) => {
+        const code = `flowchart TD\nstyle a,${piece.repeat(length / piece.length)}`;
+        const started = performance.now();
+        recolour(code, 'flowchart-v2', false);
+        return performance.now() - started;
+      };
+      expect(long(50_000)).toBeLessThan(400);
+      // Mermaid refuses a longer one, so nothing is done with it.
+      expect(long(5_000_000)).toBeLessThan(400);
+    },
+  );
+
   it('reads a style line in capitals too', () => {
     expect(
       recolour('flowchart LR\nstyle A FILL:#F00000', 'flowchart-v2', false),
@@ -166,6 +181,7 @@ describe('recolour', () => {
       'stateDiagram-v2\nnote right of A\nstyle A fill:#f00\nend note',
     ],
     ['stateDiagram', 'stateDiagram-v2\nstyle --> color: paint'],
+    ['stateDiagram', 'stateDiagram-v2\nstyle a,b-->c color: paint'],
     ['classDiagram', 'classDiagram\nclass A {\nstyle name: string\n}'],
     ['er', 'erDiagram\nstyle ||--o{ color : has'],
     ['quadrantChart', 'quadrantChart\n"color: #f00000": [0.3, 0.6]'],
