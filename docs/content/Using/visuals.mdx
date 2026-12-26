@@ -111,7 +111,7 @@ When one of these is wrong, visuals read "Couldn't draw this visual." with their
 
 **What a visual can hold**
 
-- A visual loads nothing from the internet and opens no links. Fields for a password, a card or a file are removed from it.
+- A visual loads nothing from the internet and opens no links. Fields for a password, a card or a file are removed from it. Any other text field can look like one of them, so don't type a password into a visual.
 - A visual's page may have at most 256 KB, 10,000 elements and 100 levels of elements inside each other. A larger page is refused, and the model tries again or answers with text and a table.
 - A visual is at most 8,000 pixels high; a taller one scrolls inside that height. At most 100 of its tables are drawn as charts.
 - A chart shows at most 5,000 numbers; a larger table stays a table. When a chart has more than eight series, those after the eight largest are usually added up as "Other".
