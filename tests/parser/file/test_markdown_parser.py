@@ -199,6 +199,13 @@ def test_markdown_parse_file_keeps_text_before_first_heading():
     assert result == ["Project summary.\n", "\n\nUsage\ntext\n\n"]
 
 
+def test_markdown_without_headings_keeps_line_breaks():
+    """A file with no heading keeps its newlines, so words on adjacent lines stay apart."""
+    content = "First line\nsecond line.\n\nNext paragraph.\n"
+    tups = MarkdownParser().markdown_to_tups(content)
+    assert tups == [(None, content + "\n")]
+
+
 def test_tups_chunk_append_small_text_golden():
     parser = MarkdownParser(max_tokens=4)
     assert parser.tups_chunk_append([], None, "ab\n") == [(None, "ab\n")]
