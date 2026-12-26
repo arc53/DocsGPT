@@ -21,7 +21,6 @@ import {
   setSourceDocs,
   setSpeechAvailability,
   setTurnLimitDefaults,
-  setVisualsEnabled,
   setWorkflowLimits,
   setVectorStore,
   vectorStoreInfo,
@@ -47,8 +46,8 @@ import { loadWorkspaces, selectWorkspaceId } from '../workspace/workspaceSlice';
  * - Loading the caller's workspaces (Personal and their teams)
  * - Reading which speech features the server has switched on, and whether
  *   conversation insights are, with the insights editor's limits, and the
- *   vector store with what it can do, the instance's per-turn agent limits,
- *   and whether answers can have visuals
+ *   vector store with what it can do, and the instance's per-turn agent
+ *   limits
  *
  * The lists load again when the workspace switches; an answer from before a
  * switch is dropped.
@@ -87,9 +86,6 @@ export default function useDataInitializer(
         // A backend from before connectors has no flag: hide the page.
         dispatch(setConnectorsEnabled(config?.connectors_enabled === true));
         dispatch(setAnalyticsAvailability(analyticsAvailability(config)));
-        dispatch(
-          setVisualsEnabled(['on', 'no_scripts'].includes(config?.visuals)),
-        );
         dispatch(setVectorStore(vectorStoreInfo(config)));
         dispatch(setTurnLimitDefaults(turnLimitDefaults(config)));
         dispatch(setWorkflowLimits(workflowLimits(config)));

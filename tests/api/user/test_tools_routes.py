@@ -1597,6 +1597,24 @@ class TestGetToolsHappy:
         # ``builtins`` here counts them via ``builtin=True``.
         assert len(builtins) == (builtins_count - dual) + dual
 
+    @pytest.mark.parametrize("mode, default_tools, listed", [
+        ("on", ["memory"], {"default": True, "in_chat": True}),
+        ("off", ["memory"], None),
+        # No default tools at all: only an agent can have it, so the Tools page and the chat leave it out.
+        ("on", [], {"default": False, "in_chat": None}),
+    ])
+    def test_visuals_are_listed_as_a_chat_gets_them(self, app, pg_conn, monkeypatch, mode, default_tools, listed):
+        from docsgpt.api.user.tools.routes import GetTools
+
+        monkeypatch.setattr("docsgpt.core.settings.settings.INLINE_VISUALS", mode)
+        monkeypatch.setattr("docsgpt.core.settings.settings.DEFAULT_CHAT_TOOLS", default_tools)
+        with _patch_tools_db(pg_conn), app.test_request_context("/api/get_tools"):
+            from flask import request
+            request.decoded_token = {"sub": "u-visuals"}
+            tools = GetTools().get().json["tools"]
+        rows = [{key: t.get(key) for key in ("default", "in_chat")} for t in tools if t["name"] == "show_visual"]
+        assert rows == ([listed] if listed else [])
+
     def test_db_error_returns_400(self, app):
         from docsgpt.api.user.tools.routes import GetTools
 

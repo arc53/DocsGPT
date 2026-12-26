@@ -806,6 +806,10 @@
       "upload": {
         "clickToUpload": "Click to upload",
         "dragAndDrop": " or drag and drop"
+      },
+      "visuals": {
+        "elsewhere": "Visitors in the widget, bots and the API get text and tables.",
+        "notHere": "Research agents and agents with a JSON response schema don't show visuals."
       }
     },
     "guardrailEvents": {
@@ -6515,7 +6519,11 @@
       "urlPlaceholder": "Enter URL",
       "useInMyChatsAria": "Use {{toolName}} in my chats",
       "value": "Value",
-      "view": "View"
+      "view": "View",
+      "visuals": {
+        "description": "Shows charts and small calculators in an answer.",
+        "name": "Visuals"
+      }
     },
     "usage": {
       "agentsAndWorkflows": "Used by {{agents}} and {{workflows}}",

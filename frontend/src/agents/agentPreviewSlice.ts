@@ -102,10 +102,6 @@ export const fetchPreviewAnswer = createAsyncThunk<
           attachmentIds,
           false,
           modelId,
-          undefined,
-          undefined,
-          undefined,
-          state.preference.visualsEnabled,
         );
       } else {
         const answer = await handleFetchAnswer(
@@ -119,10 +115,6 @@ export const fetchPreviewAnswer = createAsyncThunk<
           attachmentIds,
           false,
           modelId,
-          undefined,
-          undefined,
-          undefined,
-          state.preference.visualsEnabled,
         );
 
         if (answer) {
@@ -317,8 +309,6 @@ export const resumePreviewQuestion = createAsyncThunk<
               }
               onEvent(event);
             },
-            undefined,
-            state.preference.visualsEnabled,
           );
         } catch (error) {
           if (taken === true || signal.aborted) throw error;

@@ -468,12 +468,9 @@ export function applySelectedKnowledge(
  * What the web app can render, sent with every ``/stream`` request. ``forms``:
  * it draws clarifying questions as cards and resumes the turn with the
  * answer; without it the server never offers the model questions. ``visuals``:
- * it draws visuals in the answer.
- *
- * @param visuals Whether the server has visuals switched on.
+ * it draws visuals in the answer; the server decides whether they are on.
  */
-const streamCapabilities = (visuals: boolean): ClientCapability[] =>
-  visuals ? ['forms', 'visuals'] : ['forms'];
+const CLIENT_CAPABILITIES: ClientCapability[] = ['forms', 'visuals'];
 
 export function handleFetchAnswer(
   question: string,
@@ -489,7 +486,6 @@ export function handleFetchAnswer(
   idempotencyKey?: string,
   activeFolders: string[] = [],
   skipPauseExpiresAt?: string,
-  visuals = false,
 ): Promise<
   | {
       result: any;
@@ -522,6 +518,7 @@ export function handleFetchAnswer(
     // explicitly opts into the sidebar; save_conversation alone no longer
     // lists it.
     visibility: save_conversation ? 'listed' : 'hidden',
+    capabilities: ['visuals'],
   };
 
   if (skipPauseExpiresAt !== undefined)
@@ -530,8 +527,6 @@ export function handleFetchAnswer(
   if (modelId) {
     payload.model_id = modelId;
   }
-
-  if (visuals) payload.capabilities = ['visuals'];
 
   // Add attachments to payload if they exist
   if (attachments && attachments.length > 0) {
@@ -591,7 +586,6 @@ export function handleFetchAnswerSteaming(
   idempotencyKey?: string,
   activeFolders: string[] = [],
   skipPauseExpiresAt?: string,
-  visuals = false,
 ): Promise<Answer> {
   const payload: RetrievalPayload = {
     question: question,
@@ -605,7 +599,7 @@ export function handleFetchAnswerSteaming(
     // explicitly opts into the sidebar; save_conversation alone no longer
     // lists it.
     visibility: save_conversation ? 'listed' : 'hidden',
-    capabilities: streamCapabilities(visuals),
+    capabilities: CLIENT_CAPABILITIES,
   };
 
   if (skipPauseExpiresAt !== undefined)
@@ -790,12 +784,11 @@ export function handleSubmitToolActions(
   signal: AbortSignal,
   onEvent: (event: MessageEvent) => void,
   idempotencyKey?: string,
-  visuals = false,
 ): Promise<Answer> {
   const payload = {
     conversation_id: conversationId,
     tool_actions: toolActions,
-    capabilities: streamCapabilities(visuals),
+    capabilities: CLIENT_CAPABILITIES,
   };
 
   const headers: Record<string, string> = {};

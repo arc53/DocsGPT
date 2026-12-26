@@ -783,6 +783,10 @@
       "upload": {
         "clickToUpload": "點擊上傳",
         "dragAndDrop": " 或拖放"
+      },
+      "visuals": {
+        "elsewhere": "小工具的訪客、機器人和 API 會收到文字和表格。",
+        "notHere": "研究型代理和設定了 JSON 回應架構的代理不會顯示圖形。"
       }
     },
     "guardrailEvents": {
@@ -6445,7 +6449,11 @@
       "urlPlaceholder": "輸入url",
       "useInMyChatsAria": "在我的聊天中使用 {{toolName}}",
       "value": "值",
-      "view": "檢視"
+      "view": "檢視",
+      "visuals": {
+        "description": "在回答中顯示圖表和小型計算機。",
+        "name": "圖形"
+      }
     },
     "usage": {
       "agentsAndWorkflows": "{{agents}}和{{workflows}}正在使用",

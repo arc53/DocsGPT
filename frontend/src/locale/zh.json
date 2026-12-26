@@ -783,6 +783,10 @@
       "upload": {
         "clickToUpload": "点击上传",
         "dragAndDrop": " 或拖放"
+      },
+      "visuals": {
+        "elsewhere": "小组件的访客、机器人和 API 会收到文字和表格。",
+        "notHere": "研究型智能体和设置了 JSON 响应架构的智能体不显示图形。"
       }
     },
     "guardrailEvents": {
@@ -6441,7 +6445,11 @@
       "urlPlaceholder": "输入url",
       "useInMyChatsAria": "在我的聊天中使用 {{toolName}}",
       "value": "值",
-      "view": "查看"
+      "view": "查看",
+      "visuals": {
+        "description": "在回答中显示图表和小型计算器。",
+        "name": "图形"
+      }
     },
     "usage": {
       "agentsAndWorkflows": "{{agents}}和{{workflows}}在使用",

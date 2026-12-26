@@ -785,6 +785,10 @@
       "upload": {
         "clickToUpload": "Klicken zum Hochladen",
         "dragAndDrop": " oder per Drag & Drop"
+      },
+      "visuals": {
+        "elsewhere": "Besucher im Widget, Bots und die API erhalten Text und Tabellen.",
+        "notHere": "Recherche-Agenten und Agenten mit JSON-Antwortschema zeigen keine Grafiken."
       }
     },
     "guardrailEvents": {
@@ -6494,7 +6498,11 @@
       "urlPlaceholder": "URL eingeben",
       "useInMyChatsAria": "{{toolName}} in meinen Chats verwenden",
       "value": "Wert",
-      "view": "Ansehen"
+      "view": "Ansehen",
+      "visuals": {
+        "description": "Zeigt Diagramme und kleine Rechner in einer Antwort.",
+        "name": "Grafiken"
+      }
     },
     "usage": {
       "agentsAndWorkflows": "Verwendet in: {{agents}} und {{workflows}}",

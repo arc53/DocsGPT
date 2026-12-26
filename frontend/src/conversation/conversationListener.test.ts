@@ -98,7 +98,6 @@ const makeStore = (
     authRequired: false,
     attachmentBudgetShare: null,
     analyticsEnabled: false,
-    visualsEnabled: false,
     analyticsMaxTopics: 15,
     analyticsMaxOverlapping: 20,
     turnLimitDefaults: null,

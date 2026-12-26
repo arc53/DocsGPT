@@ -1,4 +1,4 @@
-"""Admin > Defaults: the settings a new source (retrieval) and a new agent (guardrails) start with, and models.
+"""Admin > Defaults: the settings a new source (retrieval) and a new agent (guardrails) start with, models, and visuals.
 
 Behind ``@admin_required``. The source and agent defaults are copied into a
 source or an agent when it is created (``docsgpt.storage.db.source_defaults``,
@@ -13,6 +13,9 @@ the built-in model DocsGPT's own jobs (the drafter, graph extraction, the
 monitor judge) run on for a user who picked none in Settings > General. It
 applies at once, to existing sources and monitors too. Members read it from
 ``GET /api/user/preferences`` (``instance_task_model_id``).
+
+Visuals holds whether answers may show visuals (``docsgpt.visuals.mode``), for
+every chat at once. Everybody reads it from ``GET /api/config`` (``visuals``).
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ from docsgpt.guardrails.config import GuardrailsConfig
 from docsgpt.storage.db import agent_defaults, model_defaults, source_defaults
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import DEFAULT_CANDIDATE_K, RetrievalConfig, validation_message
+from docsgpt.visuals import mode as visuals_mode
 
 logger = logging.getLogger(__name__)
 
@@ -216,3 +220,29 @@ class AdminModelDefaultsResource(Resource):
             after = _models_body(conn)
         logger.info("model_defaults_updated", extra={"admin": _actor(), "fields": sorted(changes)})
         return make_response(jsonify(after), 200)
+
+
+@admin_ns.route("/admin/defaults/visuals")
+class AdminVisualsResource(Resource):
+    @admin_required
+    def get(self):
+        """Whether answers show visuals: `mode` is on, no_scripts or off (INLINE_VISUALS until an admin saved one)."""
+        with db_readonly() as conn:
+            mode = visuals_mode.read(conn)
+        return make_response(jsonify({"success": True, "mode": mode}), 200)
+
+    @admin_required
+    def put(self):
+        """Store the body's `mode` (on, no_scripts or off) for every chat, older answers included."""
+        body = request.get_json(silent=True)
+        mode = body.get("mode") if isinstance(body, dict) else None
+        if mode not in visuals_mode.MODES:
+            return _bad(f"mode must be one of {', '.join(visuals_mode.MODES)}")
+        with db_session() as conn:
+            changes = _changes({"mode": visuals_mode.read(conn)}, {"mode": mode})
+            visuals_mode.save(conn, mode)
+            if changes:
+                audit(conn, "visuals_set", changes)
+        visuals_mode.invalidate()
+        logger.info("visuals_updated", extra={"admin": _actor(), "fields": sorted(changes)})
+        return make_response(jsonify({"success": True, "mode": mode}), 200)

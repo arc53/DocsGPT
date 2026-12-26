@@ -835,6 +835,10 @@
       "upload": {
         "clickToUpload": "Нажмите для загрузки",
         "dragAndDrop": " или перетащите"
+      },
+      "visuals": {
+        "elsewhere": "Посетители виджета, боты и API получают текст и таблицы.",
+        "notHere": "Исследовательские агенты и агенты со схемой ответа JSON не показывают визуализации."
       }
     },
     "guardrailEvents": {
@@ -7002,7 +7006,11 @@
       "urlPlaceholder": "Введите URL",
       "useInMyChatsAria": "Использовать {{toolName}} в моих чатах",
       "value": "Значение",
-      "view": "Просмотр"
+      "view": "Просмотр",
+      "visuals": {
+        "description": "Показывает графики и небольшие калькуляторы в ответе.",
+        "name": "Визуализации"
+      }
     },
     "usage": {
       "agentsAndWorkflows": "Используется: {{agents}} и {{workflows}}",

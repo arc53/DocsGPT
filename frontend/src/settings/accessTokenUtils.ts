@@ -2,6 +2,7 @@ import type {
   AccessTokenPolicy,
   AccessTokenScope,
 } from '../api/services/patService';
+import { getToolDisplayName } from '../utils/toolUtils';
 import { isUuid } from '../utils/wireGuards';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -221,7 +222,7 @@ export function toResourceOptions(
     )
     .map((row) => ({
       value: row.id as string,
-      label: String(row.customName || row.displayName || row.name || row.id),
+      label: getToolDisplayName(row) || String(row.id),
     }))
     .sort((a, b) => a.label.localeCompare(b.label));
 }

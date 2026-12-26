@@ -9,14 +9,12 @@ vi.mock('../preferences/preferenceApi', async (importOriginal) => ({
   getConversations: (...args: unknown[]) => getConversations(...args),
   getDocs: async () => [],
 }));
-const config = vi.hoisted(() => ({ more: {} as object }));
 vi.mock('../api/services/userService', () => ({
   default: {
     getConfig: async () => ({
       json: async () => ({
         workflow_max_visits: 50,
         agent_import_max_workflow_nodes: 140,
-        ...config.more,
       }),
     }),
   },
@@ -99,25 +97,6 @@ it('keeps the server workflow limits for the builder and file operations', async
     visits: 50,
     fileNodes: 140,
   });
-});
-
-it.each([
-  ['on', true],
-  ['no_scripts', true],
-  ['off', false],
-  [undefined, false],
-])('offers visuals when the server says %s: %s', async (visuals, offered) => {
-  config.more = { visuals };
-  getConversations.mockResolvedValueOnce({ data: [], loading: false });
-  const store = makeStore();
-  await act(async () =>
-    root.render(
-      <Provider store={store}>
-        <Init />
-      </Provider>,
-    ),
-  );
-  expect(store.getState().preference.visualsEnabled).toBe(offered);
 });
 
 describe('the sidebar chat list across a switch', () => {

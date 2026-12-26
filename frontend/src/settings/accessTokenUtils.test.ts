@@ -1,5 +1,7 @@
+import i18next from 'i18next';
 import { describe, expect, it } from 'vitest';
 
+import '../locale/i18n';
 import {
   buildResourceFilter,
   countLiveTokens,
@@ -265,6 +267,15 @@ describe('toResourceOptions', () => {
         ],
       }),
     ).toEqual([{ value: ID_A, label: 'My search' }]);
+  });
+
+  it("names visuals in the reader's language", async () => {
+    await i18next.changeLanguage('de');
+    const [visuals] = toResourceOptions('tools', {
+      tools: [{ id: ID_A, name: 'show_visual', displayName: 'Visuals' }],
+    });
+    await i18next.changeLanguage('en');
+    expect(visuals.label).toBe('Grafiken');
   });
 
   it('returns nothing for an error body', () => {

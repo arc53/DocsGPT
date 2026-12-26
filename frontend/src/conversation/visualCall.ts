@@ -1,7 +1,6 @@
+import { SHOW_VISUAL } from '../utils/toolUtils';
 import type { Query } from './conversationModels';
 import type { ToolCallsType } from './types';
-
-const SHOW_VISUAL = 'show_visual';
 
 /** Whether a call draws a visual in the answer. */
 export const isVisualCall = (call: Pick<ToolCallsType, 'tool_name'>) =>

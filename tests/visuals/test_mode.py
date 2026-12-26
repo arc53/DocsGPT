@@ -79,7 +79,7 @@ class TestMode:
 
 
 @pytest.mark.unit
-def test_the_web_app_reads_the_mode_from_the_config(monkeypatch):
+def test_the_config_tells_the_mode(monkeypatch):
     from docsgpt.app import app
 
     monkeypatch.setattr("docsgpt.visuals.mode._mode", "no_scripts")

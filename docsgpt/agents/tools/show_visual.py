@@ -37,7 +37,7 @@ Works from 330 to 720px wide. Use only numbers you have."""
 
 class ShowVisualTool(Tool):
     """Visuals
-    Charts, calculators and timelines shown inside an answer.
+    Shows charts and small calculators in an answer.
     """
 
     internal = True

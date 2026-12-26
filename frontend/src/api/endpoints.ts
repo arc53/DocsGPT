@@ -412,6 +412,7 @@ const endpoints = {
     SOURCE_DEFAULTS: '/api/admin/defaults/sources',
     AGENT_DEFAULTS: '/api/admin/defaults/agents',
     MODEL_DEFAULTS: '/api/admin/defaults/models',
+    VISUALS_MODE: '/api/admin/defaults/visuals',
     GUARDRAILS: '/api/admin/guardrails',
   },
   CONVERSATION: {

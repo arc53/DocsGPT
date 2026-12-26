@@ -124,9 +124,6 @@ export interface Preference {
   // The decision model may label conversations (/api/config
   // ``decision_analytics_enabled``); off until the config loads.
   analyticsEnabled: boolean;
-  // The app may say that it draws visuals in answers (/api/config
-  // ``visuals``: `on` or `no_scripts`); off until the config loads.
-  visualsEnabled: boolean;
   // The agent editor's limits for the two kinds of topic (/api/config
   // ``analytics_max_topics`` / ``analytics_max_overlapping_topics``); the server's
   // defaults until the config loads.
@@ -170,7 +167,6 @@ const initialState: Preference = {
   authRequired: false,
   attachmentBudgetShare: null,
   analyticsEnabled: false,
-  visualsEnabled: false,
   analyticsMaxTopics: MAX_TOPICS,
   analyticsMaxOverlapping: MAX_OVERLAPPING,
   turnLimitDefaults: null,
@@ -433,9 +429,6 @@ export const prefSlice = createSlice({
     setAuthRequired: (state, action: PayloadAction<boolean>) => {
       state.authRequired = action.payload;
     },
-    setVisualsEnabled: (state, action: PayloadAction<boolean>) => {
-      state.visualsEnabled = action.payload;
-    },
     setAttachmentBudgetShare: (state, action: PayloadAction<number | null>) => {
       state.attachmentBudgetShare = action.payload;
     },
@@ -516,7 +509,6 @@ export const {
   setAttachmentBudgetShare,
   setAnalyticsAvailability,
   setTurnLimitDefaults,
-  setVisualsEnabled,
   setWorkflowLimits,
   setVectorStore,
 } = prefSlice.actions;

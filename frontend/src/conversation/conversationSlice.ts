@@ -973,7 +973,6 @@ async function answerQuestion(
         idempotencyKey,
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
         arg.skipPauseExpiresAt,
-        state.preference.visualsEnabled,
       );
     } else {
       const answer = await handleFetchAnswer(
@@ -990,7 +989,6 @@ async function answerQuestion(
         idempotencyKey,
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
         arg.skipPauseExpiresAt,
-        state.preference.visualsEnabled,
       ).catch((error: unknown) => {
         if (!(error instanceof ApiError)) throw error;
         if (error.code === NOT_PENDING_CODE) rejectedSkip = error.message;
@@ -1743,7 +1741,6 @@ async function sendToolActions(
       }
     },
     idempotencyKey,
-    state.preference.visualsEnabled,
   );
   if (signal.aborted) autoApprove?.clear();
   if (

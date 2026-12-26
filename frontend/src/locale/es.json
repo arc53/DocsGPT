@@ -810,6 +810,10 @@
       "upload": {
         "clickToUpload": "Haz clic para subir",
         "dragAndDrop": " o arrastra y suelta"
+      },
+      "visuals": {
+        "elsewhere": "Los visitantes del widget, los bots y la API reciben texto y tablas.",
+        "notHere": "Los agentes de investigación y los que tienen un esquema de respuesta JSON no muestran gráficos."
       }
     },
     "guardrailEvents": {
@@ -6748,7 +6752,11 @@
       "urlPlaceholder": "Ingresa url",
       "useInMyChatsAria": "Usar {{toolName}} en mis chats",
       "value": "Valor",
-      "view": "Ver"
+      "view": "Ver",
+      "visuals": {
+        "description": "Muestra gráficos y pequeñas calculadoras en una respuesta.",
+        "name": "Gráficos"
+      }
     },
     "usage": {
       "agentsAndWorkflows": "En uso en {{agents}} y {{workflows}}",

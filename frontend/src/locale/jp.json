@@ -783,6 +783,10 @@
       "upload": {
         "clickToUpload": "クリックしてアップロード",
         "dragAndDrop": " またはドラッグ＆ドロップ"
+      },
+      "visuals": {
+        "elsewhere": "ウィジェットの訪問者、ボット、APIにはテキストと表で回答します。",
+        "notHere": "リサーチエージェントとJSON応答スキーマを使うエージェントでは、ビジュアルは表示されません。"
       }
     },
     "guardrailEvents": {
@@ -6445,7 +6449,11 @@
       "urlPlaceholder": "URLを入力",
       "useInMyChatsAria": "{{toolName}} を自分のチャットで使用",
       "value": "値",
-      "view": "表示"
+      "view": "表示",
+      "visuals": {
+        "description": "回答の中にグラフや小さな計算ツールを表示します。",
+        "name": "ビジュアル"
+      }
     },
     "usage": {
       "agentsAndWorkflows": "{{agents}}と{{workflows}}で使用",
