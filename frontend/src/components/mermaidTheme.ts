@@ -1,5 +1,7 @@
 import type { MermaidConfig } from 'mermaid';
 
+import { visualTheme } from '../conversation/visualTheme';
+
 const FONT = 'Inter, system-ui, sans-serif';
 
 /** A `#rrggbb` colour as its three numbers. */
@@ -7,23 +9,16 @@ const channels = (hex: string) =>
   [1, 3, 5].map((at) => parseInt(hex.slice(at, at + 2), 16));
 
 /**
- * The colours of one theme, read from the tokens. Mermaid computes with colours, so it needs
- * the values, not `var(--…)`.
+ * The colours of one theme, whichever is on: a saved file is light on a dark page too. Mermaid computes
+ * with colours, so it needs the values, not `var(--…)`.
  */
 function readPalette(dark: boolean) {
-  // The page's own theme doesn't count: a saved file is light on a dark page too.
-  const probe = document.createElement('div');
-  probe.className = dark ? 'dark' : 'light';
-  document.body.append(probe);
-  const style = getComputedStyle(probe);
+  const { vars } = visualTheme(dark ? 'dark' : 'light');
   // A production build shortens `#ffffff` to `#fff`.
   const read = (name: string) =>
-    style
-      .getPropertyValue(`--${name}`)
-      .trim()
-      .replace(/^#(.)(.)(.)$/, '#$1$1$2$2$3$3');
+    vars[`--${name}`].replace(/^#(.)(.)(.)$/, '#$1$1$2$2$3$3');
   const background = read('background');
-  const palette = {
+  return {
     background,
     foreground: read('foreground'),
     muted: read('muted'),
@@ -40,8 +35,6 @@ function readPalette(dark: boolean) {
         .join('')}`;
     },
   };
-  probe.remove();
-  return palette;
 }
 
 /** Repeat a value over Mermaid's numbered variables: `pie1`, `pie2`, … */
