@@ -100,7 +100,12 @@ def _scanned_pdf_bytes() -> bytes:
 
 
 @pytest.mark.unit
-def test_scanned_page_with_small_text_stamp_is_ocr_processed(monkeypatch, mixed_ocr_enabled):
+@pytest.mark.parametrize(("recognised", "lines"), [
+    ("Recognized scanned content\nABC-000123", ["(p.2) Recognized scanned content", "(p.2) ABC-000123"]),
+    ("Recognized scanned content\nABC - 000123", ["(p.2) Recognized scanned content", "(p.2) ABC - 000123"]),
+    ("Recognized scanned content", ["(p.2) ABC-000123", "(p.2) Recognized scanned content"]),
+])
+def test_scanned_page_with_small_text_stamp_is_ocr_processed(monkeypatch, mixed_ocr_enabled, recognised, lines):
     pytest.importorskip("reportlab")
     pytest.importorskip("pypdfium2")
     from PIL import Image
@@ -126,14 +131,14 @@ def test_scanned_page_with_small_text_stamp_is_ocr_processed(monkeypatch, mixed_
 
         def ocr_pages(self, path, indices, skip_failed=False):
             calls.append(indices)
-            return {1: "Recognized scanned content\nABC-000123"}
+            return {1: recognised}
 
     monkeypatch.setattr(document_reader, "_pick_parser", lambda *a, **kw: _Parser())
     result = extract_document_lines(buf.getvalue(), "stamp.pdf")
     assert calls == [[1]]
     assert result["lines"] == [
         "(p.1) Readable first page with enough text to identify the text layer",
-        "(p.2) Recognized scanned content", "(p.2) ABC-000123",
+        *lines,
         "(p.3) Readable last page with enough text to identify the text layer",
     ]
     assert "ocr_skipped" not in result

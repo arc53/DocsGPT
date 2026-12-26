@@ -329,7 +329,7 @@ def _pdf_lines(data: bytes, safe_name: str) -> Dict[str, Any]:
     ocr_pages = _ocr_missing_pdf_pages(data, safe_name, missing) if missing else {}
     for index, text in ocr_pages.items():
         if text.strip():
-            pages[index] = text
+            pages[index] = _with_unread_layer(pages[index], text)
     out = _Lines()
     for page_number, page_text in enumerate(pages, start=1):
         if page_number - 1 in ocr_pages:
@@ -337,6 +337,13 @@ def _pdf_lines(data: bytes, safe_name: str) -> Dict[str, Any]:
         else:
             out.text(page_text, f"p.{page_number}")
     return out.result()
+
+
+def _with_unread_layer(layer: str, recognised: str) -> str:
+    """OCR text of a page, led by the text-layer lines (a stamp) that OCR missed."""
+    seen = "".join(recognised.split())
+    unread = [line for line in layer.splitlines() if line.strip() and "".join(line.split()) not in seen]
+    return "\n".join([*unread, recognised])
 
 
 def _pdf_page_may_have_content(page: Any) -> bool:
