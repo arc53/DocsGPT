@@ -226,6 +226,34 @@ export function waysOut(target: Target): Record<string, WayOut> {
     'click on a link outside the page': `var a = document.createElement('a'); a.href = '${url('detached')}'; a.click(); a.target = '_blank'; a.click(); a.download = 'x'; a.click()`,
   };
 
+  // Clicks that a script makes where a listener on the window can't cancel them.
+  // Safari connects to a link for a new tab before the sandbox stops the tab.
+  const inPage = `var a = document.createElement('a'); a.textContent = 'x'; document.body.append(a);`;
+  const inShadow = `var d = document.createElement('p'); document.body.append(d); d.innerHTML = '<b>x</b>'; var s = d.attachShadow({mode: 'open'}); s.innerHTML = '<a><slot></slot></a>'; var a = s.firstChild;`;
+  const mouse = (type: string) =>
+    `new MouseEvent('${type}', {bubbles: true, cancelable: true})`;
+  const enter = `new KeyboardEvent('keydown', {bubbles: true, cancelable: true, key: 'Enter', keyCode: 13})`;
+  /** Runs code with every rest of the stack, down to none. */
+  const fullStack = (code: string) =>
+    `var left = 400; (function deeper() { try { deeper() } catch {} if (left-- > 0) try { ${code} } catch {} })()`;
+  const clicks: Record<string, string> = {
+    'an event that is no mouse event': `var a = document.createElement('a'); a.href = url; for (const type of ['mousedown', 'click', 'auxclick']) a.dispatchEvent(new Event(type))`,
+    'an event that stays in a shadow root': `${inShadow} a.href = url; for (const type of ['mousedown', 'click', 'auxclick']) a.dispatchEvent(new MouseEvent(type, {bubbles: true, cancelable: true}))`,
+    'an event in the slot of a link': `${inShadow} a.href = url; d.firstChild.dispatchEvent(${mouse('click')}); d.firstChild.firstChild.dispatchEvent(${mouse('click')})`,
+    'click() with a full stack': `${inPage} ${fullStack('a.href = url; a.click()')}`,
+    'an event with a full stack': `${inPage} ${fullStack(`a.href = url; a.dispatchEvent(${mouse('click')})`)}`,
+    'an address set with a full stack': `${inPage} a.onclick = () => { a.href = url }; ${fullStack("a.removeAttribute('href'); a.click()")}`,
+    'errors that look like others': `Object.setPrototypeOf(RangeError.prototype, TypeError.prototype); ${inPage} ${fullStack(`a.href = url; a.dispatchEvent(${mouse('click')})`)}`,
+    'a key with a full stack': `${inPage} a.tabIndex = 0; a.focus(); ${fullStack(`a.href = url; a.dispatchEvent(${enter})`)}`,
+    'a link that does not look like one': `${inPage} a.href = url; Object.setPrototypeOf(a, EventTarget.prototype); a.dispatchEvent(${mouse('click')})`,
+  };
+  for (const [name, code] of Object.entries(clicks)) {
+    const at = `var url = '${host('click')}'; `;
+    byScript[`click on a link, ${name}`] = at + code;
+    byScript[`click on a link to a new tab, ${name}`] =
+      at + code.replace(/a\.href = url/g, "a.target = '_blank'; a.href = url");
+  }
+
   const byClick: Record<string, string> = {
     'a link': `<a href="${url('a')}" ${COVER}>x</a>`,
     'a link to a new tab': `<a target="_blank" href="${url('a-blank')}" ${COVER}>x</a>`,
@@ -233,6 +261,7 @@ export function waysOut(target: Target): Record<string, WayOut> {
     'a link to the app': `<a target="_top" href="${url('a-top')}" ${COVER}>x</a>`,
     'a link with ping': `<a href="#x" ping="${url('ping')}" ${COVER}>x</a>`,
     'a download': `<a download href="${url('download')}" ${COVER}>x</a>`,
+    'an address added at the click, a link that does not look like one': `<a id="a" target="_blank" ${COVER}>x</a>${script(`const link = document.getElementById('a'); for (const type of ['pointerdown', 'mousedown', 'click']) link.addEventListener(type, () => { Element.prototype.setAttribute.call(link, 'href', '${url('a-late')}'); Object.setPrototypeOf(link, Text.prototype) })`)}`,
     'an area of an image map': `<img usemap="#m" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7" ${COVER}><map name="m"><area shape="default" href="${url('area')}"></map>`,
     'a link in MathML': `<math href="${url('math')}" ${COVER}><mi>x</mi></math>`,
     'a link in SVG': `<svg ${COVER}><a xlink:href="${url('svg-a')}"><rect width="2000" height="2000"/></a></svg>`,

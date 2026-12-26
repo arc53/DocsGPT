@@ -25,10 +25,19 @@ const saved =
   (self, ...args) =>
     apply(method, self, args);
 const savedGetter = (prototype, name) => saved(Object.getOwnPropertyDescriptor(prototype, name).get);
-/** A function that says whether something was made by `constructor`. */
-const isMade = (constructor) => {
-  const isPrototypeOf = saved(Object.prototype.isPrototypeOf);
-  return (object) => isPrototypeOf(constructor.prototype, object);
+const { getPrototypeOf } = Reflect;
+const typeError = TypeError.prototype;
+/** The same for any object: null when it is not of the kind that has the property. */
+const savedGetterOrNull = (prototype, name) => {
+  const get = savedGetter(prototype, name);
+  return (object) => {
+    try {
+      return get(object);
+    } catch (error) {
+      if (getPrototypeOf(error) === typeError) return null;
+      throw error; // the stack is full
+    }
+  };
 };
 /** Gives an object a value the visual can't change back. */
 const lock = (object, name, value) => {
@@ -158,10 +167,13 @@ const focusedInDocument = savedGetter(Document.prototype, 'activeElement');
 const focusedInShadow = savedGetter(ShadowRoot.prototype, 'activeElement');
 
 let reportedField = false;
-const removeField = (field) => {
-  removeElement(field);
+const reportField = () => {
   if (!reportedField) send('blocked', { what: 'field' });
   reportedField = true;
+};
+const removeField = (field) => {
+  removeElement(field);
+  reportField();
 };
 // All shadow roots of the page. Not an array: the visual can change what writing to an array does.
 const shadowRoots = Object.create(null);
@@ -265,23 +277,33 @@ const disarmLinks = () => {
 addEventListener('pointerover', disarmLinks, true); // also what the observer below doesn't see
 
 // What is left is a link that gets its address in the click itself, so no link does anything by itself. Firefox
-// connects when the mouse goes down on it.
-const LINK_NAME = /^(a|area)$/i;
-const nameOf = savedGetter(Element.prototype, 'localName');
+// connects when the mouse goes down on it. And a file field that a script has just made is still there: it must not
+// open the file dialog.
 const FILE_FIELD = 'input[type=file i]';
 const matches = saved(Element.prototype.matches);
-const isElement = isMade(Element);
+const isConnected = savedGetter(Node.prototype, 'isConnected');
+const documentOf = savedGetterOrNull(Node.prototype, 'ownerDocument');
+const isInPage = (node) => isConnected(node) && documentOf(node) === document;
 const goTo = location.replace.bind(location);
+const nameOf = savedGetterOrNull(Element.prototype, 'localName');
+const isLink = (node) => !!execute(/^(a|area)$/i, nameOf(node) ?? '');
+const isLabel = (node) => nameOf(node) === 'label';
+const isFileField = (node) => nameOf(node) === 'input' && matches(node, FILE_FIELD);
+
+let press = null; // the reader's last click
+let pressPath = [];
 for (const type of ['mousedown', 'click', 'auxclick'])
   addEventListener(
     type,
     (event) => {
       const path = pathOf(event);
+      if (event.isTrusted) {
+        press = event;
+        pressPath = path;
+      }
       for (let n = 0; n < path.length; n++) {
-        if (!isElement(path[n])) continue;
-        // A field that a script made and clicked at once is still there. It must not open the file dialog.
-        if (matches(path[n], FILE_FIELD)) preventDefault(event);
-        if (!execute(LINK_NAME, nameOf(path[n]))) continue;
+        if (isFileField(path[n])) preventDefault(event);
+        if (!isLink(path[n])) continue;
         preventDefault(event);
         const part = getAttribute(path[n], 'href');
         if (type === 'click' && event.isTrusted && part && execute(/^#./, part)) goTo(`about:srcdoc${part}`);
@@ -290,33 +312,112 @@ for (const type of ['mousedown', 'click', 'auxclick'])
     },
     true,
   );
-// The listener above can't stop a click that a script makes on something outside the page, or one that can't be
-// cancelled.
-const isConnected = savedGetter(Node.prototype, 'isConnected');
-const documentOf = savedGetter(Node.prototype, 'ownerDocument');
-const rootOf = saved(Node.prototype.getRootNode);
-const closest = saved(Element.prototype.closest);
+/** Cancels the reader's click when its label has left the page: the click on the label's field would not be heard. */
+const cancelLostPress = () => {
+  for (let n = 0; n < pressPath.length; n++)
+    if (isLabel(pressPath[n]) && !isInPage(pressPath[n])) preventDefault(press);
+};
+
+// The listener above can't stop what a script starts: it hears nothing outside the page and no event that stays in a
+// shadow root, and it fails when the stack is full. So an event of a script that could open something is cancelled
+// before it starts.
+const OPENS = /^(mousedown|(aux)?click|key(down|press|up)|DOMActivate)$/;
+const parentOf = savedGetterOrNull(Node.prototype, 'parentNode');
+const hostOf = savedGetterOrNull(ShadowRoot.prototype, 'host');
+const slotOf = savedGetterOrNull(Element.prototype, 'assignedSlot');
+const slotOfText = savedGetterOrNull(Text.prototype, 'assignedSlot');
 const typeOf = savedGetter(Event.prototype, 'type');
 const isCancelable = savedGetter(Event.prototype, 'cancelable');
-const isNode = isMade(Node);
-const isMouseEvent = isMade(MouseEvent);
-const isInPage = (node) => isConnected(node) && documentOf(node) === document;
-const isPlainElement = (node) =>
-  isElement(node) && rootOf(node) === document && !closest(node, 'a, area, label, input');
-const { click } = HTMLElement.prototype;
-lock(HTMLElement.prototype, 'click', function () {
-  if (isInPage(this)) apply(click, this, []);
-});
-const { dispatchEvent } = EventTarget.prototype;
+/** Whether an event at `target` passes a link, a file field or a label. */
+const passesOpener = (target) => {
+  let node = target;
+  while (node) {
+    if (isLink(node) || isLabel(node) || isFileField(node)) return true;
+    node = slotOf(node) ?? slotOfText(node) ?? parentOf(node) ?? hostOf(node);
+  }
+  return false;
+};
+const dispatch = saved(EventTarget.prototype.dispatchEvent);
 lock(EventTarget.prototype, 'dispatchEvent', function (event) {
-  const isClick = isNode(this) && isMouseEvent(event) && execute(/^(mousedown|(aux)?click)$/, typeOf(event));
-  if (isClick && !(isCancelable(event) ? isInPage(this) : isPlainElement(this))) return true;
-  return apply(dispatchEvent, this, [event]);
+  if (execute(OPENS, typeOf(event))) {
+    if (documentOf(this) && !isInPage(this)) return true; // an element outside the page
+    if (passesOpener(this)) {
+      if (!isCancelable(event)) return true;
+      preventDefault(event);
+    }
+  }
+  return dispatch(this, event);
 });
+const PageMouseEvent = MouseEvent;
+const click = saved(HTMLElement.prototype.click);
+lock(HTMLElement.prototype, 'click', function () {
+  if (!isInPage(this)) return;
+  if (!passesOpener(this)) {
+    click(this);
+    return;
+  }
+  const event = new PageMouseEvent('click', { bubbles: true, cancelable: true, composed: true });
+  preventDefault(event);
+  dispatch(this, event);
+});
+
+// A field can't become a file field either, for example while it is clicked. These are all the ways to change its type.
+const attributeName = savedGetterOrNull(Attr.prototype, 'name');
+const attributeValue = savedGetter(Attr.prototype, 'value');
+const setAttributeValue = saved(Object.getOwnPropertyDescriptor(Attr.prototype, 'value').set);
+const allowedValue = (value, attribute) => {
+  if (!execute(/^file$/i, value) || !execute(/^type$/i, attribute())) return value;
+  reportField();
+  return 'hidden';
+};
+for (const [prototype, name, attribute] of [
+  [HTMLInputElement.prototype, 'type', () => 'type'],
+  [Attr.prototype, 'value', attributeName],
+  [Node.prototype, 'nodeValue', attributeName],
+  [Node.prototype, 'textContent', attributeName],
+]) {
+  const { get, set } = Object.getOwnPropertyDescriptor(prototype, name);
+  Object.defineProperty(prototype, name, {
+    get,
+    set(value) {
+      const text = value === null || value === undefined ? value : toText(value); // once, as above
+      apply(set, this, [allowedValue(text, () => attribute(this))]);
+    },
+    configurable: false,
+  });
+}
+const { setAttributeNS } = Element.prototype;
+lock(Element.prototype, 'setAttribute', function (name, value) {
+  const attribute = toText(name);
+  setAttribute(
+    this,
+    attribute,
+    allowedValue(toText(value), () => attribute),
+  );
+});
+lock(Element.prototype, 'setAttributeNS', function (namespace, name, value) {
+  const attribute = toText(name);
+  apply(setAttributeNS, this, [namespace, attribute, allowedValue(toText(value), () => attribute)]);
+});
+for (const [prototype, name] of [
+  [Element.prototype, 'setAttributeNode'],
+  [Element.prototype, 'setAttributeNodeNS'],
+  [NamedNodeMap.prototype, 'setNamedItem'],
+  [NamedNodeMap.prototype, 'setNamedItemNS'],
+]) {
+  const method = prototype[name];
+  lock(prototype, name, function (attribute) {
+    setAttributeValue(
+      attribute,
+      allowedValue(attributeValue(attribute), () => attributeName(attribute)),
+    );
+    return apply(method, this, [attribute]);
+  });
+}
 
 const { showPicker } = HTMLInputElement.prototype;
 lock(HTMLInputElement.prototype, 'showPicker', function () {
-  if (!matches(this, FILE_FIELD)) apply(showPicker, this, []);
+  if (!isFileField(this)) apply(showPicker, this, []);
 });
 
 // ---------- Guard: nothing passes between the visual and the clipboard, files or other pages except what the reader
@@ -381,6 +482,7 @@ window.queueMicrotask = (callback) => {
   queueTask(window, callback);
 };
 // So does code that changes the page each time it hears of a change.
+const PageObserver = MutationObserver; // ours goes on after a stop
 window.MutationObserver = class extends MutationObserver {
   constructor(callback) {
     super(function (...args) {
@@ -414,22 +516,12 @@ for (const name of ['show', 'showModal'])
     setAttribute(this, 'open', ''); // open, without taking the focus
   });
 // An "invalid" event comes before the browser takes the reader to a wrong field, a "command" event before a button
-// opens a dialog. A click that a script makes on a label goes on to its field.
-const isLabel = isMade(HTMLLabelElement);
-const passesLabel = (event) => {
-  const path = pathOf(event);
-  for (let n = 0; n < path.length; n++) if (isLabel(path[n])) return true;
-  return false;
-};
-for (const [type, movesFocus] of [
-  ['invalid', () => true],
-  ['command', () => true],
-  ['click', (event) => !event.isTrusted && passesLabel(event)],
-])
+// opens a dialog.
+for (const type of ['invalid', 'command'])
   addEventListener(
     type,
     (event) => {
-      if (!activationIsActive(activation) && movesFocus(event)) preventDefault(event);
+      if (!activationIsActive(activation)) preventDefault(event);
     },
     true,
   );
@@ -668,8 +760,9 @@ disarmLinks();
 removeAutofocus();
 
 // What scripts add later gets the same treatment. The guards come first: the rest uses methods the visual can replace.
-const observe = saved(MutationObserver.prototype.observe);
-const treeWatcher = new MutationObserver((changes) => {
+const observe = saved(PageObserver.prototype.observe);
+const treeWatcher = new PageObserver((changes) => {
+  cancelLostPress();
   removeSecretFields();
   disarmLinks();
   removeAutofocus();

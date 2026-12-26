@@ -50,15 +50,17 @@ told about must keep working.
 | Load from or send to any address | `Content-Security-Policy`, `Connection-Allowlist`, `X-DNS-Prefetch-Control`; WebRTC and WebTransport are removed; no `<link>`, `<meta>` or nested frame can be made |
 | Go to another address, or take the app's page there | `frame-src 'none'` in the outer frame, the sandbox |
 | Take the reader back in the history | The history methods are switched off |
-| Open a link, a window or a download | The sandbox. Links are shown as text with the address next to it. A video can't go into a window of its own |
-| Ask for a password, a card, a code or a file | Such fields are removed, also when a script makes them later |
+| Open a link, a window or a download | The sandbox. Links are shown as text with the address next to it, and a click that a script makes on one is cancelled before it starts: Safari connects to a link's host before the sandbox stops the new window. A video can't go into a window of its own |
+| Ask for a password, a card, a code or a file | Such fields are removed, also when a script makes them later. No field can become a file field, and no script can click one |
 | Read or fill the clipboard | The clipboard interface is removed. The reader can still copy text |
 | Take the keyboard or move the chat by itself | Focus and scrolling wait for the reader's first press in the visual |
 | Grow without end, or flood the app | `visualHost.ts` limits the height and the number of messages |
 | Hold the browser with a loop | `loop-guard.js` stops it after a second; `visualHost.ts` removes a frame that doesn't answer |
 
 The guards in `inner-frame.js` share a page with the code they guard. They use only what they saved before that code
-ran. When you add one, assume that the visual has replaced every method and prototype.
+ran. When you add one, assume that the visual has replaced every method and prototype, that an object's prototype was
+changed, and that the stack is full when your code runs: do what protects first, and never catch an error you don't
+know.
 
 ## Slider values
 

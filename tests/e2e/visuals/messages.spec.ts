@@ -181,29 +181,92 @@ test.describe('fields a visual may not have', () => {
     await expect(app.frame.locator('#i')).toHaveCount(0);
   });
 
-  test('a file field that is clicked at once opens no dialog', async ({
+  // Each is code that runs when the reader presses the button of a visual, with
+  // `made(html)`: an element from HTML, in the page.
+  const mouse = 'new MouseEvent("click", { bubbles: true, cancelable: true })';
+  const becomesFile = (code: string) =>
+    `const i = made('<input type=checkbox>'); i.onclick = () => { ${code} }; i.click(); i.focus()`;
+  const lostLabel = (loses: string, field: string) =>
+    `const l = made('<label id=l for=f style="position: fixed; inset: 0">x</label>');
+    l.addEventListener('click', () => { ${loses} });
+    l.addEventListener('click', () => { ${field} })`;
+  const DIALOGS: Record<string, string> = {
+    'clicked at once': `const field = () => Object.assign(document.createElement('input'), { type: 'file' });
+      const acts = [(i) => i.click(), (i) => i.showPicker(), ...[true, false].map((cancelable) =>
+        (i) => i.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable })))];
+      for (const inPage of [true, false]) for (const act of acts) {
+        const i = field();
+        if (inPage) document.body.append(i);
+        try { act(i) } catch {}
+      }`,
+    'from HTML, with events of every kind': `for (const type of ['click', 'DOMActivate', 'keydown', 'keypress', 'keyup']) {
+        const more = { bubbles: true, cancelable: true, key: 'Enter', keyCode: 13, charCode: 13, detail: 1 };
+        for (const kind of [Event, UIEvent, KeyboardEvent]) made('<input type=file>').dispatchEvent(new kind(type, more));
+      }`,
+    'in a shadow root': `const s = made('<p></p>').attachShadow({ mode: 'open' });
+      s.innerHTML = '<label>x<input type=file></label>';
+      s.firstChild.lastChild.dispatchEvent(${mouse}); s.firstChild.dispatchEvent(${mouse})`,
+    'outside the page': `const i = made('<input type=file>'); i.remove();
+      i.dispatchEvent(new Event('click')); i.dispatchEvent(${mouse}); i.click()`,
+    'with a full stack': `let left = 400;
+      (function deeper() { try { deeper() } catch {} if (left-- > 0) try { made('<input type=file>').click() } catch {} })()`,
+    'a type that changes in the click': becomesFile("i.type = 'file'"),
+    'a type that changes, by its attribute': becomesFile(
+      "i.setAttribute('Type', 'File'); i.setAttributeNS(null, 'type', 'file')",
+    ),
+    'a type that changes, by the value of its attribute': becomesFile(
+      "for (const name of ['value', 'nodeValue', 'textContent']) i.attributes[0][name] = 'file'",
+    ),
+    'a type that changes, by another attribute': becomesFile(
+      "i.setAttributeNode(made('<p type=file></p>').attributes[0].cloneNode()); i.attributes.setNamedItem(made('<p type=file></p>').attributes[0].cloneNode())",
+    ),
+    'a type that changes, by a name that changes': becomesFile(
+      "let n = 0; i.setAttribute({ toString: () => n++ ? 'x' : 'type' }, { toString: () => 'file' })",
+    ),
+    'in a label that leaves the page': lostLabel(
+      'l.remove()',
+      "l.innerHTML = '<input type=file>'",
+    ),
+    'of a label that leaves the page': lostLabel(
+      "window.away = document.createElement('p'); away.append(l)",
+      "away.insertAdjacentHTML('beforeend', '<input id=f type=file>')",
+    ),
+  };
+  for (const [name, code] of Object.entries(DIALOGS))
+    test(`a file field opens no dialog, ${name}`, async ({ app }) => {
+      let dialogs = 0;
+      app.page.on('filechooser', () => dialogs++);
+      await app.show(
+        `<button id=b>x</button>${script(`
+          const made = (html) => {
+            document.body.insertAdjacentHTML('beforeend', html);
+            return document.body.lastElementChild;
+          };
+          b.onclick = () => { b.onclick = null; window.pressed = true; ${code} }`)}`,
+      );
+      await app.frame.click('#b');
+      await app.page.keyboard.press('Space'); // on the check box
+      if (code.includes('<label id=l')) await app.frame.click('#l');
+      await app.page.waitForTimeout(500);
+      expect(dialogs).toBe(0);
+      expect(await app.frame.evaluate('window.pressed')).toBe(true);
+    });
+
+  test('a click of a script reaches its listeners and changes a check box', async ({
     app,
   }) => {
-    let dialogs = 0;
-    app.page.on('filechooser', () => dialogs++);
     await app.show(
-      `<button id=b>x</button>${script(`b.onclick = () => {
-        const field = () => Object.assign(document.createElement('input'), { type: 'file' });
-        const acts = [(i) => i.click(), (i) => i.showPicker(), ...[true, false].map((cancelable) =>
-          (i) => i.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable })))];
-        for (const inPage of [true, false]) for (const act of acts) {
-          const i = field();
-          if (inPage) document.body.append(i);
-          try { act(i) } catch {}
-        }
-      }`)}`,
+      `<a id=a href="#x">x</a><div id=row><input type=checkbox id=c><label id=l>x</label></div>${script(
+        `window.heard = [];
+        for (const e of [a, c, l]) e.addEventListener('click', () => heard.push(e.id));
+        row.onclick = (e) => { if (e.target !== c) c.click() };
+        a.click(); c.click(); l.click(); a.dispatchEvent(new MouseEvent('click', { bubbles: true, cancelable: true }));`,
+      )}`,
     );
-    await app.frame.click('#b');
-    await expect
-      .poll(() => app.events())
-      .toEqual(expect.arrayContaining([['field']]));
-    await app.page.waitForTimeout(500);
-    expect(dialogs).toBe(0);
+    expect(await app.frame.evaluate('[heard, c.checked]')).toEqual([
+      ['a', 'c', 'l', 'c', 'a'],
+      false,
+    ]);
   });
 
   test('ordinary fields stay', async ({ app }) => {
