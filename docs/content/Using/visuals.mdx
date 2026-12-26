@@ -94,9 +94,9 @@ A visual runs in a closed frame of its own, apart from the app: it can't read th
 The frame is a page of the API, at `/api/visual` on the address the browser uses for the API. DocsGPT sends that page with the headers it needs, so a stock install has nothing to set up. A proxy or CDN in front of DocsGPT has to leave these alone:
 
 - **`/api/visual`**: pass the page on unchanged. Don't add an `X-Frame-Options` or `Content-Security-Policy` header to it or replace the one it has, and don't minify its HTML.
-- **The web app's page**: a `Content-Security-Policy` you add must allow the API's address in `frame-src`. Don't send `Cross-Origin-Embedder-Policy: require-corp`.
+- **The web app's page**: a `Content-Security-Policy` you add must allow the API's address in `frame-src`. Don't send `Cross-Origin-Embedder-Policy`, neither `require-corp` nor `credentialless`.
 
-When one of these is wrong, every visual reads "Couldn't draw this visual." with its text and tables below, while Mermaid diagrams still draw.
+When one of these is wrong, visuals read "Couldn't draw this visual." with their text and tables below, while Mermaid diagrams still draw. A `Content-Security-Policy` added to `/api/visual` can also leave the charts drawn while sliders and buttons do nothing; the line under such a visual reads "Part of this visual didn't work."
 
 ## Limits
 
