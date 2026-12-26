@@ -4275,7 +4275,7 @@
         "defaultKey": "Un administrador debe definir ENCRYPTION_SECRET_KEY antes de poder conectar servicios."
       },
       "fieldHints": {
-        "github_access_token": "Detallado, con acceso de lectura a Contents y Metadata. Para que los agentes hagan cambios, también lectura y escritura en Issues y Pull requests, y en Contents si deben editar archivos. <link>Crear un token en GitHub</link>",
+        "github_access_token": "Detallado, con acceso de lectura a Contents y Metadata. Para que los agentes hagan cambios, también lectura y escritura solo en lo que puedan cambiar: Issues, Pull requests o Contents (archivos). <link>Crear un token en GitHub</link>",
         "mcp_supabase_project_ref": "Cópialo desde Project Settings > General en tu panel de Supabase. La conexión solo accede a este proyecto.",
         "ntfy_server_url": "Si se indica, todos los mensajes y el token de acceso van a este servidor. Si está vacío, el token va solo a ntfy.sh.",
         "telegram_chat_id": "Los mensajes van solo a este chat. Añade el bot, envíale un mensaje y busca el ID del chat con <link>getUpdates</link>."
