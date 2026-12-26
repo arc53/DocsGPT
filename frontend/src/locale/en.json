@@ -1930,6 +1930,10 @@
     "scrollToStart": "Scroll to start",
     "selectModel": "Select Model",
     "send": "Send",
+    "sliderValues": {
+      "label": "Slider values",
+      "remove": "Remove slider values"
+    },
     "sources": {
       "forAnswer_one": "{{count}} source for this answer",
       "forAnswer_other": "{{count}} sources for this answer",

@@ -13,6 +13,7 @@ import {
   ClientCapability,
   FEEDBACK,
   RetrievalPayload,
+  SliderValue,
 } from './conversationModels';
 import { noteQuotaError, noteTurnFinished } from '../payer/usageSlice';
 import {
@@ -486,6 +487,7 @@ export function handleFetchAnswer(
   idempotencyKey?: string,
   activeFolders: string[] = [],
   skipPauseExpiresAt?: string,
+  sliderValues?: SliderValue[],
 ): Promise<
   | {
       result: any;
@@ -532,6 +534,8 @@ export function handleFetchAnswer(
   if (attachments && attachments.length > 0) {
     payload.attachments = attachments;
   }
+
+  if (sliderValues?.length) payload.slider_values = sliderValues;
 
   applySelectedKnowledge(payload, selectedDocs, activeFolders);
   const headers: Record<string, string> = {};
@@ -586,6 +590,7 @@ export function handleFetchAnswerSteaming(
   idempotencyKey?: string,
   activeFolders: string[] = [],
   skipPauseExpiresAt?: string,
+  sliderValues?: SliderValue[],
 ): Promise<Answer> {
   const payload: RetrievalPayload = {
     question: question,
@@ -613,6 +618,8 @@ export function handleFetchAnswerSteaming(
   if (attachments && attachments.length > 0) {
     payload.attachments = attachments;
   }
+
+  if (sliderValues?.length) payload.slider_values = sliderValues;
 
   applySelectedKnowledge(payload, selectedDocs, activeFolders);
 

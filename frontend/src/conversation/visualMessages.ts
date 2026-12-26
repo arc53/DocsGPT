@@ -22,6 +22,43 @@ export function cleanText(text: unknown): string {
   return line.length > MAX_TEXT ? `${line.slice(0, MAX_TEXT - 1)}…` : line;
 }
 
+// Show nothing, although they are letters, marks or symbols to `\p`.
+const INVISIBLE = /[\p{Default_Ignorable_Code_Point}\u2800\ufffc]/gu;
+
+/** Text from a visual as a name of at most `max` characters, all visible. */
+export function cleanLabel(text: unknown, max: number): string {
+  const characters = [...cleanText(String(text).replace(INVISIBLE, ''))];
+  return characters.length > max
+    ? `${characters.slice(0, max - 1).join('')}…`
+    : characters.join('');
+}
+
+const MAX_LABEL = 40;
+// A number as people write it, with a short unit before or after it. The
+// server checks the same (`docsgpt/visuals/sliders.py`).
+const SHOWN_NUMBER = /^[^\p{Nd}:]{0,4}\d[\d.,'’ ]{0,20}[^\p{Nd}:]{0,8}$/u;
+const digitsOf = (text: string) => text.replace(/\D/g, '');
+
+/**
+ * A slider the visual says the reader moved, or null. Its value is the number
+ * as the visual shows it, or the slider's own when that is another number.
+ */
+export function checkedSlider(
+  message: Record<string, unknown>,
+): { slider: number; label: string; value: string } | null {
+  const { slider, value } = message;
+  if (!Number.isInteger(slider) || !Number.isFinite(value)) return null;
+  const label = cleanLabel(message.label ?? '', MAX_LABEL);
+  const own = String(value);
+  const shown = cleanLabel(message.shown ?? '', MAX_LABEL);
+  const text = [shown, own].find(
+    (number) => SHOWN_NUMBER.test(number) && digitsOf(number) === digitsOf(own),
+  );
+  return label && text
+    ? { slider: slider as number, label, value: text }
+    : null;
+}
+
 /**
  * A host name and nothing else, or ''. The end of a host name says whose it is,
  * so a long one loses its start.

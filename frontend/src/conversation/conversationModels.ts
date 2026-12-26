@@ -97,8 +97,17 @@ export interface WorkflowProgress {
   total?: number;
 }
 
+/** A slider the reader moved in a visual, as it goes with a question. */
+export interface SliderValue {
+  /** The visual's title. */
+  visual: string;
+  label: string;
+  value: string;
+}
+
 export interface Query {
   prompt: string;
+  sliderValues?: SliderValue[];
   response?: string;
   feedback?: FEEDBACK;
   conversationId?: string | null;
@@ -182,6 +191,7 @@ export interface RetrievalPayload {
   index?: number;
   agent_id?: string;
   attachments?: string[];
+  slider_values?: SliderValue[];
   save_conversation?: boolean;
   visibility?: 'listed' | 'hidden';
   model_id?: string;

@@ -3,6 +3,7 @@ import {
   type ReactNode,
   memo,
   useCallback,
+  useContext,
   useEffect,
   useLayoutEffect,
   useRef,
@@ -26,16 +27,20 @@ import VisualCard, { VisualDetails } from '../components/VisualCard';
 import { useDarkTheme } from '../hooks';
 import { showActionToast } from '../notifications/actionToastSlice';
 import { downloadBlob } from '../utils/browserUtils';
+import { MovedSlidersContext } from './movedSliders';
 import StreamingStatusLine from './StreamingStatusLine';
 import type { ToolCallsType } from './types';
 import { Visual as VisualHost, type VisualEvent } from './visualHost';
 import { rememberedHeight } from './visualMemory';
+import { cleanLabel } from './visualMessages';
 import { useReadVisual, type VisualPage } from './visualPage';
 import { type VisualBlock, visualText } from './visualText';
 import { visualTheme, type VisualTheme } from './visualTheme';
 
 /** A visual that loads faster than this says nothing about it. */
 const QUIET_LOAD_MS = 400;
+/** Characters of its title that go with a question, as the server takes. */
+const MAX_SENT_TITLE = 60;
 const HAS_SCRIPT = /<script|\son[a-z]+\s*=/i;
 
 /** The picture in a base64 data address, without a request for it. */
@@ -127,6 +132,7 @@ const Visual = memo(function Visual({
   const [asTable, setAsTable] = useState(false);
   const [expanded, setExpanded] = useState(false);
 
+  const sliders = useContext(MovedSlidersContext);
   const collapse = useCallback(() => cardRef.current?.close(), []);
 
   const onEvent = useCallback(
@@ -135,6 +141,7 @@ const Visual = memo(function Visual({
         setTroubles((known) => ({ ...trouble, ...known }));
       switch (event.type) {
         case 'loading':
+          sliders?.drop(id);
           setRun('loading');
           setTroubles({});
           setCharts(0);
@@ -147,6 +154,7 @@ const Visual = memo(function Visual({
           note({ stopped: event.reason });
         // falls through
         case 'failed':
+          sliders?.drop(id);
           collapse();
           setRun('failed');
           break;
@@ -162,6 +170,17 @@ const Visual = memo(function Visual({
         case 'charts':
           setCharts(event.count);
           break;
+        case 'slider': {
+          const { slider, label, value } = event;
+          const visual = cleanLabel(title, MAX_SENT_TITLE);
+          if (visual)
+            sliders?.move({
+              visualId: id,
+              slider,
+              value: { visual, label, value },
+            });
+          break;
+        }
         case 'key': {
           // The key never reached this page; the app's own listeners get it.
           const wasOpen = cardRef.current?.open;
@@ -186,7 +205,7 @@ const Visual = memo(function Visual({
           break;
       }
     },
-    [collapse],
+    [collapse, sliders, id, title],
   );
 
   // Keeps the place of a visual seen before while its page is being read.
@@ -223,8 +242,9 @@ const Visual = memo(function Visual({
     return () => {
       hostRef.current = null;
       host.destroy();
+      sliders?.drop(id);
     };
-  }, [id, title, html, mode, onEvent, t]);
+  }, [id, title, html, mode, onEvent, sliders, t]);
 
   const isFailed = page === 'failed' || run === 'failed';
   const isLoading = !isFailed && mode !== 'off' && run === 'loading';

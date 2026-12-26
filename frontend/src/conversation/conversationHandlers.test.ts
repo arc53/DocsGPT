@@ -88,6 +88,31 @@ it('a request with live answers off says the app draws visuals, not forms', asyn
   expect(service.answer.mock.calls[0][0].capabilities).toEqual(['visuals']);
 });
 
+it('sends moved sliders with the question, streamed or not', async () => {
+  const slider_values = [
+    { visual: 'Late fee', label: 'Days late', value: '12' },
+  ];
+  service.answer
+    .mockReset()
+    .mockImplementation(async () => new Response('{"answer":"42"}'));
+  service.answerStream.mockReset().mockImplementation(async () => ended());
+  const { signal } = new AbortController();
+  const none = undefined;
+  const ask = (values?: typeof slider_values) => [
+    // prettier-ignore
+    handleFetchAnswer('q', signal, 't', [], null, null, none, none, true, none, none, [], none, values),
+    // prettier-ignore
+    handleFetchAnswerSteaming('q', signal, 't', [], null, null, () => {}, none, none, none, true, none, none, [], none, values),
+  ];
+  await Promise.all([...ask(slider_values), ...ask([]), ...ask()]);
+  for (const { mock } of [service.answer, service.answerStream])
+    expect(mock.calls.map(([payload]) => payload.slider_values)).toEqual([
+      slider_values,
+      undefined,
+      undefined,
+    ]);
+});
+
 describe('questions on a shared page', () => {
   const signal = new AbortController().signal;
   const ids = { share_link_id: 'link-1', conversation_id: 'visit-1' };

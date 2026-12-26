@@ -176,6 +176,14 @@ class StreamResource(Resource, BaseAnswerResource):
             "attachments": fields.List(
                 fields.String, required=False, description="List of attachment IDs"
             ),
+            "slider_values": fields.List(
+                fields.Raw,
+                required=False,
+                description=(
+                    "Sliders the reader moved in a visual of this chat, at most 10: {visual: the visual's title, "
+                    "label, value: a number as text, such as '20,000'}. They become part of the question"
+                ),
+            ),
             "passthrough": fields.Raw(
                 required=False,
                 description="Dynamic parameters to inject into prompt template",

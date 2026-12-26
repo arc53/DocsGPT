@@ -1895,6 +1895,10 @@
     "scrollToStart": "先頭までスクロール",
     "selectModel": "モデルを選択",
     "send": "送信",
+    "sliderValues": {
+      "label": "スライダーの値",
+      "remove": "スライダーの値を削除"
+    },
     "sources": {
       "forAnswer": "この回答のソース{{count}}件",
       "fromConnector": "{{name}} から",

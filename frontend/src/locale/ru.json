@@ -2013,6 +2013,10 @@
     "scrollToStart": "Прокрутить в начало",
     "selectModel": "Выберите модель",
     "send": "Отправить",
+    "sliderValues": {
+      "label": "Значения ползунков",
+      "remove": "Удалить значения ползунков"
+    },
     "sources": {
       "forAnswer_few": "{{count}} источника для этого ответа",
       "forAnswer_many": "{{count}} источников для этого ответа",

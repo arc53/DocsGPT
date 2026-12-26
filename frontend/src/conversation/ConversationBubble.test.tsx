@@ -1308,6 +1308,34 @@ describe('ConversationBubble', () => {
     );
   });
 
+  it('shows the slider values of a question by visual, and copies only the words', async () => {
+    await render(
+      <ConversationBubble
+        type="QUESTION"
+        message="Why?"
+        sliderValues={[
+          { visual: 'Late fee', label: 'Load (EUR)', value: '20,000' },
+          { visual: 'Late fee', label: 'Days late', value: '12' },
+          { visual: 'Rates', label: 'Rate', value: '5 %' },
+        ]}
+      />,
+    );
+    const values = container.querySelector('[data-slot="slider-values"]')!;
+    expect(
+      [...values.querySelectorAll('p')].map((line) => line.textContent),
+    ).toEqual([
+      'Late fee: Load (EUR) 20,000 · Days late 12',
+      'Rates: Rate 5 %',
+    ]);
+    expect(values.querySelector('button')).toBeNull();
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('button[aria-label="Copy"]')!
+        .click(),
+    );
+    expect(copied).toHaveBeenCalledWith('Why?');
+  });
+
   // S1: every panel under an answer shares the answer surface.
   it('puts the question attachment chip on the answer surface', async () => {
     await render(

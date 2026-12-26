@@ -52,6 +52,7 @@ import { TooltipProvider } from '../components/ui/tooltip';
 import actionToastReducer, {
   selectActionToast,
 } from '../notifications/actionToastSlice';
+import { MovedSlidersContext } from './movedSliders';
 import type { ToolCallsType } from './types';
 import type { VisualEvent, VisualOptions } from './visualHost';
 import { ShareTokenContext } from './visualPage';
@@ -111,17 +112,20 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
+const sliders = { move: vi.fn(), drop: vi.fn() };
 const render = async (toolCall = call, isLive = false, shareToken?: string) => {
   await act(async () => {
     root.render(
       <Provider store={store}>
         <TooltipProvider>
           <ShareTokenContext.Provider value={shareToken}>
-            <VisualView
-              toolCall={toolCall}
-              isLive={isLive}
-              fallback={<div>STEP</div>}
-            />
+            <MovedSlidersContext.Provider value={sliders}>
+              <VisualView
+                toolCall={toolCall}
+                isLive={isLive}
+                fallback={<div>STEP</div>}
+              />
+            </MovedSlidersContext.Provider>
           </ShareTokenContext.Provider>
         </TooltipProvider>
       </Provider>,
@@ -194,6 +198,27 @@ describe('VisualView', () => {
     await tell({ type: 'loading' }, { type: 'ready' });
     expect(button('sidePanel.expand')).toBeDefined();
     expect(text()).toBe('');
+  });
+
+  it('tells the chat about a moved slider, and to forget it with the visual', async () => {
+    await draw({ type: 'slider', slider: 2, label: 'Days late', value: '12' });
+    expect(sliders.move).toHaveBeenCalledExactlyOnceWith({
+      visualId: 'v1',
+      slider: 2,
+      value: { visual: 'Late fee', label: 'Days late', value: '12' },
+    });
+    for (const event of [
+      { type: 'loading' },
+      { type: 'stopped', reason: 'flood' },
+      { type: 'failed', reason: 'load' },
+    ] as const) {
+      sliders.drop.mockClear();
+      await tell(event);
+      expect(sliders.drop).toHaveBeenCalledExactlyOnceWith('v1');
+    }
+    sliders.drop.mockClear();
+    await act(async () => root.render(null));
+    expect(sliders.drop).toHaveBeenCalledWith('v1');
   });
 
   it('is opened by the link of the shared chat it is in', async () => {

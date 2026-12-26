@@ -385,6 +385,25 @@ describe('fetchAnswer — attachment ids on the wire', () => {
     expect(store.getState().upload.attachments).toHaveLength(1);
   });
 
+  it('sends the slider values of the question, also when it is asked again', async () => {
+    const store = makeStore();
+    const sliderValues = [{ visual: 'Fee', label: 'Days', value: '12' }];
+    store.dispatch(addQuery({ prompt: 'q', sliderValues }));
+    await store.dispatch(fetchAnswer({ question: 'q' }));
+    store.dispatch(resendQuery({ index: 0, prompt: 'edited' }));
+    await store.dispatch(fetchAnswer({ question: 'edited', indx: 0 }));
+    for (const call of vi.mocked(handleFetchAnswer).mock.calls)
+      expect(call[13]).toEqual(sliderValues);
+    expect(handleFetchAnswer).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads the slider values of a saved question', () => {
+    const slider_values = [{ visual: 'Fee', label: 'Days', value: '12' }];
+    expect(
+      mapServerQueryToClient({ prompt: 'q', slider_values }).sliderValues,
+    ).toEqual(slider_values);
+  });
+
   it("sends the composer's picked folders", async () => {
     const store = configureStore({
       reducer: {

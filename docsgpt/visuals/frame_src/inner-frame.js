@@ -12,6 +12,7 @@ const LOOP_LIMIT_MS = 1000; // how long a visual's code may stay in loops
 const FONT_WAIT_MS = 400; // how long a finished visual waits for its font
 const LOAD_WAIT_MS = 2000; // Chrome's load event never comes when the policy blocks the file of an SVG <use>
 const EMPTY_WAIT_MS = 2000; // how long a visual may stay empty before it counts as not drawn
+const SLIDER_WAIT_MS = 100; // how long the visual has to write a slider's new value next to it
 const MAX_UNASKED_MOVES = 3; // how often a visual may go to a #part of its page without a press of the reader
 
 const root = document.documentElement;
@@ -527,6 +528,53 @@ addEventListener(
   true,
 );
 addEventListener('pointerdown', (event) => event.isTrusted && send('pressed'), true);
+
+// ---------- Sliders the reader moved: the app puts their values above the message box, for the next question. A script
+// that moves a slider makes no trusted event. But the visual can send this message by itself, so nothing here is a
+// guard: the reader sees what goes with the question.
+
+const sliderNumbers = new WeakMap();
+let movedSliders = 0;
+const justMoved = new Set();
+let sliderTimer;
+const labelOf = (slider) => {
+  const own = slider.closest('label') || slider.labels[0];
+  if (own) return own;
+  // Often the label is just in front, without a `for`.
+  const fields = [...document.querySelectorAll('label, input, select, textarea')];
+  const before = fields[fields.indexOf(slider) - 1];
+  return before?.localName === 'label' && !before.htmlFor ? before : null;
+};
+const digitsOf = (text) => text.replace(/\D/g, '');
+const sendSlider = (slider) => {
+  const label = labelOf(slider)?.cloneNode(true);
+  // The number a label shows is the value, not a part of the name.
+  const words = label?.textContent.trim();
+  const isNumber = ({ textContent }) =>
+    digitsOf(textContent) === digitsOf(slider.value) && textContent.trim() !== words;
+  const number = label && [...label.querySelectorAll('*')].find(isNumber);
+  const shown = number?.textContent;
+  number?.remove();
+  label?.querySelectorAll('output, input, select, textarea, button').forEach((element) => element.remove());
+  const name = label ? label.textContent.trim().replace(/\s*[:=]$/, '') : slider.getAttribute('aria-label');
+  if (!name) return;
+  if (!sliderNumbers.has(slider)) sliderNumbers.set(slider, movedSliders++);
+  if (!document.hasFocus()) window.focus(); // a finger moves a slider without giving the frame the focus
+  send('slider', { slider: sliderNumbers.get(slider), label: name, value: slider.valueAsNumber, shown });
+};
+addEventListener(
+  'change',
+  (event) => {
+    if (!event.isTrusted || !event.target.matches('input[type=range]')) return;
+    clearTimeout(sliderTimer);
+    justMoved.add(event.target);
+    sliderTimer = later(() => {
+      justMoved.forEach(sendSlider);
+      justMoved.clear();
+    }, SLIDER_WAIT_MS);
+  },
+  true,
+);
 
 // ---------- The visual's page
 

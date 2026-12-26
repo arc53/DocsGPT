@@ -24,6 +24,10 @@
     key: ({ key }) => (key === 'Escape' || key === 'Search' ? { key } : undefined),
     pressed: () => ({}),
     charts: (data) => ({ count: count(data.count, 100) }),
+    slider: ({ slider, label, value, shown }) =>
+      Number.isInteger(slider) && Number.isFinite(value)
+        ? { slider, label: text(label, 300), value, shown: text(shown, 300) }
+        : undefined,
     export: ({ format, data }) =>
       format === 'csv' || format === 'png' ? { format, data: text(data, 8e6) } : undefined,
   };

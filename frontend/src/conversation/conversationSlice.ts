@@ -157,6 +157,7 @@ export function mapServerQueryToClient(raw: any): Query {
   const sources = Array.isArray(raw?.sources) ? raw.sources : undefined;
   const query: Query = {
     prompt: raw?.prompt ?? '',
+    sliderValues: raw?.slider_values ?? undefined,
     feedback: toClientFeedback(raw?.feedback),
     thought: raw?.thought ?? undefined,
     sources: sources && sources.length > 0 ? sources : undefined,
@@ -556,6 +557,7 @@ async function answerQuestion(
   // else mint and persist so a later retry can re-send it.
   const targetIndexForKey =
     indx ?? Math.max(state.conversation.queries.length - 1, 0);
+  const { sliderValues } = state.conversation.queries[targetIndexForKey] ?? {};
   let idempotencyKey =
     state.conversation.queries[targetIndexForKey]?.idempotencyKey;
   if (!idempotencyKey) {
@@ -973,6 +975,7 @@ async function answerQuestion(
         idempotencyKey,
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
         arg.skipPauseExpiresAt,
+        sliderValues,
       );
     } else {
       const answer = await handleFetchAnswer(
@@ -989,6 +992,7 @@ async function answerQuestion(
         idempotencyKey,
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
         arg.skipPauseExpiresAt,
+        sliderValues,
       ).catch((error: unknown) => {
         if (!(error instanceof ApiError)) throw error;
         if (error.code === NOT_PENDING_CODE) rejectedSkip = error.message;

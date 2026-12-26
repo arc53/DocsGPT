@@ -1961,6 +1961,10 @@
     "scrollToStart": "Desplazarse al inicio",
     "selectModel": "Seleccionar modelo",
     "send": "Enviar",
+    "sliderValues": {
+      "label": "Valores de los controles deslizantes",
+      "remove": "Quitar los valores de los controles deslizantes"
+    },
     "sources": {
       "forAnswer_many": "{{count}} fuentes para esta respuesta",
       "forAnswer_one": "{{count}} fuente para esta respuesta",

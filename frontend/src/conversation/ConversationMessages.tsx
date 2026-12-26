@@ -749,6 +749,7 @@ export default function ConversationMessages({
                           index === 0 ? FIRST_QUESTION_BUBBLE_MARGIN_TOP : '',
                         )}
                         message={query.prompt}
+                        sliderValues={query.sliderValues}
                         type="QUESTION"
                         handleUpdatedQuestionSubmission={
                           handleQuestionSubmission

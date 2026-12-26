@@ -338,7 +338,8 @@ describe.each([
         upload: () => ({ attachments: [] }),
       },
     });
-    store.dispatch(slice.addQuery({ prompt: 'q' }));
+    const sliderValues = [{ visual: 'Fee', label: 'Days', value: '12' }];
+    store.dispatch(slice.addQuery({ prompt: 'q', sliderValues }));
     await store.dispatch(slice.fetchPreviewAnswer({ question: 'q' }));
 
     const [used, unused, position] =
@@ -346,5 +347,6 @@ describe.each([
     expect(used).toHaveBeenCalledOnce();
     expect(unused).not.toHaveBeenCalled();
     expect((used.mock.calls[0] as unknown[])[position]).toBe(modelId);
+    expect((used.mock.calls[0] as unknown[]).at(-1)).toEqual(sliderValues);
   });
 });

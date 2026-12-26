@@ -28,6 +28,7 @@ from docsgpt.storage.db.repositories.message_events import MessageEventsReposito
 from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.utils import check_required_fields
+from docsgpt.visuals.sliders import question_parts
 from docsgpt.workspaces.context import WorkspaceError, current_workspace
 
 conversations_ns = Namespace(
@@ -343,7 +344,7 @@ class GetSingleConversation(Resource):
                         metadata = outside_metadata(metadata)
                     query = {
                         # The rest of a run after its request: the prompt names the answer and the comment.
-                        "prompt": "" if hide_prompt else msg.get("prompt"),
+                        **question_parts("" if hide_prompt else msg.get("prompt")),
                         "response": msg.get("response"),
                         "thought": msg.get("thought"),
                         "sources": msg.get("sources") or [],

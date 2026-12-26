@@ -28,15 +28,26 @@ vi.mock('../components/MessageInput', () => ({
     return null;
   },
 }));
-vi.mock('../conversation/ConversationMessages', () => ({
-  default: () => null,
+const sliders = vi.hoisted(() => ({
+  report: null as null | { move: (moved: unknown) => void },
 }));
+vi.mock('../conversation/ConversationMessages', async () => {
+  const { useContext } = await import('react');
+  const { MovedSlidersContext } = await import('../conversation/movedSliders');
+  return {
+    default: function Messages() {
+      sliders.report = useContext(MovedSlidersContext) as never;
+      return null;
+    },
+  };
+});
 
 import AgentPreview from './AgentPreview';
 import {
   addQuery,
   selectPreviewQueries,
   selectPreviewStatus,
+  updateQuery,
 } from './agentPreviewSlice';
 import { selectSelectedAgent } from '../preferences/preferenceSlice';
 import { selectAttachments, type Attachment } from '../upload/uploadSlice';
@@ -110,5 +121,31 @@ describe('AgentPreview starters', () => {
     await render();
     await act(async () => props().onSubmit(QUESTION));
     expect(redux.dispatch).toHaveBeenCalledWith(addQuery({ prompt: QUESTION }));
+  });
+
+  it('shows a moved slider and sends it with the next question', async () => {
+    redux.values.set(selectPreviewQueries, [{ prompt: 'q', response: 'a' }]);
+    await render();
+    const value = { visual: 'Late fee', label: 'Days late', value: '12' };
+    const move = () =>
+      act(async () =>
+        sliders.report?.move({ visualId: 'v1', slider: 0, value }),
+      );
+    await move();
+    expect(container.textContent).toContain('Days late 12');
+    await act(async () => props().onSubmit('Why?'));
+    expect(redux.dispatch).toHaveBeenCalledWith(
+      addQuery({ prompt: 'Why?', sliderValues: [value] }),
+    );
+    expect(container.textContent).not.toContain('Days late 12');
+
+    // After a failure the next question takes the failed one's place.
+    redux.values.set(selectPreviewQueries, [{ prompt: 'q', error: 'Failed' }]);
+    await render();
+    await move();
+    await act(async () => props().onSubmit('q'));
+    expect(redux.dispatch).toHaveBeenCalledWith(
+      updateQuery({ index: 0, query: { sliderValues: [value] } }),
+    );
   });
 });

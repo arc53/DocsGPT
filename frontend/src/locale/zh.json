@@ -1895,6 +1895,10 @@
     "scrollToStart": "滚动到开头",
     "selectModel": "选择模型",
     "send": "发送",
+    "sliderValues": {
+      "label": "滑块的值",
+      "remove": "移除滑块的值"
+    },
     "sources": {
       "forAnswer": "此回答的{{count}}个来源",
       "fromConnector": "来自 {{name}}",

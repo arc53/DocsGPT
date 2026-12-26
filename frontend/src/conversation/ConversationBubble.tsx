@@ -71,6 +71,7 @@ import {
   FEEDBACK,
   MESSAGE_TYPE,
   ResearchState,
+  type SliderValue,
   WorkflowProgress,
 } from './conversationModels';
 import type { ChatRequestView } from '../personRequests/chatRequest';
@@ -85,6 +86,7 @@ import SourcesPanel from './SourcesPanel';
 import ToolCallCard from './ToolCallCard';
 import QuestionBlock from './QuestionBlock';
 import type { QuestionAction } from './questionCall';
+import SliderValues from './SliderValues';
 import type { EditConfirmation } from './useConfirmSkip';
 import { shownArguments, ToolCallsType } from './types';
 import { approveAllToolCalls, decideToolCall } from './conversationSlice';
@@ -152,6 +154,8 @@ const ConversationBubble = forwardRef<
     ) => void;
     editConfirmation?: EditConfirmation;
     filesAttached?: { id?: string; fileName: string }[];
+    /** The sliders of visuals that went with a question. */
+    sliderValues?: SliderValue[];
     /** A question may be edited (default); see ConversationMessages. */
     canEdit?: boolean;
     /** A missing selection pauses editing without discarding an open draft. */
@@ -206,6 +210,7 @@ const ConversationBubble = forwardRef<
     handleUpdatedQuestionSubmission,
     editConfirmation,
     filesAttached,
+    sliderValues,
     canEdit = true,
     needsModel = false,
     conversationArtifacts,
@@ -357,6 +362,9 @@ const ConversationBubble = forwardRef<
                 </div>
               ))}
             </div>
+          )}
+          {!!sliderValues?.length && (
+            <SliderValues values={sliderValues} className="mr-5 mb-4 ml-2" />
           )}
           <div ref={ref} className="flex flex-row-reverse justify-items-start">
             {!isEditClicked && (

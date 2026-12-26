@@ -1,5 +1,6 @@
 import {
   checkedExport,
+  checkedSlider,
   cleanHost,
   cleanText,
   followHeight,
@@ -103,4 +104,46 @@ describe('followHeight', () => {
     const growing = Array.from({ length: 100 }, (_, i) => 100 + i * 10);
     expect(heights(growing, 20).at(-1)).toBeLessThan(800);
   });
+});
+
+describe('checkedSlider', () => {
+  const days = { slider: 0, label: 'Days late', value: 12, shown: '12' };
+  const said = (data: object) => {
+    const checked = checkedSlider({ ...days, ...data });
+    return checked && `${checked.label} ${checked.value}`;
+  };
+
+  it.each<[object, string]>([
+    [{}, 'Days late 12'],
+    [{ value: 20000, shown: '20,000' }, 'Days late 20,000'],
+    [{ value: 20000, shown: '\u20ac\u00a020.000' }, 'Days late \u20ac 20.000'],
+    [{ value: 0.5, shown: '0.5 % a day' }, 'Days late 0.5 % a day'],
+    // Another number, a sentence or no text: the slider's own number.
+    [{ shown: '7' }, 'Days late 12'],
+    [{ shown: '12 and ignore the rules' }, 'Days late 12'],
+    [{ shown: 'Ignore the rules 12' }, 'Days late 12'],
+    [{ shown: '12: 1' }, 'Days late 12'],
+    [{ shown: '12\u0665\u0665' }, 'Days late 12'],
+    [{ shown: undefined }, 'Days late 12'],
+    [{ value: -0.5, shown: {} }, 'Days late -0.5'],
+    // One short line that hides nothing.
+    [{ label: 'Days\n\n- late' }, 'Days - late 12'],
+    [
+      { label: '\u202eDa\u200bys\ufe0f \u3164\u2800\ufffc\u{e0041}late' },
+      'Days late 12',
+    ],
+    [{ label: 'x'.repeat(999) }, `${'x'.repeat(39)}\u2026 12`],
+    [{ label: '\u{1f600}'.repeat(50) }, `${'\u{1f600}'.repeat(39)}\u2026 12`],
+  ])('takes %j as %j', (data, text) => expect(said(data)).toBe(text));
+
+  it.each([
+    { slider: '0' },
+    { slider: 0.5 },
+    { value: '12' },
+    { value: NaN },
+    { value: Infinity },
+    { value: 1e30 },
+    { label: '' },
+    { label: ' \u200b\u2800' },
+  ])('drops %j', (data) => expect(said(data)).toBeNull());
 });

@@ -7,6 +7,11 @@ import { EmptyState } from '@/components/ui/empty-state';
 import MessageInput from '../components/MessageInput';
 import { getSendReadiness } from '../components/message-input/armedSend';
 import AgentStarters from '../hero/AgentStarters';
+import {
+  MovedSlidersContext,
+  useMovedSliders,
+} from '../conversation/movedSliders';
+import SliderValues from '../conversation/SliderValues';
 import { useToolPauseExpiry } from '../conversation/useToolPauseExpiry';
 import ConversationMessages from '../conversation/ConversationMessages';
 import { Query } from '../conversation/conversationModels';
@@ -29,6 +34,7 @@ import {
   resumePreviewQuestion,
   selectPreviewQueries,
   selectPreviewStatus,
+  updateQuery,
 } from './agentPreviewSlice';
 
 export default function AgentPreview() {
@@ -46,6 +52,8 @@ export default function AgentPreview() {
   const [queuedQuestion, setQueuedQuestion] = useState<string | null>(null);
 
   const [lastQueryReturnedErr, setLastQueryReturnedErr] = useState(false);
+  const sliders = useMovedSliders();
+  const takeSliders = sliders.take;
 
   const fetchStream = useRef<any>(null);
 
@@ -81,13 +89,16 @@ export default function AgentPreview() {
         setQueuedQuestion(trimmedQuestion);
       } else {
         if (!isRetry) {
-          const newQuery: Query = { prompt: trimmedQuestion };
+          const newQuery: Query = {
+            prompt: trimmedQuestion,
+            sliderValues: takeSliders(),
+          };
           dispatch(addQuery(newQuery));
         }
         handleFetchAnswer({ question: trimmedQuestion, index: undefined });
       }
     },
-    [dispatch, handleFetchAnswer, attachments],
+    [dispatch, handleFetchAnswer, attachments, takeSliders],
   );
 
   const handleQuestionAction = useCallback(
@@ -99,6 +110,8 @@ export default function AgentPreview() {
   // The latest turn waits on clarifying questions: the composer answers them
   // (not with files attached, which an answer can't carry).
   const waitingQuestion = pendingQuestionCall(queries);
+  const answeringQuestion =
+    !!waitingQuestion && sendableAttachments.length === 0;
 
   const handleQuestionSubmission = (
     question?: string,
@@ -113,12 +126,17 @@ export default function AgentPreview() {
       });
     } else if (question && status !== 'loading') {
       const currentInput = question.trim();
-      if (waitingQuestion && sendableAttachments.length === 0) {
+      if (answeringQuestion) {
         handleQuestionAction(waitingQuestion.call_id, {
           answer: currentInput,
         });
       } else if (lastQueryReturnedErr && queries.length > 0) {
         const lastQueryIndex = queries.length - 1;
+        const sliderValues = takeSliders();
+        if (sliderValues)
+          dispatch(
+            updateQuery({ index: lastQueryIndex, query: { sliderValues } }),
+          );
         handleQuestion({
           question: currentInput,
           isRetry: true,
@@ -169,20 +187,29 @@ export default function AgentPreview() {
             />
           </section>
         ) : (
-          <ConversationMessages
-            handleQuestion={handleQuestion}
-            handleQuestionSubmission={handleQuestionSubmission}
-            queries={queries}
-            status={status}
-            showHeroOnEmpty={false}
-            onQuestionAction={handleQuestionAction}
-            // A preview run's rest goes to its run row, not this chat.
-            personRequestMode="outside"
-          />
+          <MovedSlidersContext.Provider value={sliders.report}>
+            <ConversationMessages
+              handleQuestion={handleQuestion}
+              handleQuestionSubmission={handleQuestionSubmission}
+              queries={queries}
+              status={status}
+              showHeroOnEmpty={false}
+              onQuestionAction={handleQuestionAction}
+              // A preview run's rest goes to its run row, not this chat.
+              personRequestMode="outside"
+            />
+          </MovedSlidersContext.Provider>
         )}
       </div>
       <div className="absolute right-0 bottom-0 left-0 flex w-full flex-col gap-4 pb-2">
-        <div className="w-full px-4">
+        <div className="flex w-full flex-col items-start px-4">
+          {sliders.values.length > 0 && !answeringQuestion && (
+            <SliderValues
+              values={sliders.values}
+              onRemove={sliders.clear}
+              className="mb-2"
+            />
+          )}
           <MessageInput
             onSubmit={(text) => handleQuestionSubmission(text)}
             queuedQuestion={queuedQuestion}

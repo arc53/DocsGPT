@@ -240,3 +240,20 @@ it('takes an export only as the answer to its question', async () => {
   await vi.advanceTimersByTimeAsync(5000);
   await expect(late).resolves.toBeNull();
 });
+
+it('passes on a moved slider while the frame has the focus, also a moment later', async () => {
+  const days = { slider: 1, label: 'Days late', value: 12, shown: '12' };
+  await started();
+  tell('slider', days);
+  await vi.advanceTimersByTimeAsync(100);
+  expect(events).toHaveLength(1);
+
+  const focused = vi.spyOn(document, 'activeElement', 'get');
+  tell('slider', days);
+  focused.mockReturnValue(frame());
+  await vi.advanceTimersByTimeAsync(100);
+  tell('slider', { ...days, label: '' });
+  expect(events.slice(1)).toEqual([
+    { type: 'slider', slider: 1, label: 'Days late', value: '12' },
+  ]);
+});

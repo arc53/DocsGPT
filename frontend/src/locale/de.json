@@ -1909,6 +1909,10 @@
     "scrollToStart": "Zum Anfang scrollen",
     "selectModel": "Modell auswählen",
     "send": "Senden",
+    "sliderValues": {
+      "label": "Reglerwerte",
+      "remove": "Reglerwerte entfernen"
+    },
     "sources": {
       "forAnswer_one": "{{count}} Quelle für diese Antwort",
       "forAnswer_other": "{{count}} Quellen für diese Antwort",

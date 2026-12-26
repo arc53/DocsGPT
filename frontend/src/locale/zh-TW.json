@@ -1895,6 +1895,10 @@
     "scrollToStart": "捲動到開頭",
     "selectModel": "選擇模型",
     "send": "傳送",
+    "sliderValues": {
+      "label": "滑桿的值",
+      "remove": "移除滑桿的值"
+    },
     "sources": {
       "forAnswer": "此回答的 {{count}} 個來源",
       "fromConnector": "來自 {{name}}",

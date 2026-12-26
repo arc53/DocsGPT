@@ -79,6 +79,9 @@ export const fetchPreviewAnswer = createAsyncThunk<
       dispatch(clearAttachments());
     }
 
+    const targetIndex = indx ?? state.agentPreview.queries.length - 1;
+    const { sliderValues } = state.agentPreview.queries[targetIndex] ?? {};
+
     if (state.preference) {
       const modelId =
         state.preference.selectedAgent?.default_model_id ||
@@ -92,16 +95,16 @@ export const fetchPreviewAnswer = createAsyncThunk<
           state.preference.selectedDocs,
           null, // No conversation ID for previews
           state.preference.prompt.id,
-          previewEventHandler(
-            dispatch,
-            getState,
-            indx ?? state.agentPreview.queries.length - 1,
-          ),
+          previewEventHandler(dispatch, getState, targetIndex),
           indx,
           state.preference.selectedAgent?.id,
           attachmentIds,
           false,
           modelId,
+          undefined,
+          undefined,
+          undefined,
+          sliderValues,
         );
       } else {
         const answer = await handleFetchAnswer(
@@ -115,6 +118,10 @@ export const fetchPreviewAnswer = createAsyncThunk<
           attachmentIds,
           false,
           modelId,
+          undefined,
+          undefined,
+          undefined,
+          sliderValues,
         );
 
         if (answer) {
@@ -130,8 +137,6 @@ export const fetchPreviewAnswer = createAsyncThunk<
               return source;
             },
           );
-
-          const targetIndex = indx ?? state.agentPreview.queries.length - 1;
 
           dispatch(
             updateQuery({
