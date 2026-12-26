@@ -147,6 +147,8 @@ class TestTheOwnerDownloadsAResumedTurnsResult:
         agent.gen_continuation.side_effect = continuation
         resource = BaseAnswerResource()
         resource.conversation_service = MagicMock()
+        # The turn's user_logs row commits in a session of its own, outside ``pg_conn``.
+        resource._persist_turn_log = MagicMock()
         with flask_app.app_context():
             list(
                 resource.complete_stream(

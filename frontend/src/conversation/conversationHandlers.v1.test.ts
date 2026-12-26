@@ -84,4 +84,39 @@ describe('/v1 chat completions', () => {
       tool_calls: [{ call_id: 'c1', result_ref: 'r_abc' }],
     });
   });
+  it('names the conversation to continue alongside the attachments', async () => {
+    const call = vi
+      .spyOn(conversationService, 'chatCompletions')
+      .mockResolvedValue(sse('[DONE]'));
+    void handleV1ChatCompletionStreaming(
+      'and the next page?',
+      new AbortController().signal,
+      'agent-key',
+      [],
+      () => undefined,
+      undefined,
+      ['att-1'],
+      'conv-a',
+    );
+    await vi.waitFor(() => expect(call).toHaveBeenCalled());
+    expect(call.mock.calls[0][0].docsgpt).toEqual({
+      attachments: ['att-1'],
+      conversation_id: 'conv-a',
+    });
+  });
+
+  it('starts a new conversation when given none', async () => {
+    const call = vi
+      .spyOn(conversationService, 'chatCompletions')
+      .mockResolvedValue(sse('[DONE]'));
+    void handleV1ChatCompletionStreaming(
+      'hello',
+      new AbortController().signal,
+      'agent-key',
+      [],
+      () => undefined,
+    );
+    await vi.waitFor(() => expect(call).toHaveBeenCalled());
+    expect(call.mock.calls[0][0].docsgpt).toBeUndefined();
+  });
 });

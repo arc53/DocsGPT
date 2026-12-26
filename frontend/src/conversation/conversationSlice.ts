@@ -224,6 +224,13 @@ const USE_V1_API = envVar('VITE_USE_V1_API') === 'true';
 
 let loadSeq = 0;
 let abortController: AbortController | null = null;
+
+// The agent key each conversation /v1 started in this session was created
+// for. A later question in that chat names it, so its turns (and the results
+// its tools store) stay in the conversation the tool step downloads from; an
+// id /v1 did not create for this key would be refused as not found.
+const v1ConversationKeys = new Map<string, string>();
+
 export function handleAbort() {
   if (abortController) {
     abortController.abort();
@@ -640,6 +647,7 @@ async function answerQuestion(
               if (currentState.conversation.conversationId === null) {
                 dispatch(conversationSlice.actions.setConversationId(data.id));
                 currentConversationId = data.id;
+                v1ConversationKeys.set(data.id, agentKey);
               }
             } else if (data.type === 'message_id') {
               if (data.conversation_id) {
@@ -748,6 +756,10 @@ async function answerQuestion(
         },
         undefined,
         attachmentIds.length > 0 ? attachmentIds : undefined,
+        currentConversationId &&
+          v1ConversationKeys.get(currentConversationId) === agentKey
+          ? currentConversationId
+          : undefined,
       );
     } else if (API_STREAMING) {
       await handleFetchAnswerSteaming(
