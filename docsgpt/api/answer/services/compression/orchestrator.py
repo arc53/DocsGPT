@@ -1,7 +1,7 @@
 """High-level compression orchestration."""
 
 import logging
-from typing import TYPE_CHECKING, Any, Dict, List, Optional
+from typing import TYPE_CHECKING, Any, Callable, Dict, List, Optional
 
 from docsgpt.api.answer.services.compression.service import CompressionService
 from docsgpt.api.answer.services.compression.threshold_checker import (
@@ -68,6 +68,7 @@ class CompressionOrchestrator:
         skip_failed_turns: bool = False,
         snapshot: str = NO_SNAPSHOT,
         unrecorded_summaries: bool = True,
+        before_compression: Optional[Callable[[List[Dict[str, Any]]], Any]] = None,
     ) -> CompressionResult:
         """
         Check if compression is needed and perform it if so.
@@ -94,6 +95,9 @@ class CompressionOrchestrator:
                 with; a saved summary that holds another is not used.
             unrecorded_summaries: Use saved summaries that don't say which
                 snapshot they hold (older ones).
+            before_compression: Given the original turns of the range right
+                before the summary's model call, when one is made. What it
+                raises is logged and never stops the compression.
 
         Returns:
             CompressionResult with summary and recent queries
@@ -186,6 +190,7 @@ class CompressionOrchestrator:
                 keep_recent_tokens=history_token_limit // 2 if history_full else None,
                 excluded_failed=excluded_failed,
                 history_snapshot=held,
+                before_compression=before_compression,
             ))
 
         except Exception as e:
@@ -215,6 +220,7 @@ class CompressionOrchestrator:
         persist_point: bool = True,
         excluded_failed: Optional[List[str]] = None,
         history_snapshot: Optional[str] = None,
+        before_compression: Optional[Callable[[List[Dict[str, Any]]], Any]] = None,
     ) -> CompressionResult:
         """
         Perform the actual compression operation.
@@ -237,6 +243,7 @@ class CompressionOrchestrator:
                 history; recorded on the point.
             history_snapshot: The share link's snapshot in what is
                 summarized; recorded on the point.
+            before_compression: See :meth:`compress_if_needed`.
 
         Returns:
             CompressionResult
@@ -344,6 +351,18 @@ class CompressionOrchestrator:
                 f"compressing queries {start_index}-{compress_up_to} of "
                 f"{queries_count}{on_top}"
             )
+
+            if before_compression is not None:
+                try:
+                    before_compression(
+                        [
+                            q
+                            for q in conversation.get("queries", [])[start_index : compress_up_to + 1]
+                            if not is_compression_summary_row(q)
+                        ]
+                    )
+                except Exception:
+                    logger.exception("Keeping the original messages before compression failed; compressing anyway")
 
             if persist_point:
                 metadata = compression_service.compress_and_save(

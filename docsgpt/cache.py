@@ -51,8 +51,9 @@ _CACHE_KEY_IGNORED_KWARGS = frozenset({"_usage_attachments", "_attachment_dispat
 # Kwargs that make the answer depend on provider-held state no key can
 # capture. ``previous_response_id`` chains a Responses API turn server
 # side, and a cache hit would also skip the ``_last_response_id``
-# bookkeeping the next turn needs — so skip the cache entirely.
-_CACHE_BYPASS_KWARGS = ("previous_response_id",)
+# bookkeeping the next turn needs — so skip the cache entirely. ``_skip_cache``
+# (``docsgpt.llm.base.SKIP_CACHE``) is a caller asking for that.
+_CACHE_BYPASS_KWARGS = ("previous_response_id", "_skip_cache")
 
 
 def _gen_kwargs_fingerprint(extra: dict | None) -> str:
@@ -84,7 +85,7 @@ def _gen_kwargs_fingerprint(extra: dict | None) -> str:
 
 
 def _bypasses_cache(extra: dict | None) -> bool:
-    """Whether a kwarg ties the call to provider-side conversation state."""
+    """Whether a kwarg ties the call to provider-side conversation state or asks for no caching."""
     if not extra:
         return False
     return any(extra.get(key) for key in _CACHE_BYPASS_KWARGS)
@@ -239,7 +240,7 @@ def _skips_cache(tools: list | None, extra: dict | None) -> bool:
     """Whether a generation call goes straight to the provider.
 
     The cache is off (``LLM_CACHE_ENABLED``), the call passes tools, or it is
-    tied to provider-side conversation state.
+    tied to provider-side conversation state or asks for no caching.
 
     Args:
         tools: The tool definitions passed to the call, or ``None`` when it has none.

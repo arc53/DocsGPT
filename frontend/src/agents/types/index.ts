@@ -246,6 +246,16 @@ export type AnalyticsConfig = {
   digest: boolean;
 };
 
+/** `agents.config.memory`: what the agent does with its Memory tool by itself. */
+export type MemoryConfig = {
+  /** Review each finished answer in the background and save what matters. */
+  update_after_conversation: boolean;
+  /** Save what matters from messages a summary is about to replace. */
+  save_before_compression: boolean;
+  /** Offer the Memory tool's search to the model. */
+  search: boolean;
+};
+
 export type AgentConfig = {
   guardrails?: GuardrailsConfig;
   /**
@@ -256,6 +266,7 @@ export type AgentConfig = {
   /** `tool_id:action` writes on the owner's accounts API-key callers may run. */
   api_write_allowlist?: string[];
   analytics?: AnalyticsConfig;
+  memory?: MemoryConfig;
   /** While on, the agent's API key works only from `allowed_origins`. */
   restrict_origins?: boolean;
   /** Origins (`https://example.com`) that may call the agent with its key. */

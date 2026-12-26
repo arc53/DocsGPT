@@ -490,6 +490,13 @@ describe('getToolChipLabel for built-in tools', () => {
         arguments: { old_path: '/a.md', new_path: '/b.md' },
       }),
     ).toBe(`${chip}memoryRename|/a.md`);
+    expect(
+      label({
+        tool_name: 'memory',
+        action_name: 'memory_search',
+        arguments: { query: 'trip budget' },
+      }),
+    ).toBe(`${chip}memorySearch`);
   });
 
   it('names a price check by symbol and currency', () => {

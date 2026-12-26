@@ -30,6 +30,10 @@ A turn that calls tools can fill the context window on its own, for example by r
 
 Editing or retrying a message removes the summaries that cover that message or anything after it, so the conversation does not keep a summary of turns that were replaced.
 
+### Saving memories first
+
+A summary loses detail. An agent with the Memory tool can save what will be needed later: turn on **Save memories before summarizing** in its **Advanced settings**. The original messages are stored before the summary is written and reviewed in the background, so compression doesn't wait for it. See [Memory](/Tools/memory#before-a-conversation-is-summarized).
+
 ## Configuration
 
 You can configure the compression behavior in your `.env` file or `docsgpt/core/settings/agents.py`:

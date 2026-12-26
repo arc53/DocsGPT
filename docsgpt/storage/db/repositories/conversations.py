@@ -25,6 +25,7 @@ from sqlalchemy.dialects.postgresql import JSONB, insert as pg_insert
 
 from docsgpt.storage.db.base_repository import like_escape, looks_like_uuid, row_to_dict
 from docsgpt.storage.db.models import conversations_table, conversation_messages_table
+from docsgpt.storage.db.repositories.memory_updates import MemoryUpdatesRepository
 from docsgpt.storage.db.serialization import PGNativeJSONEncoder
 
 logger = logging.getLogger(__name__)
@@ -1702,6 +1703,8 @@ class ConversationsRepository:
         # Include terminal rows: the reconciler may already have failed a
         # still-running stream. Every deleted producer must see cancellation.
         self.retired_message_ids = [str(row[0]) for row in retired]
+        # What the user took back is not remembered either.
+        MemoryUpdatesRepository(self._conn).withdraw(conversation_id, self.retired_message_ids)
         result = self._conn.execute(
             text(
                 "DELETE FROM conversation_messages "

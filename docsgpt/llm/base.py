@@ -54,6 +54,9 @@ _STREAM_RETRYABLE_TRANSPORT_ERRORS = RETRYABLE_TRANSPORT_ERRORS + (openai.APICon
 # a provider SDK that forwards kwargs verbatim.
 OUTPUT_TOKENS_WANTED = "_output_tokens_wanted"
 
+#: ``gen`` option that keeps a call out of the response cache; never sent to a provider.
+SKIP_CACHE = "_skip_cache"
+
 
 def _check_run_limits() -> None:
     """Refuse the next model call of the run in progress when one of its limits is used up.

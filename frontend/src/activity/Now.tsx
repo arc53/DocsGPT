@@ -7,6 +7,7 @@ import ScheduleStatusBadge from '../agents/schedules/StatusBadge';
 import {
   ArrowRight,
   Braces,
+  Brain,
   CalendarClock,
   CircleAlert,
   Clock,
@@ -97,7 +98,7 @@ import type {
 type Filter = 'all' | 'chats' | 'automations' | 'knowledge';
 
 const FILTER_KINDS: Record<Exclude<Filter, 'all'>, RunningKind[]> = {
-  chats: ['chat', 'job'],
+  chats: ['chat', 'job', 'memory'],
   automations: ['api', 'schedule', 'workflow', 'webhook'],
   knowledge: ['ingest'],
 };
@@ -120,6 +121,7 @@ const KIND_ICON: Record<RunningKind, LucideIcon> = {
   workflow: Workflow,
   webhook: Webhook,
   ingest: FileUp,
+  memory: Brain,
 };
 
 /** A row's leading tile: the muted icon tile, or a status-tinted one. */
@@ -241,7 +243,7 @@ export default function Now() {
         : null;
 
   const background = snapshot.running.filter(
-    (item) => item.kind === 'job',
+    (item) => item.kind === 'job' || item.kind === 'memory',
   ).length;
   // The first run still ahead: an overdue one is due now, not next.
   const next = snapshot.up_next.find(
@@ -305,6 +307,16 @@ export default function Now() {
           item.tool_label ?? item.tool_name,
           item.agent_name,
         );
+      case 'memory':
+        return meta(
+          kind,
+          item.agent_name,
+          item.status === 'processing'
+            ? t('activity.now.memory.saving')
+            : item.retrying
+              ? t('activity.now.memory.retrying')
+              : t('activity.now.memory.queued'),
+        );
       case 'schedule':
         return meta(
           kind,
@@ -348,6 +360,7 @@ export default function Now() {
     switch (item.kind) {
       case 'chat':
       case 'job':
+      case 'memory':
         if (item.conversation_id) navigate(`/c/${item.conversation_id}`);
         break;
       case 'schedule':
@@ -366,7 +379,7 @@ export default function Now() {
   };
 
   const canOpen = (item: RunningItem) =>
-    item.kind === 'chat' || item.kind === 'job'
+    item.kind === 'chat' || item.kind === 'job' || item.kind === 'memory'
       ? Boolean(item.conversation_id)
       : item.kind === 'workflow' ||
           item.kind === 'webhook' ||

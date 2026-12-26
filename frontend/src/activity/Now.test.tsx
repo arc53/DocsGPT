@@ -251,6 +251,30 @@ describe('Now page', () => {
     expect(container.textContent).toContain('activity.now.reconnect');
   });
 
+  it.each([
+    [{ status: 'pending' }, 'queued'],
+    [{ status: 'processing', retrying: true }, 'saving'],
+    [{ status: 'pending', retrying: true }, 'retrying'],
+  ])('says where a memory update is: %o', async (fields, state) => {
+    await render({
+      ...SNAPSHOT,
+      running: [
+        {
+          kind: 'memory',
+          id: 'u1',
+          title: 'Trip',
+          conversation_id: 'c1',
+          agent_name: 'Desk',
+          started_at: new Date().toISOString(),
+          ...fields,
+        },
+      ],
+    });
+    const row = container.querySelector('li[data-kind="memory"]')!;
+    expect(row.textContent).toContain('Trip');
+    expect(row.textContent).toContain(`activity.now.memory.${state}`);
+  });
+
   it("asks a team's Admins to reconnect the team's broken account, and nobody else", async () => {
     const teamStore = (actions: string[]) => {
       const store = configureStore({

@@ -249,6 +249,42 @@ def _running_jobs(conn: Connection, user_id: str, team_id: Optional[str] = None)
     return out
 
 
+def _running_memory_updates(conn: Connection, user_id: str, team_id: Optional[str] = None) -> List[Dict[str, Any]]:
+    """Automatic memory updates (``docsgpt/memory``) queued or being worked on in one workspace.
+
+    ``status`` is ``pending`` or ``processing``; ``retrying`` marks one whose last try failed.
+    """
+    rows = query_rows(
+        conn,
+        """
+        SELECT j.*, c.name AS conversation_name, a.name AS agent_name
+        FROM memory_updates j
+        LEFT JOIN conversations c ON c.id = j.conversation_id
+        LEFT JOIN agents a ON a.id = j.agent_id
+        WHERE j.user_id = :user_id AND j.status IN ('pending', 'processing')
+          AND {update_in_workspace}
+        ORDER BY j.created_at ASC
+        LIMIT :limit
+        """.format(update_in_workspace=in_workspace_sql(_JOB_TEAM)),
+        {"user_id": user_id, "limit": PER_KIND_LIMIT, **workspace_params(team_id)},
+    )
+    return [
+        {
+            "kind": "memory",
+            "id": str(r["id"]),
+            "conversation_id": _str(r.get("conversation_id")),
+            "conversation_name": r.get("conversation_name"),
+            "title": r.get("conversation_name") or None,
+            "agent_id": _str(r.get("agent_id")),
+            "agent_name": r.get("agent_name"),
+            "status": r.get("status"),
+            "retrying": bool(r.get("error")),
+            "started_at": _iso(r.get("created_at")),
+        }
+        for r in rows
+    ]
+
+
 def _running_schedule_runs(conn: Connection, user_id: str, team_id: Optional[str] = None) -> List[Dict[str, Any]]:
     """Scheduled runs pending or running in one workspace, oldest slot first."""
     rows = query_rows(
@@ -966,7 +1002,7 @@ def _up_next(conn: Connection, user_id: str, now: datetime, team_id: Optional[st
 
 
 def _failed_last_day(conn: Connection, user_id: str, team_id: Optional[str] = None) -> int:
-    """How many scheduled runs and background jobs of one workspace failed in the last 24 hours.
+    """How many scheduled runs, background jobs and memory updates of one workspace failed in the last 24 hours.
 
     A scheduled run that ended at an Ask a Person step because its request
     expired or was cancelled is not counted: History shows it as such, not as
@@ -991,6 +1027,11 @@ def _failed_last_day(conn: Connection, user_id: str, team_id: Optional[str] = No
                LEFT JOIN agents a ON a.id = j.agent_id
                WHERE j.user_id = :user_id AND j.status IN ('failed', 'lost')
                  AND COALESCE(j.finished_at, j.last_updated_at) > now() - interval '24 hours'
+                 AND {job_in_workspace})
+            + (SELECT COUNT(*) FROM memory_updates j
+               LEFT JOIN conversations c ON c.id = j.conversation_id
+               LEFT JOIN agents a ON a.id = j.agent_id
+               WHERE j.user_id = :user_id AND j.status = 'failed' AND j.finished_at > now() - interval '24 hours'
                  AND {job_in_workspace})
             """.format(
                 schedule_in_workspace=in_workspace_sql(schedule_team_sql()),
@@ -1083,6 +1124,7 @@ def build_now(
     if sees_agent_traffic:
         running += _running_api(conn, owner)
     running += _running_jobs(conn, user_id, team_id)
+    running += _running_memory_updates(conn, user_id, team_id)
     running += _running_schedule_runs(conn, user_id, team_id)
     running += _waiting_tool_runs(conn, user_id, team_id)
     if team_id is None:

@@ -215,7 +215,7 @@ const FIXED_ACTIVITY: Record<string, string> = {
 /**
  * A call to one of the bundled tools, named by what it did and to what:
  * "Read wiki page /sales/pricing.md", "Added todo “…”", "Updated the note",
- * "Saved /plan.md to memory", "Checked the BTC price in EUR".
+ * "Saved /plan.md to memory", "Searched memory", "Checked the BTC price in EUR".
  */
 function describeBuiltInCall(toolCall: ToolCallsType): ToolActivity | null {
   const { tool_name, action_name, arguments: args } = toolCall;
@@ -240,6 +240,8 @@ function describeBuiltInCall(toolCall: ToolCallsType): ToolActivity | null {
   if (tool_name === 'notes' && NOTE_WRITES.has(action_name))
     return { key: 'noteUpdate' };
   if (tool_name === 'memory') {
+    // What was searched for can be personal: it shows once the call is opened.
+    if (action_name === 'memory_search') return { key: 'memorySearch' };
     const path = argText(args, 'path') || argText(args, 'old_path');
     if (!path) return null;
     if (action_name === 'memory_view')

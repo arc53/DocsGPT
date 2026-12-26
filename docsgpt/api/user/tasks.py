@@ -1576,6 +1576,43 @@ def cleanup_request_logs(self) -> dict:
     return result
 
 
+@celery.task(bind=True, acks_late=True, ignore_result=True, soft_time_limit=1500, time_limit=1560)
+def update_memory(self, update_id):
+    """Run one queued automatic memory update (``docsgpt/memory``).
+
+    Celery does not retry it: the update's row keeps its own attempts, and
+    delivering the task twice is safe, as a row is claimed under a lease. It
+    keeps no result: the row is the record, and nothing reads another.
+    """
+    from docsgpt.memory.processor import process
+
+    return process(update_id)
+
+
+@celery.task(bind=True, acks_late=False)
+def sweep_memory_updates(self):
+    """Queue the memory updates whose task was lost, whose worker died or whose retry is due."""
+    from docsgpt.core.settings import settings
+    if not settings.POSTGRES_URI:
+        return {"queued": 0, "skipped": "POSTGRES_URI not set"}
+
+    from docsgpt.memory.processor import sweep
+
+    return sweep()
+
+
+@celery.task(bind=True, acks_late=False)
+def cleanup_memory_updates(self):
+    """Delete finished memory updates past their retention; the memories they saved stay."""
+    from docsgpt.core.settings import settings
+    if not settings.POSTGRES_URI:
+        return {"deleted": 0, "skipped": "POSTGRES_URI not set"}
+
+    from docsgpt.memory.processor import cleanup
+
+    return cleanup()
+
+
 @celery.task(bind=True, acks_late=False)
 def cleanup_orphan_memories(self):
     """Sweep orphan memories left by the 0009 FK-to-trigger orphan window.

@@ -556,9 +556,10 @@ and puts their results in the `tools` namespace. How it decides what to run:
 
 - **Only named actions run.** `{{ tools.memory.memory_view }}` runs the memory
   tool's `memory_view` action. A bare `{{ tools.<tool> }}`, also in an
-  `{% if %}`, runs every action of that tool that the next rule allows. A tool
-  the template doesn't name never runs, the default tools such as memory
-  included.
+  `{% if %}`, runs every action of that tool that the next rule allows. The memory
+  tool's `memory_search` is the exception: `{{ tools.memory }}` lists the memory
+  files, and searches them only when the action has a saved query. A tool the
+  template doesn't name never runs, the default tools such as memory included.
 - **Only actions that read, and ask nobody.** An action runs when its code marks
   it read-only, it is switched on and it isn't set to ask first; anything else
   renders empty, in your own chats too. So `{{ tools.notes }}` reads the note and

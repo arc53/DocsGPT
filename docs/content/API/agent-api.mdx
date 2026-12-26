@@ -425,7 +425,7 @@ The owner allows actions in the agent's **Access details > Changes others can ma
 - Only the owner can change the list. When a team editor updates the agent, the stored list is kept whatever the request sends.
 - An allowed action runs **without an approval prompt** for these callers, even if the tool asks for approval in the owner's chats.
 
-`config` holds `api_write_allowlist` next to the agent's [allowed origins](#restricting-which-websites-can-use-the-key), its [guardrails](/Agents/guardrails), its insights settings, its [`context_window_limit`](/Agents/context-compression#per-agent-context-limit), its [`history_token_limit`](/Agents/context-compression#per-agent-history-limit) and its [`unattended_approvals`](/Agents/basics#core-components-of-an-agent), and `PUT /api/update_agent/<agent_id>` replaces the whole `config`. Read it first and send it all back, or you clear the rest:
+`config` holds `api_write_allowlist` next to the agent's [allowed origins](#restricting-which-websites-can-use-the-key), its [guardrails](/Agents/guardrails), its insights settings, its [`context_window_limit`](/Agents/context-compression#per-agent-context-limit), its [`history_token_limit`](/Agents/context-compression#per-agent-history-limit), its [`memory`](/Tools/memory#memory-settings-of-an-agent) switches and its [`unattended_approvals`](/Agents/basics#core-components-of-an-agent), and `PUT /api/update_agent/<agent_id>` replaces the whole `config`. Read it first and send it all back, or you clear the rest:
 
 ```python
 import requests

@@ -2066,6 +2066,35 @@ describe('NewAgent form', () => {
   };
   const sentConfig = () =>
     JSON.parse(mocks.updateAgent.mock.calls[0][1].get('config') as string);
+  it('saves one memory switch without changing the others', async () => {
+    await renderEdit({
+      allowed_actions: ['edit', 'view'],
+      config: {
+        api_write_allowlist: ['t:a'],
+        memory: {
+          update_after_conversation: true,
+          save_before_compression: false,
+          search: false,
+        },
+      },
+    });
+    await openAdvanced();
+    await click(
+      container.querySelector<HTMLButtonElement>(
+        '[data-memory-switch="save_before_compression"] [role="switch"]',
+      )!,
+    );
+    await click(buttonByText('agents.form.buttons.save'));
+    expect(sentConfig()).toMatchObject({
+      api_write_allowlist: ['t:a'],
+      memory: {
+        update_after_conversation: true,
+        save_before_compression: true,
+        search: false,
+      },
+    });
+  });
+
   const withModel = (contextWindow: number) => {
     mocks.models = [
       { id: 'm1', display_name: 'Model One', context_window: contextWindow },
@@ -3305,9 +3334,14 @@ describe('NewAgent drafter', () => {
     await renderEdit(['edit', 'publish', 'use', 'view']);
     // The Advanced panel draws the switch once open.
     await click(buttonByText('agents.form.sections.advanced')!);
+    // Memory search is the one setting that is on by default.
+    const search = container.querySelector<HTMLButtonElement>(
+      '[data-memory-switch="search"] [role="switch"]',
+    )!;
+    expect(search.getAttribute('aria-checked')).toBe('true');
     const switches = Array.from(
       container.querySelectorAll<HTMLButtonElement>('[role="switch"]'),
-    );
+    ).filter((s) => s !== search);
     expect(switches.length).toBeGreaterThan(0);
     for (const s of switches)
       expect(s.getAttribute('aria-checked')).toBe('false');

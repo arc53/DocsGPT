@@ -59,6 +59,9 @@ const KNOWN_TYPES: ReadonlySet<string> = new Set([
   // Background jobs and notifications (docsgpt/background, docsgpt/notifications);
   // consumed by backgroundJobs/ and the conversation listener.
   'job.updated',
+  // An agent's automatic memory update was queued, started or ended
+  // (docsgpt/memory/events.py); consumed by activitySlice (Now, History).
+  'memory.updated',
   'conversation.continued',
   // A listed chat got its generated title; consumed by the conversation listener.
   'conversation.renamed',

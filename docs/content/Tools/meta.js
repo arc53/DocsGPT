@@ -9,6 +9,7 @@ export default {
     'artifacts-and-code-execution',
     'background-jobs',
     'large-toolsets',
+    'memory',
     'monitors',
     'remote-device',
     'creating-a-tool',

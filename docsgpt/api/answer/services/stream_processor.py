@@ -64,7 +64,14 @@ from docsgpt.agents.prompt_tools import prompt_tool_values
 from docsgpt.agents.tools.ask_user import is_awaiting_answer, offered_questions
 from docsgpt.agents.tools.wiki import apply_resume_caller_rules, outside_edits_allowed
 from docsgpt.core.settings import settings
-from docsgpt.guardrails.config import AgentConfig, context_window_limit_of, history_token_limit_of
+from docsgpt.guardrails.config import (
+    AgentConfig,
+    context_window_limit_of,
+    history_token_limit_of,
+    memory_config_of,
+)
+from docsgpt.memory.capture import capture_messages
+from docsgpt.memory.settings import run_scope
 from sqlalchemy import text as sql_text
 
 from docsgpt.storage.db.base_repository import looks_like_uuid
@@ -1320,6 +1327,26 @@ class StreamProcessor:
                 return index - 1
         return len(queries) - 1
 
+    def _keep_for_memory(self, turns: List[Dict[str, Any]]) -> None:
+        """Keep the turns a compression is about to summarize, for the agent's memory (``docsgpt.memory``).
+
+        The ``before_compression`` callback of ``compress_if_needed``, which
+        logs what this raises and compresses anyway. Does nothing when the
+        agent does not save before compression or this caller's run must not.
+
+        Args:
+            turns: The original turns of the range.
+        """
+        if not memory_config_of(self.agent_config.get("config")).save_before_compression:
+            return
+        scope = run_scope(
+            user_id=self.initial_user_id,
+            agent_id=self.agent_id,
+            external_caller=bool(self.agent_config.get("external_api_caller")),
+            public_link_caller=bool(self.agent_config.get("public_link_caller")),
+        )
+        capture_messages(scope, turns, conversation_id=self.conversation_id)
+
     def _handle_compression(self, conversation: Dict[str, Any]):
         """Handle conversation compression logic using orchestrator."""
         try:
@@ -1340,6 +1367,7 @@ class StreamProcessor:
                 skip_failed_turns=bool(self.share_link_id),
                 snapshot=snapshot_id(self.share_link_id, self._link_snapshot),
                 unrecorded_summaries=not self.share_link_id,
+                before_compression=self._keep_for_memory,
             )
 
             if not result.success:
@@ -3468,6 +3496,9 @@ class StreamProcessor:
         # And with the agent's own tool script choice, so an agent that turned scripts off isn't offered them.
         if isinstance(agent_config.get("tool_script"), dict):
             resumed_config["tool_script"] = agent_config["tool_script"]
+        # And with its memory switches, so the finished turn is reviewed as one that never paused.
+        if isinstance(agent_config.get("memory"), dict):
+            resumed_config["memory"] = agent_config["memory"]
         # And with its own tool round cap, turn deadline and search limit (read leniently on the agent).
         saved_limits = agent_config.get("loop_limits")
         if isinstance(saved_limits, dict):

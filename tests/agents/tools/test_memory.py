@@ -41,7 +41,7 @@ class _FakeMemoriesRepo:
             }
         return self._store[key]
 
-    def get_by_path(self, user_id, tool_id, path):
+    def get_by_path(self, user_id, tool_id, path, *, for_update=False):
         return self._store.get((user_id, tool_id, path))
 
     def list_by_prefix(self, user_id, tool_id, prefix):
@@ -550,7 +550,8 @@ class TestMemoryToolMetadata:
         assert "memory_insert" in action_names
         assert "memory_delete" in action_names
         assert "memory_rename" in action_names
-        assert len(meta) == 6
+        assert "memory_search" in action_names
+        assert len(meta) == 7
 
     def test_config_requirements(self, memory_tool):
         assert memory_tool.get_config_requirements() == {}

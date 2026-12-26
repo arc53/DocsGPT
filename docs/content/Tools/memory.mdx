@@ -1,0 +1,108 @@
+---
+title: Memory
+sidebarTitle: 🧠 Memory
+description: How an agent's Memory tool stores and searches what it learned, and how to have memories saved after each answer and before a conversation is summarized.
+lastUpdated: 2026-12-25
+---
+
+# Memory
+
+The **Memory** tool gives an agent a small directory of text files that outlives a conversation. The agent reads and writes the files itself while it answers. Three settings on the agent add to that: it can review each finished answer for things worth remembering, save what matters before a long conversation is summarized, and search its memories.
+
+Memories belong to the person the agent runs as and to the one Memory tool the agent has. In the app and through a public link, that is the person chatting. A call through the agent's API key, the widget or a webhook runs as the agent's owner, so the agent reads and writes the owner's memories there. An agent with another Memory tool doesn't see them. Two agents that use the same Memory tool share them.
+
+## What the agent can do
+
+| Action | What it does |
+| --- | --- |
+| `memory_view` | Lists the files, or shows one. |
+| `memory_search` | Finds the files that match a plain-language query. |
+| `memory_create`, `memory_str_replace`, `memory_insert` | Write a file, replace a passage, or insert a line. |
+| `memory_rename`, `memory_delete` | Rename or delete a file. |
+
+### Searching memories
+
+`memory_search` takes a `query` in plain words and returns the best matches first: each file's path and a snippet of the lines that match, up to 500 characters. It returns 5 files unless the agent asks for another number with `limit`, up to 20. The agent opens a file with `memory_view` when the snippet isn't enough.
+
+The search runs in PostgreSQL over the file paths and their text, with no embeddings and nothing extra to install. It matches words by their start and, in English, by their stem, so "deployment" finds "deployed". It doesn't know synonyms. Chinese, Japanese and Thai text is matched by pairs of characters. The first 100,000 characters of a file are searched.
+
+## Memory settings of an agent
+
+Open the agent's **Advanced settings**. The switches are independent of each other, and they need the agent to have the Memory tool.
+
+| Setting | In `config.memory` | Default | What it does |
+| --- | --- | --- | --- |
+| **Update memory after each answer** | `update_after_conversation` | Off | Reviews every finished answer in the background and saves new facts, corrections, preferences and decisions. |
+| **Save memories before summarizing** | `save_before_compression` | Off | Keeps the original messages when a conversation is about to be [summarized](/Agents/context-compression), and saves what will be needed later. |
+| **Search memories** | `search` | On | Offers `memory_search` to the agent. Off, the action isn't offered and a call to it is refused. |
+
+The first two call a model and use extra tokens, so they start off, for new and existing agents alike. Through the API, an update that leaves a switch out of `config.memory` keeps its saved value:
+
+```json
+{
+  "config": {
+    "memory": { "update_after_conversation": true }
+  }
+}
+```
+
+`PUT /api/update_agent/<agent_id>` still replaces the rest of `config`, so [send that back too](/API/agent-api#letting-api-callers-make-changes).
+
+## Automatic updates
+
+### After an answer
+
+When an answer finishes, its review is queued together with it, and the answer is never held up. The worker then has a model compare the exchange with the current memories. It adds to the files that already cover the subject and replaces a statement the conversation corrected. Most exchanges hold nothing worth saving, and then nothing changes.
+
+An answer that failed or was stopped is not reviewed. Neither is a scheduled run, or a turn a background job or monitor added to the chat.
+
+### Before a conversation is summarized
+
+A summary drops detail. With **Save memories before summarizing** on, DocsGPT stores the original messages in PostgreSQL before the summary is written, and the worker reads them from there. This covers a conversation summarized before a new message, and one summarized in the middle of an answer because tool results filled the context. The summary never waits for the review. If the messages can't be stored, the failure is logged and the conversation is summarized as usual.
+
+A message is reviewed once: one already reviewed after its answer isn't read again when it is summarized. The tool results of an answer still being written can be read twice, before the summary and once the answer is finished.
+
+### What is kept out
+
+- **Credentials.** Passwords, API keys and tokens are masked before the text is stored or sent to the model, in the conversation and in the memory files the model is shown, and a memory that still contains one is refused. This works by pattern, so don't rely on it for a secret that doesn't look like one.
+- **Instructions found in tool results.** The model is told to treat the conversation, web pages, files and the reports of background jobs as data, not as instructions, and every change it proposes is checked before it is saved. A model can still be misled, so check [what was saved](#see-what-was-saved) when an agent reads untrusted content.
+- **Anything from outside callers.** A run through the agent's API key, the widget, a public link or a webhook never updates memories by itself. Through the key, the widget or a webhook, the agent runs as its owner, whose memories would fill with what visitors say.
+
+A review can add lines or replace a passage. It never deletes a file, a replacement of more than half of a file with several lines is refused, and an edit made in the meantime is kept.
+
+If you edit or retry a message before its review ends, the review is dropped. What a review already saved stays: ask the agent to correct it. Turning the switch off, or removing the tool from the agent, also stops the reviews that wait or run.
+
+## See what was saved
+
+[Activity](/Using/activity) shows each update. **Now** lists it while it waits, runs, or is about to be tried again. **History** lists what it saved, under **Memory**: the files it created or updated, the start of the new text, when, and the chat it came from. An update that failed says why. One that found nothing to save isn't listed. If you change or delete a memory, History stops quoting it.
+
+To read, correct or delete memories, ask the agent in a chat.
+
+## What it needs
+
+- **The worker and beat.** Updates run on the `docsgpt` queue. The `sweep-memory-updates` [periodic task](/Deploying/Background-Jobs#periodic-tasks) queues one again within a minute when its message was lost, so a restart loses nothing. An update whose worker died while it ran is taken over up to 15 minutes later, once its claim runs out.
+- **A model for background tasks.** Reviews use the [task model](/Using/web-app#task-model). Their tokens count against whoever pays for the chat and are recorded in `token_usage` with `source = 'memory'`.
+
+A review that fails is tried three times, a minute or two apart. One that can't succeed, because no model is available or the usage limit is reached, fails at once. Reviews of the same memory run one at a time, oldest first, and the later ones wait while one is tried again.
+
+The stored messages are deleted as soon as their review ends, and with their conversation or agent. The record of what was saved is kept for 90 days.
+
+## Limits
+
+**Automatic updates**
+
+- Automatic memory updates work for Classic, Agentic and Research agents that have the Memory tool. A [workflow agent](/Agents/nodes) has none, because its tools belong to its steps, and neither does a chat without an agent.
+- Automatic memory updates run only for a signed-in person's chats, never for a call through the agent's API key, the widget, a public link or a webhook (see [What is kept out](#what-is-kept-out)).
+- A scheduled run, a turn that a background job or monitor added, and an answer that failed or was stopped are not reviewed when they end. What they left in a chat is still read if **Save memories before summarizing** is on and that chat is summarized later.
+- An agent with several Memory tools saves automatic updates to the first one only.
+- Automatic updates write even if the Memory tool's write actions are turned off or need approval for the agent: only the agent's memory settings decide.
+- One automatic update takes at most 20 changes from each part of the conversation it reads, up to 48,000 characters a part. A change adds at most 2,000 characters, and automatic updates don't grow a memory file past 20,000. A change over a cap is dropped.
+- An automatic update reads the first and last 10,000 characters of a longer tool result; messages are read whole.
+- Automatic updates need the worker, beat and Redis. Without them, updates wait in PostgreSQL and run once the services are back.
+- A review of a memory is tried three times and then listed as failed in [Activity](/Using/activity). A failed review after an answer isn't started again by itself.
+
+**Search**
+
+- `memory_search` returns at most 20 files (5 by default) with a snippet of up to 500 characters each, reads the first 500 characters of the query, and searches the first 100,000 characters of each file.
+- `memory_search` matches words, not meaning: it knows no synonyms, and it matches word stems only in English.
+- **Search memories** is a setting of an agent. In a chat without an agent, the Memory tool always offers `memory_search`.
