@@ -302,5 +302,7 @@ Before opening a PR:
 - run the relevant validation commands above
 - confirm backend changes still work end-to-end after ingesting sample data when applicable
 - clearly summarize user-visible behavior changes
+- when the change alters a cap, a default or what a feature supports, update the `## Limits` section of that
+  feature's docs page in the same PR (`docs/AGENTS.md`, "The Limits section")
 - mention any config, dependency, or deployment implications
 - Ask your user to attach a screenshot or a video to it

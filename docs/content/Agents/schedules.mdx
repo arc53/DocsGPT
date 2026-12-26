@@ -2,6 +2,7 @@
 title: Agent Schedules
 sidebarTitle: ⏰ Schedules
 description: Run an agent on a timer - recurring schedules and one-time tasks from the Schedules tab, tasks set from chat with the Scheduling tool, the run log, auto-pause, the REST API, the operator limits, and the beat scheduler every schedule needs.
+website: /product/agents
 lastUpdated: 2026-12-01
 ---
 
@@ -25,7 +26,7 @@ Nothing fires unless a Celery **beat** scheduler is running. The Docker Compose 
 3. Give it a name (optional) and pick a **Frequency**: **Once**, **Hourly**, **Daily**, **Weekdays** (Monday to Friday), **Weekly**, **Monthly** or **Yearly**. Set the day or date and the time (**At**; for **Hourly**, the minute past each hour), and pick a **Timezone**.
 4. In **Instructions**, write what the agent should do on each run, as you would type it in a chat. Include any delivery step, such as "post the summary to Slack".
 5. If the agent has tools with actions that need approval, they are listed under **Tools that need approval**, all unticked. Tick a tool only if the schedule should use its approval-gated actions without asking; see [Tools in a scheduled run](#tools-in-a-scheduled-run).
-6. Select **Create task**.
+6. Select **Create**.
 
 The tab lists **Recurring** schedules and **One-time tasks** separately, with each schedule's next run, last run and status. What you can do depends on the schedule:
 
@@ -74,7 +75,7 @@ A run ends in one of these statuses:
 | --- | --- |
 | **Success** | The run finished and produced an answer, tool calls or workflow steps, even if a tool call was refused along the way. |
 | **Failed** | The run raised an error, was refused a tool and ended without an answer (`tool_not_allowed`), went over the agent's limit or the schedule's token budget (`budget_exceeded`), stopped because its payer ran out of allowance during the run (`payer_out_of_allowance`, see [Paid by and paused schedules](#paid-by-and-paused-schedules)), produced nothing at all (`empty_output`), or the agent said it can't do the task (`cannot_complete`, see [below](#when-the-agent-cant-do-the-task)). |
-| **Timeout** | The run went past `SCHEDULE_RUN_TIMEOUT`. |
+| **Timed out** | The run went past `SCHEDULE_RUN_TIMEOUT`. |
 | **Skipped** | The run didn't start: the previous run was still in progress, or, for a recurring schedule, an earlier run is still waiting for someone's answer at an [Ask a Person](/Agents/nodes#ask-a-person-node) step or a tool approval (`overlap`), the scheduler was down past the due time plus `SCHEDULE_MISFIRE_GRACE` (`missed`), or the schedule is paused for its payer (`payer_out_of_allowance`, `payer_left`, `no_payer` or `owner_inactive`, see [Paid by and paused schedules](#paid-by-and-paused-schedules)). |
 
 One-time tasks have a run log too, so a finished task shows its result. Every scheduled run also appears in **Settings → Logs** with the type **Scheduled**, with its execution trace, and, for a schedule with an agent, in the agent's Logs tab; over the API, use `GET /api/schedules/<id>/runs`. A run's details link to its conversation with **Open conversation**.
@@ -118,7 +119,7 @@ Tasks set in an agent's chat follow the agent's model settings when they run.
 
 The chat shows a card for each task with a **Cancel task** button. Tasks set in an agent's chat also appear under **One-time tasks** in the agent's Schedules tab; tasks set in a chat without an agent appear under **Created in chat** in **Activity → Schedules**. The tool sets one-time tasks only; for a recurring schedule, use the Schedules tab.
 
-A task set from chat pre-approves only the tools whose actions never need approval. Tool calls that need approval are refused when it runs.
+A task set from chat pre-approves only the tools whose actions never need approval. Tool calls that need approval are refused when it runs, unless the task is on an agent set to **Ask in Activity and wait**.
 
 ## Who owns a schedule and who pays for it
 
@@ -214,16 +215,27 @@ Schedule changes are also published on the [realtime events](/API/realtime-event
 
 ## Limits
 
+- Schedules fire only while a Celery beat scheduler runs. A recurring run due while it was down for longer than `SCHEDULE_MISFIRE_GRACE` is skipped as `missed`; a one-time task runs late instead.
+- The web app's schedule form offers **Once**, **Hourly**, **Daily**, **Weekdays**, **Weekly**, **Monthly** and **Yearly**. Any other cadence, such as every 6 hours or three days a week, needs a cron expression set through the [REST API](#rest-api).
+- A schedule can't switch between one-time and recurring after it is created.
+- One run of a schedule runs at a time. A recurring schedule's due run is skipped as `overlap` while the previous run is still running or an earlier run waits for someone's answer; a one-time task that comes due during a **Run now** of it waits for that run to finish.
+- A scheduled run has nobody to approve a tool call. An action that needs approval runs only when its tool is ticked under **Tools that need approval**, or when a Classic or Agentic agent set to **Ask in Activity and wait** gets it approved there, and tools that run in the browser are always refused. See [Tools in a scheduled run](#tools-in-a-scheduled-run).
+- The **Scheduling** tool sets one-time tasks only, and it is never available in a scheduled or webhook run. In a team workspace it works only in a chat with an agent, and it sets a task on a team's agent only for the team's Editors and up; otherwise it refuses.
+- The output of a recurring schedule, or of a one-time task created in the Schedules tab, stays in the run log and isn't added to a conversation. The run log keeps the first 24,000 characters of a run's output. See [Where the output goes](#where-the-output-goes).
+- A scheduled run of a Classic, Agentic or Research agent that isn't tied to a chat saves no files: files the Code Executor writes are not kept, and the Artifact tool can't create a document.
+- A schedule's `token_budget` is checked when the run ends, so it marks an overspent run as failed but doesn't cut it short.
+- `SCHEDULE_RUN_TIMEOUT` can't stop a run on a worker that uses Celery's solo pool, the default of `docsgpt worker` on macOS and Windows: the run goes on until it finishes.
+- Only a schedule on a team agent can be taken over, and not with a personal access token. See [Take over](#take-over).
+
 Operators set these in `.env`. See the [settings reference](/Deploying/Settings-Reference) for the full list.
 
 | Setting | Default | Effect |
 | --- | --- | --- |
 | `SCHEDULE_MIN_INTERVAL` | `900` | Shortest gap between recurring runs, in seconds. A cron expression that fires more often is rejected. `0` removes the limit. |
 | `SCHEDULE_MAX_PER_USER` | `50` | Active and paused schedules one user can have. `0` removes the limit. |
-| `SCHEDULE_RUN_TIMEOUT` | `600` | Seconds one run may take before it stops with **Timeout**. |
-| `SCHEDULE_MISFIRE_GRACE` | `60` | Seconds past its due time that a recurring run may still start, for example after the scheduler was down. Later ones are skipped as `missed`. |
+| `SCHEDULE_RUN_TIMEOUT` | `600` | Seconds one run may take before it stops with **Timed out** (at least 30). |
+| `SCHEDULE_MISFIRE_GRACE` | `60` | Seconds past its due time that a recurring run may still start, for example after the scheduler was down. Later ones are skipped as `missed`. `0` turns the check off, so late runs still start. |
 | `SCHEDULE_AUTOPAUSE_FAILURES` | `3` | Failures in a row that pause a recurring schedule. `0` turns auto-pause off. |
-| `SCHEDULE_NOTIFY_RECURRING_FAILURES` | `false` | Also notify the owner of a recurring schedule on its first failed run in a row, not only when it pauses itself. |
-| `SCHEDULE_ONCE_MAX_HORIZON` | `31536000` | How far ahead a one-time task can be set, in seconds (one year). |
+| `SCHEDULE_ONCE_MAX_HORIZON` | `31536000` | How far ahead a one-time task can be set, in seconds (one year). `0` removes the limit. |
 | `SCHEDULE_DISPATCHER_INTERVAL` | `30` | Seconds between checks for due schedules (at least 15). |
 | `SCHEDULE_RUN_OUTPUT_RETENTION_DAYS` | `90` | Run log entries older than this are deleted, except the latest 50 of each schedule. |

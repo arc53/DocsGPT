@@ -65,6 +65,10 @@ that already exists.
 - `scripts/check-dates.mjs`: checks every page's `lastUpdated` date (`npm run dates:check`).
 - `scripts/sync-dates.mjs`: dates the pages whose content changed on `main` (`npm run dates:sync`).
 - `scripts/check-generated.mjs`: fails when a pull request changes a generated file.
+- `scripts/check-limits.mjs`: fails when a feature page has no `## Limits` section
+  (`npm run limits:check`); [AGENTS.md](AGENTS.md) says which pages need one and what goes in it.
+- `scripts/check-website.mjs`: checks the pages' `website` links to www.docsgpt.cloud against
+  `lib/website-pages.json` and the website's sitemap (`npm run website:check`).
 
 ## Page frontmatter
 
@@ -80,6 +84,11 @@ whose date was changed; it notes, without failing, each page that will be re-dat
 ```bash
 npm run dates:check
 ```
+
+A page may also set `website`, the route of the [www.docsgpt.cloud](https://www.docsgpt.cloud)
+page that presents the same feature (`website: /product/agents`). The page then ends with a
+link to it. The routes a page may name, and each link's text, are in `lib/website-pages.json`;
+[AGENTS.md](AGENTS.md) says when a page gets one.
 
 ## Generated pages
 

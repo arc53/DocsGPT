@@ -60,6 +60,7 @@ from docsgpt.core.model_utils import (
     resolve_dispatch_provider,
 )
 from docsgpt.agents.client_capabilities import FORMS, parse_capabilities
+from docsgpt.agents.prompt_tools import prompt_tool_values
 from docsgpt.agents.tools.ask_user import is_awaiting_answer, offered_questions
 from docsgpt.agents.tools.wiki import apply_resume_caller_rules, outside_edits_allowed
 from docsgpt.core.settings import settings
@@ -307,10 +308,6 @@ def is_preset_prompt_id(prompt_id: Any) -> bool:
     """
     pid = str(prompt_id)
     return is_composed_preset(pid) or pid in _PROMPT_PRESETS_WITHOUT_ROW
-
-# Tools whose approval is decided per call from live state, not the stored
-# ``require_approval`` flags (see ``ToolExecutor.check_pause``).
-_LIVE_APPROVAL_TOOLS = frozenset({"remote_device", "code_executor"})
 
 
 def authorized_prompt_id(
@@ -637,6 +634,34 @@ def wiki_tool_config(
     return None
 
 
+def unattended_wiki_config(
+    conn: Any,
+    source_ids: List[Any],
+    user_id: Optional[str],
+    *,
+    endpoint: Optional[str],
+    external_caller: bool,
+    public_link_caller: bool,
+) -> Optional[Dict[str, Any]]:
+    """The WikiTool config of a headless run or a workflow's step, which can't stop to ask, or None.
+
+    A webhook's input comes from whoever holds its URL, and a run for an API
+    key, a widget or a public link (a schedule set through one included) is
+    that caller's. Such a run edits only when the wiki's owner allows outside
+    edits. Nobody can approve an edit here, so no action waits for one.
+
+    Args:
+        conn: An open database connection.
+        source_ids: The run's or the step's source ids, in order.
+        user_id: Whose rights to the wiki the run has, and whose its edits are.
+        endpoint: The run's endpoint (``webhook``, ``schedule``, ``stream``...).
+        external_caller: The run is for an API-key or widget caller.
+        public_link_caller: The run is for someone who uses the agent's public link.
+    """
+    outside_caller = bool(external_caller or public_link_caller or endpoint == "webhook")
+    return wiki_tool_config(conn, source_ids, {"sub": user_id}, outside_caller=outside_caller)
+
+
 T = TypeVar("T")
 
 
@@ -845,7 +870,6 @@ class StreamProcessor:
         self.prompt_renderer = PromptRenderer()
         self._prompt_content: Optional[str] = None
         self._persona: Optional[str] = None
-        self._required_tool_actions: Optional[Dict[str, Set[Optional[str]]]] = None
         self.compressed_summary: Optional[str] = None
         self.compressed_summary_tokens: int = 0
         # When the conversation's history was last compressed (DB point or
@@ -2966,126 +2990,18 @@ class StreamProcessor:
     def pre_fetch_tools(self) -> Optional[Dict[str, Any]]:
         """Pre-fetch tool data for template rendering before agent creation.
 
-        Runs the actions the prompt template names on the toolset the agent
-        run gets, so a teammate or public-link user renders the owner's
-        prompt with the owner's tools, never their own.
+        Runs the read-only actions the prompt template names on the toolset
+        the agent run gets, so a teammate or public-link user renders the
+        owner's prompt with the owner's tools, never their own.
 
         Returns:
             Action results keyed by tool name and tool id, or None when
             nothing was fetched.
         """
-        if not settings.ENABLE_TOOL_PREFETCH:
-            logger.info(
-                "Tool pre-fetching disabled globally via ENABLE_TOOL_PREFETCH setting"
-            )
-            return None
-
         if self.data.get("disable_tool_prefetch", False):
             logger.info("Tool pre-fetching disabled for this request")
             return None
-
-        required_tool_actions = self._get_required_tool_actions()
-        filtering_enabled = required_tool_actions is not None
-
-        try:
-            user_id = self.initial_user_id or "local"
-            outside_caller = bool(
-                self.agent_config.get("external_api_caller") or self.agent_config.get("public_link_caller")
-            )
-            # The same toolset the run gets: an agent's own tools (resolved as
-            # its owner, or the editor who attached them), else the caller's
-            # tools plus defaults. Explicit rows first, so they claim names.
-            run_tools = [
-                tool for tool in self._run_tool_executor().get_tools().values()
-                if isinstance(tool, dict) and not tool.get("client_side")
-            ]
-            tool_docs = sorted(run_tools, key=lambda tool: bool(tool.get("default")))
-            if not tool_docs:
-                return None
-
-            tools_data = {}
-
-            for tool_doc in tool_docs:
-                tool_name = tool_doc.get("name")
-                tool_id = str(tool_doc.get("_id") or tool_doc.get("id"))
-                is_default = bool(tool_doc.get("default"))
-
-                if filtering_enabled:
-                    required_actions_by_name = required_tool_actions.get(
-                        tool_name, set()
-                    )
-                    required_actions_by_id = required_tool_actions.get(tool_id, set())
-
-                    required_actions = required_actions_by_name | required_actions_by_id
-
-                    if not required_actions:
-                        continue
-                else:
-                    # No template names a default tool, so running its
-                    # actions blind would only inject noise.
-                    if is_default:
-                        continue
-                    required_actions = None
-
-                owner = tool_doc.get("user_id")
-                if owner and (owner != user_id or outside_caller):
-                    # Someone else's tool (a widget or API run carries the
-                    # owner's id but isn't the owner): pre-fetch asks nobody,
-                    # so only what the run would do without asking.
-                    required_actions = self._unasked_actions(tool_doc, required_actions)
-                    if not required_actions:
-                        continue
-
-                tool_data = self._fetch_tool_data(tool_doc, required_actions)
-                if tool_data:
-                    # Explicit rows claim the name key; a default tool takes
-                    # it only when no explicit row of the same name exists
-                    # (explicit rows are processed first).
-                    if not is_default:
-                        tools_data[tool_name] = tool_data
-                    else:
-                        tools_data.setdefault(tool_name, tool_data)
-                    tools_data[tool_id] = tool_data
-
-            return tools_data if tools_data else None
-        except Exception as e:
-            logger.warning(f"Failed to pre-fetch tools: {type(e).__name__}")
-            return None
-
-    @staticmethod
-    def _unasked_actions(
-        tool_doc: Dict[str, Any], required_actions: Optional[Set[Optional[str]]]
-    ) -> Set[Optional[str]]:
-        """The required actions of someone else's tool that run without asking.
-
-        A tool on someone else's connected account runs on their account or
-        needs the caller's own connection, a tool that decides approval per
-        call (a remote device, the code executor) can't be judged from its
-        stored flags, an approval-gated action waits for a person, and a
-        write with the owner's credentials needs the owner's say-so;
-        pre-fetch has none of these, so all are left out.
-
-        Args:
-            tool_doc: The tool row, owned by someone other than the caller.
-            required_actions: Action names the template needs; None, or a set
-                holding None, means all of them.
-
-        Returns:
-            The action names to run, empty when there are none.
-        """
-        from docsgpt.connectors.permissions import owner_credential_writes, tool_actions
-
-        if tool_doc.get("connection_id") or tool_doc.get("name") in _LIVE_APPROVAL_TOOLS:
-            return set()
-        owner_writes = set(owner_credential_writes(tool_doc))
-        unasked = {
-            action.get("name") for action in tool_actions(tool_doc)
-            if action.get("name") and action.get("active", True) and not action.get("require_approval")
-            and action.get("name") not in owner_writes
-        }
-        if required_actions is None or None in required_actions:
-            return unasked
-        return {name for name in required_actions if name in unasked}
+        return prompt_tool_values(self._run_tool_executor(), self._get_prompt_content(), self.initial_user_id)
 
     def _run_tool_executor(self):
         """A ``ToolExecutor`` resolving the toolset this turn's agent run gets.
@@ -3136,96 +3052,6 @@ class StreamProcessor:
             logger.warning("Failed to resolve enabled tool names for prompt gating")
             return None
 
-    def _fetch_tool_data(
-        self,
-        tool_doc: Dict[str, Any],
-        required_actions: Optional[Set[Optional[str]]],
-    ) -> Optional[Dict[str, Any]]:
-        """Fetch and execute tool actions with saved parameters"""
-        try:
-            from docsgpt.agents.tools.tool_manager import ToolManager
-
-            tool_name = tool_doc.get("name")
-            tool_config = tool_doc.get("config", {}).copy()
-            tool_config["tool_id"] = str(tool_doc["_id"])
-
-            tool_manager = ToolManager(config={tool_name: tool_config})
-            user_id = self.initial_user_id or "local"
-            tool = tool_manager.load_tool(tool_name, tool_config, user_id=user_id)
-
-            if not tool:
-                logger.debug(f"Tool '{tool_name}' failed to load")
-                return None
-
-            tool_actions = tool.get_actions_metadata()
-            if not tool_actions:
-                logger.debug(f"Tool '{tool_name}' has no actions")
-                return None
-
-            saved_actions = tool_doc.get("actions", [])
-
-            include_all_actions = required_actions is None or (
-                required_actions and None in required_actions
-            )
-            allowed_actions: Set[str] = (
-                {action for action in required_actions if isinstance(action, str)}
-                if required_actions
-                else set()
-            )
-
-            action_results = {}
-            for action_meta in tool_actions:
-                action_name = action_meta.get("name")
-                if action_name is None:
-                    continue
-                if (
-                    not include_all_actions
-                    and allowed_actions
-                    and action_name not in allowed_actions
-                ):
-                    continue
-
-                try:
-                    saved_action = None
-                    for sa in saved_actions:
-                        if sa.get("name") == action_name:
-                            saved_action = sa
-                            break
-
-                    action_params = action_meta.get("parameters", {})
-                    properties = action_params.get("properties", {})
-
-                    kwargs = {}
-                    for param_name, param_spec in properties.items():
-                        if saved_action:
-                            saved_props = saved_action.get("parameters", {}).get(
-                                "properties", {}
-                            )
-                            if param_name in saved_props:
-                                param_value = saved_props[param_name].get("value")
-                                if param_value is not None:
-                                    kwargs[param_name] = param_value
-                                    continue
-
-                        if param_name in tool_config:
-                            kwargs[param_name] = tool_config[param_name]
-                        elif "default" in param_spec:
-                            kwargs[param_name] = param_spec["default"]
-
-                    result = tool.execute_action(action_name, **kwargs)
-                    action_results[action_name] = result
-                except Exception as e:
-                    logger.debug(
-                        f"Action '{action_name}' execution failed: {type(e).__name__}"
-                    )
-                    continue
-
-            return action_results if action_results else None
-
-        except Exception as e:
-            logger.debug(f"Tool pre-fetch failed for '{tool_name}': {type(e).__name__}")
-            return None
-
     def _get_prompt_content(self) -> Optional[str]:
         """Retrieve and cache the raw prompt content for the current agent configuration."""
         if self._prompt_content is not None:
@@ -3248,31 +3074,6 @@ class StreamProcessor:
             logger.debug(f"Failed to fetch prompt '{prompt_id}': {type(e).__name__}")
             self._prompt_content = None
         return self._prompt_content
-
-    def _get_required_tool_actions(self) -> Optional[Dict[str, Set[Optional[str]]]]:
-        """Determine which tool actions are referenced in the prompt template"""
-        if self._required_tool_actions is not None:
-            return self._required_tool_actions
-
-        prompt_content = self._get_prompt_content()
-        if prompt_content is None:
-            return None
-
-        if "{{" not in prompt_content or "}}" not in prompt_content:
-            self._required_tool_actions = {}
-            return self._required_tool_actions
-
-        try:
-            from docsgpt.templates.template_engine import TemplateEngine
-
-            template_engine = TemplateEngine()
-            usages = template_engine.extract_tool_usages(prompt_content)
-            self._required_tool_actions = usages
-            return self._required_tool_actions
-        except Exception as e:
-            logger.debug(f"Failed to extract tool usages: {type(e).__name__}")
-            self._required_tool_actions = {}
-            return self._required_tool_actions
 
     def _resume_output_format(self, agent_config: Dict[str, Any]) -> Tuple[Optional[Dict], bool, bool]:
         """Pick the structured-output settings for a resumed turn.
