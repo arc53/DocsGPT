@@ -13,6 +13,7 @@ from docsgpt.visuals.text import (
     MAX_CELLS,
     MAX_ROWS,
     PageTooComplex,
+    has_broken_table,
     visual_blocks,
     visual_markdown,
     visual_text,
@@ -33,6 +34,22 @@ def test_the_samples_shared_with_the_web_app(sample):
 def test_a_table_without_cells_is_no_markdown_table():
     assert visual_markdown("<table><caption>Fees <table><tr><td>x</table></caption></table><p>end") == "Fees x\n\nend"
     assert visual_markdown("<table><tr></tr><tr><td>x</table>") == "| x |\n| --- |"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("html, broken", [
+    ("<table><tr>Sep</td><td>12,600</td></tr></table>", True),
+    ("<table><tr><td>Q1</td> 18.400</td><td>12.150</td></tr></table>", True),
+    ("<table><tbody><tr data-tone=bad>Feb<td>3,900<tr>Mar<td>5,100</table>", True),
+    ("<div data-chart=bars><tr><td>Jan</td><td>4,200</td></tr></div>", True),
+    ("<table><tr><td>Jan<td>4,200</table><tr><td>Feb<td>3,900", True),
+    ("<table><tr><td>Sep<td>12,600<tr><td>Oct<td>9,800</table> after", False),
+    ("<template><tr><td>Sep</td></tr></template>", False),
+    ("<table>\n<caption>Fees</caption> <tr> <td>1</td> </tr>\n</table>", False),
+    ("<p>Sep</p><script>const row = `<table><tr>Sep</td>`</script>", False),
+])
+def test_a_table_a_browser_would_take_apart(html, broken):
+    assert has_broken_table(html) is broken
 
 
 @pytest.mark.unit

@@ -30,25 +30,41 @@ const KIND_ALIASES = {
 const MAX_NAMED_SERIES = 8; // there are eight series colours
 const MAX_NUMBERS = 5000; // drawing more holds the browser for seconds
 
+// A mark on every one of several says nothing, so then none is marked.
+const withoutFocusOnAll = (list) =>
+  list.length > 1 && list.every((one) => one.focus) ? list.map((one) => ({ ...one, focus: false })) : list;
+
+// "4,200" or "+12%", but no year: that is a name.
+const isAmount = ({ textContent }) =>
+  /^[^\p{L}\d]*\d[^\p{L}]*$/u.test(textContent) && !/^\s*(19|20)\d\d\s*$/.test(textContent);
+
 const tableLanguage = (table) => table.closest('[lang]')?.lang || navigator.language || 'en';
 
 // The numbers of a table, or null when it has none.
 function readTable(table) {
   const lang = tableLanguage(table);
-  const head = table.querySelector('thead > tr:last-child') || table.rows[0];
-  const lines = [...table.rows].filter((row) => row !== head && !row.closest('thead, tfoot') && row.cells.length > 1);
+  const [first] = table.rows;
+  // Without a <thead> the first row names the columns, unless it is a row of amounts itself.
+  const head =
+    table.querySelector('thead > tr:last-child') || ([...first.cells].slice(1).every(isAmount) ? null : first);
+  const body = [...table.rows].filter((row) => row !== head && !row.closest('thead, tfoot'));
+  const lines = body.filter((row) => row.cells.length > 1);
   const separators = numberSeparators(
     lines.flatMap((row) => [...row.cells].slice(1).map((cell) => cell.textContent)),
     lang,
   );
-  const headings = [...head.cells];
+  // From "<tr>Sep</td><td>12,600" a browser makes a row without its name. A chart would leave it out unnoticed.
+  const isLone = ({ cells: [cell, ...rest] }) => cell && !rest.length && cell.colSpan === 1;
+  if (body.some((row) => isLone(row) && readNumber(row.cells[0].textContent, separators)))
+    throw new Error('A number without a name in the table');
+  const headings = [...(head || first).cells];
   let columns = headings
     .slice(1)
     .map((heading, index) => {
       const texts = lines.map((row) => trimText(row.cells[index + 1]?.textContent));
       const cells = texts.map((text) => readNumber(text, separators));
       return {
-        name: trimText(heading.textContent),
+        name: head ? trimText(heading.textContent) : '',
         tone: heading.dataset.tone,
         focus: 'focus' in heading.dataset,
         texts,
@@ -56,14 +72,19 @@ function readTable(table) {
         values: cells.map((cell) => cell?.value ?? null),
       };
     })
-    .filter((column) => column.cells.some(Boolean));
+    // The 1 of a "Q1" is no amount.
+    .filter((column) => column.cells.some(Boolean) && !column.texts.every((text) => /^[QT][1-4]\b/.test(text)));
   if (!columns.length) return null;
+  if (!head && columns.length > 1) throw new Error('No names for the columns');
 
-  // A "% of total" or a "Total" column belongs in the table, not in the picture.
+  // A "% of total", a change ("+1,100") or a "Total" column belongs in the table, not in the picture.
   const isPercent = (column) => column.cells.every((cell) => !cell || cell.after.includes('%'));
-  if (columns.length > 1) columns = columns.filter((column) => isPercent(column) === isPercent(columns[0]));
+  const isChange = (column) => column.texts.some((text) => text.startsWith('+'));
+  for (const is of [isPercent, isChange]) columns = columns.filter((column) => is(column) === is(columns[0]));
   const isTotal = (column) => {
     if (IS_TOTAL.test(column.name)) return true;
+    // Between two years and their difference the later year is a sum too.
+    if (column !== columns.at(-1)) return false;
     const rest = columns.filter((one) => one !== column);
     return lines.every((_, i) => {
       const difference = sum(rest.map((one) => one.values[i])) - column.values[i];
@@ -87,20 +108,24 @@ function readTable(table) {
   return {
     lang,
     kind: KIND_ALIASES[table.dataset.chart] || table.dataset.chart,
-    corner: trimText(headings[0]?.textContent),
-    rows: kept.map((i) => ({
-      name: rowName(lines[i]),
-      tone: lines[i].dataset.tone,
-      focus: 'focus' in lines[i].dataset || 'focus' in lines[i].cells[0].dataset,
-      total: totals?.texts[i],
-    })),
-    series: columns.map(({ name, tone, focus, texts, values }) => ({
-      name,
-      tone,
-      focus,
-      texts: pick(texts),
-      values: pick(values),
-    })),
+    corner: head ? trimText(headings[0]?.textContent) : '',
+    rows: withoutFocusOnAll(
+      kept.map((i) => ({
+        name: rowName(lines[i]),
+        tone: lines[i].dataset.tone,
+        focus: 'focus' in lines[i].dataset || 'focus' in lines[i].cells[0].dataset,
+        total: totals?.texts[i],
+      })),
+    ),
+    series: withoutFocusOnAll(
+      columns.map(({ name, tone, focus, texts, values }) => ({
+        name,
+        tone,
+        focus,
+        texts: pick(texts),
+        values: pick(values),
+      })),
+    ),
     write: numberWriter(separators, lang, before, after),
     writeTick: numberWriter(separators, lang, signOnly(before), signOnly(after)),
   };

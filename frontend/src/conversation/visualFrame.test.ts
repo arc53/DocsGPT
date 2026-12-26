@@ -192,6 +192,21 @@ describe('chart data', () => {
     expect(data.ordered).toBe(true);
   });
 
+  it.each([
+    ['2025, 2026', ['2025', '2026', 'Change'], [3, 5, '+2'], [6, 4, '−2']],
+    ['A, B, C', ['A', 'B', 'C'], [3, 5, 2], [6, 7, 1]],
+    ['Fee', ['Fee', 'Quarter'], [4200, 'Q1'], [4700, 'Q2']],
+  ])('draws %s and no change or quarter', (names, head, ...rows) => {
+    const data = read(
+      table(
+        'columns',
+        ['Name', ...head],
+        ...rows.map((cells, i) => [`Row ${i}`, ...cells]),
+      ),
+    );
+    expect(data.series.map((one) => one.name).join(', ')).toBe(names);
+  });
+
   it('adds up what comes after the eight largest', () => {
     const names = 'ABCDEFGHIJ'.split('');
     const data = read(

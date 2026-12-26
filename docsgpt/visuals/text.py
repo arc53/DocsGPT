@@ -86,6 +86,7 @@ class _Reader(HTMLParser):
         self._open = [self.body]
         self._count = 0
         self._unclosed = dict.fromkeys(_FORMATTING, 0)
+        self.broken_table = False
 
     def handle_starttag(self, tag: str, attrs: List[tuple[str, Optional[str]]]) -> None:
         if tag in ("html", "head", "body"):
@@ -100,6 +101,7 @@ class _Reader(HTMLParser):
                 pass
         if tag in _TABLE_PARTS:
             if not self._make_room_in_table(tag):
+                self.broken_table |= tag in _CELLS and all(element.tag != "template" for element in self._open)
                 return
         elif tag == "table" and self._open[-1].tag in _TABLE_ONLY:
             self._close({"table"})
@@ -148,7 +150,9 @@ class _Reader(HTMLParser):
             self._add(_Element("p"))
 
     def handle_data(self, data: str) -> None:
-        if data.strip() or self._open[-1].tag not in _TABLE_ONLY:
+        in_table = self._open[-1].tag in _TABLE_ONLY
+        if data.strip() or not in_table:
+            self.broken_table |= in_table
             self._add(data)
 
     def _add(self, child: Union[str, _Element], belongs_in_table: bool = False) -> None:
@@ -220,11 +224,16 @@ def _has_value_cell(element: _Element) -> bool:
     return any(child.tag == "td" or _has_value_cell(child) for child in element.elements())
 
 
-def _blocks(html: str, whole: bool) -> List[Dict[str, Any]]:
-    """The blocks of a page: as the web app shows them, or ``whole``, with all it leaves out."""
+def _read(html: str, whole: bool) -> _Reader:
     reader = _Reader(whole)
     reader.feed(html)
     reader.close()
+    return reader
+
+
+def _blocks(html: str, whole: bool) -> List[Dict[str, Any]]:
+    """The blocks of a page: as the web app shows them, or ``whole``, with all it leaves out."""
+    reader = _read(html, whole)
     max_blocks, max_rows, max_cells = (None, None, None) if whole else (MAX_BLOCKS, MAX_ROWS, MAX_CELLS)
     blocks: List[Dict[str, Any]] = []
     line: List[str] = []
@@ -345,3 +354,18 @@ def visual_text(html: str) -> str:
         else:
             lines.extend(" | ".join(cell["text"] for cell in row) for row in block["rows"])
     return "\n".join(lines)
+
+
+def has_broken_table(html: str) -> bool:
+    """Whether a table has text in none of its cells, or cells are in no table.
+
+    A browser moves such text to before the table, so the row loses a name or a number, or its numbers move to other
+    names. Of a cell in no table it keeps only the text, and all cells run together.
+
+    Args:
+        html: The page.
+
+    Raises:
+        PageTooComplex: When the page is past ``MAX_ELEMENTS`` or ``MAX_DEPTH``.
+    """
+    return _read(html, whole=True).broken_table

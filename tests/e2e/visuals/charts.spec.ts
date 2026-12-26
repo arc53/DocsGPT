@@ -148,6 +148,45 @@ test('shows the table when there is nothing to draw', async ({ app }) => {
   await expect(app.frame.locator('.chart-plot')).toBeHidden();
 });
 
+test('shows the table when a row has lost its name', async ({ app }) => {
+  // What a browser makes of <tr>Sep</td>: the name is before the table.
+  await app.show(
+    '<table data-chart="columns"><tr><th>Month<th>Fees<tr><td>Aug<td>8,900<tr>Sep</td><td>12,600</td></tr></table>',
+  );
+  await expect(app.frame.locator('.chart table')).toContainText('12,600');
+  await expect(app.frame.locator('.chart table')).toBeVisible();
+  await expect(app.frame.locator('.chart-plot')).toBeHidden();
+});
+
+test('draws the first row of a table without a head', async ({ app }) => {
+  await app.show(
+    '<table data-chart="columns"><tr><td>Jan<td>4,200<tr><td>Feb<td>3,900</table>',
+  );
+  await expect(bars(app)).toHaveCount(2);
+
+  await app.show(
+    '<table data-chart="columns"><tr><td>Month<td>2025<td>2026<tr><td>Jan<td>3,100<td>4,200</table>',
+  );
+  await expect(bars(app)).toHaveCount(2);
+  await expect(app.frame.locator('.chart-legend')).toContainText('2025');
+});
+
+test('a mark on every row or every column marks nothing', async ({ app }) => {
+  await app.show(
+    '<table data-chart="grouped"><tr><th>Name<th data-focus>Q1<th data-focus>Q2<tr><td>A<td>1<td>2<tr><td>B<td>3<td>4</table>',
+  );
+  const colors = await bars(app).evaluateAll((all) =>
+    all.map((bar) => bar.getAttribute('fill')),
+  );
+  expect(new Set(colors).size).toBe(2);
+
+  await app.show(
+    '<table data-chart="columns"><tr><th>Name<th>Fees<tr data-focus><td>A<td>1<tr data-focus><td>B<td>9</table>',
+  );
+  // The number on the plot is the highest one's, not the first marked one's.
+  await expect(app.frame.locator('.chart-plot svg')).toContainText(/9$/);
+});
+
 test('text in a table never becomes markup', async ({ app }) => {
   await app.show(
     '<table data-chart="bars"><tr><th>A<th>B<tr><td>&lt;img src=x&gt;<td>5<tr><td>y<td>6</table>',

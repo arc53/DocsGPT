@@ -29,7 +29,7 @@ class TestWithoutPages:
         before = json.dumps(messages)
         _question, call, result = pages.without_pages(AGENT, messages)
         assert json.loads(call["tool_calls"][0]["function"]["arguments"]) == {"title": "Fees"}
-        assert result["content"] == f"{pages.SHOWN} It says:\nLate fees doubled"
+        assert result["content"] == "Shown to the user, in your answer. It says:\nLate fees doubled"
         assert json.dumps(messages) == before
 
     def test_a_refused_page_goes_and_its_error_stays(self):

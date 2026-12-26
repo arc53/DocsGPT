@@ -16,15 +16,25 @@ from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.utils import get_encoding
-from docsgpt.visuals.text import MAX_DEPTH, MAX_ELEMENTS, PageTooComplex, text_markdown, visual_markdown, visual_text
+from docsgpt.visuals.text import (
+    MAX_DEPTH,
+    MAX_ELEMENTS,
+    PageTooComplex,
+    has_broken_table,
+    text_markdown,
+    visual_markdown,
+    visual_text,
+)
 
 logger = logging.getLogger(__name__)
 
 MAX_HTML_BYTES = 256 * 1024
 MAX_TITLE_CHARS = 200
 
-#: What the model reads when the visual is shown.
-SHOWN = "Shown to the user, in your answer."
+#: What a later turn reads of a visual that was shown.
+_SHOWN_EARLIER = "Shown to the user, in your answer."
+#: What the model reads right after its call. Without the second sentence small models write the page into the reply too.
+SHOWN = f"{_SHOWN_EARLIER} Go on in words: no HTML, and don't repeat its table."
 #: How much of the newest visual, and of each older one, a later turn is told (tokens).
 NEWEST_TOKENS = 4_000
 OLDER_TOKENS = 200
@@ -46,12 +56,12 @@ def checked_page(arguments: Dict[str, Any]) -> Tuple[str, str, str]:
         arguments: The call's arguments.
 
     Raises:
-        VisualRefused: A part is missing, or the page is over a limit.
+        VisualRefused: A part is missing, the page is over a limit, or a table in it would lose names or numbers.
     """
     title, html = " ".join(_clean(arguments.get("title")).split())[:MAX_TITLE_CHARS], _clean(arguments.get("html"))
     if not title:
         raise VisualRefused("Not shown: title is missing. Call show_visual again with a title and html.")
-    if not html.strip():
+    if "<" not in html:
         raise VisualRefused(
             "Not shown: html is missing. Call show_visual again with the whole page in html, also when you showed "
             "it before."
@@ -63,12 +73,18 @@ def checked_page(arguments: Dict[str, Any]) -> Tuple[str, str, str]:
             "with text and a Markdown table."
         )
     try:
-        return title, html, visual_text(html)
+        text, broken_table = visual_text(html), has_broken_table(html)
     except PageTooComplex:
         raise VisualRefused(
             f"Not shown: the page has more than {MAX_ELEMENTS:,} elements, or elements more than {MAX_DEPTH} deep "
             "inside each other. Make a simpler page and close its tags."
         ) from None
+    if broken_table:
+        raise VisualRefused(
+            "Not shown: a table has text outside its cells. Call show_visual again with a whole <table> and "
+            "every row like <tr><td>name</td><td>number</td></tr>."
+        )
+    return title, html, text
 
 
 def keep_page(user_id: str, conversation_id: Optional[str], message_id: Optional[str], title: str, html: str) -> str:
@@ -114,7 +130,7 @@ def _shown_before(text: str, max_tokens: int) -> str:
     tokens = encoding.encode_ordinary(text)
     if len(tokens) > max_tokens:
         text = encoding.decode(tokens[:max_tokens]).rstrip("\ufffd") + "\n(The rest is left out here.)"
-    return f"{SHOWN} It says:\n{text}" if text else SHOWN
+    return f"{_SHOWN_EARLIER} It says:\n{text}" if text else _SHOWN_EARLIER
 
 
 def with_visual_texts(history: List[Dict], conversation_id: Optional[str]) -> List[Dict]:

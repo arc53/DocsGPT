@@ -15,15 +15,15 @@ from docsgpt.agents.tools.base import Tool
 SHOW_VISUAL = "show_visual"
 
 DESCRIPTION = """\
-Show a small page inside your answer. Answer data with a trend or comparison with a chart. Also use it to try other numbers, or when a timeline or side-by-side view beats text. Not for a single fact. Terms, lists and exact values to look up stay a Markdown table in your reply. Flows with branches stay Mermaid.
+Show a small page inside your answer. Answer data with a trend or comparison with a chart: call this first, unasked, instead of a Markdown table. Also use it to try other numbers, or when a timeline or side-by-side view beats text. Not for a single fact. Terms, lists and exact values to look up stay a Markdown table in your reply. Flows with branches stay Mermaid.
 
 One idea, under 500px high, in the language of the answer. No links, and no sentences about what the data shows: those go in your reply.
 
 `html` is body content, with an inline <script> if needed; nothing loads from the internet. Plain elements already look like the app: CSS for layout only, no page background, outer card or fonts. Colours only var(--chart-1) to var(--chart-5), --success, --destructive-text, --muted-foreground, --border.
 
-A chart is a table, drawn for you:
-<table data-chart="columns" lang="en"><caption>Late fees by month <small>EUR, 2026</small></caption><thead><tr><th>Month<th>Fees</thead><tbody><tr><td>Jan<td>4,200<tr data-focus><td>Feb<td>5,100</table>
-columns: up to 12 periods. line: more, or two years. bars: compare names. stacked, grouped: several number columns. share: parts of a whole. Cells as people read them: 4,200, +12%. data-focus: the row that matters. data-tone="good|careful|bad" on a row or th: paid, open, disputed. When a script changes cells, the chart redraws. Write the first numbers into the table yourself: Copy and export read them from there.
+A chart is a table, drawn for you. Never draw one yourself:
+<table data-chart="columns" lang="en"><caption>Late fees by month <small>EUR, 2026</small></caption><thead><tr><th>Month</th><th>Fees</th></tr></thead><tbody><tr><td>Jan</td><td>4,200</td></tr><tr><td>Feb</td><td>5,100</td></tr></tbody></table>
+data-chart is one of columns (up to 12 periods), line (more, or two years), bars (compare names), stacked, grouped (several number columns), share (parts of a whole). Cells as people read them: 4,200, +12%. Seldom needed on a tr or th: data-focus for the one that matters, data-tone="good|careful|bad" for paid, open, disputed. When a script changes cells, the chart redraws. Write the first numbers into the table yourself: Copy and export read them from there.
 
 A calculator starts at a typical case and charts the whole range:
 <label>Days late <output>7</output><input type="range"></label>

@@ -135,14 +135,16 @@ class TestTheTurn:
         chat.rounds = [("", [_call()]), ("Fees doubled.", [])]
         chat.ask()
         assert MARK in json.dumps(chat.sent[1]["messages"])
-        assert chat.sent[1]["messages"][-1]["content"] == "Shown to the user, in your answer."
+        assert chat.sent[1]["messages"][-1]["content"] == (
+            "Shown to the user, in your answer. Go on in words: no HTML, and don't repeat its table."
+        )
 
         chat.ask("And now?")
         earlier = chat.sent[2]["messages"]
         [call] = [call for message in earlier for call in message.get("tool_calls") or []]
         assert json.loads(call["function"]["arguments"]) == {"title": "Late fees"}
         [result] = [message["content"] for message in earlier if message["role"] == "tool"]
-        assert result.endswith(f"It says:\n{WORDS}")
+        assert result == f"Shown to the user, in your answer. It says:\n{WORDS}"
         assert MARK not in json.dumps(earlier)
 
     def test_a_later_turn_is_told_all_of_the_newest_visual_and_little_of_older_ones(self, chat):
@@ -255,7 +257,12 @@ class TestNotShown:
 
     def test_without_a_title_or_a_page(self, chat):
         assert "title is missing" in self._refused(chat, *_call(title=" "))
-        assert "html is missing" in self._refused(chat, *_call(html="\n"))
+        for html in ("\n", "..."):
+            assert "html is missing" in self._refused(chat, *_call(html=html))
+
+    def test_a_table_with_text_outside_its_cells(self, chat):
+        told = self._refused(chat, *_call(html=f"<table data-chart=columns><tr>{MARK}</td><td>12,600</td></tr>"))
+        assert "<td>" in told and "Call show_visual again" in told
 
     def test_a_page_over_the_byte_limit(self, chat):
         told = self._refused(chat, *_call(html=PAGE + "é" * 131_072))
