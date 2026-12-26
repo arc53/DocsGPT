@@ -18,6 +18,24 @@ import docsgpt.worker as worker
 _ART_ID = str(uuid.uuid4())
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize("mismatch", ["version", "fingerprint"])
+def test_lines_reject_incompatible_worker_before_ocr(monkeypatch, mismatch):
+    from docsgpt.parser import document_lines
+
+    _patch_repo(monkeypatch, found=True, run="run-1")
+    calls = []
+    monkeypatch.setattr(document_lines, "extract_document_lines", lambda *a, **kw: calls.append(a))
+    options = {
+        "output": "lines",
+        "expected_format_version": document_lines.FORMAT_VERSION + (mismatch == "version"),
+        "expected_parser_fingerprint": "other" if mismatch == "fingerprint" else document_lines.parser_fingerprint(),
+    }
+    out = worker.run_parse_document(_ART_ID, {"workflow_run_id": "run-1"}, "u-1", options)
+    assert out["status"] == "error" and "incompatible" in out["error"].lower()
+    assert calls == []
+
+
 class _FakeFile:
     def __init__(self, data: bytes) -> None:
         self._data = data
@@ -288,7 +306,10 @@ def test_lines_output_returns_every_line_unbounded(monkeypatch):
         None, _ART_ID, {"workflow_run_id": "run-1"}, "u-1", {"output": "lines", "persist": True}
     )
 
-    assert out == {"status": "ok", "lines": lines, "tables": []}
+    assert out == {
+        "status": "ok", "lines": lines, "tables": [],
+        "format_version": dl.FORMAT_VERSION, "parser_fingerprint": dl.parser_fingerprint(),
+    }
     assert seen["filename"] == "statement.pdf"
     assert seen["data"] == b"%PDF-1.4 fake"
 

@@ -881,6 +881,39 @@ class TestParseDocument:
         result = {"output": "markdown", "content": "# Scan", "truncated": False}
         monkeypatch.setattr(reader, "parse_document_bytes", _billing_seen(seen, result))
 
+    def test_numbered_lines_report_producer_identity(self, artifact, monkeypatch):
+        from docsgpt.parser import document_lines
+
+        monkeypatch.setattr(document_lines, "extract_document_lines", lambda *a, **kw: {
+            "lines": ["(p.1) text"], "tables": [], "ocr_skipped": {"reason": "failed", "pages": 1},
+        })
+        result = worker.run_parse_document(artifact, {"conversation_id": "c-1"}, "user1", {"output": "lines"})
+        assert result["format_version"] == document_lines.FORMAT_VERSION
+        assert result["parser_fingerprint"] == document_lines.parser_fingerprint()
+        assert result["ocr_skipped"] == {"reason": "failed", "pages": 1}
+
+    def test_read_without_the_ingest_lock_cannot_write_checkpoints(self, monkeypatch):
+        from unittest.mock import Mock
+
+        from docsgpt.parser import parse_cache
+
+        lock = Mock()
+        lock.acquire.return_value = False
+        lock.owned.return_value = False
+        cache = Mock()
+        cache.load_pages.return_value = {0: "previous"}
+        monkeypatch.setattr(parse_cache, "cache_enabled", lambda: True)
+        monkeypatch.setattr(parse_cache, "ParseLock", lambda *a: lock)
+        monkeypatch.setattr(parse_cache, "ParseCache", lambda *a: cache)
+        with worker._resuming_ocr("user1", b"%PDF"):
+            kept = parse_cache.current_kept_pages()
+            assert kept.load() == {0: "previous"}
+            kept.save({0: "previous", 1: "new"})
+            kept.save({})
+        cache.store_pages.assert_not_called()
+        cache.drop_pages.assert_not_called()
+        lock.release.assert_called_once()
+
     def test_its_ocr_resumes_from_the_pages_kept_for_the_file_and_keeps_its_own(self, artifact, monkeypatch):
         """``read_document`` on a scan whose OCR an ingest or an earlier call left unfinished pays for the rest only."""
         import hashlib
@@ -1045,7 +1078,11 @@ class TestParseDocument:
             artifact, {"workflow_run_id": "run-1"}, principal_id(TEAM), {"output": "lines", "billing": carried},
         )
 
-        assert out == {"status": "ok", "lines": ["1: text"], "tables": []}
+        assert out == {
+            "status": "ok", "lines": ["1: text"], "tables": [],
+            "format_version": document_lines.FORMAT_VERSION,
+            "parser_fingerprint": document_lines.parser_fingerprint(),
+        }
         assert (seen[0].payer, seen[0].kind, seen[0].limits is not None) == ("payer-of-the-run", "schedule", True)
 
     def test_inline_off_the_main_thread_it_still_bills_the_run_that_called_it(

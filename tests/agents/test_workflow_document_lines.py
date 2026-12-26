@@ -118,6 +118,10 @@ def parse_queue(monkeypatch):
         reply = replies.get(args[0], {"status": "ok", "lines": [f"parsed {args[0][:4]}"], "tables": []})
         if isinstance(reply, Exception):
             return _FakeAsyncResult(error=reply)
+        if isinstance(reply, dict) and reply.get("status") == "ok":
+            from docsgpt.parser.document_lines import FORMAT_VERSION, parser_fingerprint
+
+            reply = {"format_version": FORMAT_VERSION, "parser_fingerprint": parser_fingerprint(), **reply}
         return _FakeAsyncResult(reply)
 
     monkeypatch.setattr(tasks.parse_document, "apply_async", _apply_async)
@@ -287,8 +291,13 @@ def test_several_documents_are_dispatched_before_any_is_awaited(monkeypatch, par
 
         class _Result:
             def get(self, timeout=None, disable_sync_subtasks=True):
+                from docsgpt.parser.document_lines import FORMAT_VERSION, parser_fingerprint
+
                 order.append(f"await {args[0]}")
-                return {"status": "ok", "lines": ["x"], "tables": []}
+                return {
+                    "status": "ok", "lines": ["x"], "tables": [],
+                    "format_version": FORMAT_VERSION, "parser_fingerprint": parser_fingerprint(),
+                }
 
         return _Result()
 
@@ -418,6 +427,102 @@ def test_lines_read_without_the_ocr_they_need_are_not_cached(monkeypatch, parse_
     whole = _engine([second_id])._materialize_node_attachments(_lines_config(), "Node", [])
     assert len(parse_queue.calls) == 2
     assert "page two" in whole[0]["content"] and len(redis.store) == 1
+
+
+@pytest.mark.unit
+def test_partial_document_warning_reaches_workflow_consumers(monkeypatch, parse_queue):
+    aid, rec = _artifact("application/pdf", "scan.pdf", data=b"%PDF")
+    _patch_repo(monkeypatch, {aid: rec})
+    warning = {"reason": "failed", "pages": 1}
+    parse_queue.replies[aid] = {
+        "status": "ok", "lines": ["(p.1) text"], "tables": [], "ocr_skipped": warning,
+    }
+    engine = _engine([aid])
+    attachments = engine._materialize_node_attachments(_lines_config(), "Node", [])
+    assert "incomplete" in attachments[0]["content"].lower()
+    assert engine.state["documents"][0]["ocr_skipped"] == warning
+    assert engine.snapshot_state()["documents"][0]["ocr_skipped"] == warning
+    assert engine._format_template("{{ documents[0].ocr_skipped.reason }}") == "failed"
+    rendered = engine._format_template("{{ documents[0].text }}|{{ agent.documents[0].text }}")
+    assert rendered.count("Extraction is incomplete") == 2
+    assert rendered.count("[D1:L1] (p.1) text") == 2
+    entry = engine.state["documents"][0]
+    assert entry["text"].splitlines()[:entry["line_count"]] == ["[D1:L1] (p.1) text"]
+    assert attachments[0]["content"].count("Extraction is incomplete") == 1
+    from docsgpt.parser.document_lines import FORMAT_VERSION, parser_fingerprint
+
+    options = parse_queue.calls[0]["args"][3]
+    assert options["expected_format_version"] == FORMAT_VERSION
+    assert options["expected_parser_fingerprint"] == parser_fingerprint()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("version", [None, 2])
+def test_queued_lines_reject_incompatible_worker(version):
+    from docsgpt.agents.workflows.run_documents import RunDocuments
+
+    reply = {"status": "ok", "lines": ["old text"], "tables": []}
+    if version is not None:
+        reply["format_version"] = version
+    with pytest.raises(WorkflowDocumentError, match="version"):
+        RunDocuments._await("scan.pdf", _FakeAsyncResult(reply), 10**12)
+
+
+@pytest.mark.unit
+def test_queued_lines_reject_different_parser_settings():
+    from docsgpt.agents.workflows.run_documents import RunDocuments
+    from docsgpt.parser.document_lines import FORMAT_VERSION
+
+    reply = {"status": "ok", "lines": ["text"], "format_version": FORMAT_VERSION, "parser_fingerprint": "other"}
+    with pytest.raises(WorkflowDocumentError, match="settings"):
+        RunDocuments._await("scan.pdf", _FakeAsyncResult(reply), 10**12)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("identity", "accepted", "cacheable"),
+    [
+        ({}, True, False),
+        ({"format_version": 2}, True, False),
+        ({"format_version": 2, "parser_fingerprint": "matching"}, True, False),
+        ({"format_version": "current"}, True, False),
+        ({"parser_fingerprint": "matching"}, True, False),
+        ({"format_version": "current", "parser_fingerprint": "other"}, False, False),
+        ({"format_version": "future", "parser_fingerprint": "matching"}, False, False),
+        ({"format_version": "current", "parser_fingerprint": "matching"}, True, True),
+    ],
+)
+def test_queued_docx_acceptance_is_separate_from_cache_eligibility(monkeypatch, identity, accepted, cacheable):
+    from docsgpt.agents.workflows import run_documents as rd
+
+    monkeypatch.setattr(rd, "parser_fingerprint", lambda: "matching")
+    reply = {"status": "ok", "lines": ["complete text"], "tables": [], **identity}
+    if reply.get("format_version") == "current":
+        reply["format_version"] = rd.FORMAT_VERSION
+    elif reply.get("format_version") == "future":
+        reply["format_version"] = rd.FORMAT_VERSION + 1
+    if not accepted:
+        with pytest.raises(WorkflowDocumentError, match="settings|version"):
+            rd.RunDocuments._await("document.docx", _FakeAsyncResult(reply), 10**12)
+        return
+    parsed = rd.RunDocuments._await("document.docx", _FakeAsyncResult(reply), 10**12)
+    assert parsed["lines"] == ["complete text"]
+    assert parsed.get("_cache_eligible", True) is cacheable
+    redis = _FakeRedis()
+    monkeypatch.setattr("docsgpt.cache.get_redis_instance", lambda: redis)
+    rd._cache_set({"sha256": "abc", "mime_type": DOCX}, "document.docx", parsed)
+    assert bool(redis.store) is cacheable
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("identity", [{}, {"format_version": 2}, {"parser_fingerprint": "matching"}])
+def test_legacy_pdf_with_unknown_completeness_is_not_published_or_cached(monkeypatch, identity):
+    from docsgpt.agents.workflows import run_documents as rd
+
+    monkeypatch.setattr(rd, "parser_fingerprint", lambda: "matching")
+    reply = {"status": "ok", "lines": ["text layer only"], "tables": [], **identity}
+    with pytest.raises(WorkflowDocumentError, match="version|settings"):
+        rd.RunDocuments._await("mixed.pdf", _FakeAsyncResult(reply), 10**12)
 
 
 @pytest.mark.unit

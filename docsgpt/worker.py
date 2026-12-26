@@ -7858,7 +7858,7 @@ def _resuming_ocr(user_id: Optional[str], data: bytes) -> Iterator[None]:
     lock = parse_cache.ParseLock(str(user_id), content_sha256)
     lock.acquire()
     try:
-        with parse_cache.keeping_pages(parse_cache.ParseCache(str(user_id)), content_sha256):
+        with parse_cache.keeping_pages(parse_cache.ParseCache(str(user_id)), content_sha256, writable=lock.owned):
             yield
     finally:
         lock.release()
@@ -7908,6 +7908,16 @@ def run_parse_document(artifact_id, parent, user_id, options):
     if not version or not version.get("storage_path"):
         return {"status": "error", "error": f"input artifact {artifact_id} has no stored content."}
 
+    if options.get("output") == "lines" and (
+        "expected_format_version" in options or "expected_parser_fingerprint" in options
+    ):
+        from docsgpt.parser import document_lines
+
+        if (type(options.get("expected_format_version")) is not int
+                or options["expected_format_version"] != document_lines.FORMAT_VERSION
+                or options.get("expected_parser_fingerprint") != document_lines.parser_fingerprint()):
+            return {"status": "error", "error": "Incompatible document parser version or settings. Please retry."}
+
     display_name = version.get("filename") or artifact.get("title") or str(resolved_id)
     filename = safe_filename(display_name)
     try:
@@ -7944,7 +7954,11 @@ def run_parse_document(artifact_id, parent, user_id, options):
             return {"status": "error", "error": lines["error"]}
         # Pages OCR was refused for are missing from the lines: said, so the caller does not keep them.
         skipped = {"ocr_skipped": lines["ocr_skipped"]} if lines.get("ocr_skipped") else {}
-        return {"status": "ok", "lines": lines["lines"], "tables": lines["tables"], **skipped}
+        return {
+            "status": "ok", "format_version": document_lines.FORMAT_VERSION,
+            "parser_fingerprint": document_lines.parser_fingerprint(),
+            "lines": lines["lines"], "tables": lines["tables"], **skipped,
+        }
 
     with billing, _resuming_ocr(user_id, data):
         result = parse_document_bytes(

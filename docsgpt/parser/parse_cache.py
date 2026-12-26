@@ -59,7 +59,7 @@ import uuid
 from contextlib import contextmanager
 from contextvars import ContextVar
 from pathlib import Path
-from typing import Any, Dict, Iterator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Iterator, List, Optional, Tuple
 
 from docsgpt.cache import LOCK_RELEASE_LUA, LOCK_RENEW_LUA, get_redis_instance
 from docsgpt.core.settings import settings
@@ -489,22 +489,28 @@ class ParseCache:
             return False
         return True
 
-    def drop_pages(self, content_sha256: str) -> None:
+    def drop_pages(self, content_sha256: str) -> bool:
         """Forget the pages kept for this content: its parse finished, and is stored whole.
 
         Args:
             content_sha256: SHA-256 of the file's bytes.
+
+        Returns:
+            Whether the database no longer contains the checkpoint. File cleanup
+            is best effort after the deletion commits.
         """
         if self._broken:
-            return
+            return False
         try:
             from docsgpt.storage.db.repositories.parsed_files import ParsedFilesRepository
 
             with db_session() as conn:
                 _, storage_path = ParsedFilesRepository(conn).delete(self.user_id, content_sha256, pages_key())
-            remove_stored_files([storage_path])
         except Exception as exc:  # noqa: BLE001 - a record nothing reads again expires on its own
             self._fail("page cleanup", exc)
+            return False
+        remove_stored_files([storage_path])
+        return True
 
 
 class KeptPages:
@@ -515,9 +521,10 @@ class KeptPages:
         content_sha256: SHA-256 of the file's bytes.
     """
 
-    def __init__(self, cache: "ParseCache", content_sha256: str) -> None:
+    def __init__(self, cache: "ParseCache", content_sha256: str, writable: bool | Callable[[], bool] = True) -> None:
         self.cache = cache
         self.content_sha256 = content_sha256
+        self.writable = writable
         self._pages: Optional[Dict[int, str]] = None
 
     def load(self) -> Dict[int, str]:
@@ -526,23 +533,48 @@ class KeptPages:
             self._pages = self.cache.load_pages(self.content_sha256)
         return dict(self._pages)
 
-    def save(self, pages: Dict[int, str]) -> None:
+    def save(self, pages: Dict[int, str]) -> bool:
         """Keep the pages recognised so far, or, with none, forget the record: the parse finished.
 
         Args:
             pages: Page index -> recognised text.
+
+        Returns:
+            Whether the write was permitted and completed.
         """
+        if _read_only_pages.get() or not (self.writable() if callable(self.writable) else self.writable):
+            return False
         if pages:
             if self.cache.store_pages(self.content_sha256, pages):
                 self._pages = dict(pages)
+                return True
+            return False
         elif self._pages is None or self._pages:
             # Nothing was ever stored when ``load`` found nothing: no query for that.
-            self.cache.drop_pages(self.content_sha256)
+            if not self.cache.drop_pages(self.content_sha256):
+                return False
             self._pages = {}
+        return True
+
+    def retire(self) -> None:
+        """Discard a loaded checkpoint after a complete parse has been stored."""
+        if self._pages:
+            self.save({})
 
 
 # Not carried into other threads: a parser reads and writes it on the reader's own.
 _kept_pages: ContextVar[Optional[KeptPages]] = ContextVar("docsgpt_kept_ocr_pages", default=None)
+_read_only_pages: ContextVar[bool] = ContextVar("docsgpt_read_only_ocr_pages", default=False)
+
+
+@contextmanager
+def reading_pages_only() -> Iterator[None]:
+    """Allow checkpoint reuse without changing an ingestion's shared progress."""
+    token = _read_only_pages.set(True)
+    try:
+        yield
+    finally:
+        _read_only_pages.reset(token)
 
 
 def current_kept_pages() -> Optional[KeptPages]:
@@ -551,17 +583,20 @@ def current_kept_pages() -> Optional[KeptPages]:
 
 
 @contextmanager
-def keeping_pages(cache: "ParseCache", content_sha256: str) -> Iterator[KeptPages]:
+def keeping_pages(
+    cache: "ParseCache", content_sha256: str, *, writable: bool | Callable[[], bool] = True,
+) -> Iterator[KeptPages]:
     """Let the parser at work resume from, and add to, the recognised pages of this file.
 
     Args:
         cache: The user's parse cache.
         content_sha256: SHA-256 of the file's bytes.
+        writable: Whether this reader still owns the checkpoint, or a predicate to check it.
 
     Yields:
         The file's :class:`KeptPages`.
     """
-    kept = KeptPages(cache, content_sha256)
+    kept = KeptPages(cache, content_sha256, writable)
     token = _kept_pages.set(kept)
     try:
         yield kept
@@ -638,6 +673,16 @@ class ParseLock:
                     return
             except Exception as exc:  # noqa: BLE001 - the expiry still frees it
                 logger.warning("Could not renew the parse lock %s: %s", self.key, exc)
+
+    def owned(self) -> bool:
+        """Check ownership before changing shared checkpoint state."""
+        if self._redis is None:
+            return False
+        try:
+            token = self._redis.get(self.key)
+            return token in (self._token, self._token.encode("utf-8"))
+        except Exception:
+            return False
 
     def release(self) -> None:
         """Let go of the lock if this parse holds it; another parse's lock is left alone. Never raises."""
