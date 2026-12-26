@@ -108,9 +108,7 @@ const AnswerPre: NonNullable<Components['pre']> = ({ node, children }) => {
 };
 
 type AnswerGroup =
-  | { type: 'markdown'; blocks: string[] }
-  | { type: 'mermaid'; content: string }
-  | { type: 'chart'; content: string };
+  { type: 'markdown'; blocks: string[] } | { type: 'mermaid'; content: string };
 
 export default function MarkdownAnswer({
   content,
@@ -339,11 +337,7 @@ export default function MarkdownAnswer({
             </div>
           ) : (
             <div className="my-4 w-full min-w-full">
-              {group.type === 'chart' ? (
-                <ChartRenderer code={group.content} />
-              ) : (
-                <MermaidRenderer code={group.content} isLoading={isStreaming} />
-              )}
+              <MermaidRenderer code={group.content} isLoading={isStreaming} />
             </div>
           )}
         </Fragment>

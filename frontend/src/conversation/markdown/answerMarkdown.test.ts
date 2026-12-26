@@ -6,17 +6,10 @@ const fence = (language: string, body: string): string =>
   `\`\`\`${language}\n${body}\n\`\`\``;
 
 describe('splitAnswerBlocks chart fences', () => {
-  it('cuts a closed chart fence out as a chart block', () => {
+  it('keeps a chart in the same document-level parse even before definitions', () => {
     const spec = '{"type":"bar","labels":["A"],"datasets":[{"data":[1]}]}';
-    const blocks = splitAnswerBlocks(
-      `Before\n\n${fence('chart', spec)}\n\nAfter`,
-    );
-    expect(blocks.map((block) => block.type)).toEqual([
-      'markdown',
-      'chart',
-      'markdown',
-    ]);
-    expect(blocks[1]).toEqual({ type: 'chart', content: spec });
+    const content = `Before\n\n${fence('chart', spec)}\n\nAfter`;
+    expect(splitAnswerBlocks(content)).toEqual([{ type: 'markdown', content }]);
   });
 
   it('keeps a closed mermaid fence a mermaid block', () => {

@@ -181,9 +181,7 @@ export function healStreamingMarkdown(content: string): string {
 }
 
 export type AnswerBlock =
-  | { type: 'markdown'; content: string }
-  | { type: 'mermaid'; content: string }
-  | { type: 'chart'; content: string };
+  { type: 'markdown'; content: string } | { type: 'mermaid'; content: string };
 
 const parser = unified().use(remarkParse).use(answerSyntaxPlugins);
 
@@ -243,16 +241,18 @@ export function remarkNestedDiagrams() {
 
 /**
  * Keep document-level definitions and their references in one Markdown parse.
+ * Do the same for chart answers even before any definitions arrive, so a
+ * later reference cannot remount an interactive chart and reset its legend.
  * Closed diagrams in that document are rendered by remarkNestedDiagrams.
  * Other answers retain independently rendered top-level blocks while streaming.
  */
 export function splitAnswerBlocks(content: string): AnswerBlock[] {
   const tree: Root = parser.parse(content);
-  let hasDefinitions = false;
-  visit(tree, ['definition', 'footnoteDefinition'], () => {
-    hasDefinitions = true;
+  let keepWhole = false;
+  visit(tree, ['definition', 'footnoteDefinition', 'code'], (node) => {
+    if (node.type !== 'code' || node.lang === 'chart') keepWhole = true;
   });
-  if (hasDefinitions) return [{ type: 'markdown', content }];
+  if (keepWhole) return [{ type: 'markdown', content }];
 
   const blocks: AnswerBlock[] = [];
   for (const node of tree.children) {
@@ -260,7 +260,7 @@ export function splitAnswerBlocks(content: string): AnswerBlock[] {
     const end = node.position?.end.offset ?? content.length;
     const source = content.slice(start, end);
     const type = diagramType(node, source);
-    if (type && node.type === 'code') {
+    if (type === 'mermaid' && node.type === 'code') {
       blocks.push({ type, content: node.value.trim() });
     } else {
       blocks.push({ type: 'markdown', content: source });
