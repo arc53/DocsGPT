@@ -632,13 +632,14 @@ async function answerQuestion(
                 );
               }
             } else if (data.type === 'id') {
+              // /v1 sends no ``message_id``, so a new chat learns its id
+              // here. Adopt it in the closure too, or the live guard above
+              // drops every later event (tool_calls refs, end); and leave
+              // status alone, as the ``message_id`` branch does.
               const currentState = getState() as RootState;
               if (currentState.conversation.conversationId === null) {
-                dispatch(
-                  updateConversationId({
-                    query: { conversationId: data.id },
-                  }),
-                );
+                dispatch(conversationSlice.actions.setConversationId(data.id));
+                currentConversationId = data.id;
               }
             } else if (data.type === 'message_id') {
               if (data.conversation_id) {
