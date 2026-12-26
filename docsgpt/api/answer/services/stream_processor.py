@@ -87,6 +87,7 @@ from docsgpt.utils import (
     limit_chat_history,
 )
 from docsgpt.visuals import mode as visuals_mode
+from docsgpt.visuals.pages import with_visual_texts
 from docsgpt.workspaces.context import WORKSPACE_HEADER, WORKSPACE_PARAM, parse_workspace_ref
 from docsgpt.workspaces.principal import canonical_team_id, is_principal_id, principal_id, team_of_principal
 from docsgpt.workspaces.roles import team_role_for
@@ -2329,10 +2330,11 @@ class StreamProcessor:
                 conversation = link_conversation(conn, link)
                 if conversation is not None and not chat_link_paused(conn, conversation):
                     self._link_snapshot = snapshot_history(conn, link)
-                    return
-        raise ChatWorkspaceError(
-            404, "share_link_not_found", "This link might be broken, or the shared chat is no longer there."
-        )
+        if self._link_snapshot is None:
+            raise ChatWorkspaceError(
+                404, "share_link_not_found", "This link might be broken, or the shared chat is no longer there."
+            )
+        self._link_snapshot = with_visual_texts(self._link_snapshot, str(link["conversation_id"]))
 
     def _refuse_other_key_conversation(self, owner: Optional[str], agent_id: Optional[str]) -> None:
         """Refuse a key request that names a chat its agent's key may not carry on.

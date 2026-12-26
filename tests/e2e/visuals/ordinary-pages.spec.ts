@@ -249,3 +249,42 @@ test('without its scripts a visual shows, and its controls are off', async ({
   await expect(app.frame.locator('button')).toBeDisabled();
   expect(await app.events()).toEqual([]);
 });
+
+test('a picture that does not load leaves its text, not a broken icon', async ({
+  app,
+}) => {
+  const lost = 'src="https://pictures.example.invalid/a.png"';
+  const dot =
+    'data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7';
+  await app.show(
+    `<p id=named><img ${lost} alt="The harbour" width=300 height=200></p>
+    <p id=nameless><img ${lost}></p>
+    <p id=own><img ${lost} alt=x onerror="this.style.display = 'none'; this.nextElementSibling.hidden = false"><b hidden>Own words</b></p>
+    <p id=second><img ${lost} alt=Dot></p>
+    <p id=good><img src="${dot}" alt=Good></p>`,
+  );
+  const { frame } = app;
+  await expect(frame.locator('#named')).toHaveText('The harbour');
+  await expect(frame.locator('#nameless')).toHaveText('');
+  await expect(frame.locator('#own')).toHaveText('Own words');
+  await expect(frame.locator('#good')).toHaveText('');
+  await expect(frame.locator('img:visible')).toHaveCount(1);
+
+  // It is a picture again once it loads.
+  await frame.evaluate((src) => {
+    const picture = document.querySelector<HTMLImageElement>('#second img');
+    if (picture) picture.src = src;
+  }, dot);
+  await expect(frame.locator('#second img')).toBeVisible();
+  await expect(frame.getByText('Dot')).toBeHidden();
+});
+
+test('a visual that is only a picture it may not load counts as not drawn', async ({
+  app,
+}) => {
+  await app.show('<img src="https://pictures.example.invalid/a.png">');
+  expect(await app.events()).toEqual([
+    ['blocked', 'pictures.example.invalid'],
+    ['failed', 'empty'],
+  ]);
+});

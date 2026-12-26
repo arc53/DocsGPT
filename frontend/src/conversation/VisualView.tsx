@@ -17,9 +17,8 @@ import {
   useState,
 } from 'react';
 import { useTranslation } from 'react-i18next';
-import { useDispatch, useSelector } from 'react-redux';
+import { useDispatch } from 'react-redux';
 
-import conversationService from '../api/services/conversationService';
 import { ACTIONS } from '../components/ui/actions';
 import { resetBottomTint } from '../components/ui/bar-tint-reset';
 import { Button } from '../components/ui/button';
@@ -37,12 +36,12 @@ import {
 } from '../components/ui/table';
 import { useDarkTheme } from '../hooks';
 import { showActionToast } from '../notifications/actionToastSlice';
-import { selectToken } from '../preferences/preferenceSlice';
 import { downloadBlob } from '../utils/browserUtils';
 import StreamingStatusLine from './StreamingStatusLine';
 import type { ToolCallsType } from './types';
 import { Visual as VisualHost, type VisualEvent } from './visualHost';
 import { rememberedHeight } from './visualMemory';
+import { useReadVisual, type VisualPage } from './visualPage';
 import { type VisualBlock, visualText } from './visualText';
 import { visualTheme, type VisualTheme } from './visualTheme';
 import { cn } from '@/lib/utils';
@@ -58,11 +57,6 @@ const pngBlob = (address: string) => {
     type: 'image/png',
   });
 };
-
-/** What the server keeps of a visual. With `off` it sends text, not the page. */
-type VisualPage =
-  | { mode: 'on' | 'no_scripts'; html: string }
-  | { mode: 'off'; blocks: VisualBlock[] };
 
 type StopReason = Extract<VisualEvent, { type: 'stopped' }>['reason'];
 
@@ -101,26 +95,21 @@ export default function VisualView({
   return <Visual key={id} id={id} title={title} />;
 }
 
-/** Reads a visual's page; null while it loads, `failed` when it can't be read. */
+/** A visual's page; null while it loads, `failed` when it can't be read. */
 function useVisualPage(id: string) {
-  const token = useSelector(selectToken);
+  const readVisual = useReadVisual();
   const [page, setPage] = useState<VisualPage | 'failed' | null>(null);
   const [attempt, setAttempt] = useState(0);
   useEffect(() => {
     let isCurrent = true;
-    const read = async () => {
-      const response = await conversationService.getVisual(id, token);
-      if (!response.ok) throw new Error();
-      return (await response.json()).visual;
-    };
-    read().then(
+    readVisual(id).then(
       (visual) => isCurrent && setPage(visual),
       () => isCurrent && setPage('failed'),
     );
     return () => {
       isCurrent = false;
     };
-  }, [id, token, attempt]);
+  }, [id, readVisual, attempt]);
   const readAgain = () => {
     setPage(null);
     setAttempt(attempt + 1);

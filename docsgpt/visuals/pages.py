@@ -1,4 +1,4 @@
-"""The pages the model writes for ``show_visual``: checked, kept once, and told to the model again later.
+"""The pages the model writes for ``show_visual``: checked, kept once, and told again as text later.
 
 The page itself is only in its artifact row (``ArtifactsRepository.create_visual``).
 A paused turn, a summary and every later turn get its title and what it says.
@@ -8,13 +8,15 @@ from __future__ import annotations
 
 import json
 import logging
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, Mapping, Optional, Tuple
+
+from sqlalchemy import Connection
 
 from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.utils import get_encoding
-from docsgpt.visuals.text import MAX_DEPTH, MAX_ELEMENTS, PageTooComplex, visual_text
+from docsgpt.visuals.text import MAX_DEPTH, MAX_ELEMENTS, PageTooComplex, text_markdown, visual_markdown, visual_text
 
 logger = logging.getLogger(__name__)
 
@@ -152,6 +154,44 @@ def with_visual_texts(history: List[Dict], conversation_id: Optional[str]) -> Li
         if isinstance(turn, dict) and turn.get("tool_calls") else turn
         for turn in history
     ]
+
+
+def answer_markdown(conn: Connection, message: Mapping[str, Any]) -> Optional[str]:
+    """A saved answer with each of its visuals, as Markdown, where the answer shows it.
+
+    A visual that says nothing in words, or is gone, is its title.
+
+    Args:
+        conn: Database connection.
+        message: The answer's ``conversation_messages`` row.
+    """
+    shown = {
+        call.get("call_id"): call["visual"]
+        for call in message["tool_calls"] or [] if isinstance(call, dict) and isinstance(call.get("visual"), dict)
+    }
+    if not shown:
+        return message["response"]
+    pages = ArtifactsRepository(conn).visual_pages(
+        [str(visual.get("id")) for visual in shown.values()], str(message["conversation_id"])
+    )
+    said = {
+        call_id: visual_markdown(pages.get(str(visual.get("id")), "")) or text_markdown(str(visual.get("title") or ""))
+        for call_id, visual in shown.items()
+    }
+    # The saved order has the length of each stretch of text as a browser counts it.
+    rest = (message["response"] or "").encode("utf-16-le", "surrogatepass")
+    order = (message["message_metadata"] or {}).get("segments") or []
+    if sum(2 * item["length"] for item in order if item["kind"] == "text") != len(rest):
+        order = []
+    parts, text = [], b""
+    for item in order:
+        if item["kind"] == "text":
+            text, rest = text + rest[:2 * item["length"]], rest[2 * item["length"]:]
+        elif item.get("call_id") in said:
+            parts += [text.decode("utf-16-le", "surrogatepass"), said.pop(item["call_id"])]
+            text = b""
+    parts = [*said.values(), *parts, (text + rest).decode("utf-16-le", "surrogatepass")]
+    return "\n\n".join(part.strip() for part in parts if part.strip())
 
 
 def without_pages(agent: Any, messages: List[Dict]) -> List[Dict]:

@@ -38,6 +38,13 @@ vi.mock('./useRunArtifacts', () => ({
 
 vi.mock('./VisualView', () => ({ default: () => <div>VISUAL</div> }));
 
+const getVisual = vi.hoisted(() => vi.fn());
+vi.mock('../api/services/conversationService', () => ({
+  default: { getVisual },
+}));
+const copied = vi.hoisted(() => vi.fn(() => true));
+vi.mock('copy-to-clipboard', () => ({ default: copied }));
+
 import { useState } from 'react';
 
 import type { ArtifactCardItem } from './artifactCards';
@@ -555,7 +562,7 @@ describe('ConversationBubble', () => {
     expect(copy?.closest('.my-2.ml-4')).not.toBeNull();
   });
 
-  it('lets an answer that is only a visual be rated', async () => {
+  it('lets an answer that is only a visual be copied and rated', async () => {
     const drawn: ToolCallsType = {
       tool_name: 'show_visual',
       action_name: 'show_visual',
@@ -576,9 +583,20 @@ describe('ConversationBubble', () => {
       button.getAttribute('aria-label'),
     );
     expect(names).toEqual([
+      tr('conversation.copy'),
       tr('conversation.feedback.like'),
       tr('conversation.feedback.dislike'),
     ]);
+
+    getVisual.mockResolvedValue({
+      ok: true,
+      json: async () => ({ visual: { mode: 'on', html: '<p>Paid</p>' } }),
+    });
+    vi.stubGlobal('ClipboardItem', undefined);
+    await act(async () => container.querySelector('button')?.click());
+    vi.unstubAllGlobals();
+    expect(getVisual).toHaveBeenCalledWith('v1', null, undefined);
+    expect(copied).toHaveBeenCalledWith('Paid');
   });
 
   it('renders the question edit actions as pill buttons', async () => {

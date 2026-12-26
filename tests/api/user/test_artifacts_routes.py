@@ -1676,7 +1676,8 @@ class TestGetVisual:
 
     def test_nobody_else_does(self, shown, flask_app):
         _conv, visual_id, _later, _share = shown
-        for reader in ({"token": {"sub": STRANGER}}, {}, {"query": {"share_token": str(uuid.uuid4())}}):
+        links = ({"query": {"share_token": token}} for token in (str(uuid.uuid4()), "no-link"))
+        for reader in ({"token": {"sub": STRANGER}}, {}, *links):
             resp = self._get(flask_app, visual_id, **reader)
             assert (resp.status_code, resp.json) == (403, {"success": False, "message": "Forbidden"})
 

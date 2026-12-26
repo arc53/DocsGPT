@@ -11,6 +11,7 @@ const { expect, test } = playwright;
 
 import type { Page } from '@playwright/test';
 
+import { authedRequest } from '../../helpers/api.js';
 import { newUserContext } from '../../helpers/auth.js';
 import { pg } from '../../helpers/db.js';
 import { resetDb } from '../../helpers/reset.js';
@@ -84,6 +85,58 @@ test('a visual is drawn, keeps its state in the large view, and is there again a
     await page.reload();
     await expect(drawnPage(page).locator('#fee')).toHaveText('€420');
   } finally {
+    await context.close();
+  }
+});
+
+test('a shared chat shows its visuals without a login, until its link is revoked', async ({
+  browser,
+}) => {
+  await resetDb();
+  const { context, token } = await newUserContext(browser);
+  const api = await authedRequest(playwright, token);
+  const visitor = await browser.newContext({
+    permissions: ['clipboard-read', 'clipboard-write'],
+  });
+  try {
+    const page = await context.newPage();
+    await page.goto('/');
+    await page.locator('#message-input').fill(visualPlan());
+    await page.locator('#message-input').press('Enter');
+    await expect(drawnPage(page).locator('#fee')).toHaveText('€420');
+    await expect(
+      page.getByRole('button', { name: 'Copy' }).last(),
+    ).toBeVisible();
+    const { rows } = await pg.query<{ id: string }>(
+      'SELECT id::text FROM conversations',
+    );
+    const shared = await api.post('/api/share?isPromptable=false', {
+      data: { conversation_id: rows[0].id },
+    });
+    const { identifier } = (await shared.json()) as { identifier: string };
+
+    const open = await visitor.newPage();
+    await open.goto(`/share/${identifier}`);
+    await expect(drawnPage(open).locator('#fee')).toHaveText('€420');
+    await drawnPage(open).locator('#days').fill('12');
+    await expect(drawnPage(open).locator('#fee')).toHaveText('€720');
+    await open.getByRole('button', { name: 'Copy' }).last().click();
+    await expect
+      .poll(() => open.evaluate(() => navigator.clipboard.readText()))
+      .toContain('Fee: €420\n\nEach day costs 60 euros.');
+
+    const revoked = await api.delete(`/api/share/${identifier}`);
+    expect(revoked.ok()).toBe(true);
+    const visual = await pg.query<{ id: string }>(
+      `SELECT id::text FROM artifacts WHERE kind = 'visual'`,
+    );
+    const gone = await visitor.request.get(
+      `http://127.0.0.1:7099/api/visuals/${visual.rows[0].id}?share_token=${identifier}`,
+    );
+    expect(gone.status()).toBe(403);
+  } finally {
+    await api.dispose();
+    await visitor.close();
     await context.close();
   }
 });

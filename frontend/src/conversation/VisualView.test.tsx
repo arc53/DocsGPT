@@ -54,6 +54,7 @@ import actionToastReducer, {
 } from '../notifications/actionToastSlice';
 import type { ToolCallsType } from './types';
 import type { VisualEvent, VisualOptions } from './visualHost';
+import { ShareTokenContext } from './visualPage';
 import VisualView from './VisualView';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -110,16 +111,18 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const render = async (toolCall = call, isLive = false) => {
+const render = async (toolCall = call, isLive = false, shareToken?: string) => {
   await act(async () => {
     root.render(
       <Provider store={store}>
         <TooltipProvider>
-          <VisualView
-            toolCall={toolCall}
-            isLive={isLive}
-            fallback={<div>STEP</div>}
-          />
+          <ShareTokenContext.Provider value={shareToken}>
+            <VisualView
+              toolCall={toolCall}
+              isLive={isLive}
+              fallback={<div>STEP</div>}
+            />
+          </ShareTokenContext.Provider>
         </TooltipProvider>
       </Provider>,
     );
@@ -178,7 +181,7 @@ describe('VisualView', () => {
 
   it('loads its page and starts it', async () => {
     await render();
-    expect(getVisual).toHaveBeenCalledWith('v1', 'tok');
+    expect(getVisual).toHaveBeenCalledWith('v1', 'tok', undefined);
     expect(hosts).toHaveLength(1);
     expect(hosts[0].options).toMatchObject({
       id: 'v1',
@@ -191,6 +194,11 @@ describe('VisualView', () => {
     await tell({ type: 'loading' }, { type: 'ready' });
     expect(button('sidePanel.expand')).toBeDefined();
     expect(text()).toBe('');
+  });
+
+  it('is opened by the link of the shared chat it is in', async () => {
+    await render(call, false, 'link');
+    expect(getVisual).toHaveBeenCalledWith('v1', 'tok', 'link');
   });
 
   it('says that it is being drawn only when that takes a while', async () => {

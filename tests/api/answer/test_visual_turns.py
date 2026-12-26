@@ -129,6 +129,7 @@ class TestTheTurn:
         [call] = body["queries"][0]["tool_calls"]
         assert call["visual"] == visual
         assert call["arguments"] == {"title": "Late fees"} and not call.get("artifacts")
+        assert "user_logs" in _holding(chat.engine, "Late fees")
 
     def test_the_model_sees_its_own_page_only_until_the_turn_ends(self, chat):
         chat.rounds = [("", [_call()]), ("Fees doubled.", [])]
@@ -201,6 +202,44 @@ class TestDeleted:
                 title="t", html=PAGE,
             )
         assert kept is None
+
+
+class TestShared:
+    @pytest.fixture
+    def link(self, chat):
+        """A link to a chat with a visual, which takes new questions."""
+        chat.rounds = [("", [_call()]), ("Fees doubled.", [])]
+        chat.ask()
+        shared = chat.client.post("/api/share?isPromptable=true", json={"conversation_id": chat.conversation_id})
+        return shared.get_json()["identifier"]
+
+    def _shared(self, chat, link) -> dict:
+        return chat.client.get(f"/api/shared_conversation/{link}").get_json()
+
+    def test_a_reader_without_a_login_sees_the_visual(self, chat, link, monkeypatch):
+        monkeypatch.setattr("docsgpt.app.handle_auth", lambda _request: None)
+        shared = self._shared(chat, link)
+        [call] = shared["queries"][0]["tool_calls"]
+        visual = call["visual"]
+        assert visual == {"id": visual["id"], "title": "Late fees"} and call["arguments"] == {"title": "Late fees"}
+        assert MARK not in json.dumps(shared)
+        page = chat.client.get(f"/api/visuals/{visual['id']}?share_token={link}")
+        assert page.get_json()["visual"]["html"] == PAGE
+        assert chat.client.get(f"/api/visuals/{visual['id']}").status_code == 403
+
+    def test_a_visitor_goes_on_in_a_chat_of_their_own_without_a_copy(self, chat, link):
+        owners = chat.conversation_id
+        chat.conversation_id = None
+        chat.ask("And now?", api_key=self._shared(chat, link)["api_key"], share_link_id=link)
+        assert chat.conversation_id not in (None, owners)
+        assert not chat.sent[-1].get("tools")
+        # What the page says is known to the model, as it is to the reader.
+        [result] = [message["content"] for message in chat.sent[-1]["messages"] if message["role"] == "tool"]
+        assert result.endswith(f"It says:\n{WORDS}")
+
+        assert _holding(chat.engine, MARK) == {"artifact_versions"}
+        chat.client.post(f"/api/delete_conversation?id={owners}")
+        assert _holding(chat.engine, MARK) == set()
 
 
 class TestNotShown:

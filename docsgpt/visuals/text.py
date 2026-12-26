@@ -1,6 +1,7 @@
 """What a visual says: its visible text and tables, read from its HTML without a browser.
 
-``visual_blocks`` follows ``visualText`` in the web app
+``visual_blocks`` and ``visual_markdown`` follow ``visualText`` and
+``visualMarkdown`` in the web app
 (``frontend/src/conversation/visualText.ts``); both are tested with
 ``visualText.samples.json`` beside it. The reader builds the elements a
 browser builds from the markup models write, end tags left out included, in
@@ -24,7 +25,7 @@ MAX_CELLS = 20
 
 _VOID = frozenset("area base br col embed hr img input link meta param source track wbr".split())
 _INLINE = frozenset(
-    "a abbr b bdi bdo br cite code em i kbd mark output q s small span strong sub sup time u var".split()
+    "a abbr b bdi bdo br cite code em i img kbd mark output q s small span strong sub sup time u var".split()
 )
 # A browser opens these again in every block that follows, until their end tag comes.
 _FORMATTING = frozenset("a b big code em font i nobr s small strike strong tt u".split())
@@ -113,6 +114,8 @@ class _Reader(HTMLParser):
         element = _Element(tag, (values.get("class") or "").split(), self._open)
         if tag == "br":
             element.children.append(" ")
+        if tag == "img":
+            element.children.append(values.get("alt") or "")
         if tag == "input" and self._whole:
             element.children.extend(f" {values.get(name) or ''} " for name in ("value", "placeholder"))
         if tag == "small" and any(parent.tag == "caption" for parent in self._open):
@@ -278,6 +281,46 @@ def visual_blocks(html: str) -> List[Dict[str, Any]]:
         PageTooComplex: When the page is past ``MAX_ELEMENTS`` or ``MAX_DEPTH``.
     """
     return _blocks(html, whole=False)
+
+
+def _plain_text(line: str) -> str:
+    """A line of a visual's text as Markdown that reads the same.
+
+    The text is a stranger's: it must not become a picture, a link or markup where the Markdown is shown. An address
+    is code, as a program links one even when it is escaped.
+    """
+    return " ".join(
+        f"`{word.replace('`', '%60').replace('|', '%7C')}`" if re.search(r"://|www\.|@.", word, re.IGNORECASE)
+        else re.sub(r"[\\`[]|<(?=[a-z/!?])", r"\\\g<0>", word, flags=re.IGNORECASE)
+        for word in line.split(" ")
+    )
+
+
+def text_markdown(line: str) -> str:
+    """A line of a visual's text as a paragraph of Markdown: no heading, and no start of a stretch of code."""
+    return re.sub(r"^(?=#+( |$)|~~~)", r"\\", _plain_text(line))
+
+
+def visual_markdown(html: str) -> str:
+    """The page as Markdown: ``visual_blocks``, its tables as Markdown tables.
+
+    Args:
+        html: The page.
+
+    Raises:
+        PageTooComplex: When the page is past ``MAX_ELEMENTS`` or ``MAX_DEPTH``.
+    """
+    parts: List[str] = []
+    for block in visual_blocks(html):
+        if block["kind"] == "text":
+            parts.append(text_markdown(block["text"]))
+        elif rows := [row for row in block["rows"] if row]:
+            # Cells past the first row's last one would be dropped.
+            width = max(map(len, rows))
+            cells = [[_plain_text(cell["text"]).replace("|", "\\|") for cell in row] for row in rows]
+            lines = [f"| {' | '.join(row + [''] * (width - len(row)))} |" for row in cells]
+            parts.append("\n".join([lines[0], "|" + " --- |" * width, *lines[1:]]))
+    return "\n\n".join(parts)
 
 
 def visual_text(html: str) -> str:

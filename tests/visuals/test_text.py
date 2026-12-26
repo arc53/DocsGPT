@@ -8,7 +8,15 @@ from pathlib import Path
 
 import pytest
 
-from docsgpt.visuals.text import MAX_BLOCKS, MAX_CELLS, MAX_ROWS, PageTooComplex, visual_blocks, visual_text
+from docsgpt.visuals.text import (
+    MAX_BLOCKS,
+    MAX_CELLS,
+    MAX_ROWS,
+    PageTooComplex,
+    visual_blocks,
+    visual_markdown,
+    visual_text,
+)
 
 SAMPLES = Path(__file__).parents[2] / "frontend/src/conversation/visualText.samples.json"
 
@@ -17,6 +25,14 @@ SAMPLES = Path(__file__).parents[2] / "frontend/src/conversation/visualText.samp
 @pytest.mark.parametrize("sample", json.loads(SAMPLES.read_text("utf-8")), ids=lambda sample: sample["name"])
 def test_the_samples_shared_with_the_web_app(sample):
     assert visual_blocks(sample["html"]) == sample["blocks"]
+    if "markdown" in sample:
+        assert visual_markdown(sample["html"]) == sample["markdown"]
+
+
+@pytest.mark.unit
+def test_a_table_without_cells_is_no_markdown_table():
+    assert visual_markdown("<table><caption>Fees <table><tr><td>x</table></caption></table><p>end") == "Fees x\n\nend"
+    assert visual_markdown("<table><tr></tr><tr><td>x</table>") == "| x |\n| --- |"
 
 
 @pytest.mark.unit

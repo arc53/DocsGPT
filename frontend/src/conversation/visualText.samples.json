@@ -63,7 +63,8 @@
         "kind": "text",
         "text": "Plain small"
       }
-    ]
+    ],
+    "markdown": "Claim filed\n\nDay 1\n\nThe form goes to the court.\n\nPaid in\n\nfull\n\nPlain small"
   },
   {
     "name": "gives a table with its caption",
@@ -98,7 +99,8 @@
           ]
         ]
       }
-    ]
+    ],
+    "markdown": "Late fees, EUR, 2026\n\n| Carrier | Fee |\n| --- | --- |\n| A \\| B | 4,200 |"
   },
   {
     "name": "reads a table whose end tags are left out",
@@ -532,6 +534,79 @@
       }
     ],
     "onlyInBrowsers": true
+  },
+  {
+    "name": "keeps text that is written like Markdown, or like markup, as text",
+    "html": "<p>![x](/a.png) [y][z] `code` &lt;b>b&lt;/b> C:\\<p># 9<p>~~~<p>a|b at https://a.example/`c|d, (www.a.example), c@a.example or @team<table><tr><td colspan=2>1 &lt; 2<tr><td>a\\|b<td>&lt;img src=x><td>https://a.example/\\|</table>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "![x](/a.png) [y][z] `code` <b>b</b> C:\\"
+      },
+      {
+        "kind": "text",
+        "text": "# 9"
+      },
+      {
+        "kind": "text",
+        "text": "~~~"
+      },
+      {
+        "kind": "text",
+        "text": "a|b at https://a.example/`c|d, (www.a.example), c@a.example or @team"
+      },
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "1 < 2",
+              "head": false
+            }
+          ],
+          [
+            {
+              "text": "a\\|b",
+              "head": false
+            },
+            {
+              "text": "<img src=x>",
+              "head": false
+            },
+            {
+              "text": "https://a.example/\\|",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ],
+    "markdown": "!\\[x](/a.png) \\[y]\\[z] \\`code\\` \\<b>b\\</b> C:\\\\\n\n\\# 9\n\n\\~~~\n\na|b at `https://a.example/%60c%7Cd,` `(www.a.example),` `c@a.example` or `@team`\n\n| 1 < 2 |  |  |\n| --- | --- | --- |\n| a\\\\\\|b | \\<img src=x> | `https://a.example/\\%7C` |"
+  },
+  {
+    "name": "gives a picture's text",
+    "html": "<p>The port: <img src='https://a.example/p.png' alt='The harbour &amp; the quay'>, May<table><tr><td><img alt=Up><td>4<img></table><img hidden alt=No>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "The port: The harbour & the quay, May"
+      },
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "Up",
+              "head": false
+            },
+            {
+              "text": "4",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ]
   },
   {
     "name": "gives nothing for a page without text",

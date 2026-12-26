@@ -81,7 +81,9 @@ body > :nth-last-child(1 of :not(script, style)) {
 :where(img, svg, canvas) {
   max-width: 100%;
 }
-[hidden] {
+[hidden],
+img[data-broken],
+img:not([data-broken]) + .picture-text {
   display: none !important;
 }
 

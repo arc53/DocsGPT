@@ -585,6 +585,29 @@ const adoptElement = (element, target = element) => {
 };
 for (const element of page.querySelectorAll('*'))
   adoptElement(element, element === page.body || element === page.documentElement ? window : element);
+
+// A picture that did not load gives way to its text (visual.css), unless the visual handles that itself.
+document.addEventListener(
+  'error',
+  ({ target: picture }) => {
+    if (picture.localName !== 'img') return;
+    picture.setAttribute('data-broken', '');
+    if (!picture.alt || picture.onerror || picture.nextElementSibling?.matches('.picture-text')) return;
+    const text = document.createElement('span');
+    text.className = 'picture-text';
+    text.textContent = picture.alt;
+    picture.after(text);
+  },
+  true,
+);
+document.addEventListener(
+  'load',
+  ({ target }) => {
+    if (target.localName === 'img') target.removeAttribute('data-broken');
+  },
+  true,
+);
+
 for (const [from, to] of [
   [page.documentElement, root],
   [page.body, document.body],
