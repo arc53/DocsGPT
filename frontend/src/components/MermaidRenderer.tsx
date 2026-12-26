@@ -1,26 +1,16 @@
-import { ACTIONS } from '@/components/ui/actions';
-import { Code } from 'lucide-react';
-import React, { useLayoutEffect, useRef, useState } from 'react';
+import { Code, Workflow } from 'lucide-react';
+import { memo, useLayoutEffect, useRef, useState } from 'react';
 import type { RenderResult } from 'mermaid';
 import { useTranslation } from 'react-i18next';
-import { useSelector } from 'react-redux';
-import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter';
-import {
-  oneLight,
-  vscDarkPlus,
-} from 'react-syntax-highlighter/dist/cjs/styles/prism';
 
-import { selectStatus } from '../conversation/conversationSlice';
+import StreamingStatusLine from '../conversation/StreamingStatusLine';
 import { useDarkTheme } from '../hooks';
 import { downloadBlob } from '../utils/browserUtils';
 import { renderMermaidDiagram } from './mermaidSecurity';
-import { Alert, AlertDescription } from './ui/alert';
-import { Button } from './ui/button';
-import { CodeFrame } from './ui/code-block';
-import { IconButton } from './ui/icon-button';
-import { Tooltip, TooltipContent, TooltipTrigger } from './ui/tooltip';
-import { ActionMenu } from './ui/dropdown-menu';
-import { MermaidRendererProps } from './types';
+import { ACTIONS } from './ui/actions';
+import VisualCard, { VisualDetails } from './VisualCard';
+import { CodeFence } from '@/lib/markdown';
+import { cn } from '@/lib/utils';
 
 /**
  * Diagrams already drawn, by theme and source. Mermaid renders
@@ -55,10 +45,17 @@ function showDiagram(
   // Mermaid strict mode sanitizes this generated SVG before it is returned.
   host.innerHTML = svg;
   const drawing = host.querySelector('svg');
-  const width = Number(drawing?.getAttribute('viewBox')?.split(' ')[2]);
+  const [, , width, height] = (drawing?.getAttribute('viewBox') ?? '')
+    .split(' ')
+    .map(Number);
   if (drawing && width) {
     drawing.style.minWidth = `${Math.round(width * SMALLEST_SCALE)}px`;
     drawing.style.height = 'auto';
+    // For the large view: up to twice its size while it fits the screen.
+    drawing.style.setProperty(
+      '--large-width',
+      `clamp(${width}px, ${(70 * width) / height}dvh, ${2 * width}px)`,
+    );
   }
   bindFunctions?.(host);
   // A wide drawing opens where it starts: a tree at its root, not at an empty corner.
@@ -72,123 +69,62 @@ function showDiagram(
       frame.clientWidth / 2;
 }
 
-const MermaidRenderer: React.FC<MermaidRendererProps> = ({
+/** A Mermaid diagram, drawn in the answer as part of it. Memoized like a visual. */
+const MermaidRenderer = memo(function MermaidRenderer({
   code,
-  isLoading,
-}) => {
+}: {
+  code: string;
+}) {
   const { t } = useTranslation();
   const [isDarkTheme] = useDarkTheme();
   const diagramId = useRef(
     `mermaid-${Date.now()}-${Math.random().toString(36).substring(2)}`,
   );
   const renderSequence = useRef(0);
-  const status = useSelector(selectStatus);
-  const [error, setError] = useState<string | null>(null);
-  const [showCode, setShowCode] = useState<boolean>(false);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const cardRef = useRef<HTMLDialogElement>(null);
   const diagramRef = useRef<HTMLPreElement>(null);
-  const [hoverPosition, setHoverPosition] = useState<{
-    x: number;
-    y: number;
-  } | null>(null);
-  const [isHovering, setIsHovering] = useState<boolean>(false);
-  const [zoomFactor, setZoomFactor] = useState<number>(2);
-
-  const handleMouseMove = (event: React.MouseEvent) => {
-    if (!containerRef.current) return;
-
-    const rect = containerRef.current.getBoundingClientRect();
-    const x = (event.clientX - rect.left) / rect.width;
-    const y = (event.clientY - rect.top) / rect.height;
-
-    setHoverPosition({ x, y });
-  };
-
-  const handleMouseEnter = () => setIsHovering(true);
-  const handleMouseLeave = () => {
-    setIsHovering(false);
-    setHoverPosition(null);
-  };
-
-  const handleKeyDown = (event: React.KeyboardEvent) => {
-    if (!isHovering) return;
-
-    if (event.key === '+' || event.key === '=') {
-      setZoomFactor((prev) => Math.min(6, prev + 0.5)); // Cap at 6x
-      event.preventDefault();
-    } else if (event.key === '-') {
-      setZoomFactor((prev) => Math.max(1, prev - 0.5)); // Minimum 1x
-      event.preventDefault();
-    }
-  };
-
-  const handleWheel = (event: React.WheelEvent) => {
-    if (!isHovering) return;
-
-    if (event.ctrlKey || event.metaKey) {
-      event.preventDefault();
-
-      if (event.deltaY < 0) {
-        setZoomFactor((prev) => Math.min(6, prev + 0.25));
-      } else {
-        setZoomFactor((prev) => Math.max(1, prev - 0.25));
-      }
-    }
-  };
-
-  const getTransformOrigin = () => {
-    if (!hoverPosition) return 'center center';
-    return `${hoverPosition.x * 100}% ${hoverPosition.y * 100}%`;
-  };
-
-  const isCurrentlyLoading =
-    isLoading !== undefined ? isLoading : status === 'loading';
+  const [isDrawn, setIsDrawn] = useState(false);
+  const [failure, setFailure] = useState({ code: '', message: '' });
+  // Of this source only: the next one starts with its host in place.
+  const error = failure.code === code ? failure.message : '';
+  const [showCode, setShowCode] = useState(false);
+  const [expanded, setExpanded] = useState(false);
 
   // A layout effect, so a diagram drawn before goes in ahead of the paint.
   useLayoutEffect(() => {
+    if (error) return;
     let cancelled = false;
     const key = `${isDarkTheme ? 'dark' : 'light'}\n${code}`;
-    const drawn = drawnDiagrams.get(key);
-    const host = diagramRef.current;
-    if (!isCurrentlyLoading && code && drawn && host) {
-      setError(null);
-      showDiagram(host, drawn);
-      return;
-    }
+    const show = (diagram: Pick<RenderResult, 'svg' | 'bindFunctions'>) => {
+      if (diagramRef.current) showDiagram(diagramRef.current, diagram);
+      setIsDrawn(true);
+    };
     const renderDiagram = async () => {
-      if (!isCurrentlyLoading && code) {
-        try {
-          setError(null);
-          const { svg, bindFunctions } = await renderMermaidDiagram({
-            // Mermaid owns and removes this temporary ID while rendering. It
-            // must never match the visible host's ID.
-            id: `${diagramId.current}-render-${++renderSequence.current}`,
-            code,
-            isDarkTheme,
-            securityLevel: 'strict',
-          });
-          if (cancelled) return;
-          rememberDiagram(key, { svg, bindFunctions });
-
-          const element = diagramRef.current;
-          if (element) showDiagram(element, { svg, bindFunctions });
-        } catch (err) {
-          if (cancelled) return;
-          console.error('Error rendering mermaid diagram:', err);
-          setError(
-            t('mermaid.renderFailed', {
-              message: err instanceof Error ? err.message : String(err),
-            }),
-          );
-        }
+      try {
+        const diagram = await renderMermaidDiagram({
+          // Mermaid owns and removes this temporary ID while rendering. It
+          // must never match the visible host's ID.
+          id: `${diagramId.current}-render-${++renderSequence.current}`,
+          code,
+          isDarkTheme,
+          securityLevel: 'strict',
+        });
+        if (cancelled) return;
+        rememberDiagram(key, diagram);
+        show(diagram);
+      } catch (err) {
+        if (cancelled) return;
+        console.error('Error rendering mermaid diagram:', err);
+        setFailure({ code, message: (err as Error)?.message || String(err) });
       }
     };
-
-    renderDiagram();
+    const drawn = drawnDiagrams.get(key);
+    if (drawn) show(drawn);
+    else void renderDiagram();
     return () => {
       cancelled = true;
     };
-  }, [code, isDarkTheme, isCurrentlyLoading]);
+  }, [code, isDarkTheme, error]);
 
   /** The drawing for a file: always the light look, on white, at its own size. */
   const fileSvg = async () => {
@@ -249,169 +185,79 @@ const MermaidRenderer: React.FC<MermaidRendererProps> = ({
   const downloadMmd = (): void =>
     downloadBlob(new Blob([code], { type: 'text/plain' }), 'diagram.mmd');
 
-  const downloadOptions = [
-    { label: t('mermaid.downloadAs', { format: 'SVG' }), action: downloadSvg },
-    { label: t('mermaid.downloadAs', { format: 'PNG' }), action: downloadPng },
-    { label: t('mermaid.downloadAs', { format: 'MMD' }), action: downloadMmd },
-  ];
+  const options = [
+    { label: 'SVG', onClick: () => void downloadSvg() },
+    { label: 'PNG', onClick: () => void downloadPng() },
+    { label: 'MMD', onClick: downloadMmd },
+  ].map(({ label, onClick }) => ({
+    label: t('mermaid.downloadAs', { format: label }),
+    icon: ACTIONS.download.icon,
+    onClick,
+  }));
+  const fence = (
+    <CodeFence
+      language="mermaid"
+      source={code}
+      surface="answer"
+      isDarkTheme={isDarkTheme}
+    />
+  );
 
-  const showDiagramOptions = !isCurrentlyLoading && !error;
-  const errorRender = !isCurrentlyLoading && error;
+  if (error)
+    return (
+      <div className="my-4 flex flex-col items-stretch gap-2 text-sm">
+        <p role="status" className="text-muted-foreground">
+          {t('conversation.visual.failed')}
+        </p>
+        {fence}
+        <div>
+          <VisualDetails message={error} />
+        </div>
+      </div>
+    );
 
   return (
-    <CodeFrame
-      label="mermaid"
-      copyText={String(code).replace(/\n$/, '')}
-      actions={
+    <VisualCard
+      title={t('mermaid.title')}
+      cardRef={cardRef}
+      // The labels in a drawing are filled with the page's colour.
+      ground="bg-background"
+      // 8px wider on each side than the text, with 8px inside, as a visual is.
+      className="-mx-2"
+      isReady={isDrawn}
+      view={{
+        label: t(showCode ? 'mermaid.showDrawing' : 'mermaid.showCode'),
+        icon: showCode ? Workflow : Code,
+        onClick: () => setShowCode(!showCode),
+      }}
+      options={options}
+      expanded={expanded}
+      onExpandedChange={setExpanded}
+      drawing={
         <>
-          {showDiagramOptions && (
-            <ActionMenu
-              icon={ACTIONS.download.icon}
-              triggerLabel={t('mermaid.download')}
-              size="panel"
-              menuWidth="fixed"
-              options={downloadOptions.map((option) => ({
-                label: option.label,
-                onClick: () => option.action(),
-              }))}
+          <div className={cn('overflow-x-auto p-2', showCode && 'hidden')}>
+            <pre
+              ref={diagramRef}
+              id={diagramId.current}
+              className={cn(
+                'font-sans whitespace-normal [&>svg]:mx-auto',
+                expanded && '[&>svg]:max-w-(--large-width)!',
+              )}
             />
-          )}
-
-          {showDiagramOptions && (
-            <IconButton
-              place="row"
-              icon={Code}
-              pressed={showCode}
-              label={t('mermaid.code')}
-              onClick={() => setShowCode(!showCode)}
-            />
-          )}
+          </div>
+          {showCode && <div className="p-2">{fence}</div>}
         </>
       }
     >
-      <div className="bg-background">
-        {/* The loading box and the diagram's frame share a min-height: the
-            frame is empty until Mermaid has drawn, and the turn shrank by
-            the difference when the answer stopped streaming. */}
-        {isCurrentlyLoading ? (
-          <div className="bg-background flex min-h-13 items-center justify-center p-4">
-            <div className="text-muted-foreground text-sm">
-              {t('mermaid.loading')}
-            </div>
-          </div>
-        ) : errorRender ? (
-          <Alert variant="destructive" className="m-2 w-auto">
-            <AlertDescription className="wrap-break-word whitespace-normal">
-              {error}
-            </AlertDescription>
-          </Alert>
-        ) : (
-          <>
-            <div
-              ref={containerRef}
-              className="no-scrollbar bg-background relative block min-h-13 w-full p-4"
-              style={{
-                overflow: 'auto',
-                scrollbarWidth: 'none',
-                msOverflowStyle: 'none',
-                width: '100%',
-              }}
-              onMouseMove={handleMouseMove}
-              onMouseEnter={handleMouseEnter}
-              onMouseLeave={handleMouseLeave}
-              onKeyDown={handleKeyDown}
-              onWheel={handleWheel}
-              tabIndex={0}
-            >
-              {isHovering && (
-                <>
-                  <div className="absolute top-2 right-2 z-10 flex items-center gap-2 rounded-sm bg-black/70 px-2 py-1 text-xs text-white">
-                    <IconButton
-                      place="row"
-                      label={t('mermaid.decreaseZoom')}
-                      side="bottom"
-                      variant="ghost"
-                      onClick={() =>
-                        setZoomFactor((prev) => Math.max(1, prev - 0.5))
-                      }
-                      /* eslint-disable-next-line shadcn/no-restyle --
-                       zoom controls sit on the bg-black/70 overlay; ghost's accent hover would paint a light square on it */
-                      className="hover:bg-white/20 hover:text-white"
-                    >
-                      -
-                    </IconButton>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <Button
-                          type="button"
-                          variant="link"
-                          size="text"
-                          tone="current"
-                          onClick={() => setZoomFactor(2)}
-                        >
-                          {zoomFactor.toFixed(1)}x
-                        </Button>
-                      </TooltipTrigger>
-                      <TooltipContent>{t('mermaid.resetZoom')}</TooltipContent>
-                    </Tooltip>
-                    <IconButton
-                      place="row"
-                      label={t('mermaid.increaseZoom')}
-                      side="bottom"
-                      variant="ghost"
-                      onClick={() =>
-                        setZoomFactor((prev) => Math.min(6, prev + 0.5))
-                      }
-                      /* eslint-disable-next-line shadcn/no-restyle --
-                       zoom controls sit on the bg-black/70 overlay; ghost's accent hover would paint a light square on it */
-                      className="hover:bg-white/20 hover:text-white"
-                    >
-                      +
-                    </IconButton>
-                  </div>
-                </>
-              )}
-              <pre
-                ref={diagramRef}
-                className="w-full font-sans whitespace-normal select-none [&>svg]:mx-auto"
-                id={diagramId.current}
-                key={`mermaid-${diagramId.current}`}
-                style={{
-                  transform: isHovering ? `scale(${zoomFactor})` : `scale(1)`,
-                  transformOrigin: getTransformOrigin(),
-                  transition: 'transform 0.2s ease',
-                  cursor: 'default',
-                  width: '100%',
-                }}
-              />
-            </div>
-
-            {showCode && (
-              <div className="border-border border-t">
-                <div className="bg-muted p-2">
-                  <span className="text-foreground text-xs font-medium">
-                    {t('mermaid.codeTitle')}
-                  </span>
-                </div>
-                <SyntaxHighlighter
-                  language="mermaid"
-                  style={isDarkTheme ? vscDarkPlus : oneLight}
-                  customStyle={{
-                    margin: 0,
-                    borderRadius: 0,
-                    scrollbarWidth: 'thin',
-                    maxHeight: '300px',
-                  }}
-                >
-                  {code}
-                </SyntaxHighlighter>
-              </div>
-            )}
-          </>
-        )}
-      </div>
-    </CodeFrame>
+      {!isDrawn && (
+        // Only when it takes a while: most are drawn at once.
+        <StreamingStatusLine
+          label={t('conversation.streamingStatus.drawingVisual')}
+          className="animate-in fade-in fill-mode-backwards absolute top-0 left-2 delay-400"
+        />
+      )}
+    </VisualCard>
   );
-};
+});
 
 export default MermaidRenderer;

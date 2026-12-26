@@ -14,6 +14,7 @@ import {
 } from '../utils/streamingStatusUtils';
 import { layoutAnswer } from './answerLayout';
 import { AnswerSegment, getAnswerSegments } from './answerSegments';
+import { isWritingDiagram } from './markdown/answerMarkdown';
 import MarkdownAnswer from './MarkdownAnswer';
 import McpAppView from './McpAppView';
 import QuestionBlock from './QuestionBlock';
@@ -96,6 +97,7 @@ export default function AnswerFlow({
   const items = layoutAnswer(steps, callById);
   const lastStep = steps.length - 1;
   const lastItem = items.length - 1;
+  const last = items.at(-1);
 
   // One derivation of "something here is already announcing activity": every
   // chip shimmers off this, and the status line below fills only the gaps it
@@ -255,7 +257,8 @@ export default function AnswerFlow({
         <StreamingStatusLine
           hasAnswerText={Boolean(message)}
           label={
-            drawingVisual
+            drawingVisual ||
+            (last?.kind === 'text' && isWritingDiagram(last.text))
               ? t('conversation.streamingStatus.drawingVisual')
               : undefined
           }

@@ -367,6 +367,16 @@ describe('AnswerFlow activity indicator', () => {
     expect(html.match(/shimmer-text/g)).toHaveLength(1);
   });
 
+  it('says so too while the model writes a Mermaid diagram', () => {
+    const message = 'The way:\n\n```mermaid\nflowchart TD\n  A --> B';
+    expect(render({ message, isStreaming: true })).toContain(
+      'Drawing a visual…',
+    );
+    expect(
+      render({ message: `${message}\n\`\`\`\n`, isStreaming: true }),
+    ).toContain('Generating…');
+  });
+
   it('says it is generating once answer text has started', () => {
     const html = render({
       message: 'the answer',

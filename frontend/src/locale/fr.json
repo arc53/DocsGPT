@@ -2853,17 +2853,10 @@
   "loading": "Chargement…",
   "manageAgents": "Gérer les agents",
   "mermaid": {
-    "code": "Code",
-    "codeTitle": "Code Mermaid",
-    "decreaseZoom": "Zoom arrière",
-    "download": "Télécharger",
     "downloadAs": "Télécharger en {{format}}",
-    "downloadOptions": "Options de téléchargement",
-    "increaseZoom": "Zoom avant",
-    "loading": "Chargement du diagramme…",
-    "renderFailed": "Échec du rendu du diagramme : {{message}}",
-    "resetZoom": "Réinitialiser le zoom",
-    "viewCode": "Voir le code"
+    "showCode": "Afficher le code",
+    "showDrawing": "Afficher le dessin",
+    "title": "Diagramme"
   },
   "modals": {
     "addAction": {

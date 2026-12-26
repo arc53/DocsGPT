@@ -55,7 +55,7 @@ through `@theme inline`, so `bg-`, `text-`, `border-`, `ring-`, `fill-` and
 | `sidebar`, `sidebar-accent`             | the navigation rail and its hover / current-row fill                                                                                                         |                                                                     |
 | `chart-1` to `chart-8`                  | data series only, never UI chrome (see below)                                                                                                                |                                                                     |
 | `chart-other`, `chart-quiet`            | the "Other" series; the bars beside the one that matters (see below)                                                                                         |                                                                     |
-| `answer-surface`                        | every panel under an answer: source cards, View more, the wiki path chip, the code-block and Mermaid headers (`CodeFrame`), the attachment chip, `CodePanel` |                                                                     |
+| `answer-surface`                        | every panel under an answer: source cards, View more, the wiki path chip, the code-block headers (`CodeFrame`), the attachment chip, `CodePanel`             |                                                                     |
 
 The shadcn twins are aliases in `src/index.css`, not values of their own:
 `card-foreground`, `popover-foreground` and `accent-foreground` are
@@ -301,8 +301,8 @@ card, `ghost-destructive-on-accent` for an icon on a destructive row. No
 `text-link`, and no filled or `outline` Button on the tinted box: a purple
 or framed control there reads as a second surface stacked on the notice. A
 way past the problem that isn't a fix goes under the box, in its own row.
-Any other link that takes the colour of what it sits in (the Mermaid dark
-overlay) adds `tone="current"` too.
+Any other link that takes the colour of what it sits in adds
+`tone="current"` too.
 
 #### Which place: size, shape and order
 
@@ -795,8 +795,8 @@ family; never hand-build a `<pre>` in a Card. Text is `font-mono text-xs`
   Typography roles › Markdown), which draws a `CodeFrame`: the bordered frame
   with the language and copy button in a header (the `answer` or `muted`
   surface) over the highlighted source, which keeps its
-  lines (`white-space: pre`) and scrolls sideways inside the frame. The
-  Mermaid diagram uses the same `CodeFrame`.
+  lines (`white-space: pre`) and scrolls sideways inside the frame. A
+  Mermaid fence in an answer is drawn instead, without a frame (see Visuals).
 - **Mermaid drawings** get their look from `mermaidTheme`
   (`components/mermaidTheme.ts`), which reads the theme tokens: Inter, soft
   fills with a 1px line, the series colours in the order of the charts, on
@@ -810,25 +810,36 @@ family; never hand-build a `<pre>` in a Card. Text is `font-mono text-xs`
 Every copy button in the family is the icon-only `CopyButton` at `sm`, drawn
 by the component; never `showText` there.
 
-### Visuals (`conversation/VisualView.tsx`)
+### Visuals (`components/VisualCard.tsx`)
 
-A visual the model draws (`show_visual`) is part of the answer's text: no
-card, border, header or title of ours, and its text lines up with the
-answer's. Its look comes from `docsgpt/visuals/frame_src/visual.css`, which gets
-our tokens.
+A visual the model draws (`show_visual`, `conversation/VisualView.tsx`) or a
+Mermaid diagram (`components/MermaidRenderer.tsx`) is part of the answer's
+text: no card, border, header or title of ours, and its text lines up with the
+answer's. `VisualCard` gives both the same place, buttons and large view. A
+visual's look comes from `docsgpt/visuals/frame_src/visual.css`, which gets our
+tokens; a diagram's from `mermaidTheme` (see Code blocks). A diagram that is
+shown as a file (the artifact panel) keeps that panel's frame.
 
 - **Buttons**: ⋯ and Expand in one bordered pill in the gap above the visual,
-  on hover and focus, always on touch. They never cover the visual.
-- **Expand in place** opens the same running frame in a card over the page
-  (`bg-card shadow-modal rounded-2xl`; the whole screen below `sm`), with
-  labelled Show as table and Collapse. It is a native `<dialog>`, not a
-  `Modal`: a frame that moves to a portal starts again and loses its state.
+  on hover and focus, always on touch. They never cover the visual. The menu
+  starts with the other view (Show as table, or Show as code for a diagram),
+  then the downloads.
+- **Expand in place** opens the same running frame or drawing in a card over
+  the page (`bg-card shadow-modal rounded-2xl`; the whole screen below `sm`),
+  with the other view and Collapse as labelled buttons. It is a native
+  `<dialog>`, not a `Modal`: a frame that moves to a portal starts again and
+  loses its state. A diagram's card is `bg-background`, the colour its labels
+  are filled with; the drawing grows up to twice its size while it fits.
+- **While it is written**: "Drawing a visual…" in the answer's waiting line. A
+  diagram appears when its fence is closed, never half drawn or as code. A
+  fence inside a list or a quote stays a code block.
 - **Slider**: only in a visual, `<input type="range">` with the label on its
   left and the value on its right above a 4px track, `primary` up to the 16px
   thumb. The app's own numbers stay fields.
 - **When something is wrong**: one muted `text-sm` line in plain words, Retry
-  or Show again beside it, then what the visual says as text and tables, then
-  Details with the error. No Alert: the answer itself is fine.
+  or Show again beside it, then what the visual says as text and tables (a
+  diagram's code in its `CodeFrame`), then Details with the error. No Alert:
+  the answer itself is fine.
 
 ### SectionHeader (`ui/section-header.tsx`)
 
@@ -1424,7 +1435,7 @@ track would only take room. A page keeps its track at any size.
 ### ToggleChip (`ui/toggle-chip.tsx`)
 
 A pressed chip in a wrapping "any of N" row (guardrail stages, PII entities,
-a custom model's capabilities, Mermaid's code view) is `ToggleChip`: Radix
+a custom model's capabilities) is `ToggleChip`: Radix
 Toggle, so it sets `aria-pressed`; the tint means on (`secondary`), off is
 `ghost-muted`, both pills. `size` `xs` (28px, the default, dense panels) or
 `sm` (32px, forms; a leading `Check` on the on chip). Never hand-build it as
@@ -2848,8 +2859,7 @@ shadow-lg` in both themes: the knob is white on any track, and a white knob
 
 ## Inline styles
 
-Allowed without comment in `src/components/MermaidRenderer.tsx` and
-`src/agents/workflow/nodes/**` (third-party renderers and canvas
+Allowed without comment in `src/agents/workflow/nodes/**` (canvas
 positions). Elsewhere, prefer a CSS custom property
 (`style={{ '--progress': pct }}` with `w-(--progress)`), written as an object
 literal at the call site (`style={{ '--top': top } as CSSProperties}`): a
@@ -2869,10 +2879,9 @@ list stays reviewable.
 | `components/ui/calendar.tsx`                          | `shadcn/require-static-classes`          | The day button merges `defaultClassNames.day`, which react-day-picker returns from `getDefaultClassNames()` at runtime; no static form exists.                                                                                                                                                                                                                                                                                                                                                  |
 | `navigation/SidebarLevel.tsx`                         | `shadcn/no-arbitrary-values`             | The incoming sidebar panel casts a strong shadow off its left edge while it slides (`shadow-[-12px_0_24px_-6px_rgba(0,0,0,0.45)]`); no scale shadow is horizontal, and the container clips it once the panel comes to rest.                                                                                                                                                                                                                                                                     |
 | `components/MessageInput.tsx`                         | `shadcn/no-restyle`                      | The empty composer's send button is a grey circle (`bg-muted`, `dark:bg-accent`), not a faded brand one; no variant is neutral while disabled, and `secondary` is the brand-tinted pressed state.                                                                                                                                                                                                                                                                                               |
-| `lib/markdown.tsx`                                    | `shadcn/no-inline-styles`                | SyntaxHighlighter's `style` prop is its Prism theme object (`oneLight` / `vscDarkPlus`), picked by theme at runtime. It is not CSS, so no class or custom property can replace it. One disable, in `markdownCode`, which every markdown fence goes through.                                                                                                                                                                                                                                     |
+| `lib/markdown.tsx`                                    | `shadcn/no-inline-styles`                | SyntaxHighlighter's `style` prop is its Prism theme object (`oneLight` / `vscDarkPlus`), picked by theme at runtime. It is not CSS, so no class or custom property can replace it. One disable, in `CodeFence`, which every markdown fence goes through.                                                                                                                                                                                                                                         |
 | `agents/workflow/WorkflowPreview.tsx`                 | `shadcn/no-restyle`                      | The selected row has a ring. Only a failed step has a danger tint. Keep disabled nodes legible and use a named status glyph before the kind icon. |
 | `agents/schedules/ScheduleFormModal.tsx`              | `shadcn/no-restyle`                      | The schedule's name is the dialog's editable title: a `bare` Input with title type (`text-xl font-semibold`), so the dialog passes `hideTitle` (see Modal › Steps). One disable.                                                                                                                                                                                                                                                                                                                |
-| `components/MermaidRenderer.tsx`                      | `shadcn/no-restyle`                      | The zoom − / + buttons sit on the diagram's `bg-black/70` overlay, where ghost's accent hover paints a light square with dark text; they hover to `white/20` with white text instead, in both themes. Two disables.                                                                                                                                                                                                                                                                             |
 | `Navigation.tsx`, `conversation/ConversationTile.tsx` | `shadcn/no-restyle`                      | A sidebar row whose link has sibling buttons (an agent's pin, a conversation's menu and rename Save / Cancel) keeps its fill while the pointer is on a sibling or the menu is open (`group-hover:bg-sidebar-accent`, `bg-sidebar-accent`), and `pr-10` keeps the label clear of the buttons. ConversationTile's `cn(...)` needs a `/* eslint-disable */` … `/* eslint-enable */` pair.                                                                                                          |
 | `admin/Usage.tsx`                                     | `shadcn/no-restyle`                      | The Top users name is a `link inline` Button inside a table cell; it wraps like the cell's text (`font-normal whitespace-normal text-left`), and a user with no email on file keeps the id's mono type (`font-mono text-xs`). One disable.                                                                                                                                                                                                                                                      |
 | `conversation/ConversationBubble.tsx`                 | `shadcn/no-restyle`                      | A source card's URL row is a `link inline` around an `<a>`: foreground at rest, primary on hover, regular weight, truncating (`text-current font-normal hover:text-primary underline-offset-2 max-w-full justify-start`). One disable.                                                                                                                                                                                                                                                          |

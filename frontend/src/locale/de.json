@@ -2746,17 +2746,10 @@
   "loading": "Wird geladen...",
   "manageAgents": "Agenten verwalten",
   "mermaid": {
-    "code": "Code",
-    "codeTitle": "Mermaid-Code",
-    "decreaseZoom": "Verkleinern",
-    "download": "Herunterladen",
     "downloadAs": "Als {{format}} herunterladen",
-    "downloadOptions": "Download-Optionen",
-    "increaseZoom": "Vergrößern",
-    "loading": "Diagramm wird geladen...",
-    "renderFailed": "Diagramm konnte nicht dargestellt werden: {{message}}",
-    "resetZoom": "Zoom zurücksetzen",
-    "viewCode": "Code anzeigen"
+    "showCode": "Als Code anzeigen",
+    "showDrawing": "Als Zeichnung anzeigen",
+    "title": "Diagramm"
   },
   "modals": {
     "addAction": {

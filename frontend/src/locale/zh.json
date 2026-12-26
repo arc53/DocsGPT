@@ -2713,17 +2713,10 @@
   "loading": "加载中...",
   "manageAgents": "管理智能体",
   "mermaid": {
-    "code": "代码",
-    "codeTitle": "Mermaid 代码",
-    "decreaseZoom": "缩小",
-    "download": "下载",
     "downloadAs": "下载为 {{format}}",
-    "downloadOptions": "下载选项",
-    "increaseZoom": "放大",
-    "loading": "正在加载图表...",
-    "renderFailed": "无法渲染图表：{{message}}",
-    "resetZoom": "重置缩放",
-    "viewCode": "查看代码"
+    "showCode": "显示为代码",
+    "showDrawing": "显示为图形",
+    "title": "图表"
   },
   "modals": {
     "addAction": {

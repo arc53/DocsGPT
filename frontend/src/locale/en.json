@@ -2767,17 +2767,10 @@
   "loading": "Loading...",
   "manageAgents": "Manage Agents",
   "mermaid": {
-    "code": "Code",
-    "codeTitle": "Mermaid Code",
-    "decreaseZoom": "Decrease zoom",
-    "download": "Download",
     "downloadAs": "Download as {{format}}",
-    "downloadOptions": "Download options",
-    "increaseZoom": "Increase zoom",
-    "loading": "Loading diagram...",
-    "renderFailed": "Failed to render diagram: {{message}}",
-    "resetZoom": "Reset zoom",
-    "viewCode": "View Code"
+    "showCode": "Show as code",
+    "showDrawing": "Show as drawing",
+    "title": "Diagram"
   },
   "modals": {
     "addAction": {

@@ -2960,17 +2960,10 @@
   "loading": "Загрузка...",
   "manageAgents": "Управление агентами",
   "mermaid": {
-    "code": "Код",
-    "codeTitle": "Код Mermaid",
-    "decreaseZoom": "Уменьшить масштаб",
-    "download": "Скачать",
     "downloadAs": "Скачать в {{format}}",
-    "downloadOptions": "Параметры загрузки",
-    "increaseZoom": "Увеличить масштаб",
-    "loading": "Загрузка диаграммы...",
-    "renderFailed": "Не удалось отрисовать диаграмму: {{message}}",
-    "resetZoom": "Сбросить масштаб",
-    "viewCode": "Просмотр кода"
+    "showCode": "Показать как код",
+    "showDrawing": "Показать как рисунок",
+    "title": "Диаграмма"
   },
   "modals": {
     "addAction": {

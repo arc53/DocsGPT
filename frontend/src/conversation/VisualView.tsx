@@ -1,17 +1,9 @@
+import { ChartColumn, RotateCw, Table2 } from 'lucide-react';
 import {
-  ChartColumn,
-  Maximize2,
-  Minimize2,
-  RotateCw,
-  Table2,
-} from 'lucide-react';
-import {
-  type MouseEvent as ReactMouseEvent,
   type ReactNode,
   memo,
   useCallback,
   useEffect,
-  useId,
   useLayoutEffect,
   useRef,
   useState,
@@ -20,11 +12,7 @@ import { useTranslation } from 'react-i18next';
 import { useDispatch } from 'react-redux';
 
 import { ACTIONS } from '../components/ui/actions';
-import { resetBottomTint } from '../components/ui/bar-tint-reset';
 import { Button } from '../components/ui/button';
-import { Collapsible, CollapsibleTrigger } from '../components/ui/collapsible';
-import { ActionMenu } from '../components/ui/dropdown-menu';
-import { IconButton } from '../components/ui/icon-button';
 import {
   Table,
   TableBody,
@@ -34,6 +22,7 @@ import {
   TableHeader,
   TableRow,
 } from '../components/ui/table';
+import VisualCard, { VisualDetails } from '../components/VisualCard';
 import { useDarkTheme } from '../hooks';
 import { showActionToast } from '../notifications/actionToastSlice';
 import { downloadBlob } from '../utils/browserUtils';
@@ -44,7 +33,6 @@ import { rememberedHeight } from './visualMemory';
 import { useReadVisual, type VisualPage } from './visualPage';
 import { type VisualBlock, visualText } from './visualText';
 import { visualTheme, type VisualTheme } from './visualTheme';
-import { cn } from '@/lib/utils';
 
 /** A visual that loads faster than this says nothing about it. */
 const QUIET_LOAD_MS = 400;
@@ -129,10 +117,8 @@ const Visual = memo(function Visual({
   const dispatch = useDispatch();
   const [isDark] = useDarkTheme();
   const { page, readAgain } = useVisualPage(id);
-  const slotRef = useRef<HTMLDivElement>(null);
   const cardRef = useRef<HTMLDialogElement>(null);
   const boxRef = useRef<HTMLDivElement>(null);
-  const expandRef = useRef<HTMLButtonElement>(null);
   const hostRef = useRef<VisualHost | null>(null);
   const themeRef = useRef<VisualTheme>(null);
   const [run, setRun] = useState<'loading' | 'ready' | 'failed'>('loading');
@@ -194,7 +180,7 @@ const Visual = memo(function Visual({
           // Open menus close, and the chat stops following its end.
           if (cardRef.current?.open) break;
           for (const type of ['pointerdown', 'mousedown', 'click'])
-            slotRef.current?.dispatchEvent(
+            cardRef.current?.dispatchEvent(
               new MouseEvent(type, { bubbles: true }),
             );
           break;
@@ -252,55 +238,6 @@ const Visual = memo(function Visual({
     };
   }, [isLoading]);
 
-  // Only once the visual is back in the answer: a slot that is empty for a
-  // moment makes the chat shorter, and it jumps.
-  useLayoutEffect(() => {
-    if (!expanded && slotRef.current) slotRef.current.style.minHeight = '';
-  }, [expanded]);
-
-  // Chrome lets Tab go from a modal dialog into a frame behind it.
-  useEffect(() => {
-    if (!expanded) return;
-    const takeBack = () =>
-      setTimeout(() => {
-        const card = cardRef.current;
-        const { activeElement } = document;
-        if (
-          activeElement?.tagName === 'IFRAME' &&
-          !card?.contains(activeElement)
-        )
-          card?.querySelector('button')?.focus();
-      });
-    window.addEventListener('blur', takeBack);
-    return () => window.removeEventListener('blur', takeBack);
-  }, [expanded]);
-
-  const expand = () => {
-    const slot = slotRef.current;
-    if (slot) slot.style.minHeight = `${slot.offsetHeight}px`;
-    cardRef.current?.showModal();
-    setExpanded(true);
-  };
-  const onClose = () => {
-    setExpanded(false);
-    resetBottomTint();
-    requestAnimationFrame(() =>
-      expandRef.current?.focus({ preventScroll: true }),
-    );
-  };
-  const onPressCard = (event: ReactMouseEvent<HTMLDialogElement>) => {
-    const card = event.currentTarget;
-    if (!card.open || event.target !== card) return;
-    const { left, right, top, bottom } = card.getBoundingClientRect();
-    const { clientX, clientY } = event;
-    const isInside =
-      clientX >= left &&
-      clientX <= right &&
-      clientY >= top &&
-      clientY <= bottom;
-    if (!isInside) collapse();
-  };
-
   const toggleTable = () => {
     hostRef.current?.showAsTable(!asTable);
     setAsTable(!asTable);
@@ -326,14 +263,18 @@ const Visual = memo(function Visual({
     }
   };
 
-  const TableIcon = asTable ? ChartColumn : Table2;
-  const tableLabel = t(
-    asTable ? 'conversation.visual.chart' : 'conversation.visual.table',
-  );
+  const view = charts
+    ? {
+        label: t(
+          asTable ? 'conversation.visual.chart' : 'conversation.visual.table',
+        ),
+        icon: asTable ? ChartColumn : Table2,
+        onClick: toggleTable,
+      }
+    : undefined;
   const options = [
     ...(charts > 0
       ? [
-          { label: tableLabel, icon: TableIcon, onClick: toggleTable },
           {
             label: t('conversation.visual.csv'),
             icon: ACTIONS.download.icon,
@@ -389,75 +330,19 @@ const Visual = memo(function Visual({
     // Stretched to the column: a wide table of the text version scrolls inside
     // it and doesn't widen the answer.
     <div className="w-full min-w-0">
-      <div
-        ref={slotRef}
-        data-visual
+      <VisualCard
+        title={title}
+        cardRef={cardRef}
+        drawing={mode !== 'off' && <div ref={boxRef} />}
+        isReady={run === 'ready'}
+        view={view}
+        options={options}
+        expanded={expanded}
+        onExpandedChange={setExpanded}
         // 8px wider on each side than the text: the page keeps 8px inside for
         // its focus rings, so its text lines up with the answer's.
-        className="group/visual relative mt-8 mr-3 mb-4 ml-4 min-h-6 min-w-0 [overflow-anchor:none]"
+        className="mr-3 ml-4"
       >
-        {mode !== 'off' && (
-          // One element for both sizes: a frame that moves in the page restarts.
-          <dialog
-            ref={cardRef}
-            tabIndex={-1} // Firefox makes a dialog a stop of its own
-            aria-label={title}
-            role={expanded ? undefined : 'group'}
-            onClose={onClose}
-            onClick={onPressCard}
-            onKeyDown={(event) => {
-              // The dialog closes itself; nothing behind it may close too.
-              if (expanded && event.key === 'Escape') event.stopPropagation();
-            }}
-            className={cn(
-              'text-foreground static m-0 block h-auto max-h-none w-auto max-w-none overflow-visible border-0 bg-transparent p-0',
-              expanded &&
-                'bg-card shadow-modal fixed inset-0 m-auto h-fit max-h-[min(86dvh,calc(100dvh-80px))] w-[min(92vw,1176px)] overflow-auto overscroll-contain rounded-2xl p-4 backdrop:bg-black/25 backdrop:backdrop-blur-xs max-sm:h-dvh max-sm:max-h-none max-sm:w-screen max-sm:rounded-none dark:backdrop:bg-black/50',
-            )}
-          >
-            {expanded ? (
-              <div className="bg-card sticky top-0 z-10 mb-2 flex justify-end gap-2">
-                {charts > 0 && (
-                  <Button place="row" variant="ghost" onClick={toggleTable}>
-                    <TableIcon aria-hidden />
-                    {tableLabel}
-                  </Button>
-                )}
-                <Button
-                  place="row"
-                  variant="ghost"
-                  autoFocus
-                  onClick={collapse}
-                >
-                  <Minimize2 aria-hidden />
-                  {t('sidePanel.collapse')}
-                </Button>
-              </div>
-            ) : (
-              run === 'ready' && (
-                // In the gap above the page: a slider's value in its top right
-                // corner stays readable while the reader drags it.
-                <div className="bg-background absolute -top-7 right-2 z-20 flex rounded-full border opacity-0 shadow-xs transition-opacity group-focus-within/visual:opacity-100 group-hover/visual:opacity-100 has-data-[state=open]:opacity-100 motion-reduce:transition-none pointer-coarse:opacity-100">
-                  <ActionMenu
-                    size="panel"
-                    options={options}
-                    triggerLabel={t('conversation.visual.more')}
-                  />
-                  <IconButton
-                    ref={expandRef}
-                    place="row"
-                    variant="ghost-muted"
-                    side="bottom"
-                    label={t('sidePanel.expand')}
-                    icon={Maximize2}
-                    onClick={expand}
-                  />
-                </div>
-              )
-            )}
-            <div ref={boxRef} />
-          </dialog>
-        )}
         {isLoading && isSlow && (
           <StreamingStatusLine
             label={t('conversation.streamingStatus.drawingVisual')}
@@ -495,32 +380,13 @@ const Visual = memo(function Visual({
                 <TextVersion blocks={blocks} />
               </>
             )}
-            {troubles.error && <Details message={troubles.error} />}
+            {troubles.error && <VisualDetails message={troubles.error} />}
           </div>
         )}
-      </div>
+      </VisualCard>
     </div>
   );
 });
-
-function Details({ message }: { message: string }) {
-  const { t } = useTranslation();
-  const [open, setOpen] = useState(false);
-  const id = useId();
-  return (
-    <>
-      <CollapsibleTrigger open={open} onOpenChange={setOpen} controls={id}>
-        {t('conversation.toolApproval.details')}
-      </CollapsibleTrigger>
-      <Collapsible id={id} open={open}>
-        <p className="text-muted-foreground">
-          {t('conversation.visual.reported')}{' '}
-          <code className="text-xs wrap-anywhere">{message}</code>
-        </p>
-      </Collapsible>
-    </>
-  );
-}
 
 const isNumber = (text: string) => /\d/.test(text) && !/\p{L}/u.test(text);
 

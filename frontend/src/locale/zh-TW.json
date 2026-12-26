@@ -2713,17 +2713,10 @@
   "loading": "載入中...",
   "manageAgents": "管理代理",
   "mermaid": {
-    "code": "程式碼",
-    "codeTitle": "Mermaid 程式碼",
-    "decreaseZoom": "縮小",
-    "download": "下載",
     "downloadAs": "下載為 {{format}}",
-    "downloadOptions": "下載選項",
-    "increaseZoom": "放大",
-    "loading": "正在載入圖表...",
-    "renderFailed": "無法繪製圖表：{{message}}",
-    "resetZoom": "重設縮放",
-    "viewCode": "查看程式碼"
+    "showCode": "顯示為程式碼",
+    "showDrawing": "顯示為圖形",
+    "title": "圖表"
   },
   "modals": {
     "addAction": {
