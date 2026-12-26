@@ -56,6 +56,7 @@ describe('MermaidRenderer', () => {
     await act(async () => root.unmount());
     container.remove();
     vi.restoreAllMocks();
+    vi.unstubAllGlobals();
   });
 
   const draw = async (code: string, svg = '<svg></svg>') => {
@@ -337,6 +338,11 @@ describe('MermaidRenderer', () => {
   });
 
   describe('files', () => {
+    beforeEach(() => {
+      const font = { ok: true, blob: async () => new Blob(['letters']) };
+      vi.stubGlobal('fetch', vi.fn().mockResolvedValue(font));
+    });
+
     async function download(format: string, code: string) {
       isDark.value = true;
       renderMermaidDiagramMock.mockResolvedValue({
@@ -377,11 +383,40 @@ describe('MermaidRenderer', () => {
         (done) => done(new Blob(['png'])),
       );
       await download('PNG', 'flowchart LR\nPng');
+      await vi.waitFor(() => expect(downloadBlobMock).toHaveBeenCalled());
       expect(painted).toEqual(['#fff', [0, 0, 600, 400], 'drawing']);
       expect(downloadBlobMock).toHaveBeenCalledWith(
         expect.any(Blob),
         'diagram.png',
       );
+    });
+
+    it('puts our font into the PNG, and not into the SVG', async () => {
+      const pictures: string[] = [];
+      vi.spyOn(HTMLImageElement.prototype, 'decode').mockImplementation(
+        async function (this: HTMLImageElement) {
+          pictures.push(decodeURIComponent(this.src));
+        },
+      );
+      vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
+        fillRect: () => {},
+        drawImage: () => {},
+      } as unknown as null);
+      vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation(
+        (done) => done(new Blob(['png'])),
+      );
+      await download('PNG', 'flowchart LR\nFont');
+      await vi.waitFor(() => expect(downloadBlobMock).toHaveBeenCalled());
+      expect(pictures).toEqual([
+        expect.stringMatching(
+          /<svg[^>]*><style[^>]*>@font-face\{font-family:Inter;[^}]*url\(data:[^)]*;base64,bGV0dGVycw==\)\}<\/style>/,
+        ),
+      ]);
+
+      downloadBlobMock.mockReset();
+      await download('SVG', 'flowchart LR\nFont');
+      const [svg] = downloadBlobMock.mock.calls[0];
+      expect(await (svg as Blob).text()).not.toContain('@font-face');
     });
 
     it('saves the source as it was written', async () => {

@@ -96,6 +96,20 @@ function showDiagram(
       frame.clientWidth / 2;
 }
 
+/** The app's font as a style for a picture, which can't use the fonts of the page. */
+async function fontStyle(): Promise<string> {
+  const response = await fetch('/fonts/Inter-Variable.ttf');
+  if (!response.ok) throw new Error(`No font: ${response.status}`);
+  const file = await response.blob();
+  const address = await new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = () => reject(reader.error);
+    reader.readAsDataURL(file);
+  });
+  return `<style>@font-face{font-family:Inter;font-weight:100 900;src:url(${address})}</style>`;
+}
+
 /** A Mermaid diagram, drawn in the answer as part of it. Memoized like a visual. */
 const MermaidRenderer = memo(function MermaidRenderer({
   code,
@@ -172,7 +186,7 @@ const MermaidRenderer = memo(function MermaidRenderer({
   }, [error]);
 
   /** The drawing for a file: always the light look, on white, at its own size. */
-  const fileSvg = async () => {
+  const fileSvg = async (style = '') => {
     const { svg } = await renderMermaidDiagram({
       id: `${diagramId.current}-render-${++renderSequence.current}`,
       code,
@@ -189,6 +203,7 @@ const MermaidRenderer = memo(function MermaidRenderer({
     drawing.setAttribute('width', String(width));
     drawing.setAttribute('height', String(height));
     drawing.style.background = '#fff';
+    drawing.insertAdjacentHTML('afterbegin', style);
     return {
       text: new XMLSerializer().serializeToString(drawing),
       width,
@@ -203,7 +218,9 @@ const MermaidRenderer = memo(function MermaidRenderer({
 
   const downloadPng = async (): Promise<void> => {
     try {
-      const { text, width, height } = await fileSvg();
+      // Without the font's file the letters are the system's own.
+      const font = await fontStyle().catch(() => '');
+      const { text, width, height } = await fileSvg(font);
       const img = new Image();
       img.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(text)}`;
       await img.decode();

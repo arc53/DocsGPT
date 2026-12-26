@@ -585,6 +585,7 @@ const themeStyle = document.getElementById('theme');
 themeStyle.removeAttribute('id'); // the visual may have a "theme" of its own
 let charts = null;
 let fontDone = false;
+let fontFile = null; // for the pictures of charts
 const themeChanged = () => window.dispatchEvent(new Event('themechange')); // for a visual that draws on a canvas
 const FROM_APP = {
   theme({ css }) {
@@ -596,7 +597,12 @@ const FROM_APP = {
     if (bytes) {
       const face = new FontFace('Inter', bytes, { weight: '100 900' });
       document.fonts.add(face);
-      await face.load().catch(() => {}); // not a font: the system's own is used
+      try {
+        await face.load();
+        fontFile = new Blob([bytes], { type: 'font/ttf' });
+      } catch {
+        // not a font: the system's own is used
+      }
       newPen();
       charts?.draw(); // labels have other widths with it
     }
@@ -605,7 +611,7 @@ const FROM_APP = {
   },
   view: ({ asTable }) => charts?.showAsTable(asTable),
   async export({ format, chart, colors }) {
-    const data = format === 'png' ? await charts?.toPng(chart, colors) : charts?.toRows(chart);
+    const data = format === 'png' ? await charts?.toPng(chart, colors, fontFile) : charts?.toRows(chart);
     send('export', { format, data: data ?? null });
   },
 };

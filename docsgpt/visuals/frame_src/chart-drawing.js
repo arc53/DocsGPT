@@ -8,7 +8,7 @@ const PART_GAP = 2; // between stacked parts and between grouped bars
 const PLOT_HEIGHT = 220;
 const LINE_HEIGHT = 16; // of 12px text
 
-const SVG_TAGS = new Set(['svg', 'g', 'path', 'rect', 'line', 'circle', 'text']);
+const SVG_TAGS = new Set(['svg', 'g', 'path', 'rect', 'line', 'circle', 'text', 'style']);
 function make(tag, attributes = {}, ...children) {
   const node = SVG_TAGS.has(tag)
     ? document.createElementNS('http://www.w3.org/2000/svg', tag)

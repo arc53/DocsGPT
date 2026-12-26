@@ -113,6 +113,45 @@ test('shows its table, and gives a CSV and a light picture', async ({
   });
 });
 
+test('the first picture of a chart has our letters', async ({ app }) => {
+  // Digits: they have other widths in every font that a system has.
+  const title = '0123456789 0123456789 0123456789 0123456789';
+  await app.show(
+    `<table data-chart="bars"><caption>${title}</caption><tr><th>A<th>B<tr><td>x<td>5</table>`,
+  );
+  const png = await app.page.evaluate(() => window.visual?.exportChart('png'));
+  const { picture, ours, others } = await app.page.evaluate(
+    async ([url, text]) => {
+      const image = new Image();
+      image.src = url;
+      await image.decode();
+      const canvas = document.createElement('canvas');
+      canvas.width = image.width;
+      canvas.height = 34;
+      const pen = canvas.getContext('2d') as CanvasRenderingContext2D;
+      pen.drawImage(image, 0, -40); // the line of the title
+      const { data } = pen.getImageData(0, 0, canvas.width, canvas.height);
+      let end = 0;
+      for (let i = 0; i < data.length; i += 4)
+        if (data[i] < 128) end = Math.max(end, (i / 4) % canvas.width);
+
+      await document.fonts.load('600 28px Inter');
+      const endIn = (font: string) => {
+        pen.font = `600 28px ${font}`; // a picture is twice as big as the chart
+        return 32 + pen.measureText(text).actualBoundingBoxRight;
+      };
+      return {
+        picture: end,
+        ours: endIn('Inter'),
+        others: [endIn('sans-serif'), endIn('system-ui')],
+      };
+    },
+    [png ?? '', title],
+  );
+  for (const other of others) expect(Math.abs(other - ours)).toBeGreaterThan(8);
+  expect(Math.abs(picture - ours)).toBeLessThan(4);
+});
+
 test('a CSV holds no formula, whatever its first line or a message says', async ({
   app,
 }) => {

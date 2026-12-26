@@ -241,9 +241,9 @@ class Chart {
    * The chart with its title and legend as a PNG data address, or null when there is none.
    *
    * `colors` are the theme values to draw with, by name ("--chart-1"): a saved picture is light even when the app is
-   * dark.
+   * dark. `font` is the file of our font, or null when the system's own is used.
    */
-  async toPng(colors) {
+  async toPng(colors, font) {
     if (!this.data) return null;
     const width = 720;
     const margin = 16;
@@ -289,10 +289,12 @@ class Chart {
         height: Math.ceil(y + height + margin),
         'font-family': getComputedStyle(document.documentElement).fontFamily,
       },
+      font &&
+        make('style', {}, `@font-face{font-family:Inter;font-weight:100 900;src:url(${await dataAddress(font)})}`),
       make('rect', { width: '100%', height: '100%', fill: 'var(--background)' }),
       ...content,
     );
-    // An image has no access to the page's variables.
+    // An image has no access to the page's fonts and variables.
     const code = new XMLSerializer()
       .serializeToString(picture)
       .replace(/var\((--[\w-]+)\)/g, (_, name) => colors[name] || 'currentColor');
@@ -309,6 +311,14 @@ class Chart {
     return [...this.table.rows].map((row) => [...row.cells].map((cell) => trimText(cell.textContent)));
   }
 }
+
+const dataAddress = (file) =>
+  new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(reader.result);
+    reader.onerror = reject;
+    reader.readAsDataURL(file);
+  });
 
 const percentOf = (part, total) => `${Math.round((part / total) * 100)}%`;
 
@@ -493,6 +503,6 @@ function startCharts(onCount) {
       markOverflow();
     },
     toRows: (index) => liveCharts()[index]?.toRows() ?? null,
-    toPng: async (index, colors) => (await liveCharts()[index]?.toPng(colors)) ?? null,
+    toPng: async (index, colors, font) => (await liveCharts()[index]?.toPng(colors, font)) ?? null,
   };
 }
