@@ -50,15 +50,13 @@ export function lastUpdatedOf(frontMatter) {
 }
 
 /**
- * The timestamp the page's "Last updated" line shows for a date.
+ * A date as the page's "Last updated" line shows it, the same for every reader.
  *
- * Noon UTC, so the calendar day reads the same in every timezone from UTC-11 to UTC+11.
- *
- * @param {string | undefined} date YYYY-MM-DD.
- * @returns {number | undefined} Milliseconds since the epoch.
+ * @param {string} date YYYY-MM-DD.
+ * @returns {string} The date in words, for example "October 1, 2026".
  */
-export function timestampOf(date) {
-  return date ? Date.parse(`${date}T12:00:00Z`) : undefined;
+export function displayDate(date) {
+  return new Date(date).toLocaleDateString('en-US', { dateStyle: 'long', timeZone: 'UTC' });
 }
 
 /**
