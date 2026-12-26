@@ -4070,6 +4070,7 @@
         "mcp_miro": "Find Miro boards, read content and comments, create diagrams, and reply to comments.",
         "mcp_neon": "Explore Neon Postgres projects, branches and schemas, and run SQL.",
         "mcp_notion": "Search, read and update Notion pages and databases.",
+        "mcp_posthog": "Query PostHog analytics and manage feature flags, experiments and errors.",
         "mcp_resend": "Send emails and manage contacts, audiences and domains.",
         "mcp_sentry": "Look up Sentry issues, events and releases.",
         "mcp_stripe": "Look up customers, payments and subscriptions in Stripe.",

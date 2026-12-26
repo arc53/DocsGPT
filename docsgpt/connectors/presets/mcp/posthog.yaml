@@ -1,0 +1,9 @@
+key: mcp:posthog
+name: PostHog
+description: Explore PostHog analytics, feature flags, experiments and errors.
+icon: posthog
+category: dev
+mcp_url: https://mcp.posthog.com/mcp
+auth_kind: mcp_oauth
+capabilities: [read, write]
+docs_url: https://posthog.com/docs/model-context-protocol

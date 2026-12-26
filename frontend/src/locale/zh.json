@@ -4009,6 +4009,7 @@
         "mcp_miro": "查找 Miro 白板、阅读内容和评论、创建图表并回复评论。",
         "mcp_neon": "查看 Neon Postgres 项目、分支和架构，并运行 SQL。",
         "mcp_notion": "搜索、阅读和更新 Notion 页面与数据库。",
+        "mcp_posthog": "查询 PostHog 分析，并管理功能标志、实验和错误。",
         "mcp_resend": "发送电子邮件并管理联系人、受众和域名。",
         "mcp_sentry": "查看 Sentry 问题、事件和发布版本。",
         "mcp_stripe": "查看 Stripe 中的客户、付款和订阅。",

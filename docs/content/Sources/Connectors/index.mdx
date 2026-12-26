@@ -349,6 +349,8 @@ Each post becomes one document with its title, subreddit, score, author and link
 
 The presets are remote MCP servers that need no server settings. Those that sign in with OAuth support dynamic client registration, and members sign in with their own account; the rest need no sign-in at all. Each preset is one file in `docsgpt/connectors/presets/mcp/`, and this table is generated from those files.
 
+PostHog is an OAuth preset for querying analytics, insights, feature flags, experiments and other PostHog data. Connect it by signing in to your PostHog account; no API key or manual server setup is needed. Some tools require **AI data processing** to be enabled in your PostHog organization.
+
 <McpPresetTable />
 
 Alpha Vantage gives agents read-only market data: stock quotes and history, company fundamentals and earnings, forex, crypto, commodities, economic indicators (CPI, GDP, unemployment, Treasury yields), technical indicators and news sentiment. Its server has 133 tools, more than some models take in one request (OpenAI's limit is 128), so 22 core tools start on and the rest start **Off**; `TOOL_CALL` still reaches any of them, and you can turn more on per action. Alpha Vantage accepts sign-ins only from DocsGPT cloud and `localhost`. A self-hosted instance on its own domain gets `invalid_redirect_uri` at sign-in; add it as a custom MCP connector instead, with your [free API key](https://www.alphavantage.co/support/#api-key) in the URL: `https://mcp.alphavantage.co/mcp?apikey=<KEY>`. The free tier allows 25 requests a day.
