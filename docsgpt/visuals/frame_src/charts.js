@@ -1,6 +1,6 @@
-// Gives the tables, sliders and drawings of a visual what CSS alone can't: charts from <table data-chart>, a scroll
-// hint on wide tables, the filled part of a slider, readable text in scaled SVG. Our own code, so it also works when
-// the visual's scripts are off.
+// Gives the tables, fields and drawings of a visual what CSS alone can't: charts from <table data-chart>, a scroll hint
+// on wide tables, the filled part of a slider, a name for a field that has none, readable text in scaled SVG. Our own
+// code, so it also works when the visual's scripts are off.
 //
 // The table behind a chart stays in the page: for screen readers, for "Show as table" and CSV, and as what the reader
 // sees when drawing fails.
@@ -359,6 +359,31 @@ function markOverflow() {
   });
 }
 
+// The label a reader sees at a field. Often a slider's is just in front, without a `for`.
+function labelOf(field) {
+  const own = field.closest('label') || field.labels[0];
+  if (own || field.type !== 'range') return own;
+  const fields = [...document.querySelectorAll('label, input, select, textarea')];
+  const before = fields[fields.indexOf(field) - 1];
+  return before?.localName === 'label' && !before.htmlFor ? before : null;
+}
+
+// The words of a label, without the value and the fields in it.
+function labelWords(label) {
+  const copy = label.cloneNode(true);
+  copy.querySelectorAll('output, input, select, textarea, button').forEach((element) => element.remove());
+  return trimText(copy.textContent).replace(/\s*[:=]$/, '');
+}
+
+// In <label>Days <output>7</output><input></label> the label belongs to the <output>, and the field has no name for a
+// screen reader.
+function nameField(field) {
+  if (!field.labels || field.labels.length || field.matches('[aria-label], [aria-labelledby], [title]')) return;
+  const label = labelOf(field);
+  const words = label && labelWords(label);
+  if (words) field.setAttribute('aria-label', words);
+}
+
 // "<b>Accepted</b>Payment in 14 days": the name of a card or a step gets a line of its own.
 function breakAfterName(name) {
   const isFirst = !name.previousElementSibling && !trimText(name.previousSibling?.nodeValue);
@@ -449,6 +474,7 @@ function startCharts(onCount) {
       drawingSizes.observe(svg);
     });
     document.querySelectorAll('input[type=range]').forEach(fillSlider);
+    document.querySelectorAll('input, select, textarea').forEach(nameField);
     document.querySelectorAll('.card > :is(b, strong), .steps > li > :is(b, strong)').forEach(breakAfterName);
     reportCount();
   };

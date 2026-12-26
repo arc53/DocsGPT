@@ -26,6 +26,32 @@ async function expectNone(app: App) {
   expect(await sliders(app)).toEqual([]);
 }
 
+test('a field that shares its label with a number has a name', async ({
+  app,
+}) => {
+  await app.show(
+    `${DAYS}<label>Orders <output>3</output> <input type=number></label>
+    <label>Load</label><input id=load type=range>
+    <label>Share <b>5</b> <input id=share type=range></label>
+    <input id=own type=range aria-label="Own"><label for=later>Later</label> <input id=later type=range>
+    <p id=p></p>${script(
+      "p.innerHTML = '<label>Made <output>1</output><input type=range></label>'",
+    )}`,
+  );
+  for (const name of ['Days late', 'Load', 'Share 5', 'Own', 'Later', 'Made'])
+    await expect(
+      app.frame.getByRole('slider', { name, exact: true }),
+    ).toHaveCount(1);
+  await expect(
+    app.frame.getByRole('spinbutton', { name: 'Orders', exact: true }),
+  ).toHaveCount(1);
+  // A name of its own stays the browser's business.
+  await expect(app.frame.locator('#share, #later')).toHaveCount(2);
+  await expect(
+    app.frame.locator('#share[aria-label], #later[aria-label]'),
+  ).toHaveCount(0);
+});
+
 test.describe('a slider the reader moved', () => {
   const input = '<input id=days type=range min=0 max=50000 step=1 value=11999>';
   const PAGES: [string, string, string, string][] = [
