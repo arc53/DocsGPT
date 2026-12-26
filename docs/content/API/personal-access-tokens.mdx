@@ -149,7 +149,7 @@ curl -H "Authorization: Bearer $DOCSGPT_TOKEN" \
 
 `GET /api/workflow_runs` lists the runs you started, newest first, with the same status and timing fields. Filter it with `agent_id`, `since` (an ISO 8601 moment), `status` (`pending`, `running`, `completed` or `failed`) and `limit` (1 to 100, default 20).
 
-With `artifacts:read` the token downloads a file the run produced from its `download_url`. Without the scope the download answers `403` with `"error": "insufficient_scope"`. `artifacts:read` also lets an unrestricted token list, read and download its other artifacts through `/api/artifacts` and `/api/artifacts/<id>/download`; deleting or restoring an artifact still needs a session.
+With `artifacts:read` the token downloads a file the run produced from its `download_url`. Without the scope the download answers `403` with `"error": "insufficient_scope"`. `artifacts:read` also lets an unrestricted token list, read and download its other artifacts through `/api/artifacts` and `/api/artifacts/<id>/download`, and read a [visual](/Using/visuals) shown in an answer in your chats with `GET /api/visuals/<id>` (the id is in the answer's tool call, under `visual`); deleting or restoring an artifact still needs a session.
 
 A run is read by the person who started it; anyone else's run, and a run outside a restricted token's agents, answers `404`.
 
@@ -173,7 +173,7 @@ A `write` scope includes the matching `read` scope.
 | `analytics:read` | View usage analytics and logs |
 | `teams:read` | View teams, members and resource shares, and list your workspaces (`GET /api/workspaces`) |
 | `runs:read` | View the workflow runs you started: status, steps, final state and the files they produced |
-| `artifacts:read` | Download files your workflow runs produced, and view and download your artifacts |
+| `artifacts:read` | Download files your workflow runs produced, view and download your artifacts, and read the visuals in your answers (`/api/visuals/<id>`) |
 | `chat:run` | Ask agents, search sources and list an agent's starters (`/api/answer`, `/stream`, `/api/search`, `/api/agent_starters`); used for benchmarking |
 
 `agents:keys` is separate from `agents:write` on purpose. Creating, publishing or adopting an agent mints its API key; a token without `agents:keys` gets the key back masked (`1234...90ab`), because an agent key keeps working after the token that saw it is revoked. Put differently: a deployment token that updates agents does not need to be able to read or rotate the secrets other systems use to call them.

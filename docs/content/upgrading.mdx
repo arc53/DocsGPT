@@ -652,6 +652,18 @@ edits that leave the path as it is, and the builder shows a warning. An edit tha
 the path must bring it within the limit. The agent can't get a new webhook URL, schedule or
 public link until then.
 
+#### Answers can show visuals
+
+After the upgrade, answers in the web app can hold [visuals](/Using/visuals): charts, small calculators and
+timelines. They are on for chats without an agent. An agent makes none until you select **Visuals** among its
+tools, so your existing agents answer as before.
+
+- To keep answers to text and tables, set `INLINE_VISUALS=off` before you upgrade, or choose **Off** in
+  **Admin → Defaults → Visuals** afterwards. Your own `DEFAULT_CHAT_TOOLS` list doesn't turn visuals off, unless
+  it is `none` or `[]`.
+- If a proxy or CDN in front of DocsGPT adds security headers or rewrites HTML, check that it leaves `/api/visual`
+  alone. See [What the network must allow](/Using/visuals#what-the-network-must-allow).
+
 ### Upgrading to 1.3.0
 
 These apply to 1.3.0.

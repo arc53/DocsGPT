@@ -174,7 +174,8 @@ class TestTurn:
         assert _agents_executor(processor).offers_visuals is offered
         assert processor._run_tool_executor().offers_visuals is offered
 
-    def test_off_is_off_for_every_client(self):
+    def test_off_is_off_for_every_client(self, monkeypatch):
+        monkeypatch.setattr(settings, "INLINE_VISUALS", "off")
         assert _agents_executor(_processor(self.CLIENT)).offers_visuals is False
 
     def test_a_client_without_visuals_does_not_make_the_server_look(self, monkeypatch):

@@ -31,8 +31,8 @@ def db(pg_conn, monkeypatch):
 
 @pytest.mark.unit
 class TestSetting:
-    def test_visuals_ship_switched_off(self):
-        assert Settings.model_fields["INLINE_VISUALS"].default == "off"
+    def test_visuals_ship_switched_on(self):
+        assert Settings.model_fields["INLINE_VISUALS"].default == "on"
 
     @pytest.mark.parametrize("value", ["on", "no_scripts", "off"])
     def test_the_three_values(self, value):

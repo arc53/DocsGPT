@@ -37,7 +37,7 @@ class AgentSettings(SettingsGroup):
         ),
     )
     INLINE_VISUALS: Literal["on", "no_scripts", "off"] = Field(
-        default="off",
+        default="on",
         description=(
             "Whether an answer can hold visuals: small charts and calculators the model writes as HTML, shown in a "
             "frame of their own. on shows them, no_scripts shows them without running their scripts, off takes the "

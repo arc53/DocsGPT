@@ -316,8 +316,9 @@ class TestSynthesizedDefaults:
 class TestDefaultToolsForManagement:
     def test_lists_every_loaded_default(self):
         rows = default_tools.default_tools_for_management(None)
-        # ``show_visual`` is listed while visuals are on.
-        assert {r["name"] for r in rows} == set(default_tools.loaded_default_tools()) - {"show_visual"}
+        assert {r["name"] for r in rows} == set(
+            default_tools.loaded_default_tools()
+        )
 
     def test_all_enabled_when_nothing_disabled(self):
         rows = default_tools.default_tools_for_management(None)

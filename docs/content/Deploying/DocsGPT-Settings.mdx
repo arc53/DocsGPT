@@ -593,7 +593,8 @@ See [Embeddings](/Models/embeddings) for full guidance.
 
 | Setting | Default | Description |
 | --- | --- | --- |
-| `DEFAULT_CHAT_TOOLS` | `["memory", "read_webpage", "scheduler"]` | Tools enabled automatically in regular (agentless) chats. See [Tools Basics](/Tools/basics#default-chat-tools). |
+| `DEFAULT_CHAT_TOOLS` | `["memory", "read_webpage", "scheduler", "monitor"]` | Tools enabled automatically in regular (agentless) chats. See [Tools Basics](/Tools/basics#default-chat-tools). |
+| `INLINE_VISUALS` | `on` | Whether answers can show visuals: `on`, `no_scripts` (charts are drawn, sliders and buttons are switched off) or `off`. A choice saved in **Admin → Defaults** wins. See [Visuals in Answers](/Using/visuals#for-admins). |
 
 The settings for large tool results, tool search and tool scripts (`TOOL_RESULT_*`, `TOOL_SEARCH_*`, `TOOL_SCRIPT_*`) are listed in [Many Tools and Large Results](/Tools/large-toolsets#settings).
 
