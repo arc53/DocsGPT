@@ -9,6 +9,8 @@ import json
 from urllib.parse import parse_qs
 
 import pytest
+from werkzeug.test import EnvironBuilder
+from werkzeug.wrappers import Request
 
 from docsgpt.agents.tools.api_body_serializer import (
     ContentType,
@@ -398,6 +400,27 @@ class TestSerializeMultipartFormData:
         )
         body_str = body.decode("utf-8", errors="replace")
         assert "custom" in body_str
+
+    @pytest.mark.parametrize(
+        "fields",
+        [
+            {"field": "value"},
+            {"title": "Report", "status": "active"},
+            {"title": "naïve 日本", "note": ""},
+            {"text": "ends with a line break\r\n"},
+        ],
+    )
+    def test_multipart_server_reads_back_the_values_sent(self, fields: dict[str, str]) -> None:
+        """A server parsing the body gets every value unchanged, the last one included."""
+        body, headers = RequestBodySerializer.serialize(fields, ContentType.MULTIPART_FORM_DATA)
+        builder = EnvironBuilder(method="POST", data=body, content_type=headers["Content-Type"])
+        assert Request(builder.get_environ()).form.to_dict() == fields
+
+    def test_multipart_without_values_has_no_part(self) -> None:
+        """A body whose fields are all None is only the closing boundary."""
+        body, headers = RequestBodySerializer.serialize({"empty": None}, ContentType.MULTIPART_FORM_DATA)
+        boundary = headers["Content-Type"].split("boundary=")[1]
+        assert body == f"--{boundary}--\r\n".encode()
 
 
 # =====================================================================
