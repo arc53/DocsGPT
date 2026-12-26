@@ -58,8 +58,9 @@ def test_a_guardrail_reads_them_like_the_question(chat):  # noqa: F811
 
 
 @pytest.mark.parametrize("path", ["/stream", "/api/answer"])
-def test_values_that_are_none_are_refused_before_anything_runs(chat, path):  # noqa: F811
-    response = chat.client.post(path, json={"question": "Why?", "slider_values": [{**DAYS, "label": "a\nb"}]})
+@pytest.mark.parametrize("question, value", [("Why?", {**DAYS, "label": "a\nb"}), (None, DAYS)])
+def test_values_that_are_none_are_refused_before_anything_runs(chat, path, question, value):  # noqa: F811
+    response = chat.client.post(path, json={"question": question, "slider_values": [value]})
     assert response.status_code == 400 and "slider_values" in json.dumps(response.get_json())
     assert chat.sent == []
 

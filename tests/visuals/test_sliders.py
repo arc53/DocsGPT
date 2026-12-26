@@ -75,3 +75,10 @@ def test_text_that_only_looks_like_values_stays_text(prompt):
 def test_anything_else_is_refused(values):
     with pytest.raises(ValueError):
         with_slider_values("Why?", values)
+
+
+@pytest.mark.parametrize("question", [None, 5, ["Why?"]])
+def test_values_need_a_question_in_words(question):
+    with pytest.raises(ValueError):
+        with_slider_values(question, [DAYS])
+    assert with_slider_values(question, None) == question

@@ -62,10 +62,12 @@ def with_slider_values(question: str, values: Any) -> str:
         values: The request's ``slider_values``: a list of ``{"visual", "label", "value"}``, or nothing.
 
     Raises:
-        ValueError: The values are not what the web app sends.
+        ValueError: The values are not what the web app sends, or the question is not text.
     """
     if not values:
         return question
+    if not isinstance(question, str):
+        raise ValueError("slider_values need a question that is text")
     if not isinstance(values, list) or len(values) > MAX_VALUES or not all(map(_is_slider_value, values)):
         raise ValueError(
             f"slider_values must be at most {MAX_VALUES} objects with a visual, a label and a number, each one short line"
