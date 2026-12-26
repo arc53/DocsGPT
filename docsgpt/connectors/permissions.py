@@ -143,6 +143,63 @@ def apply_default_permissions(
     return stamped
 
 
+def _write_contract(action: dict) -> tuple:
+    """Compare caller visibility and input schemas without the owner's per-parameter pins."""
+    params = action.get("parameters")
+    if isinstance(params, dict) and isinstance(params.get("properties"), dict):
+        properties = {
+            name: {k: v for k, v in spec.items() if k not in ("value", "filled_by_llm")}
+            if isinstance(spec, dict) else spec
+            for name, spec in params["properties"].items()
+        }
+        params = {**params, "properties": properties}
+    return params, action.get("description"), action.get("annotations"), action.get("ui")
+
+
+def mcp_actions_for_save(tool: dict, config: dict, fresh: list[dict]) -> list[dict]:
+    """Keep action choices and fixed inputs when saving the same MCP server again.
+
+    Args:
+        tool: Previously stored MCP tool.
+        config: Configuration about to be saved.
+        fresh: Discovered actions with the server's default permissions applied.
+
+    Returns:
+        Actions in discovery order with current schemas and compatible settings.
+    """
+    from docsgpt.agents.tool_pins import carry_pins
+
+    previous = tool.get("config") or {}
+    if (
+        not config.get("server_url")
+        or previous.get("server_url") != config["server_url"]
+        or previous.get("auth_type", "none") != config.get("auth_type", "none")
+    ):
+        return fresh
+
+    by_name = {a["name"]: a for a in tool_actions(tool) if a.get("name")}
+    saved = []
+    for action in fresh:
+        old = by_name.get(action.get("name"))
+        if old is not None:
+            action = carry_pins(old, action)
+            action["active"] = old.get("active", True)
+            # Custom headers can authenticate a different account even with auth_type=none.
+            # Compare the contract after restoring pins so an unchanged fixed value still matches.
+            if action.get("access") == ACCESS_WRITE and (
+                config.get("auth_type", "none") != "none"
+                or previous.get("headers")
+                or config.get("headers")
+                or action_access("mcp_tool", old) != ACCESS_WRITE
+                or _write_contract(old) != _write_contract(action)
+            ):
+                action["require_approval"] = True
+            elif "require_approval" in old:
+                action["require_approval"] = bool(old["require_approval"])
+        saved.append(action)
+    return saved
+
+
 def tool_actions(tool: dict) -> list[dict]:
     """A tool row's actions, each carrying its ``name``.
 
