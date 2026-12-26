@@ -1661,6 +1661,11 @@ class ConversationsRepository:
         # a non-UUID id reaches this code path.
         if not looks_like_uuid(conversation_id):
             return 0
+        # The chat first, then its messages: the order in which an answer that saves a visual locks them.
+        self._conn.execute(
+            text("SELECT 1 FROM conversations WHERE id = CAST(:id AS uuid) FOR UPDATE"),
+            {"id": conversation_id},
+        )
         superseded = self._conn.execute(
             text(
                 """

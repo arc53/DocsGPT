@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from sqlalchemy import text
@@ -772,3 +774,42 @@ class TestVisuals:
 
     def test_it_counts_in_the_storage(self, pg_conn, shown):
         assert _repo(pg_conn).total_bytes_for_user("user-1") == len("<p>é</p>".encode())
+
+    @pytest.mark.fresh_db
+    @pytest.mark.parametrize("delete, between", [
+        (lambda repo, _chat: repo.delete_all_for_user("user-1"), "delete_for_user_conversations"),
+        (lambda repo, chat: repo.truncate_after(chat, -1), "delete_visuals_of_messages"),
+    ], ids=["all chats deleted", "answer asked again"])
+    def test_an_answer_that_saves_one_never_stops_a_delete(self, pg_engine, monkeypatch, delete, between):
+        with pg_engine.begin() as conn:
+            chats = ConversationsRepository(conn)
+            chat = str(chats.create("user-1", "Chat")["id"])
+            message = str(chats.append_message(chat, {"prompt": "q", "response": "a"})["id"])
+
+        def save():
+            with pg_engine.begin() as conn:
+                return _repo(conn).create_visual(
+                    "user-1", conversation_id=chat, message_id=message, title="Fees", html="<p>1</p>"
+                )
+
+        real, saving = getattr(ArtifactsRepository, between), []
+
+        def save_meanwhile(self, *args):
+            saving.append(pool.submit(save))
+            waiting = text(
+                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+            )
+            for _ in range(500):
+                with pg_engine.connect() as conn:
+                    if conn.execute(waiting).scalar():
+                        break
+                time.sleep(0.01)
+            return real(self, *args)
+
+        monkeypatch.setattr(ArtifactsRepository, between, save_meanwhile)
+        with ThreadPoolExecutor(1) as pool:
+            with pg_engine.begin() as conn:
+                assert delete(ConversationsRepository(conn), chat) == 1
+            assert saving[0].result() is None
+        with pg_engine.connect() as conn:
+            assert conn.execute(text("SELECT count(*) FROM artifacts")).scalar() == 0

@@ -135,8 +135,8 @@ class ArtifactsRepository:
     ) -> Optional[str]:
         """Keep the page an answer shows; return its id, or None when the message is gone.
 
-        The message and its chat are locked until the caller commits: whoever deletes one of them meanwhile
-        waits, and then finds the page to delete with it.
+        The chat and then the message are locked until the caller commits: whoever deletes one of them meanwhile
+        waits, and then finds the page to delete with it. A delete locks them in the same order.
 
         Args:
             user_id: Whose storage it counts in.
@@ -149,7 +149,7 @@ class ArtifactsRepository:
             text(
                 "INSERT INTO artifacts (user_id, conversation_id, message_id, kind, title) "
                 "SELECT :user_id, c.id, m.id, :kind, :title "
-                "FROM conversation_messages m JOIN conversations c ON c.id = m.conversation_id "
+                "FROM conversations c JOIN conversation_messages m ON m.conversation_id = c.id "
                 "WHERE m.id = CAST(:message_id AS uuid) AND c.id = CAST(:conversation_id AS uuid) "
                 "FOR KEY SHARE "
                 "RETURNING id"
