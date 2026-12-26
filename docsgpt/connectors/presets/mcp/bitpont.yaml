@@ -1,0 +1,9 @@
+key: mcp:bitpont
+name: Bitpont
+description: Search Earn products and bridge routes by network and token. All other actions start disabled.
+category: business
+mcp_url: https://www.bitpont.com/api/v1/mcp
+auth_kind: mcp
+capabilities: [read, write]
+default_actions: [bitpont_earnOfferingSearch, bitpont_bridgeRouteSearch]
+docs_url: https://www.bitpont.com/help/ai-agents/connect-bitpont-mcp/
