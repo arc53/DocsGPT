@@ -13,7 +13,8 @@ Flags:
 Where DocsGPT offers ``show_visual``, a prompt with one of these words is
 answered with visuals: "chart", "calculator", "two visuals", "broken page"
 (tags left open, a script that fails), "too big" (refused by DocsGPT) and
-"slow" (the page takes 20 seconds to write).
+"slow" (the page takes 20 seconds to write). Where it offers ``run_code``,
+"analyze" runs code on the attached CSV file (F1), then draws "chart".
 """
 
 import argparse
@@ -76,6 +77,13 @@ VISUALS = {
     "calculator": [("Late fee calculator", _CALCULATOR)],
     "chart": [("Late fees by month", _CHART)],
 }
+#: What "analyze" runs, on the conversation's first file.
+CODE = """import glob
+import pandas as pd
+
+rows = pd.read_csv(glob.glob("inputs/*.csv")[0])
+print(len(rows), "rows")
+print(rows.to_string(index=False))"""
 #: A call's arguments come in this many parts, a part each ``TOKEN_DELAY_S`` or, for "slow", half a second.
 ARGUMENT_PARTS = 40
 
@@ -145,11 +153,24 @@ def _gen_tool_call_stream(model: str, req_id: str):
     logger.info("[%s] tool_call stream done (ids=%s, %s)", req_id, call_id_1, call_id_2)
 
 
+def _offers(tools: list, name: str) -> bool:
+    return any(tool.get("function", {}).get("name") == name for tool in tools or [])
+
+
+def _asks_for_code(messages: list, tools: list) -> bool:
+    """Whether the last question says "analyze" and its code has not run yet; False without ``run_code``."""
+    if not messages or messages[-1].get("role") != "user" or not _offers(tools, "run_code"):
+        return False
+    return "analyze" in json.dumps(messages[-1].get("content")).lower()
+
+
 def _asked_visual(messages: list, tools: list) -> str | None:
     """The key of ``VISUALS`` the last question has, until its visuals were shown; None without ``show_visual``."""
-    if not messages or messages[-1].get("role") != "user":
+    if not messages or not _offers(tools, "show_visual"):
         return None
-    if not any(tool.get("function", {}).get("name") == "show_visual" for tool in tools or []):
+    if messages[-1].get("role") == "tool" and '"run_code"' in json.dumps(messages[-2].get("tool_calls")):
+        return "chart"
+    if messages[-1].get("role") != "user":
         return None
     question = json.dumps(messages[-1].get("content")).lower()
     return next((name for name in VISUALS if name in question), None)
@@ -157,14 +178,21 @@ def _asked_visual(messages: list, tools: list) -> str | None:
 
 def _gen_visual_stream(model: str, req_id: str, name: str):
     """A line of text, then a ``show_visual`` call for each visual of ``name``."""
-    completion_id = _token_stream_id()
+    calls = [("show_visual", {"title": title, "html": html}) for title, html in VISUALS[name]]
     delay = 0.5 if name == "slow" else TOKEN_DELAY_S
-    yield _sse_chunk(completion_id, model, {"role": "assistant", "content": "Here is what the numbers say. "})
-    for index, (title, html) in enumerate(VISUALS[name]):
-        function = {"name": "show_visual", "arguments": ""}
+    yield from _gen_calls_stream(model, "Here is what the numbers say. ", calls, delay)
+    logger.info("[%s] visual stream done (%s)", req_id, name)
+
+
+def _gen_calls_stream(model: str, content: str | None, calls: list, delay: float = TOKEN_DELAY_S):
+    """``content``, then each of ``calls`` as (name, arguments)."""
+    completion_id = _token_stream_id()
+    yield _sse_chunk(completion_id, model, {"role": "assistant", "content": content})
+    for index, (name, call_arguments) in enumerate(calls):
+        function = {"name": name, "arguments": ""}
         call = {"index": index, "id": f"call_{uuid.uuid4().hex[:12]}", "type": "function", "function": function}
         yield _sse_chunk(completion_id, model, {"tool_calls": [call]})
-        arguments = json.dumps({"title": title, "html": html})
+        arguments = json.dumps(call_arguments)
         size = len(arguments) // ARGUMENT_PARTS + 1
         for start in range(0, len(arguments), size):
             time.sleep(delay)
@@ -172,7 +200,6 @@ def _gen_visual_stream(model: str, req_id: str, name: str):
             yield _sse_chunk(completion_id, model, {"tool_calls": [part]})
     yield _sse_chunk(completion_id, model, {}, finish_reason="tool_calls")
     yield "data: [DONE]\n\n"
-    logger.info("[%s] visual stream done (%s)", req_id, name)
 
 
 def _has_tool_result(messages: list) -> bool:
@@ -213,6 +240,8 @@ def chat_completions():
         visual = _asked_visual(messages, tools)
         gen = (
             _gen_tool_call_stream(model, req_id) if use_tool_call
+            else _gen_calls_stream(model, None, [("run_code", {"code": CODE, "inputs": ["F1"]})])
+            if _asks_for_code(messages, tools)
             else _gen_visual_stream(model, req_id, visual) if visual
             else _gen_text_stream(model, req_id)
         )

@@ -1816,12 +1816,14 @@
     },
     "inlineSteps": {
       "arguments": "参数",
+      "code": "代码",
       "denied": "已被用户拒绝",
       "failed": "失败",
       "notRun": "未运行",
       "notRunExpired": "未运行：批准请求已过期。",
       "notRunMovedOn": "未运行：在批准之前，对话已继续。",
       "response": "响应",
+      "result": "结果",
       "running": "正在运行…"
     },
     "loadingAudio": "正在加载音频",
@@ -2040,6 +2042,8 @@
     },
     "toolChip": {
       "accessingMemory": "已访问记忆",
+      "analyzedFile": "已分析 {{name}}",
+      "analyzedFiles_other": "已分析 {{count}} 个文件",
       "attachmentsImage": "已查看图片 {{ref}}",
       "attachmentsList": "已列出文件",
       "attachmentsRead": "已读取 {{ref}}",

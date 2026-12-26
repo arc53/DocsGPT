@@ -367,8 +367,9 @@ function InlineToolCallChip({
         onClick={() => setIsOpen(!isOpen)}
         aria-expanded={isOpen}
         // ml-3.5 plus size sm's own has-[>svg]:px-2.5 (the chevron is a direct
-        // svg child) puts the icon on the answer's ml-6 text column.
-        className="ml-3.5 w-fit max-w-full justify-start"
+        // svg child) puts the icon on the answer's ml-6 text column. The width
+        // leaves out that margin and the column's mr-5, for a long file name.
+        className="ml-3.5 w-fit max-w-[calc(100%-2.125rem)] justify-start"
       >
         <StepIcon call={toolCall} pulse={isLive} />
         <span

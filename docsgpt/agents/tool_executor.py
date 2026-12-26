@@ -29,7 +29,7 @@ from docsgpt.agents.tool_pins import (
 from docsgpt.agents.questions import QuestionsInvalid, normalize_questions
 from docsgpt.agents.tools import ask_user
 from docsgpt.agents.tools.report_cannot_complete import REPORT_CANNOT_COMPLETE
-from docsgpt.agents.tools.show_visual import SHOW_VISUAL
+from docsgpt.agents.tools.show_visual import CODE_NOTE, SHOW_VISUAL
 from docsgpt.agents.tools.tool_action_parser import ToolActionParser
 from docsgpt.agents.tools.tool_manager import ToolManager, tool_announces_start, tool_output_tokens
 from docsgpt.agents.unattended_approvals import TOO_MANY_WAITING
@@ -1605,6 +1605,8 @@ class ToolExecutor:
                 description = f"{description} ({service} account: {account})".strip()
             elif service:
                 description = f"{description} ({service})".strip()
+            if tool_name == "code_executor" and not is_client and SHOW_VISUAL in own_tools:
+                description += CODE_NOTE
             result.append(
                 {
                     "type": "function",
@@ -3304,6 +3306,8 @@ class ToolExecutor:
             script_actions, self.last_script_actions = getattr(self, "last_script_actions", None), None
             if script_actions:
                 tool_call_data["script_actions"] = list(script_actions)
+        if tool_data["name"] == "code_executor" and isinstance(result, dict):
+            tool_call_data["run"] = secret_refs.redact(tool.run_summary(result), self.exposed_secrets())
         result_full = journal_executed(status, artifact_id or None, app_result=app_result)
         tool_call_data["resolved_arguments"] = resolved_arguments
         tool_call_data["result_full"] = result_full
@@ -3618,7 +3622,7 @@ class ToolExecutor:
     # after a reload as it did live.
     _PRESERVED_TOOL_CALL_KEYS = (
         "artifacts", "device_id", "connector_key", "connector_name", "access", "sent_arguments", "images",
-        "job_id", "error", "error_type", "result_ref", "script_actions", "visual",
+        "job_id", "error", "error_type", "result_ref", "script_actions", "visual", "run",
     )
 
     @staticmethod

@@ -1816,12 +1816,14 @@
     },
     "inlineSteps": {
       "arguments": "引数",
+      "code": "コード",
       "denied": "ユーザーによって拒否されました",
       "failed": "失敗",
       "notRun": "未実行",
       "notRunExpired": "未実行：承認リクエストの有効期限が切れました。",
       "notRunMovedOn": "未実行：承認される前に会話が先に進みました。",
       "response": "レスポンス",
+      "result": "結果",
       "running": "実行中…"
     },
     "loadingAudio": "音声を読み込み中",
@@ -2040,6 +2042,8 @@
     },
     "toolChip": {
       "accessingMemory": "メモリにアクセス済み",
+      "analyzedFile": "{{name}} を分析しました",
+      "analyzedFiles_other": "{{count}} 件のファイルを分析しました",
       "attachmentsImage": "画像 {{ref}} を表示しました",
       "attachmentsList": "ファイルを一覧表示しました",
       "attachmentsRead": "{{ref}} を読み込みました",

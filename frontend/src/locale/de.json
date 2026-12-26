@@ -1829,12 +1829,14 @@
     },
     "inlineSteps": {
       "arguments": "Argumente",
+      "code": "Code",
       "denied": "Vom Benutzer abgelehnt",
       "failed": "fehlgeschlagen",
       "notRun": "nicht ausgeführt",
       "notRunExpired": "Nicht ausgeführt: Die Genehmigungsanfrage ist abgelaufen.",
       "notRunMovedOn": "Nicht ausgeführt: Das Gespräch ging weiter, bevor dies genehmigt wurde.",
       "response": "Antwort",
+      "result": "Ergebnis",
       "running": "Läuft…"
     },
     "loadingAudio": "Audio wird geladen",
@@ -2056,6 +2058,9 @@
     },
     "toolChip": {
       "accessingMemory": "Auf Gedächtnis zugegriffen",
+      "analyzedFile": "{{name}} ausgewertet",
+      "analyzedFiles_one": "{{count}} Datei ausgewertet",
+      "analyzedFiles_other": "{{count}} Dateien ausgewertet",
       "attachmentsImage": "Bild {{ref}} angesehen",
       "attachmentsList": "Dateien aufgelistet",
       "attachmentsRead": "{{ref}} gelesen",

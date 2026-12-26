@@ -10,7 +10,8 @@ import pytest
 from docsgpt.agents import default_tools
 from docsgpt.agents.default_tools import default_tool_id
 from docsgpt.agents.tool_executor import ToolExecutor
-from docsgpt.agents.tools.show_visual import SHOW_VISUAL, ShowVisualTool
+from docsgpt.agents.tools.code_executor import CodeExecutorTool
+from docsgpt.agents.tools.show_visual import CODE_NOTE, SHOW_VISUAL, ShowVisualTool
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
@@ -46,6 +47,23 @@ class TestTool:
         executor = ToolExecutor(user="alice")
         executor.prepare_tools_for_llm({TOOL_ID: default_tools.synthesize_tool_by_name(SHOW_VISUAL)})
         assert executor.output_tokens == {SHOW_VISUAL: 16_000}
+
+    def _code_description(self, *others: dict) -> str:
+        """What the model reads about ``run_code`` next to these tools."""
+        code = {"name": "code_executor", "actions": CodeExecutorTool({}).get_actions_metadata()}
+        schemas = ToolExecutor(user="alice").prepare_tools_for_llm({"code": code, **dict(enumerate(others))})
+        return next(s["function"]["description"] for s in schemas if s["function"]["name"] == "run_code")
+
+    def test_only_beside_it_code_is_told_to_leave_the_drawing_to_it(self):
+        [action] = CodeExecutorTool({}).get_actions_metadata()
+        visual = default_tools.synthesize_tool_by_name(SHOW_VISUAL)
+        assert self._code_description() == action["description"]
+        assert self._code_description(visual) == action["description"] + CODE_NOTE
+
+    def test_a_clients_own_tool_of_that_name_does_not_change_what_code_is_told(self):
+        [action] = CodeExecutorTool({}).get_actions_metadata()
+        clients = {"name": SHOW_VISUAL, "client_side": True, "actions": [{"name": SHOW_VISUAL, "description": "x"}]}
+        assert self._code_description(clients) == action["description"]
 
 
 @pytest.mark.unit

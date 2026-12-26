@@ -1931,12 +1931,14 @@
     },
     "inlineSteps": {
       "arguments": "Аргументы",
+      "code": "Код",
       "denied": "Отклонено пользователем",
       "failed": "не удалось",
       "notRun": "не выполнено",
       "notRunExpired": "Не выполнено: срок запроса на одобрение истёк.",
       "notRunMovedOn": "Не выполнено: разговор продолжился до того, как это было одобрено.",
       "response": "Ответ",
+      "result": "Результат",
       "running": "Выполняется…"
     },
     "loadingAudio": "Загрузка аудио",
@@ -2166,6 +2168,11 @@
     },
     "toolChip": {
       "accessingMemory": "Обращение к памяти выполнено",
+      "analyzedFile": "Проанализирован файл {{name}}",
+      "analyzedFiles_few": "Проанализировано {{count}} файла",
+      "analyzedFiles_many": "Проанализировано {{count}} файлов",
+      "analyzedFiles_one": "Проанализирован {{count}} файл",
+      "analyzedFiles_other": "Проанализировано {{count}} файла",
       "attachmentsImage": "Просмотрено изображение {{ref}}",
       "attachmentsList": "Получен список файлов",
       "attachmentsRead": "Прочитан {{ref}}",

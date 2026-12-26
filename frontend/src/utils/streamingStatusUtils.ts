@@ -40,7 +40,10 @@ const NO_ESCAPE = { interpolation: { escapeValue: false } } as const;
  * An activity as an i18n key suffix plus values, so the present- and past-tense
  * phrasings stay two lookups of one mapping instead of two mappings.
  */
-export type ToolActivity = { key: string; values?: Record<string, string> };
+export type ToolActivity = {
+  key: string;
+  values?: Record<string, string | number>;
+};
 
 const CONNECTOR_SEARCH_WORDS = /search|query|find|list/i;
 
@@ -265,6 +268,15 @@ function describeBuiltInCall(toolCall: ToolCallsType): ToolActivity | null {
   return null;
 }
 
+/** A code run, named by the files it was given once it worked: "Analyzed fees.csv". */
+function describeCodeRun({ run, status }: ToolCallsType): ToolActivity {
+  const files = run?.files ?? [];
+  if (status === 'error' || !files.length) return { key: 'runningCode' };
+  return files.length === 1
+    ? { key: 'analyzedFile', values: { name: files[0] } }
+    : { key: 'analyzedFiles', values: { count: files.length } };
+}
+
 /**
  * The last resort: the tool's name with its action in words ("Used Todo List:
  * update"), or the bare name when the action only repeats it.
@@ -304,7 +316,7 @@ export function describeToolCall(toolCall: ToolCallsType): ToolActivity {
   const connector = describeConnectorCall(toolCall);
   if (connector) return connector;
   if (isVisualCall(toolCall)) return { key: 'drawingVisual' };
-  if (action_name === 'run_code') return { key: 'runningCode' };
+  if (action_name === 'run_code') return describeCodeRun(toolCall);
   if (ARTIFACT_ACTIONS.has(action_name)) return { key: 'creatingArtifact' };
   if (tool_name === 'internal_search') return { key: 'searchingKnowledge' };
   const builtIn = describeBuiltInCall(toolCall);

@@ -1880,12 +1880,14 @@
     },
     "inlineSteps": {
       "arguments": "Argumentos",
+      "code": "Código",
       "denied": "Denegado por el usuario",
       "failed": "falló",
       "notRun": "no ejecutado",
       "notRunExpired": "No ejecutado: la solicitud de aprobación caducó.",
       "notRunMovedOn": "No ejecutado: la conversación siguió antes de que se aprobara.",
       "response": "Respuesta",
+      "result": "Resultado",
       "running": "Ejecutando…"
     },
     "loadingAudio": "Cargando audio",
@@ -2111,6 +2113,10 @@
     },
     "toolChip": {
       "accessingMemory": "Memoria consultada",
+      "analyzedFile": "Analizó {{name}}",
+      "analyzedFiles_many": "Analizó {{count}} archivos",
+      "analyzedFiles_one": "Analizó {{count}} archivo",
+      "analyzedFiles_other": "Analizó {{count}} archivos",
       "attachmentsImage": "Vio la imagen {{ref}}",
       "attachmentsList": "Listó los archivos",
       "attachmentsRead": "Leyó {{ref}}",

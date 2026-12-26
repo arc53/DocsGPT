@@ -1816,12 +1816,14 @@
     },
     "inlineSteps": {
       "arguments": "參數",
+      "code": "程式碼",
       "denied": "已被使用者拒絕",
       "failed": "失敗",
       "notRun": "未執行",
       "notRunExpired": "未執行：核准請求已過期。",
       "notRunMovedOn": "未執行：在核准之前，對話已繼續。",
       "response": "回應",
+      "result": "結果",
       "running": "執行中…"
     },
     "loadingAudio": "正在載入音訊",
@@ -2040,6 +2042,8 @@
     },
     "toolChip": {
       "accessingMemory": "已存取記憶",
+      "analyzedFile": "已分析 {{name}}",
+      "analyzedFiles_other": "已分析 {{count}} 個檔案",
       "attachmentsImage": "已檢視圖片 {{ref}}",
       "attachmentsList": "已列出檔案",
       "attachmentsRead": "已讀取 {{ref}}",

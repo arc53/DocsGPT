@@ -123,16 +123,23 @@ export type ToolCallsType = {
   };
   /** The visual a completed call drew; its page is read by this id. */
   visual?: { id: string; title: string };
+  /**
+   * What a finished ``run_code`` call read, printed and failed with. Absent
+   * on calls saved before it existed and when a guardrail held the output.
+   */
+  run?: { files: string[]; output: string; error?: string };
 };
 
 /** The arguments to show for a call: what it sends, not what the model asked. */
 export const shownArguments = (toolCall: ToolCallsType): Record<string, any> =>
   toolCall.sent_arguments ?? toolCall.arguments ?? {};
 
-/** The script a ``run_tool_script`` call ran, to show as code instead of JSON. */
+const CODE_TOOLS = new Set(['run_tool_script', 'code_executor']);
+
+/** The code a call ran, to show as code instead of JSON. */
 export const scriptCode = (toolCall: ToolCallsType): string | null => {
-  const code = toolCall.arguments?.code;
-  return toolCall.tool_name === 'run_tool_script' && typeof code === 'string'
+  const code = shownArguments(toolCall).code;
+  return CODE_TOOLS.has(toolCall.tool_name) && typeof code === 'string'
     ? code
     : null;
 };

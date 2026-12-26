@@ -34,6 +34,12 @@ Steps in time; what depends on an answer goes side by side:
 
 Works from 330 to 720px wide. Use only numbers you have."""
 
+#: Ends ``run_code``'s description in a turn that also has ``show_visual``.
+CODE_NOTE = (
+    "\nA chart for your answer: print its numbers here, then draw it with show_visual instead of matplotlib. Save a "
+    "chart as an image only when the user asks for an image or a file."
+)
+
 
 class ShowVisualTool(Tool):
     """Visuals
