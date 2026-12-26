@@ -701,6 +701,116 @@ class TestFinalAttemptForTransientRetry:
             )
             db.assert_not_called()
 
+    @pytest.mark.unit
+    def test_archive_member_records_one_failure_only_when_retries_are_spent(self):
+        from docsgpt.parser.file.base_parser import TransientParseError
+        from docsgpt.worker import archive_member_worker
+
+        member = {"filename": "x.pdf", "attachment_id": "a1", "path": "/tmp/x.pdf", "metadata": {}}
+        recorded = []
+        with patch(
+            "docsgpt.worker._single_attachment_worker", side_effect=TransientParseError("503")
+        ), patch(
+            "docsgpt.worker._record_archive_member_outcome",
+            side_effect=lambda user, info, outcome: recorded.append((user, info, outcome)),
+        ):
+            for retries in range(3):
+                with pytest.raises(TransientParseError):
+                    archive_member_worker(self._task(retries), member, "u1")
+                assert recorded == []
+            outcome = archive_member_worker(self._task(3), member, "u1")
+
+        assert len(recorded) == 1
+        user, info, recorded_outcome = recorded[0]
+        assert user == "u1"
+        assert info is member
+        assert recorded_outcome["status"] == "failed"
+        assert isinstance(recorded_outcome["reason"], str) and recorded_outcome["reason"]
+        assert outcome == {"attachment_id": "a1", **recorded_outcome}
+
+    @pytest.mark.unit
+    def test_connector_sync_records_one_failure_only_when_retries_are_spent(self, monkeypatch):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from docsgpt import worker
+        from docsgpt.parser.file.base_parser import TransientParseError
+
+        state = {"metadata": {}, "writes": [], "notices": []}
+
+        def _row(user):
+            return {
+                "id": "s1",
+                "user_id": user,
+                "name": "Docs",
+                "config": None,
+                "metadata": dict(state["metadata"]),
+                "remote_data": {},
+            }
+
+        class _SourcesRepository:
+            def __init__(self, conn):
+                pass
+
+            def get_any(self, source_id, user):
+                return _row(user)
+
+            def get_for_update(self, source_id, user):
+                return _row(user)
+
+            def set_metadata_key(self, source_id, owner, key, value):
+                state["metadata"][key] = value
+                state["writes"].append((source_id, owner, key, value))
+
+        @contextmanager
+        def _yield_conn():
+            yield MagicMock(name="conn")
+
+        @contextmanager
+        def _no_lock(*args, **kwargs):
+            yield
+
+        def _run(row):
+            raise TransientParseError("503 from the connector")
+
+        monkeypatch.setattr(worker, "source_index_lock", _no_lock)
+        monkeypatch.setattr(worker, "db_readonly", _yield_conn)
+        monkeypatch.setattr(worker, "db_session", _yield_conn)
+        monkeypatch.setattr(worker, "SourcesRepository", _SourcesRepository)
+        monkeypatch.setattr(worker, "begin_catalog_write", lambda doc_id: None)
+        monkeypatch.setattr(worker, "end_catalog_write", lambda doc_id: None)
+        monkeypatch.setattr(worker.source_store, "can_write", lambda row, rebuild=None: True)
+        monkeypatch.setattr(worker.sync_health, "send_notice", lambda notice: state["notices"].append(notice))
+
+        for retries in range(3):
+            task = SimpleNamespace(
+                _retries_transient_parse_error=True,
+                autoretry_for=(Exception,),
+                dont_autoretry_for=(worker.DocumentParseError,),
+                max_retries=3,
+                request=SimpleNamespace(retries=retries),
+            )
+            with pytest.raises(TransientParseError):
+                worker._run_locked_sync(task, "u1", "s1", "Docs", "connector", _run)
+            assert state["writes"] == []
+
+        task = SimpleNamespace(
+            _retries_transient_parse_error=True,
+            autoretry_for=(Exception,),
+            dont_autoretry_for=(worker.DocumentParseError,),
+            max_retries=3,
+            request=SimpleNamespace(retries=3),
+        )
+        with pytest.raises(TransientParseError):
+            worker._run_locked_sync(task, "u1", "s1", "Docs", "connector", _run)
+
+        assert len(state["writes"]) == 1
+        source_id, owner, key, failures = state["writes"][0]
+        assert (source_id, owner, key) == ("s1", "u1", "sync_failures")
+        assert failures["count"] == 1
+        assert state["notices"] == []
+
 
 class TestTransientRetryGatesInWorkers:
     """Worker failure paths leave a transient retry open instead of closing it as final."""
@@ -774,6 +884,9 @@ class TestTransientRetryGatesInWorkers:
                 pass
 
             def get_any(self, source_id, user):
+                return dict(source)
+
+            def get_for_update(self, source_id, user):
                 return dict(source)
 
             def update(self, *args, **kwargs):
