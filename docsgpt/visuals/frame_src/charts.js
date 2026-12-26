@@ -304,11 +304,9 @@ class Chart {
     return canvas.toDataURL('image/png');
   }
 
-  toCsv() {
-    const quote = (text) => (/[",;\n]/.test(text) ? `"${text.replaceAll('"', '""')}"` : text);
-    return [...this.table.rows]
-      .map((row) => [...row.cells].map((cell) => quote(trimText(cell.textContent))).join(','))
-      .join('\n');
+  /** Its cells, row by row. The app writes the CSV file: a visual could send a file of its own. */
+  toRows() {
+    return [...this.table.rows].map((row) => [...row.cells].map((cell) => trimText(cell.textContent)));
   }
 }
 
@@ -494,7 +492,7 @@ function startCharts(onCount) {
       liveCharts().forEach((chart) => chart.showAsTable(asTable));
       markOverflow();
     },
-    toCsv: (index) => liveCharts()[index]?.toCsv() ?? null,
+    toRows: (index) => liveCharts()[index]?.toRows() ?? null,
     toPng: async (index, colors) => (await liveCharts()[index]?.toPng(colors)) ?? null,
   };
 }

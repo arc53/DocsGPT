@@ -69,27 +69,56 @@ export function cleanHost(host: unknown): string {
   return name.length > MAX_HOST ? `…${name.slice(1 - MAX_HOST)}` : name;
 }
 
-// The start of a cell, then a character that makes a spreadsheet run it. A cell
-// that is a signed number and nothing else may keep its sign; in quotes only the
-// last quote ends it.
-const SIGNED = '[+-][\\d., \\u00a0\\u202f]*%?';
-const CELL_END = '(?:[,;\\r\\n]|$)';
-const FORMULA_START = new RegExp(
-  `((?:^|[,;\\t\\n\\r])(?:"[^\\S\\t\\n\\r]*(?!${SIGNED}"${CELL_END})|[^\\S\\t\\n\\r]*(?!${SIGNED}${CELL_END})))([=@＝＠＋－+-])`,
-  'g',
-);
+// Where a spreadsheet begins to read a cell: at its start, and after each sign
+// it may split the text at, since that depends on its language. What shows
+// nothing there, or a quote, doesn't count.
+const FORMULA_START =
+  /(^|[,;|])([\s"\p{Default_Ignorable_Code_Point}\p{Cf}]*)([=@＝＠＋－+-])/gu;
+const SIGNED_NUMBER = /^[+-][\d., \u00a0\u202f]*%?$/;
+// In the first line it names the sign to split at.
+const SEPARATOR_LINE = /^[\s"]*sep\s*=/i;
 
-/** What a chart answered to an export, or null when it isn't such a file. */
+/** One cell of a CSV file that a spreadsheet reads as text or as a number. */
+function csvCell(cell: string): string {
+  const line = cell.replace(/[\p{Cc}\p{Zl}\p{Zp}]+/gu, ' ');
+  const safe = SIGNED_NUMBER.test(line)
+    ? line
+    : line.replace(FORMULA_START, "$1$2'$3").replace(SEPARATOR_LINE, "'$&");
+  return `"${safe.replaceAll('"', '""')}"`;
+}
+
+/** Rows of cells as a CSV file, or null when they aren't rows of text. */
+function csvFile(rows: unknown): string | null {
+  if (!Array.isArray(rows) || !rows.length) return null;
+  const lines: string[] = [];
+  let size = 0;
+  for (const row of rows) {
+    if (!Array.isArray(row)) return null;
+    size += 1;
+    for (const cell of row) {
+      if (typeof cell !== 'string') return null;
+      size += cell.length + 3; // with its quotes and the comma
+      if (size > MAX_CSV) return null;
+    }
+    if (size > MAX_CSV) return null;
+    lines.push(row.map(csvCell).join(','));
+  }
+  return lines.join('\n');
+}
+
+/**
+ * What a chart answered to an export, as the file: its cells for a CSV, the
+ * address of the picture for a PNG. Null when it is something else.
+ */
 export function checkedExport(
   format: 'csv' | 'png',
   data: unknown,
 ): string | null {
-  if (typeof data !== 'string' || !data) return null;
-  if (format === 'png')
-    return /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(data)
-      ? data
-      : null;
-  return data.length > MAX_CSV ? null : data.replace(FORMULA_START, "$1'$2");
+  if (format === 'csv') return csvFile(data);
+  return typeof data === 'string' &&
+    /^data:image\/png;base64,iVBORw0KGgo[A-Za-z0-9+/]+=*$/.test(data)
+    ? data
+    : null;
 }
 
 const MAX_RISES = 60;

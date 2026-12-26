@@ -248,15 +248,15 @@ it.each([
 
 it('takes an export only as the answer to its question', async () => {
   await started();
-  tell('export', { format: 'csv', data: 'unasked' });
+  tell('export', { format: 'csv', data: [['unasked']] });
   const file = visual.exportChart('csv');
   expect(frameWindow.postMessage).toHaveBeenLastCalledWith(
     { type: 'export', format: 'csv', chart: 0, colors: undefined },
     '*',
   );
   tell('export', { format: 'png', data: 'x' });
-  tell('export', { format: 'csv', data: 'A,=1' });
-  await expect(file).resolves.toBe("A,'=1");
+  tell('export', { format: 'csv', data: [['A', '=1']] });
+  await expect(file).resolves.toBe(`"A","'=1"`);
 
   const late = visual.exportChart('csv');
   await vi.advanceTimersByTimeAsync(5000);

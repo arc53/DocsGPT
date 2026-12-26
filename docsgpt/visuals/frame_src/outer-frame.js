@@ -28,8 +28,10 @@
       Number.isInteger(slider) && Number.isFinite(value)
         ? { slider, label: text(label, 300), value, shown: text(shown, 300) }
         : undefined,
-    export: ({ format, data }) =>
-      format === 'csv' || format === 'png' ? { format, data: text(data, 8e6) } : undefined,
+    export: ({ format, data }) => {
+      if (format === 'csv') return { format, data: Array.isArray(data) ? data : null }; // the app checks each cell
+      return format === 'png' ? { format, data: text(data, 8e6) } : undefined;
+    },
   };
   const FROM_APP = ['ping', 'view', 'export'];
 

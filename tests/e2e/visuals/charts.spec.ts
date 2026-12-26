@@ -80,10 +80,10 @@ test('shows its table, and gives a CSV and a light picture', async ({
 
   const csv = await app.page.evaluate(() => window.visual?.exportChart('csv'));
   expect(csv?.split('\n')).toEqual([
-    'Quarter,Baltic,Nordline,Kestrel',
-    'Q1,"4,500","3,600","2,500"',
-    'Q2,"6,000","4,400","3,200"',
-    '\'=HYPERLINK(1),"7,400","5,100","3,000"',
+    '"Quarter","Baltic","Nordline","Kestrel"',
+    '"Q1","4,500","3,600","2,500"',
+    '"Q2","6,000","4,400","3,200"',
+    '"\'=HYPERLINK(1)","7,400","5,100","3,000"',
   ]);
 
   const png = await app.page.evaluate(() => window.visual?.exportChart('png'));
@@ -111,6 +111,25 @@ test('shows its table, and gives a CSV and a light picture', async ({
     ground: [255, 255, 255, 255],
     purple: true, // the light --chart-1
   });
+});
+
+test('a CSV holds no formula, whatever its first line or a message says', async ({
+  app,
+}) => {
+  const csv = () => app.page.evaluate(() => window.visual?.exportChart('csv'));
+  const table = `<table data-chart="bars"><tr><th>sep=|<tr><td>Jan|=1+1<tr><td>Feb|=HYPERLINK(A1)</table>`;
+  await app.show(table, { scripts: false });
+  expect(await csv()).toBe(`"'sep=|"\n"Jan|'=1+1"\n"Feb|'=HYPERLINK(A1)"`);
+
+  await app.show(
+    table +
+      script(
+        `setInterval(() => { for (const data of ['""=1+1', [['=1+1'], ['sep=|']], [[{}]]])
+          parent.postMessage({ visual: 1, type: 'export', format: 'csv', data }, '*') }, 20)`,
+      ),
+  );
+  for (let i = 0; i < 9; i++)
+    expect((await csv()) ?? '').not.toMatch(/(^|[",;|\n])[=@]|^"?sep=/i);
 });
 
 test('writes the amounts of a single strip in its picture', async ({ app }) => {

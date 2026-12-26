@@ -34,9 +34,9 @@ told about must keep working.
 
 - Show text, tables, drawings and pictures that are part of its own HTML (`data:`), and run its own scripts. No sound
   or video files.
-- Say anything. **What it shows can be false**, and it can look like a message from the app. What a reader copies from
-  it can differ from what they see. It can also have an ordinary text field with a misleading label; what is typed
-  there stays in the frame.
+- Say anything. **What it shows can be false**, and it can look like a message from the app. What a reader copies or
+  downloads from it can differ from what they see. It can also have an ordinary text field with a misleading label; what
+  is typed there stays in the frame.
 - Send the app the messages listed in `outer-frame.js`. The app treats them as claims: it checks each value, limits how
   many it takes, and there is no message that opens a page or acts for the reader.
 - Offer a slider's label and value for the reader's next question. This is the only text that a visual can bring near a
@@ -53,6 +53,7 @@ told about must keep working.
 | Open a link, a window or a download | The sandbox. Links are shown as text with the address next to it, and a click that a script makes on one is cancelled before it starts: Safari connects to a link's host before the sandbox stops the new window. A video can't go into a window of its own |
 | Ask for a password, a card, a code or a file | Such fields are removed, also when a script makes them later. No field can become a file field, and no script can click one |
 | Read or fill the clipboard | The clipboard interface is removed. The reader can still copy text |
+| Put a formula into a downloaded CSV file | It sends cells, not a file. `visualMessages.ts` writes the file, each cell in quotes, and an apostrophe before what a spreadsheet would run |
 | Take the keyboard or move the chat by itself | Focus and scrolling need a press of the reader in the visual, just before, and that the reader is still there. What `inner-frame.js` can't prevent `visualHost.ts` undoes: it gives the keyboard back to the message box |
 | Grow without end, or flood the app | `visualHost.ts` limits the height and the number of messages |
 | Hold the browser with a loop | `loop-guard.js` stops it after a second; `visualHost.ts` removes a frame that doesn't answer |

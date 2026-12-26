@@ -604,7 +604,7 @@ const FROM_APP = {
   },
   view: ({ asTable }) => charts?.showAsTable(asTable),
   async export({ format, chart, colors }) {
-    const data = format === 'png' ? await charts?.toPng(chart, colors) : charts?.toCsv(chart);
+    const data = format === 'png' ? await charts?.toPng(chart, colors) : charts?.toRows(chart);
     send('export', { format, data: data ?? null });
   },
 };

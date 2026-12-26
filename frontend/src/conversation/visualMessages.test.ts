@@ -42,32 +42,54 @@ describe('cleanHost', () => {
 
 describe('checkedExport', () => {
   it.each([
-    ['name,fee\nA,=1+1', "name,fee\nA,'=1+1"],
-    ['=1,2', "'=1,2"],
-    ['"=HYPERLINK(""x"",""y"")",2', `"'=HYPERLINK(""x"",""y"")",2`],
-    ['a,"@x"', `a,"'@x"`],
-    ['a, =1', "a, '=1"],
-    ['a,＝1', "a,'＝1"],
-    ['a,-1+cmd|x', "a,'-1+cmd|x"],
-    ['a,\t=1', "a,\t'=1"],
-    ['a,+x', "a,'+x"],
-    ['a,-5,+12%,"-1,200",-', 'a,-5,+12%,"-1,200",-'],
-    ['-5;"+1.200,50 %";- 3', '-5;"+1.200,50 %";- 3'],
-    // Only the whole cell can be a number.
-    ['"-1\n*X(""a"")",2', `"'-1\n*X(""a"")",2`],
-    ['a,"-1,*X()"', `a,"'-1,*X()"`],
-    ['"-1;*X()"', `"'-1;*X()"`],
-    ['"-1""&X()"', `"'-1""&X()"`],
-    ["+1\t*cmd|'/C x'!A0", "'+1\t*cmd|'/C x'!A0"],
-    ['"+1\t*X()"', `"'+1\t*X()"`],
-  ])('makes a spreadsheet read %j as text', (csv, safe) =>
-    expect(checkedExport('csv', csv)).toBe(safe),
+    ['=1+1', "'=1+1"],
+    ['=HYPERLINK("x","y")', `'=HYPERLINK(""x"",""y"")`],
+    ['@x', "'@x"],
+    ['+x', "'+x"],
+    ['＝1', "'＝1"],
+    ['-1+cmd|x', "'-1+cmd|x"],
+    // A plain number keeps its sign. Only the whole cell can be one.
+    ['-5', '-5'],
+    ['+12%', '+12%'],
+    ['-1,200', '-1,200'],
+    ['+1.200,50 %', '+1.200,50 %'],
+    ['-', '-'],
+    ['-1,*X()', "'-1,*X()"],
+    ['-1"&X()', `'-1""&X()`],
+    // What the reader can't see at the start doesn't hide it.
+    [' =1', " '=1"],
+    ['\u200b\u202a\ufeff=1', "\u200b\u202a\ufeff'=1"],
+    ['\u0000=1', " '=1"],
+    ['""=1', `""""'=1`],
+    ['\t=1\r\n;=2', " '=1 ;'=2"],
+    // A spreadsheet may split the text at another sign than ours.
+    ['Jan|=1+1|x', "Jan|'=1+1|x"],
+    ['Jan; =1+1;x', "Jan; '=1+1;x"],
+    ['a,"@x"', `a,""'@x""`],
+    // The first line can name such a sign.
+    ['sep=|', "'sep=|"],
+    [' SEP=\t', "' SEP= "],
+    // Ordinary text stays.
+    ['ID', 'ID'],
+    ['Late fees (Q1) - 5 = a@b', 'Late fees (Q1) - 5 = a@b'],
+    ['', ''],
+  ])('makes a spreadsheet read %j as text', (cell, safe) =>
+    expect(checkedExport('csv', [[cell]])).toBe(`"${safe}"`),
   );
+
+  it('writes every cell in quotes', () => {
+    expect(
+      checkedExport('csv', [
+        ['Quarter', 'Fees'],
+        ['Q1', '4,500'],
+      ]),
+    ).toBe('"Quarter","Fees"\n"Q1","4,500"');
+  });
 
   it('takes time in line with the size of the file', () => {
     const started = performance.now();
-    for (const piece of [' ', ', ', ',+', ',+1', '\n', ',"', ',+1 '])
-      checkedExport('csv', piece.repeat(1e6 / piece.length));
+    for (const piece of [' ', ', ', ',+', ',+1', '"', ',"', ',+1 '])
+      checkedExport('csv', [[piece.repeat(9e5 / piece.length)]]);
     expect(performance.now() - started).toBeLessThan(5000);
   });
 
@@ -76,9 +98,20 @@ describe('checkedExport', () => {
     expect(checkedExport('png', png)).toBe(png);
     expect(checkedExport('png', 'data:text/html;base64,iVBO')).toBeNull();
     expect(checkedExport('png', `${png}"onload="x`)).toBeNull();
-    expect(checkedExport('csv', 'a'.repeat(1_000_001))).toBeNull();
-    expect(checkedExport('csv', null)).toBeNull();
-    expect(checkedExport('csv', '')).toBeNull();
+    const long = 'a'.repeat(200_001);
+    for (const rows of [
+      null,
+      'a,b',
+      [],
+      ['a'],
+      [[1]],
+      [[{ toString: () => '=1' }]],
+      new Array(4e9),
+      [new Array(4e9)],
+      Array.from({ length: 5 }, () => [long]),
+      new Array(2e6).fill([]),
+    ])
+      expect(checkedExport('csv', rows)).toBeNull();
   });
 });
 
