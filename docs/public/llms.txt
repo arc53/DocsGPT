@@ -49,7 +49,7 @@ This file maps the DocsGPT documentation for LLMs and coding agents. It is gener
 - [Google Drive](https://docs.docsgpt.cloud/Sources/Connectors/google-drive): Connect your Google Drive as an external knowledge base to upload and process files directly from your Google Drive account.
 - [SharePoint / OneDrive](https://docs.docsgpt.cloud/Sources/Connectors/sharepoint): Connect your Microsoft SharePoint or OneDrive as an external knowledge base to upload and process files directly.
 - [Confluence](https://docs.docsgpt.cloud/Sources/Connectors/confluence): Connect your Confluence Cloud workspace as an external knowledge base to upload and process pages directly.
-- [GitHub](https://docs.docsgpt.cloud/Sources/Connectors/github): Sync GitHub repositories into Knowledge and give agents GitHub's read-only MCP tools, with a personal access token or a GitHub App sign-in.
+- [GitHub](https://docs.docsgpt.cloud/Sources/Connectors/github): Sync GitHub repositories into Knowledge and give agents GitHub's MCP tools, read-only by default, with a personal access token or a GitHub App sign-in.
 - [Linear](https://docs.docsgpt.cloud/Sources/Connectors/linear): Sign in to Linear once to give agents Linear's tools and sync issues and project documents into Knowledge.
 - [Amazon S3](https://docs.docsgpt.cloud/Sources/Connectors/s3): Sync documents from an Amazon S3 bucket, or S3-compatible storage such as MinIO or Cloudflare R2, into Knowledge.
 

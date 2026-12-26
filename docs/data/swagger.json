@@ -91,7 +91,7 @@
           "type": "integer"
         },
         "conversation_id": {
-          "description": "Existing conversation ID (loads history)",
+          "description": "Existing conversation ID (loads history). With an api_key, it must be a conversation of the key's agent",
           "type": "string"
         },
         "history": {
@@ -129,6 +129,18 @@
         "save_conversation": {
           "description": "Deprecated, no effect: conversations always persist. Use `visibility` to control sidebar listing.",
           "type": "boolean"
+        },
+        "share_link_id": {
+          "description": "The promptable share link the question is asked through, with the link's api_key. The history is then the link's snapshot and the conversation's stored turns; `history` is ignored",
+          "type": "string"
+        },
+        "skip_pause_expires_at": {
+          "description": "To skip a displayed pause with a new question, send its exact expires_at value. If that round is no longer pending, the request returns 409 without sending the question.",
+          "type": "string"
+        },
+        "timezone": {
+          "description": "IANA time zone (such as 'Europe/Berlin') of the prompt's system.local_date, system.local_time and system.timezone. Left out, or not a known zone: UTC",
+          "type": "string"
         },
         "visibility": {
           "default": "hidden",
@@ -734,7 +746,8 @@
             "last_24_hour",
             "last_7_days",
             "last_15_days",
-            "last_30_days"
+            "last_30_days",
+            "last_90_days"
           ],
           "example": "last_hour",
           "type": "string"
@@ -756,7 +769,8 @@
             "last_24_hour",
             "last_7_days",
             "last_15_days",
-            "last_30_days"
+            "last_30_days",
+            "last_90_days"
           ],
           "example": "last_hour",
           "type": "string"
@@ -794,7 +808,8 @@
             "last_24_hour",
             "last_7_days",
             "last_15_days",
-            "last_30_days"
+            "last_30_days",
+            "last_90_days"
           ],
           "example": "last_hour",
           "type": "string"
@@ -816,7 +831,8 @@
             "last_24_hour",
             "last_7_days",
             "last_15_days",
-            "last_30_days"
+            "last_30_days",
+            "last_90_days"
           ],
           "example": "last_hour",
           "type": "string"
@@ -838,7 +854,8 @@
             "last_24_hour",
             "last_7_days",
             "last_15_days",
-            "last_30_days"
+            "last_30_days",
+            "last_90_days"
           ],
           "example": "last_hour",
           "type": "string"
@@ -860,7 +877,8 @@
             "last_24_hour",
             "last_7_days",
             "last_15_days",
-            "last_30_days"
+            "last_30_days",
+            "last_90_days"
           ],
           "example": "last_hour",
           "type": "string"
@@ -899,7 +917,8 @@
             "last_24_hour",
             "last_7_days",
             "last_15_days",
-            "last_30_days"
+            "last_30_days",
+            "last_90_days"
           ],
           "example": "last_hour",
           "type": "string"
@@ -1086,6 +1105,15 @@
           "description": "Tool ID for updates (optional)",
           "type": "string"
         },
+        "on_duplicate": {
+          "description": "After a personal address match, create separately or update the selected id.",
+          "enum": [
+            "create",
+            "update"
+          ],
+          "example": "create",
+          "type": "string"
+        },
         "owner": {
           "description": "team: save a sign-in server on the team's connection the caller just signed in to (config.oauth_task_id from /mcp_server/test with owner=team; Admins)",
           "type": "string"
@@ -1114,6 +1142,15 @@
         },
         "id": {
           "description": "Stored tool to test with (empty secrets reuse its stored ones)",
+          "type": "string"
+        },
+        "on_duplicate": {
+          "description": "For a matching personal sign-in server, sign in separately or use the selected id.",
+          "enum": [
+            "create",
+            "update"
+          ],
+          "example": "create",
           "type": "string"
         },
         "owner": {
@@ -1383,11 +1420,15 @@
     "ReingestSourceModel": {
       "properties": {
         "remove_manual": {
-          "description": "Also delete the chunks added by hand (kept by default). 409 source_busy while a sync or an edit holds the source. They go before the reingest is queued, so the answer carries manual_chunks_removed, a failure to queue it included. When they can't be removed (the index can't be opened or listed) the reingest is queued all the same and keeps the ones still there; the answer then carries manual_chunks_error instead. When the store deletes only some, the answer carries both: how many went, and manual_chunks_error for the ones left. With an Idempotency-Key that can't be looked up, 503 idempotency_unavailable: nothing is removed or queued, and a retry with the same key is safe. One that can't be claimed once the chunks are gone answers the same 503 with manual_chunks_removed (or manual_chunks_error): nothing is queued.",
+          "description": "With store_rebuild, agree to leave hand-added chunks in the previous store. Otherwise delete chunks added by hand (kept by default). 409 source_busy while a sync or an edit holds the source. They go before the reingest is queued, so the answer carries manual_chunks_removed, a failure to queue it included. When they can't be removed (the index can't be opened or listed) the reingest is queued all the same and keeps the ones still there; the answer then carries manual_chunks_error instead. When the store deletes only some, the answer carries both: how many went, and manual_chunks_error for the ones left. With an Idempotency-Key that can't be looked up, 503 idempotency_unavailable: nothing is removed or queued, and a retry with the same key is safe. One that can't be claimed once the chunks are gone answers the same 503 with manual_chunks_removed (or manual_chunks_error): nothing is queued.",
           "type": "boolean"
         },
         "source_id": {
           "description": "Source ID",
+          "type": "string"
+        },
+        "store_rebuild": {
+          "description": "Confirm the store change offered by a chunking change in the source config response.",
           "type": "string"
         }
       },
@@ -1403,7 +1444,7 @@
           "type": "boolean"
         },
         "data": {
-          "description": "JSON loader config. For source=website: {entries: [{url, mode: page|site, max_pages, path_prefix, include_subdomains, discovery: auto|sitemap|links, sitemap_url}], skip: [url or https://host/path/*], keep_links}",
+          "description": "JSON loader config. For source=website: {entries: [{url, mode: page|site, max_pages, path_prefix, include_subdomains, discovery: auto|sitemap|links, sitemap_url}], skip: [url or https://host/path/*], keep_links, respect_robots}",
           "type": "string"
         },
         "folder_id": {
@@ -1436,6 +1477,23 @@
         "name",
         "source",
         "user"
+      ],
+      "type": "object"
+    },
+    "RemoveS3Copy": {
+      "properties": {
+        "path": {
+          "description": "Exact key from the skipped files list",
+          "type": "string"
+        },
+        "revision": {
+          "description": "Current retained copy confirmation from the list",
+          "type": "string"
+        }
+      },
+      "required": [
+        "path",
+        "revision"
       ],
       "type": "object"
     },
@@ -1515,7 +1573,7 @@
         },
         "chunks": {
           "default": 5,
-          "description": "Number of results to return",
+          "description": "Number of results to return, at most 50",
           "type": "integer"
         },
         "question": {
@@ -1553,7 +1611,7 @@
     "ShareConversationModel": {
       "properties": {
         "chunks": {
-          "description": "Chunks count (optional)",
+          "description": "Chunks a promptable link retrieves, 1 to 500 (optional, default 6; clamped)",
           "type": "integer"
         },
         "conversation_id": {
@@ -1708,7 +1766,7 @@
           "type": "integer"
         },
         "conversation_id": {
-          "description": "Existing conversation ID (loads history)",
+          "description": "Existing conversation ID (loads history). With an api_key, it must be a conversation of the key's agent",
           "type": "string"
         },
         "history": {
@@ -1750,6 +1808,18 @@
         "save_conversation": {
           "description": "Deprecated, no effect: conversations always persist. Use `visibility` to control sidebar listing.",
           "type": "boolean"
+        },
+        "share_link_id": {
+          "description": "The promptable share link the question is asked through, with the link's api_key. The history is then the link's snapshot and the conversation's stored turns; `history` is ignored",
+          "type": "string"
+        },
+        "skip_pause_expires_at": {
+          "description": "To skip a displayed pause with a new question, send its exact expires_at value. If that round is no longer pending, the request returns 409 without sending the question.",
+          "type": "string"
+        },
+        "timezone": {
+          "description": "IANA time zone (such as 'Europe/Berlin') of the prompt's system.local_date, system.local_time and system.timezone. Left out, or not a known zone: UTC",
+          "type": "string"
         },
         "visibility": {
           "default": "hidden",
@@ -2159,6 +2229,10 @@
         },
         "keep_links": {
           "description": "Keep the URL of links inside sentences in page text; left out, the stored setting is kept",
+          "type": "boolean"
+        },
+        "respect_robots": {
+          "description": "Leave out of a site's crawl the pages its robots.txt disallows for DocsGPT; a mode: page entry is always fetched. Left out, the stored setting is kept",
           "type": "boolean"
         },
         "skip": {
@@ -2663,7 +2737,7 @@
     },
     "/api/admin/quotas": {
       "get": {
-        "description": "Query args (all optional; without them every row is returned):\n    teams_q: Case-insensitive substring of the team name or slug.\n    users_q: Case-insensitive substring of the user's subject id or email.\n    teams_page / users_page: 1-based page of that list; only a list whose\n        page arg is given is paginated.\n    page_size: Teams or users per page, clamped to 1-100 (default 20); a\n        page carries every bucket row of each of them.\n\n``teams_total`` and ``users_total`` count the teams and users after\nfiltering and before paging. Rows keep the repository order (subject,\nthen bucket).",
+        "description": "Query args (all optional; without them every row is returned):\n    teams_q: Case-insensitive substring of the team name or slug.\n    users_q: Case-insensitive substring of the user's subject id or email.\n    teams_page / users_page: 1-based page of that list; only a list whose\n        page arg is given is paginated.\n    page_size: Teams or users per page, clamped to 1-100 (default 20); a\n        page carries every bucket row of each of them.\n    bucket: ``all``, ``direct`` or ``agent``: only that bucket's rows,\n        in every layer. Absent means every bucket; anything else is a 400.\n\n``teams_total`` and ``users_total`` count the teams and users after\nfiltering and before paging. ``bucket_counts`` counts the stored\npolicies of each bucket across the three layers, whatever the filters.\nRows keep the repository order (subject, then bucket).",
         "operationId": "get_admin_quotas_resource",
         "responses": {
           "200": {
@@ -2807,7 +2881,7 @@
     },
     "/api/admin/teams": {
       "get": {
-        "description": "With no query args every team is returned. Any of these switches to a\nbounded search (same row shape):\n    q: Case-insensitive substring of the team name or slug.\n    without_quota: ``1`` keeps only teams with no team ``all``-bucket\n        quota policy.\n    limit: The most rows to return, clamped to 1-100 (default 20).",
+        "description": "With no query args every team is returned. Any of these switches to a\nbounded search (same row shape):\n    q: Case-insensitive substring of the team name or slug.\n    without_quota: ``1`` keeps only teams with no team quota policy in\n        ``bucket``.\n    bucket: The quota bucket ``without_quota`` looks at: ``all`` (the\n        default), ``direct`` or ``agent``; anything else is a 400.\n    limit: The most rows to return, clamped to 1-100 (default 20).",
         "operationId": "get_all_teams",
         "responses": {
           "200": {
@@ -3083,9 +3157,9 @@
       }
     },
     "/api/agent_webhook": {
-      "get": {
-        "description": "Generate webhook URL for the agent",
-        "operationId": "get_agent_webhook",
+      "delete": {
+        "description": "Turn an agent's webhook off. Its URL stops working at once and the agent has no webhook until one is generated again, which makes a new URL. Turning off a webhook that is already off changes nothing. Owner, or a team agent's admin.\nReturns:\n    Response: ``{\"success\": true}``; 400 without ``id``, 403 or 404 when the caller may not manage the\n    agent's access details, 500 when nothing was written (the agent changed owner meanwhile).",
+        "operationId": "delete_agent_webhook",
         "parameters": [
           {
             "description": "ID of the agent",
@@ -3099,6 +3173,62 @@
             "description": "Success"
           }
         },
+        "summary": "Clear the agent's webhook token, so its URL stops working and the agent reads as having no webhook",
+        "tags": [
+          "agents"
+        ],
+        "x-pat-scopes": [
+          "agents:keys"
+        ]
+      },
+      "get": {
+        "description": "Generate webhook URL for the agent, or return the one it has. With existing_only=true it never makes one.",
+        "operationId": "get_agent_webhook",
+        "parameters": [
+          {
+            "description": "ID of the agent",
+            "in": "query",
+            "name": "id",
+            "type": "string"
+          },
+          {
+            "description": "true to only read the URL the agent has: webhook_url is null when it has none",
+            "in": "query",
+            "name": "existing_only",
+            "type": "string"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "tags": [
+          "agents"
+        ],
+        "x-pat-scopes": [
+          "agents:keys"
+        ]
+      }
+    },
+    "/api/agent_webhook/regenerate": {
+      "post": {
+        "description": "Reset an agent's webhook URL: the token in it is replaced, the previous URL stops working at once, and the new URL is returned. Only for a webhook that is on; it never turns one on. Owner, or a team agent's admin.\nUnlike an API key reset nothing else stores the token, so only the agent row changes. On a team agent\nwho pays stays (one with none recorded gets the caller, as a key reset does).\n\nReturns:\n    Response: ``{\"success\": true, \"webhook_url\": ...}``; 400 without ``id`` or while the webhook is off\n    (a Turn off that commits while this runs counts), 403 or 404 when the caller may not manage the agent's\n    access details, 500 when nothing was written (the agent changed owner meanwhile).",
+        "operationId": "post_regenerate_agent_webhook",
+        "parameters": [
+          {
+            "description": "ID of the agent",
+            "in": "query",
+            "name": "id",
+            "type": "string"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "summary": "Replace the agent's webhook token with a new one and return the new URL",
         "tags": [
           "agents"
         ],
@@ -3745,8 +3875,16 @@
     },
     "/api/background_jobs/{job_id}": {
       "get": {
-        "description": "One background job: its state, progress and, once finished, a result preview.",
+        "description": "One background job with its state, progress and, once finished, a result preview.",
         "operationId": "get_background_job",
+        "parameters": [
+          {
+            "description": "Set to stored to read saved output and files without claiming delivery.",
+            "in": "query",
+            "name": "result",
+            "type": "string"
+          }
+        ],
         "responses": {
           "200": {
             "description": "Success"
@@ -4097,7 +4235,7 @@
         }
       ],
       "post": {
-        "description": "Apply the connect wizard's choices: {create_tools, allow_writes?, tool_permissions?, sync?: {items, frequency, name?, config?, folder_id?, allow_duplicate?}}. allow_writes points GitHub's tool at its write endpoint. config is the synced source's retrieval settings, validated like an upload's; folder_id files the new source in one of the owner's source folders (404 folder_not_found). Honours an Idempotency-Key header for the sync. On a team's connection: Admins; the sync only by the Admin who connected it (403 connection_picker_owner_only); 409 connection_paused while the account is paused. The source and tools are the team's. A file or folder selection is listed before its sync is queued: one over INGEST_MAX_FILES, or estimated clearly over INGEST_MAX_TOKENS, is refused with 413 and code too_many_files or too_big_estimated (with the estimate). That check needs the listing to finish in time (INGEST_PREFLIGHT_TIMEOUT; 0 turns it off): without it the sync is queued, and the worker applies the same limits. A sync that is refused creates no tools. A selection the owner already has a source of is refused with 409, code duplicate_source and source: {id, name, type} of that source, unless sync.allow_duplicate is true; one still in its first ingest answers with that ingest's source.\nThe sync is checked first (``_prepare_sync``): a bad request, a copy\nof a source the owner has, or a selection over a size cap is answered\nbefore any tool is discovered or made. Then the tools are made, then\nthe sync is queued.\n\nArgs:\n    connection_id: The connection being set up.\n\nReturns:\n    200 ``{success, tools, sources}``; a source may be the ingest\n    already running for the same selection. Otherwise the refusal:\n    401, 403, 404, 409 (``reconnect``, ``connection_paused``,\n    ``duplicate_source``), 413 (a size cap), 502 (the service's tools\n    could not be read) or 500.",
+        "description": "Apply the connect wizard's choices: {create_tools, allow_writes?, tool_permissions?, sync?: {items, frequency, name?, config?, folder_id?, allow_duplicate?}}. allow_writes points GitHub's tool at its write endpoint. config is the synced source's retrieval settings, validated like an upload's; folder_id files the new source in one of the owner's source folders (404 folder_not_found). Honours an Idempotency-Key header for the sync. On a team's connection: Admins; the sync only by the Admin who connected it (403 connection_picker_owner_only); 409 connection_paused while the account is paused. The source and tools are the team's. A file or folder selection is listed before its sync is queued: one over INGEST_MAX_FILES, or estimated clearly over INGEST_MAX_TOKENS, is refused with 413 and code too_many_files or too_big_estimated (with the estimate). That check needs the listing to finish in time (INGEST_PREFLIGHT_TIMEOUT; 0 turns it off): without it the sync is queued, and the worker applies the same limits. A sync that is refused creates no tools. A selection the owner already has a source of is refused with 409, code duplicate_source and source: {id, name, type} of that source, unless sync.allow_duplicate is true; one still in its first ingest answers with that ingest's source. For a new GitHub sync, sync.items.repo_url must name a whole repository. A path after owner/name returns 400 with code github_branch_or_folder and repo (owner/name). Retrying a pending or completed sync with its unexpired key returns the original source and task IDs.\nThe sync is checked first (``_prepare_sync``): a bad request, a copy\nof a source the owner has, or a selection over a size cap is answered\nbefore any tool is discovered or made. Then the tools are made, then\nthe sync is queued.\n\nArgs:\n    connection_id: The connection being set up.\n\nReturns:\n    200 ``{success, tools, sources}``; a source may be the ingest\n    already running for the same selection. Otherwise the refusal:\n    400 (invalid selection), 401, 403, 404, 409 (``reconnect``, ``connection_paused``,\n    ``duplicate_source``), 413 (a size cap), 502 (the service's tools\n    could not be read) or 500.",
         "operationId": "post_connection_setup",
         "responses": {
           "200": {
@@ -4579,9 +4717,9 @@
       }
     },
     "/api/delete_all_conversations": {
-      "get": {
-        "description": "Deletes all of the caller's conversations in the current workspace (the workspace header; Personal without it). A team's needs current membership (404 otherwise).",
-        "operationId": "get_delete_all_conversations",
+      "delete": {
+        "description": "Deletes all of the caller's listed conversations (the chat list) in the current workspace (the workspace header; Personal without it). Conversations made through an agent's API key, widget or share link are kept. A team's needs current membership (404 otherwise).",
+        "operationId": "delete_delete_all_conversations",
         "responses": {
           "200": {
             "description": "Success"
@@ -4916,7 +5054,7 @@
     },
     "/api/export_agent": {
       "get": {
-        "description": "Export an agent as YAML",
+        "description": "Export an agent as YAML. Requires Editor access to the agent and every item it uses.",
         "operationId": "get_export_agent",
         "parameters": [
           {
@@ -4931,6 +5069,7 @@
             "description": "Success"
           }
         },
+        "summary": "Return one YAML file, or a refusal naming the items the caller may not export",
         "tags": [
           "agents"
         ],
@@ -5222,7 +5361,7 @@
     },
     "/api/get_conversation_insights": {
       "post": {
-        "description": "Insights from the decision model's labels: per label and option the expected count and its rate with a 95% interval widened by the label's calibration error, each label's tier, the same per time bucket, label coverage and the language mix. answer_status rates are over requests (not over greetings). 'available' is the operator switch (DECISION_ANALYTICS_ENABLED with the model available); 'enabled' is that and the agent's own analytics switch. The sweep labels only the last 'backfill_days' (from 'labelling_from'), so coverage splits unlabelled answers into 'unlabelled_recent_turns' (still to be labelled) and 'unlabelled_older_turns' (never labelled without a backfill). For an agent, 'one_pick' lists the options of its topic question (empty when it asks none) and 'overlapping' its topics that can overlap; each one's totals are under 'tag:<id>'. Topics ('topic_effective') are reported for an agent only: each agent has its own list. 'series' is in 'bucket_unit': the filter's own unit while its buckets average 10 analyzed answers, else the next coarser one (minute to hour, hour to day, day to week). A week is named by its first day in the window and carries its last as 'bucket_end'. 'previous' holds answer_status, reaction and sentiment totals over the period of the same length just before the window.",
+        "description": "Insights from the decision model's labels: per label and option the expected count and its rate with a 95% interval widened by the label's calibration error, each label's tier, the same per time bucket, label coverage and the language mix. answer_status rates are over requests (not over greetings). 'available' is the operator switch (DECISION_ANALYTICS_ENABLED with the model available); 'enabled' is that and the agent's own analytics switch. The sweep labels only the last 'backfill_days' (from 'labelling_from'), so coverage splits unlabelled answers into 'unlabelled_recent_turns' (still to be labelled) and 'unlabelled_older_turns' (never labelled without a backfill). For an agent, 'one_pick' lists the options of its topic question (empty when it asks none) and 'overlapping' its topics that can overlap; each one's totals are under 'tag:<id>'. Topics ('topic_effective') are reported for an agent only: each agent has its own list. 'series' is in 'bucket_unit': the filter's own unit while its buckets average 10 analyzed answers, else the next coarser one (minute to hour, hour to day, day to week). A week is named by its first day in the window and carries its last as 'bucket_end'. 'previous' holds answer_status, reaction and sentiment totals over the period of the same length just before the window, or null when that period starts before 'retention_days' (ANALYTICS_RETENTION_DAYS) ago, since its labels are no longer all kept.",
         "operationId": "post_get_conversation_insights",
         "parameters": [
           {
@@ -5286,7 +5425,7 @@
     },
     "/api/get_docs_gaps": {
       "post": {
-        "description": "Docs gaps: answers that fell short because the docs do not cover the question, as expected counts (sums of the decision model's probabilities) per group, with the group's rate over its answers and a 95% interval, the window just before for the trend, and up to five example questions (gaps at even odds or better). Groups with under half an expected gap are left out; key null means no source was retrieved. previous_labelled counts the labelled answers in the window before, so a group with no earlier gaps can be told from a window that was never labelled; by page, each row's source names the source most of its answers retrieved the page from (null if unknown).",
+        "description": "Docs gaps: answers that fell short because the docs do not cover the question, as expected counts (sums of the decision model's probabilities) per group, with the group's rate over its answers and a 95% interval, the window just before for the trend, and up to five example questions (gaps at even odds or better). Groups with under half an expected gap are left out; key null means no source was retrieved. previous_labelled counts the labelled answers in the window before, so a group with no earlier gaps can be told from a window that was never labelled. previous_labelled and every row's previous_expected are null when the window before starts more than ANALYTICS_RETENTION_DAYS ago, since its labels are no longer all kept. By page, each row's source names the source most of its answers retrieved the page from (null if unknown).",
         "operationId": "post_get_docs_gaps",
         "parameters": [
           {
@@ -5691,7 +5830,7 @@
     },
     "/api/import_agent": {
       "post": {
-        "description": "Import an agent from YAML into the request's workspace (X-DocsGPT-Workspace): create a draft, or update the workspace's agent matched by id or slug. A team needs the editor role; the agent and what the import creates are the team's. resolution.folders is keyed by a folder entry's key, its path_key, or its name when no other folder entry shares it",
+        "description": "Import an agent from YAML into the request's workspace (X-DocsGPT-Workspace): create a draft, or update the workspace's agent matched by id or slug. A team needs the editor role; the agent and what the import creates are the team's. resolution.folders is keyed by a folder entry's key, its path_key, or its name when no other folder entry shares it. Resolve dependencies or send the reviewed token as resolution.confirm_removals before removing references or updating a different agent by slug. Use resolution.workflow_default for the run default and resolution.workflow_models by step id for overrides. Choose inherit or replace with model_id. Missing decisions and stale reviews return 409.",
         "operationId": "post_import_agent",
         "responses": {
           "200": {
@@ -5708,7 +5847,7 @@
     },
     "/api/import_agent/plan": {
       "post": {
-        "description": "Dry-run an agent YAML import into the request's workspace (X-DocsGPT-Workspace) and return the resolution plan. A team needs the editor role. Knowledge-folder entries carry key, path, path_key and target_path; a team's plan marks a custom model or a personal-only tool unavailable with a reason",
+        "description": "Dry-run an agent YAML import into the request's workspace (X-DocsGPT-Workspace) and return the resolution plan. A team needs the editor role. Knowledge-folder entries carry key, path, path_key and target_path; a team's plan marks a custom model or a personal-only tool unavailable with a reason. The review includes changes requiring confirmation and a token bound to this file, caller, workspace, target and revision. model_choices lists any unresolved workflow run default (workflow_default: true) and steps (step_id) requiring a model decision.",
         "operationId": "post_import_agent_plan",
         "responses": {
           "200": {
@@ -5725,7 +5864,7 @@
     },
     "/api/manage_source_files": {
       "post": {
-        "description": "Add files, remove files, remove directories, or replace the whole file set (sync) of an existing source. The source is then re-ingested: only added, removed and edited files are re-embedded. A source built with another embedding model has its stored chunks re-embedded first.",
+        "description": "Add files, remove files, remove directories, or replace the whole file set (sync) of an existing source. The source is then re-ingested: only added, removed and edited files are re-embedded. A source built with another embedding model has its stored chunks re-embedded first. After a vector store change, only the two removals work: they change the stored files and leave the index alone, and the answer has vector_store_mismatch and no reingest_task_id. The others answer 409 vector_store_mismatch.",
         "operationId": "post_manage_source_files",
         "parameters": [
           {
@@ -5944,7 +6083,7 @@
     },
     "/api/mcp_server/save": {
       "post": {
-        "description": "Create or update MCP server with automatic tool discovery. While Admin > Guardrails warns on tool descriptions, each discovered action is scored for prompt injection and stored with `injection: {p, scorer}`; the response's `injection` is `{flagged: [names], unscored: [names]}` (null while the warnings are off). Nothing is deactivated. The response's `connection_id` is the connection the server runs on. With owner=team, the tool is the team's, on the team connection the caller's finished sign-in wrote; signing in again updates that tool.",
+        "description": "Create or update MCP server with automatic tool discovery. While Admin > Guardrails warns on tool descriptions, each discovered action is scored for prompt injection and stored with `injection: {p, scorer}`; the response's `injection` is `{flagged: [names], unscored: [names]}` (null while the warnings are off). Nothing is deactivated. The response's `connection_id` is the connection the server runs on. With owner=team, the tool is the team's, on the team connection the caller's finished sign-in wrote; signing in again updates that tool. Adding an existing personal address without a choice returns 409 mcp_server_exists with matches. To continue, send on_duplicate=create without an id or on_duplicate=update with a matching id.",
         "operationId": "post_mcp_server_save",
         "parameters": [
           {
@@ -5971,7 +6110,7 @@
     },
     "/api/mcp_server/test": {
       "post": {
-        "description": "Test MCP server connection with provided configuration. With owner=team on a sign-in server (Admins of the header's team), always starts a fresh sign-in for the team: {requires_oauth, task_id}; 409 account_already_connected {connection_id} when the team is already signed in to that server (reconnect it with connection_id instead).",
+        "description": "Test MCP server connection with provided configuration. A matching personal OAuth server returns 409 mcp_server_exists before sign-in. Send the same choice to test and save. A failed test carries `hint: try_sse_transport` when transport_type is auto and the address ends in /sse: the server may need transport_type sse. Saving returns the same hint. With owner=team on a sign-in server (Admins of the header's team), always starts a fresh sign-in for the team: {requires_oauth, task_id}; 409 account_already_connected {connection_id} when the team is already signed in to that server (reconnect it with connection_id instead).",
         "operationId": "post_test_mcp_server_config",
         "parameters": [
           {
@@ -6049,7 +6188,7 @@
     },
     "/api/models": {
       "get": {
-        "description": "When the request is authenticated, the response includes the\nuser's own BYOM registrations alongside the built-in catalog. In a\nteam workspace it lists the team's enabled models instead\n(``source: \"team\"``, without ``base_url``) and never the person's:\nsaving one on a team item is refused, so a team's pickers never\noffer one.",
+        "description": "When the request is authenticated, the response includes the\nuser's own BYOM registrations alongside the built-in catalog. In a\nteam workspace it lists the team's enabled models instead\n(``source: \"team\"``, without ``base_url``) and never the person's:\nsaving one on a team item is refused, so a team's pickers never\noffer one.\n\n``hidden_models`` holds the catalog's hidden models, each with\n``hidden: true``. They still run where they are already saved, so an\neditor can name one there; do not offer them for a new choice.",
         "operationId": "get_models_list_resource",
         "responses": {
           "200": {
@@ -6475,7 +6614,7 @@
     },
     "/api/remote": {
       "post": {
-        "description": "Uploads remote source for vectorization. Honors an optional ``Idempotency-Key`` header: a repeat request with the same key within 24h returns the original cached response without re-enqueuing. A connector selection (Google Drive, SharePoint...) is listed first: one with more files than INGEST_MAX_FILES, or whose estimated size is clearly over INGEST_MAX_TOKENS, is refused with 413 and code too_many_files or too_big_estimated, the latter with the estimate. A selection the owner (the caller, or the team it creates in) already has a source of is refused with 409, code duplicate_source and source: {id, name, type} of that source: the same connector account, files, folders and subfolder setting; the same repository; the same bucket and prefix; the same site addresses. allow_duplicate adds a copy anyway. The same selection still in its first ingest answers 200 with that ingest's task_id and source_id and in_flight: true.",
+        "description": "Uploads remote source for vectorization. Honors an optional ``Idempotency-Key`` header: a repeat request with the same key within 24h returns the original cached response without re-enqueuing. A connector selection (Google Drive, SharePoint...) is listed first: one with more files than INGEST_MAX_FILES, or whose estimated size is clearly over INGEST_MAX_TOKENS, is refused with 413 and code too_many_files or too_big_estimated, the latter with the estimate. A selection the owner (the caller, or the team it creates in) already has a source of is refused with 409, code duplicate_source and source: {id, name, type} of that source: the same connector account, files, folders and subfolder setting; the same repository; the same bucket and prefix; the same site addresses. allow_duplicate adds a copy anyway. The same selection still in its first ingest answers 200 with that ingest's task_id and source_id and in_flight: true. GitHub sources read whole repositories at their default branch. Use owner/name or the repository URL. A query or fragment is ignored. Any path after owner/name is refused with 400, code github_branch_or_folder and repo (owner/name).",
         "operationId": "post_upload_remote",
         "parameters": [
           {
@@ -6841,6 +6980,28 @@
       }
     },
     "/api/share": {
+      "get": {
+        "description": "List a conversation's public links (its owner only) and what the caller may create",
+        "operationId": "get_share_conversation",
+        "parameters": [
+          {
+            "description": "Conversation ID",
+            "in": "query",
+            "name": "conversation_id",
+            "type": "string"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "summary": "The chat's active links, newest first, and whether the caller may make another",
+        "tags": [
+          "sharing"
+        ],
+        "x-pat-denied": true
+      },
       "post": {
         "description": "Share a conversation",
         "operationId": "post_share_conversation",
@@ -6864,6 +7025,30 @@
         ],
         "x-pat-denied": true
       }
+    },
+    "/api/share/{identifier}": {
+      "delete": {
+        "description": "Revoke one public link of a conversation the caller owns\nThe chat, its other links and the agent behind a promptable one stay.",
+        "operationId": "delete_revoke_share_link",
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "summary": "Delete one link",
+        "tags": [
+          "sharing"
+        ],
+        "x-pat-denied": true
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "identifier",
+          "required": true,
+          "type": "string"
+        }
+      ]
     },
     "/api/share_agent": {
       "put": {
@@ -7018,7 +7203,7 @@
     },
     "/api/sources/paginated": {
       "get": {
-        "description": "Get sources with pagination, sorting and filtering. Each row carries ``used_by`` (the agents using it) and the caller's filing (``folder_id``, ``folder_path`` [{id, name}] from the top-level folder down) and ``sync_paused`` ({reason, since} while a team source's scheduled sync is skipped for want of a payer; {reason, until, left_team, connection_id} while the team connection it reads through is paused; {reason, since, detail} while its sync is paused after failing in a way that would repeat (too_many_files, too_many_tokens, too_big_estimated, nothing_fits, ocr_refused) or too often (repeated_failures, with detail.retry_at: when its schedule tries it again, at its first scheduled sync after the wait), until Sync now, a changed selection or a raised limit resumes it; else null), ``filesFailed`` (how many files a connector source's last sync could not read; its next sync retries them), ``ocr`` (what its remote OCR was billed: {pages, cost_usd, last_run_at} of the last ingest or sync, {period_start, period_pages, period_cost_usd} for the current quota window; null when none was), ``ingest_limit`` ({state: partial, indexed_files, total_files, skipped_files, indexed_tokens, limit, at} while files are left out as over the source's token limit; else null) and ``ocr_skipped`` ({reason: budget | no_payer | off, files, since} while files wait for OCR that may not run, or that the source has turned off; else null). ``blank`` is true for a source with no files, which a wiki conversion enables in place (its editors may), not copies. ``kind_counts`` counts every kind with the search and usage filters applied; ``usage_counts`` counts all/in_use/unused with the search and kind filters applied. Both follow ``origin``; ``origin_counts`` counts own/shared with the search, kind and usage filters applied. With ``folder``, the counts and ``subtree_total`` cover the folder's whole subtree, while ``total``/``totalPages`` describe the listed rows.",
+        "description": "Get sources with pagination, sorting and filtering. Each row carries ``used_by`` (the agents using it) and the caller's filing (``folder_id``, ``folder_path`` [{id, name}] from the top-level folder down) and ``sync_paused`` ({reason, since} while a team source's scheduled sync is skipped for want of a payer; {reason, until, left_team, connection_id} while the team connection it reads through is paused; {reason, since, detail} while its sync is paused after failing in a way that would repeat (too_many_files, too_many_tokens, too_big_estimated, nothing_fits, ocr_refused) or too often (repeated_failures, with detail.retry_at: when its schedule tries it again, at its first scheduled sync after the wait), until Sync now, a changed selection or a raised limit resumes it; else null), ``filesFailed`` (how many files a connector source's last sync could not read; its next sync retries them), ``ocr`` (what its remote OCR was billed: {pages, cost_usd, last_run_at} of the last ingest or sync, {period_start, period_pages, period_cost_usd} for the current quota window; null when none was), ``ingest_limit`` ({state: partial, indexed_files, total_files, skipped_files, indexed_tokens, limit, at} while files are left out as over the source's token limit; else null) and ``ocr_skipped`` ({reason: budget | no_payer | off, files, since} while files wait for OCR that may not run, or that the source has turned off; else null). ``ocr_language_warning`` lists the affected files and unavailable or unverified Tesseract packs. ``blank`` is true for a source with no files, which a wiki conversion enables in place (its editors may), not copies. ``kind_counts`` counts every kind with the search and usage filters applied; ``usage_counts`` counts all/in_use/unused with the search and kind filters applied. Both follow ``origin``; ``origin_counts`` counts own/shared with the search, kind and usage filters applied. With ``folder``, the counts and ``subtree_total`` cover the folder's whole subtree, while ``total``/``totalPages`` describe the listed rows.",
         "operationId": "get_paginated_sources",
         "parameters": [
           {
@@ -7097,7 +7282,7 @@
     },
     "/api/sources/reingest": {
       "post": {
-        "description": "Re-run ingestion for a source — e.g. to recover a stalled embed flagged by the reconciler, or to apply a chunking change. A source with no stored files (Website, crawler, connector) is synced from its stored config instead; either way the answer is ``{success, task_id}`` and the task's source.ingest events carry that task_id. A connector source can be refused with a 409: code connection_missing when its connection was removed, reconnect_needed when the owner must sign it in again, connection_paused (with paused_for) when a team's account it reads through is paused. Honours an Idempotency-Key header: a repeat with the same key runs nothing new, and a rebuild's repeat, or the repeat of a reingest asked to remove the chunks added by hand (which removes none again), answers with the first request's task_id.",
+        "description": "Re-run ingestion for a source — e.g. to recover a stalled embed flagged by the reconciler, or to apply a chunking change. A source with no stored files (Website, crawler, connector) is synced from its stored config instead; either way the answer is ``{success, task_id}`` and the task's source.ingest events carry that task_id. A source indexed in another store answers 409 vector_store_mismatch, and one whose store can't be checked yet 409 vector_store_unchecked. To confirm a full rebuild, pass store_rebuild from a chunking change in the source config response, and remove_manual=true if that response said has_manual_chunks. A connector source can be refused with a 409: code connection_missing when its connection was removed, reconnect_needed when the owner must sign it in again, connection_paused (with paused_for) when a team's account it reads through is paused. Honours an Idempotency-Key header: a repeat with the same key runs nothing new, and a rebuild's repeat, or the repeat of a reingest asked to remove the chunks added by hand (which removes none again), answers with the first request's task_id.",
         "operationId": "post_reingest_source",
         "parameters": [
           {
@@ -7241,7 +7426,7 @@
         }
       ],
       "patch": {
-        "description": "Edit a source's behavior config. Retrieval-time fields take effect live; chunking changes require an explicit re-ingest (surfaced as requires_reingest). A section the body leaves out (chunking, retrieval, graph, parsing) keeps its saved value, so a body with only `retrieval` saves just that. `parsing.ocr` (auto | off) needs no re-ingest: off keeps the text already extracted, and auto reads the files that were left out on the source's next sync or reingest. An upload has no sync, so the answer's `reingest_for_ocr` is true when turning it back to auto left files that only a reingest (POST /api/sources/reingest) will read. When either asks for a reingest, `manual_chunks` ({total, unattached}) counts the chunks added by hand that its remove_manual would delete, from the source's record (the index is not read); it is left out when they can't be counted that way.",
+        "description": "Edit a source's behavior config. Retrieval-time fields take effect live; chunking changes require an explicit re-ingest (surfaced as requires_reingest). For a source indexed in another store, a chunking change also returns vector_store_mismatch (indexed and configured stores), has_manual_chunks and a store_rebuild value to send to POST /api/sources/reingest after confirmation. Saving alone starts no job. While the source's store can't be checked, a chunking change is refused with 409 vector_store_unchecked and nothing is saved. A section the body leaves out (chunking, retrieval, graph, parsing) keeps its saved value, so a body with only `retrieval` saves just that. `parsing.ocr` (auto | off) needs no re-ingest: off keeps the text already extracted, and auto reads the files that were left out on the source's next sync or reingest. An upload has no sync, so the answer's `reingest_for_ocr` is true when turning it back to auto left files that only a reingest (POST /api/sources/reingest) will read. When either asks for a reingest, `manual_chunks` ({total, unattached}) counts the chunks added by hand that its remove_manual would delete, from the source's record (the index is not read); it is left out when they can't be counted that way.",
         "operationId": "patch_source_config_resource",
         "parameters": [
           {
@@ -7480,6 +7665,72 @@
           "sources:write"
         ]
       }
+    },
+    "/api/sources/{source_id}/s3-skipped": {
+      "delete": {
+        "description": "Remove one retained copy from DocsGPT. The object in S3 is untouched. Requires edit access.",
+        "operationId": "delete_s3_skipped_files",
+        "parameters": [
+          {
+            "in": "body",
+            "name": "payload",
+            "required": true,
+            "schema": {
+              "$ref": "#/definitions/RemoveS3Copy"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "summary": "Check the confirmed revisions under the sync lock before deleting any data",
+        "tags": [
+          "sources"
+        ],
+        "x-pat-scopes": [
+          "sources:write"
+        ]
+      },
+      "get": {
+        "description": "List files skipped by the S3 download policy, including retained copies and their revisions.",
+        "operationId": "get_s3_skipped_files",
+        "parameters": [
+          {
+            "description": "Page number, from 1",
+            "in": "query",
+            "name": "page",
+            "type": "string"
+          },
+          {
+            "description": "Files per page, up to 100",
+            "in": "query",
+            "name": "rows",
+            "type": "string"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Success"
+          }
+        },
+        "summary": "Return a page of filenames and reasons for any user with read access",
+        "tags": [
+          "sources"
+        ],
+        "x-pat-scopes": [
+          "sources:read"
+        ]
+      },
+      "parameters": [
+        {
+          "in": "path",
+          "name": "source_id",
+          "required": true,
+          "type": "string"
+        }
+      ]
     },
     "/api/sources/{source_id}/search": {
       "parameters": [
@@ -8330,7 +8581,7 @@
     },
     "/api/teams/{team_id}/usage": {
       "get": {
-        "description": "The team's Owner and Admins only: 403 ``workspace_role_required``\nbelow Admin, 404 outside the team. Lists hold at most 200 rows, by\ncost then tokens. See :func:`team_usage_body` for the shape.",
+        "description": "The team's Owner and Admins only: 403 ``workspace_role_required``\nbelow Admin, 404 outside the team. Lists hold at most 200 rows, by\ncost then tokens, from ``?by_person_offset=`` and ``?by_agent_offset=``\n(0 by default), with each list's full count beside it. Pass the first\nresponse's ``as_of`` timestamp on later pages of either list to exclude\nnewer spending. Omit it to refresh the report.\n\nArgs:\n    team_id: The team whose usage to report.\n\nReturns:\n    The report from :func:`team_usage_body`, or an error response.",
         "operationId": "get_team_usage",
         "responses": {
           "200": {
@@ -8854,7 +9105,7 @@
     },
     "/api/user/models/{model_id}": {
       "delete": {
-        "description": "Delete a BYOM custom model. On a team's model (Admins, in the app only) the answer also has usage: the team's agents and workflows that named it; agents fall back to the default model, workflow steps set to it stop.",
+        "description": "Delete a BYOM custom model. On a team's model (Admins, in the app only) the answer also has usage: the team's agents and workflows that named it. Agents using it as their default and workflow steps set to it need a replacement.",
         "operationId": "delete_user_model_resource",
         "responses": {
           "200": {
@@ -8959,7 +9210,7 @@
     },
     "/api/user/models/{model_id}/usage": {
       "get": {
-        "description": "The owner's agents and workflows that name a custom model. If it is deleted, agents fall back to the default model and workflow steps set to it stop: {usage: {agents: [{id, name}], workflows: [{id, name}]}}. Anyone who may see the model: every member for a team's model, only its owner for a person's own.\nArgs:\n    model_id: The model's id.\n\nReturns:\n    200 ``{success, usage}``; 404 ``model_not_found`` to anyone who may not see the model.",
+        "description": "The owner's agents and workflows that name a custom model. If deleted, agents using it as their default and workflow steps set to it need a replacement. {usage: {agents: [{id, name}], workflows: [{id, name}]}}. Anyone who may see the model: every member for a team's model, only its owner for a person's own.\nArgs:\n    model_id: The model's id.\n\nReturns:\n    200 ``{success, usage}``; 404 ``model_not_found`` to anyone who may not see the model.",
         "operationId": "get_user_model_usage_resource",
         "responses": {
           "200": {
@@ -9207,7 +9458,7 @@
         ]
       },
       "post": {
-        "description": "Save a Website source's entries, skips, link setting and sync schedule. Applies at the next sync. An address the save adds is checked as in /api/website/pages: one that isn't a web address (user:password@ credentials, a malformed host, a control character) is a 400 with code invalid_address, as is a new skip rule with a control character; a new path with one is a 400 with code invalid_config. What the source already stores is saved as it is.",
+        "description": "Save a Website source's entries, skips, link and robots.txt settings and sync schedule. Applies at the next sync. An address the save adds is checked as in /api/website/pages: one that isn't a web address (user:password@ credentials, a malformed host, a control character) is a 400 with code invalid_address, as is a new skip rule with a control character; a new path with one is a 400 with code invalid_config. What the source already stores is saved as it is.",
         "operationId": "post_website_settings",
         "parameters": [
           {
@@ -9460,13 +9711,22 @@
         ]
       },
       "get": {
+        "description": "Args:\n    workflow_id: The workflow to read with the caller's view access.\n\nReturns:\n    Workflow details or, with ``node_count_only=true``, the count across all branches and current file limit.",
         "operationId": "get_workflow_detail",
+        "parameters": [
+          {
+            "description": "Return only the current graph's node count",
+            "in": "query",
+            "name": "node_count_only",
+            "type": "boolean"
+          }
+        ],
         "responses": {
           "200": {
             "description": "Success"
           }
         },
-        "summary": "Get workflow details with nodes and edges",
+        "summary": "Get workflow details, or only its current node count before export",
         "tags": [
           "workflows"
         ],
