@@ -25,6 +25,8 @@ visualHost.ts         outer-frame.js                          inner-frame.js, th
 | `chart-data.js`, `chart-drawing.js`, `numbers.js` | What `charts.js` uses |
 | `visual.css` | How plain elements look, and the classes the model is told about |
 
+The API builds the page once and its reload on save watches only Python files, so restart the API after a change here.
+
 A saved visual runs with today's version of these files. So a chart type, an attribute or a class that the model was
 told about must keep working.
 
