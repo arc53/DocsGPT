@@ -2,6 +2,7 @@
 
 import io
 import json
+import uuid
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
@@ -478,8 +479,8 @@ class TestUploadFile:
         # Saved once (as the .docx directly, not extracted)
         assert fake_storage.save_file.call_count == 1
 
-    def _post_files(self, app, files):
-        """Upload ``files`` as job ``job``; return (response, saved files, ingest kwargs).
+    def _post_files(self, app, files, name="job"):
+        """Upload ``files`` as job ``name``; return (response, saved files, ingest kwargs).
 
         ``saved`` maps each storage path to the bytes written there.
         """
@@ -498,7 +499,7 @@ class TestUploadFile:
             return_value=MagicMock(id="folder-task"),
         ) as apply_async, app.test_request_context(
             "/api/upload", method="POST",
-            data={"user": "alice", "name": "job", "file": files},
+            data={"user": "alice", "name": name, "file": files},
             content_type="multipart/form-data",
         ):
             from flask import request
@@ -508,16 +509,103 @@ class TestUploadFile:
         kwargs = apply_async.call_args.kwargs["kwargs"] if apply_async.called else None
         return response, saved, kwargs
 
-    def test_folder_upload_keeps_relative_paths(self, app):
+    def _job_folder(self, kwargs):
+        """The folder of an upload named ``job``: the owner, the name and the source's id."""
         from docsgpt.core.settings import settings
 
+        return f"{settings.UPLOAD_FOLDER}/alice/job-{uuid.UUID(kwargs['source_id']).hex}"
+
+    def test_uploads_of_one_name_get_their_own_folders(self, app):
+        first, first_saved, first_kwargs = self._post_files(app, [(io.BytesIO(b"1"), "a.md")])
+        second, second_saved, second_kwargs = self._post_files(app, [(io.BytesIO(b"2"), "a.md")])
+
+        assert first.status_code == second.status_code == 200
+        assert first_kwargs["file_path"] != second_kwargs["file_path"]
+        for saved, kwargs in ((first_saved, first_kwargs), (second_saved, second_kwargs)):
+            assert kwargs["file_path"] == self._job_folder(kwargs)
+            assert list(saved) == [f"{kwargs['file_path']}/a.md"]
+            # What the upload is called in the app stays the plain name.
+            assert kwargs["filename"] == "job"
+
+    @pytest.mark.parametrize(
+        ("key", "fails", "kept"),
+        [
+            (None, "save", False),
+            # The broker may have taken the task before it raised.
+            (None, "queue", True),
+            ("retry-me", "save", True),
+            ("retry-me", "queue", True),
+        ],
+    )
+    def test_a_failed_upload_keeps_only_files_something_may_use(self, app, pg_conn, tmp_path, key, fails, kept):
+        from docsgpt.api.user.sources import upload
+        from docsgpt.storage.local import LocalStorage
+
+        storage = LocalStorage(base_dir=str(tmp_path))
+        save_file, saved = storage.save_file, []
+
+        def save(file, path):
+            if fails == "save" and saved:
+                raise OSError("disk full")
+            saved.append(path)
+            return save_file(file, path)
+
+        with _patch_db(pg_conn), patch.object(storage, "save_file", save), patch(
+            "docsgpt.api.user.sources.upload.StorageCreator.get_storage", return_value=storage,
+        ), patch.object(upload.ingest, "apply_async", side_effect=RuntimeError("no broker")), patch.object(
+            upload, "_claim_task_or_get_cached", return_value=("task-1", None),
+        ), patch.object(upload, "_release_claim") as release, app.test_request_context(
+            "/api/upload", method="POST",
+            data={"user": "alice", "name": "job", "file": [(io.BytesIO(b"a"), "a.md"), (io.BytesIO(b"b"), "b.md")]},
+            content_type="multipart/form-data", headers={"Idempotency-Key": key} if key else {},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": "alice"}
+            response = upload.UploadFile().post()
+
+        assert response.status_code == 400
+        assert len(saved) == (1 if fails == "save" else 2)
+        assert [(tmp_path / path).exists() for path in saved] == [kept] * len(saved)
+        assert release.called is (key is not None)
+
+    def test_a_failed_cleanup_still_answers_the_upload(self, app):
+        from docsgpt.api.user.sources import upload
+
+        storage = MagicMock()
+        storage.save_file.side_effect = OSError("store down")
+        storage.remove_directory.side_effect = OSError("store down")
+        with patch(
+            "docsgpt.api.user.sources.upload.StorageCreator.get_storage", return_value=storage,
+        ), app.test_request_context(
+            "/api/upload", method="POST", content_type="multipart/form-data",
+            data={"user": "alice", "name": "job", "file": (io.BytesIO(b"a"), "a.md")},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": "alice"}
+            response = upload.UploadFile().post()
+
+        assert response.status_code == 400
+        storage.remove_directory.assert_called_once()
+
+    @pytest.mark.parametrize("name", ["n" * 255, "\u6587." + "\u6587" * 70])
+    def test_a_long_name_is_cut_only_in_the_folder(self, app, name):
+        response, saved, kwargs = self._post_files(app, [(io.BytesIO(b"1"), "a.md")], name=name)
+
+        assert response.status_code == 200
+        folder = kwargs["file_path"].rsplit("/", 1)[1]
+        assert len(folder.encode()) <= 255
+        assert folder.endswith(f"-{uuid.UUID(kwargs['source_id']).hex}")
+        # A name with no Latin letters is stored as an id and its extension.
+        assert kwargs["filename"].endswith(name if name.isascii() else name[1:])
+
+    def test_folder_upload_keeps_relative_paths(self, app):
         response, saved, kwargs = self._post_files(app, [
             (io.BytesIO(b"a"), "docs/guide/a.md"),
             (io.BytesIO(b"b"), "docs/b.md"),
         ])
 
         assert response.status_code == 200
-        base_path = f"{settings.UPLOAD_FOLDER}/alice/job"
+        base_path = self._job_folder(kwargs)
         assert sorted(saved) == [
             f"{base_path}/docs/b.md",
             f"{base_path}/docs/guide/a.md",
@@ -529,20 +617,16 @@ class TestUploadFile:
         }
 
     def test_plain_file_name_saved_at_source_root(self, app):
-        from docsgpt.core.settings import settings
-
         response, saved, kwargs = self._post_files(
             app, [(io.BytesIO(b"x"), "my notes.txt")]
         )
 
         assert response.status_code == 200
-        assert list(saved) == [f"{settings.UPLOAD_FOLDER}/alice/job/my_notes.txt"]
+        assert list(saved) == [f"{self._job_folder(kwargs)}/my_notes.txt"]
         assert kwargs["file_name_map"] == {"my_notes.txt": "my notes.txt"}
 
     def test_folder_upload_cannot_escape_source_dir(self, app):
-        from docsgpt.core.settings import settings
-
-        response, saved, _ = self._post_files(app, [
+        response, saved, kwargs = self._post_files(app, [
             (io.BytesIO(b"1"), "../../x.md"),
             (io.BytesIO(b"2"), "/etc/y.md"),
             (io.BytesIO(b"3"), "docs/./../z.md"),
@@ -550,7 +634,7 @@ class TestUploadFile:
         ])
 
         assert response.status_code == 200
-        base_path = f"{settings.UPLOAD_FOLDER}/alice/job"
+        base_path = self._job_folder(kwargs)
         assert sorted(saved) == [
             f"{base_path}/docs/z.md",
             f"{base_path}/etc/y.md",
@@ -563,30 +647,26 @@ class TestUploadFile:
     def test_zip_inside_folder_extracts_into_that_folder(self, app):
         import zipfile
 
-        from docsgpt.core.settings import settings
-
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as zf:
             zf.writestr("inside.txt", "inside")
         archive.seek(0)
 
-        response, saved, _ = self._post_files(
+        response, saved, kwargs = self._post_files(
             app, [(archive, "docs/bundle.zip")]
         )
 
         assert response.status_code == 200
-        assert list(saved) == [f"{settings.UPLOAD_FOLDER}/alice/job/docs/inside.txt"]
+        assert list(saved) == [f"{self._job_folder(kwargs)}/docs/inside.txt"]
 
     def test_folders_that_clean_up_the_same_keep_both_files(self, app):
-        from docsgpt.core.settings import settings
-
         response, saved, kwargs = self._post_files(app, [
             (io.BytesIO(b"spaced"), "docs/my docs/README.md"),
             (io.BytesIO(b"underscored"), "docs/my_docs/README.md"),
         ])
 
         assert response.status_code == 200
-        base_path = f"{settings.UPLOAD_FOLDER}/alice/job"
+        base_path = self._job_folder(kwargs)
         assert saved == {
             f"{base_path}/docs/my_docs/README.md": b"spaced",
             f"{base_path}/docs/my_docs_2/README.md": b"underscored",
@@ -599,8 +679,6 @@ class TestUploadFile:
     def test_loose_file_and_zip_member_with_same_path_both_kept(self, app):
         import zipfile
 
-        from docsgpt.core.settings import settings
-
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as zf:
             zf.writestr("inside.txt", "zipped")
@@ -612,7 +690,7 @@ class TestUploadFile:
         ])
 
         assert response.status_code == 200
-        base_path = f"{settings.UPLOAD_FOLDER}/alice/job"
+        base_path = self._job_folder(kwargs)
         assert saved == {
             f"{base_path}/docs/inside.txt": b"loose",
             f"{base_path}/docs/inside_2.txt": b"zipped",
@@ -627,7 +705,6 @@ class TestUploadFile:
         folder and was dropped or overwritten shows up as missing.
         """
         from docsgpt.api.user.sources.upload import UploadFile
-        from docsgpt.core.settings import settings
         from docsgpt.storage.local import LocalStorage
 
         with patch(
@@ -636,7 +713,7 @@ class TestUploadFile:
         ), patch(
             "docsgpt.api.user.sources.upload.ingest.apply_async",
             return_value=MagicMock(id="folder-task"),
-        ), app.test_request_context(
+        ) as apply_async, app.test_request_context(
             "/api/upload", method="POST",
             data={"user": "alice", "name": "job", "file": files},
             content_type="multipart/form-data",
@@ -645,7 +722,7 @@ class TestUploadFile:
             request.decoded_token = {"sub": "alice"}
             response = UploadFile().post()
 
-        source_dir = tmp_path / settings.UPLOAD_FOLDER / "alice" / "job"
+        source_dir = tmp_path / apply_async.call_args.kwargs["kwargs"]["file_path"]
         stored = {
             path.relative_to(source_dir).as_posix(): path.read_bytes()
             for path in source_dir.rglob("*")

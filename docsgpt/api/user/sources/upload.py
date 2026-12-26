@@ -1709,12 +1709,34 @@ class UploadFile(Resource):
 
         # Stored under the owner, like the rest of the owner's sources.
         safe_user = safe_filename(owner)
-        dir_name = safe_filename(job_name)
-        base_path = f"{settings.UPLOAD_FOLDER}/{safe_user}/{dir_name}"
+        safe_name = safe_filename(job_name)
+        # Mint the source UUID up here so the HTTP response and the
+        # worker's SSE envelopes share one id. With an idempotency
+        # key we reuse the deterministic uuid5 (retried task lands on
+        # the same source row); without a key we fall back to uuid4.
+        # The worker is told to use this id verbatim — see
+        # ``ingest_worker(source_id=...)``.
+        source_uuid = _derive_source_id(scoped_key) if scoped_key else uuid.uuid4()
+        # The whole id keeps sources of one name apart, also from the folders
+        # older uploads named after the source alone: in one folder, each
+        # would index, sync away and delete the other's files. The name is cut
+        # so the folder's stays within a file system's 255 bytes.
+        older_path = f"{settings.UPLOAD_FOLDER}/{safe_user}/{safe_name}"
+        short_name = safe_name.encode()[:200].decode(errors="ignore")
+        base_path = f"{settings.UPLOAD_FOLDER}/{safe_user}/{short_name}-{source_uuid.hex}"
         file_name_map = {}
 
         stager: Optional[_UploadStager] = None
+        storage = None
+        sent = False
         try:
+            if scoped_key:
+                # A repeat of the key after its claim lapsed lands on the same
+                # source: one uploaded before folders had the id stays in its own.
+                with db_readonly() as conn:
+                    source = SourcesRepository(conn).get(str(source_uuid), owner)
+                if source and source.get("file_path") == older_path:
+                    base_path = older_path
             storage = StorageCreator.get_storage()
 
             # Stage and validate every file before the first storage write. A
@@ -1737,15 +1759,6 @@ class UploadFile(Resource):
                 for local_path, rel_path in stager.pending:
                     with open(local_path, "rb") as staged_file:
                         storage.save_file(staged_file, f"{base_path}/{rel_path}")
-            # Mint the source UUID up here so the HTTP response and the
-            # worker's SSE envelopes share one id. With an idempotency
-            # key we reuse the deterministic uuid5 (retried task lands on
-            # the same source row); without a key we fall back to uuid4.
-            # The worker is told to use this id verbatim — see
-            # ``ingest_worker(source_id=...)``.
-            source_uuid = (
-                _derive_source_id(scoped_key) if scoped_key else uuid.uuid4()
-            )
             ingest_kwargs = dict(
                 args=(
                     settings.UPLOAD_FOLDER,
@@ -1755,7 +1768,7 @@ class UploadFile(Resource):
                 ),
                 kwargs={
                     "file_path": base_path,
-                    "filename": dir_name,
+                    "filename": safe_name,
                     "file_name_map": file_name_map,
                     "sync_manifest": stored_manifest,
                     "config": source_config,
@@ -1769,6 +1782,7 @@ class UploadFile(Resource):
             )
             if predetermined_task_id is not None:
                 ingest_kwargs["task_id"] = predetermined_task_id
+            sent = True
             task = ingest.apply_async(**ingest_kwargs)
         except AudioFileTooLargeError:
             if scoped_key:
@@ -1814,7 +1828,16 @@ class UploadFile(Resource):
         except Exception as err:
             current_app.logger.error(f"Error uploading file: {err}", exc_info=True)
             if scoped_key:
+                # A retry with the key stores into the same folder, which may
+                # already be a source's: leave it.
                 _release_claim(scoped_key)
+            elif storage is not None and not sent:
+                # No source will name this folder, and a retry gets another.
+                # Once sent, the task may run even if queueing it raised.
+                try:
+                    storage.remove_directory(base_path)
+                except Exception as cleanup_err:
+                    current_app.logger.warning(f"Could not remove the failed upload {base_path}: {cleanup_err}")
             return make_response(jsonify({"success": False}), 400)
         # Predetermined id matches the dedup-claim row; loser GET sees same.
         response_task_id = predetermined_task_id or task.id

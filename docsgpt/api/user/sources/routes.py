@@ -3,6 +3,7 @@
 import json
 import math
 import uuid
+from contextlib import nullcontext
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 from urllib.parse import urlparse
 
@@ -53,10 +54,12 @@ from docsgpt.api.user.sources.chunks import (
     write_manual_mark,
 )
 from docsgpt.api.user.sources.upload import (
+    SourceFilesBusy,
     _claim_task_or_get_cached,
     _read_idempotency_key,
     _release_claim,
     _requested_folder,
+    _source_files_lock,
     connection_paused,
     connector_personal_only,
     creation_workspace,
@@ -970,6 +973,9 @@ def delete_source(owner: str, doc: dict, *, actor: Optional[str] = None, raise_b
     waits a few seconds for such a job, and the row goes before the lock is
     released, so a job queued meanwhile finds no source.
 
+    A source with stored files is deleted holding its folder's lock as well:
+    another source may keep its files there, and be deleted at the same time.
+
     Args:
         owner: The source's owner; the row is deleted as them.
         doc: The source row, already authorised for the caller.
@@ -981,18 +987,44 @@ def delete_source(owner: str, doc: dict, *, actor: Optional[str] = None, raise_b
     Raises:
         SourceBusy: With ``raise_busy``, when another job holds the source; nothing was deleted.
     """
+    folder = doc.get("file_path")
     try:
-        with edit_lock(str(doc["id"])):
+        with edit_lock(str(doc["id"])), _source_files_lock(folder) if folder else nullcontext():
             return _delete_source_unlocked(owner, doc, actor=actor)
-    except SourceBusy:
+    except (SourceBusy, SourceFilesBusy) as err:
         if raise_busy:
-            raise
+            raise SourceBusy(str(err)) from err
         current_app.logger.warning(f"Source {doc['id']} is busy; it was not deleted")
         return False
+    except Exception as err:
+        current_app.logger.error(f"Error locking source {doc['id']} for its delete: {err}", exc_info=True)
+        return False
+
+
+def _delete_stored_files(storage, file_path: str) -> None:
+    """Delete a source's stored files: everything in its folder, or its one file.
+
+    Raises:
+        OSError: A file is still stored. The folder is listed again to tell:
+            ``delete_file`` also answers ``False`` for a file already gone.
+    """
+    if storage.is_directory(file_path):
+        for path in storage.list_files(file_path):
+            storage.delete_file(path)
+        left = len(storage.list_files(file_path))
+    else:
+        left = int(storage.delete_file(file_path) is False and storage.file_exists(file_path))
+    if left:
+        raise OSError(f"{left} files of {file_path} could not be removed from storage")
 
 
 def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = None) -> bool:
     """``delete_source``'s work, run holding the source's index lock.
+
+    Files that another source shares (see ``SourcesRepository.shares_file_path``)
+    are kept, and go with the last source that uses them. The caller holds the
+    folder's lock too, so of two such sources deleted at once the second sees
+    the first one gone.
 
     Args:
         owner: The source's owner.
@@ -1006,8 +1038,14 @@ def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = Non
     storage = StorageCreator.get_storage()
     resolved_id = str(doc["id"])
     source_id = resolved_id
+    file_path = doc.get("file_path")
+    files_shared = False
 
     try:
+        # Asked first: when it can't be told, nothing is deleted.
+        if file_path:
+            with db_readonly() as conn:
+                files_shared = SourcesRepository(conn).shares_file_path(resolved_id, file_path)
         store_class = VectorCreator.store_class(settings.VECTOR_STORE)
         if store_class.builds_index_files():
             # The stored index files that exist (FAISS: older sources have only the legacy index.pkl).
@@ -1021,14 +1059,8 @@ def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = Non
             vectorstore.delete_index()
             # And what a rebuild of it left under its staging id.
             discard_staged_index(resolved_id)
-        if "file_path" in doc and doc["file_path"]:
-            file_path = doc["file_path"]
-            if storage.is_directory(file_path):
-                files = storage.list_files(file_path)
-                for f in files:
-                    storage.delete_file(f)
-            else:
-                storage.delete_file(file_path)
+        if file_path and not files_shared:
+            _delete_stored_files(storage, file_path)
     except FileNotFoundError:
         pass
     except Exception as err:

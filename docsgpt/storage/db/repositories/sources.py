@@ -1138,6 +1138,25 @@ class SourcesRepository:
         )
         return result.rowcount > 0
 
+    def shares_file_path(self, source_id: str, file_path: str) -> bool:
+        """Whether another source, any owner's, keeps its files in this source's folder.
+
+        Uploads once named the folder after the owner and the source's name
+        alone, so two sources of one name share it, also after one of them
+        moved to a team.
+
+        Args:
+            source_id: The source.
+            file_path: Its folder (or file) in storage.
+
+        Returns:
+            bool: Whether a row other than the source's has that ``file_path``.
+        """
+        return bool(self._conn.execute(
+            text("SELECT EXISTS (SELECT 1 FROM sources WHERE file_path = :path AND id <> CAST(:id AS uuid))"),
+            {"path": file_path, "id": str(source_id)},
+        ).scalar())
+
     def wiki_copies_awaiting_agents(self, source_id: str) -> list[tuple[str, str]]:
         """The wiki copies whose agent move (``agents_move_pending``) still waits on this source.
 
