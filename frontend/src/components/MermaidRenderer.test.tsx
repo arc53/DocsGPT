@@ -256,10 +256,84 @@ describe('MermaidRenderer', () => {
 
   it('stops shrinking a wide drawing while its text can still be read', async () => {
     await draw('flowchart LR\nWide', '<svg viewBox="0 0 1000 200"></svg>');
-    // 14px text at 0.86 is 12px.
-    expect(container.querySelector<SVGElement>('pre svg')!.style.minWidth).toBe(
-      '860px',
+    // 14px text at 0.86 is 12px. From 740px on, it fits the width instead.
+    expect(
+      container
+        .querySelector<SVGElement>('pre svg')!
+        .style.getPropertyValue('--smallest-width'),
+    ).toBe('min(860px, max(100%, (740px - 100%) * 9999))');
+  });
+
+  it('cuts the empty sides Mermaid leaves, and nothing that is drawn', async () => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    const proto = Object.getPrototypeOf(svg) as SVGSVGElement;
+    const drawn = { x: 0, y: 0, width: 350, height: 200 };
+    Object.defineProperties(proto, {
+      viewBox: {
+        value: { baseVal: { x: -50, y: -10, width: 450, height: 220 } },
+        configurable: true,
+      },
+      getBBox: { value: () => drawn, configurable: true },
+    });
+    vi.spyOn(HTMLPreElement.prototype, 'clientWidth', 'get').mockReturnValue(
+      330,
     );
+    onTestFinished(() => {
+      Reflect.deleteProperty(proto, 'viewBox');
+      Reflect.deleteProperty(proto, 'getBBox');
+    });
+    const viewBox = () =>
+      container.querySelector('pre svg')!.getAttribute('viewBox');
+    await draw(
+      'sequenceDiagram\nSides',
+      '<svg viewBox="-50 -10 450 220"></svg>',
+    );
+    expect(viewBox()).toBe('-8 -10 366 220');
+    drawn.x = -45;
+    drawn.width = 900;
+    await draw(
+      'sequenceDiagram\nFull',
+      '<svg viewBox="-50 -10 450 220"></svg>',
+    );
+    expect(viewBox()).toBe('-50 -10 450 220');
+  });
+
+  it('fades the side of a wide drawing that has more', async () => {
+    let resize = () => {};
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(look: () => void) {
+          resize = look;
+        }
+        observe() {}
+        disconnect() {}
+      },
+    );
+    onTestFinished(() => {
+      vi.unstubAllGlobals();
+    });
+    await draw('flowchart LR\nFades');
+    const box = container.querySelector('pre')!.parentElement!;
+    const look = async (full: number, scrollLeft: number) => {
+      Object.defineProperties(box, {
+        clientWidth: { value: 300, configurable: true },
+        scrollWidth: { value: full, configurable: true },
+        scrollLeft: { value: scrollLeft, configurable: true },
+      });
+      await act(async () => resize());
+      return /mask-(\w)-from/.exec(box.className)?.[1];
+    };
+    expect(await look(300, 0)).toBeUndefined();
+    expect(await look(800, 0)).toBe('r');
+    expect(await look(800, 200)).toBe('x');
+    expect(await look(800, 500)).toBe('l');
+
+    // Scrolled by hand, and in the large view too.
+    await click('sidePanel.expand');
+    Object.defineProperty(box, 'scrollLeft', { value: 0 });
+    await act(async () => box.dispatchEvent(new Event('scroll')));
+    expect(box.className).toContain('mask-r-from');
   });
 
   describe('files', () => {

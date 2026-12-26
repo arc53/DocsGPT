@@ -819,6 +819,9 @@ answer's. `VisualCard` gives both the same place, buttons and large view. A
 visual's look comes from `docsgpt/visuals/frame_src/visual.css`, which gets our
 tokens; a diagram's from `mermaidTheme` (see Code blocks). A diagram that is
 shown as a file (the artifact panel) keeps that panel's frame.
+A drawing wider than its place shrinks until its 14px text is about 10px, if
+all of it fits then. Otherwise it stops at 12px and scrolls, and the side that
+has more fades, as at a visual's wide table.
 
 - **Buttons**: ⋯ and Expand in one bordered pill in the gap above the visual,
   on hover and focus, always on touch. They never cover the visual. The menu

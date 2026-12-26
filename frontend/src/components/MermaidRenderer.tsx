@@ -34,8 +34,27 @@ function rememberDiagram(
     drawnDiagrams.delete(drawnDiagrams.keys().next().value as string);
 }
 
-/** 14px text in a drawing never gets smaller than 12px; past that it scrolls. */
+/** 14px text in a drawing stays at 12px or more; past that the drawing scrolls. */
 const SMALLEST_SCALE = 0.86;
+/** Down to here it still shrinks when all of it fits then, rather than hide an edge. */
+const SMALLEST_TO_FIT = 0.74;
+
+/** Fades the side of a wide drawing that has more, as a visual's table does. */
+const FADES = {
+  left: 'mask-l-from-[calc(100%-40px)]',
+  right: 'mask-r-from-[calc(100%-40px)]',
+  both: 'mask-x-from-[calc(100%-40px)]',
+};
+
+/** Cut the empty sides Mermaid leaves, 50px at a sequence: a phone has no room for them. */
+function cutSides(drawing: SVGSVGElement): void {
+  const { x, y, width, height } = drawing.viewBox.baseVal;
+  const drawn = drawing.getBBox();
+  const left = Math.max(x, drawn.x - 8);
+  const right = Math.min(x + width, drawn.x + drawn.width + 8);
+  drawing.setAttribute('viewBox', `${left} ${y} ${right - left} ${height}`);
+  drawing.style.maxWidth = `${right - left}px`;
+}
 
 /** Put a drawing in place, no smaller than its text can be read. */
 function showDiagram(
@@ -45,11 +64,19 @@ function showDiagram(
   // Mermaid strict mode sanitizes this generated SVG before it is returned.
   host.innerHTML = svg;
   const drawing = host.querySelector('svg');
+  // Behind the code view there is nothing to measure.
+  if (drawing?.hasAttribute('viewBox') && host.clientWidth) cutSides(drawing);
   const [, , width, height] = (drawing?.getAttribute('viewBox') ?? '')
     .split(' ')
     .map(Number);
   if (drawing && width) {
-    drawing.style.minWidth = `${Math.round(width * SMALLEST_SCALE)}px`;
+    const readable = Math.round(width * SMALLEST_SCALE);
+    const fitting = Math.round(width * SMALLEST_TO_FIT);
+    // 100% is the place: a drawing that fits it from `fitting` on takes it, others stop at `readable`.
+    drawing.style.setProperty(
+      '--smallest-width',
+      `min(${readable}px, max(100%, (${fitting}px - 100%) * 9999))`,
+    );
     drawing.style.height = 'auto';
     // For the large view: up to twice its size while it fits the screen.
     drawing.style.setProperty(
@@ -89,6 +116,16 @@ const MermaidRenderer = memo(function MermaidRenderer({
   const error = failure.code === code ? failure.message : '';
   const [showCode, setShowCode] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  // The sides of the drawing that have more to scroll to.
+  const boxRef = useRef<HTMLDivElement>(null);
+  const [more, setMore] = useState<'' | 'left' | 'right' | 'both'>('');
+  const lookForMore = () => {
+    const box = boxRef.current;
+    if (!box) return;
+    const left = box.scrollLeft > 2;
+    const right = box.scrollWidth - box.clientWidth - box.scrollLeft > 2;
+    setMore(left && right ? 'both' : left ? 'left' : right ? 'right' : '');
+  };
 
   // A layout effect, so a diagram drawn before goes in ahead of the paint.
   useLayoutEffect(() => {
@@ -98,6 +135,7 @@ const MermaidRenderer = memo(function MermaidRenderer({
     const show = (diagram: Pick<RenderResult, 'svg' | 'bindFunctions'>) => {
       if (diagramRef.current) showDiagram(diagramRef.current, diagram);
       setIsDrawn(true);
+      lookForMore();
     };
     const renderDiagram = async () => {
       try {
@@ -125,6 +163,13 @@ const MermaidRenderer = memo(function MermaidRenderer({
       cancelled = true;
     };
   }, [code, isDarkTheme, error]);
+
+  useLayoutEffect(() => {
+    if (!boxRef.current || typeof ResizeObserver === 'undefined') return;
+    const observer = new ResizeObserver(lookForMore);
+    observer.observe(boxRef.current);
+    return () => observer.disconnect();
+  }, [error]);
 
   /** The drawing for a file: always the light look, on white, at its own size. */
   const fileSvg = async () => {
@@ -235,12 +280,20 @@ const MermaidRenderer = memo(function MermaidRenderer({
       onExpandedChange={setExpanded}
       drawing={
         <>
-          <div className={cn('overflow-x-auto p-2', showCode && 'hidden')}>
+          <div
+            ref={boxRef}
+            onScroll={lookForMore}
+            className={cn(
+              'overflow-x-auto p-2',
+              showCode && 'hidden',
+              more && FADES[more],
+            )}
+          >
             <pre
               ref={diagramRef}
               id={diagramId.current}
               className={cn(
-                'font-sans whitespace-normal [&>svg]:mx-auto',
+                'font-sans whitespace-normal [&>svg]:mx-auto [&>svg]:min-w-(--smallest-width)',
                 expanded && '[&>svg]:max-w-(--large-width)!',
               )}
             />

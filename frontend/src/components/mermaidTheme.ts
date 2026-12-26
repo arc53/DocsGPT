@@ -284,7 +284,8 @@ export function mermaidTheme(dark: boolean): MermaidConfig {
       leftPadding: 110,
     },
     journey: { titleFontSize: '14px' },
-    pie: { textPosition: 1.07 },
+    // Below, a phone shows all of it.
+    pie: { textPosition: 1.07, legendPosition: 'bottom' },
     quadrantChart: {
       titleFontSize: 14,
       xAxisLabelFontSize: 12,
