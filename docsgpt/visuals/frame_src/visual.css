@@ -226,6 +226,7 @@ a[data-link] {
 .chart-plot > svg {
   display: block;
   max-width: none;
+  font-variant-numeric: normal; /* as textWidth() in chart-drawing.js measures them */
 }
 .chart-plot .active rect {
   opacity: 0.8;

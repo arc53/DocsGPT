@@ -161,6 +161,55 @@ test('writes the amounts of a single strip in its picture', async ({ app }) => {
   expect(picture.join(' ')).toContain('Paid 67% · 22 Open 33% · 11');
 });
 
+for (const width of [330, 720])
+  test(`no label leaves a chart that is ${width}px wide`, async ({ app }) => {
+    await app.page.evaluate((px) => {
+      const box = document.getElementById('box');
+      if (box) box.style.width = `${px + 16}px`; // 8px of the frame on each side
+    }, width);
+    const rows = (values: string[]) =>
+      values
+        .map(
+          (value, i) =>
+            `<tr${i ? '' : ' data-focus'}><td>${'ABC'[i]}<td>${value}`,
+        )
+        .join('');
+    const head = '<tr><th>Month<th>Late fees';
+    for (const kind of ['columns', 'bars', 'line'])
+      for (const values of [
+        ['1,250.5', '1,000', '111'],
+        ['13,400', '15,000', '11,111'],
+        ['-13,400', '-1,000', '-1,250.5'],
+      ]) {
+        await app.show(
+          `<table data-chart="${kind}">${head}${rows(values)}</table>`,
+        );
+        const labels = await app.frame.evaluate(() => {
+          const plot = document.querySelector<HTMLElement>('.chart-plot');
+          const wide = plot?.clientWidth ?? 0;
+          return [...(plot?.querySelectorAll('text') ?? [])].map((text) => {
+            // Not getBBox(): Firefox makes its box 2px wider on each side.
+            const drawn = text.getComputedTextLength();
+            const share = { middle: 0.5, end: 1 }[
+              text.getAttribute('text-anchor') ?? ''
+            ];
+            const left = Number(text.getAttribute('x')) - drawn * (share ?? 0);
+            return {
+              text: text.textContent,
+              wide,
+              out: Math.max(-left, left + drawn - wide),
+            };
+          });
+        });
+        expect(labels.length).toBeGreaterThan(3);
+        expect(labels[0].wide).toBe(width);
+        expect(
+          labels.filter(({ out }) => out > 0.5),
+          `${kind} ${values.join(' ')}`,
+        ).toEqual([]);
+      }
+  });
+
 test('a new theme or width needs no second chart', async ({ app }) => {
   await app.show(FEES);
   const fill = () =>

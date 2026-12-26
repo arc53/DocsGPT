@@ -22,9 +22,15 @@ function make(tag, attributes = {}, ...children) {
 const roundPx = (value) => Math.round(value * 100) / 100;
 const clamp = (value, low, high) => Math.max(low, Math.min(high, value));
 
-const pen = document.createElement('canvas').getContext('2d');
+let pen;
+/** Also called when our font has loaded: in Safari an old pen goes on measuring with the font it had before. */
+const newPen = () => {
+  pen = document.createElement('canvas').getContext('2d');
+};
+newPen();
 function textWidth(text, weight = 400) {
   pen.font = `${weight} 12px ${getComputedStyle(document.documentElement).fontFamily}`;
+  pen.fontKerning = 'none'; // Safari draws SVG text without it; elsewhere a label is then a little narrower than this
   return pen.measureText(text).width;
 }
 
@@ -268,7 +274,9 @@ function drawBars(view, width) {
     if (sideBySide) return view.series.map((one) => one.texts[row]);
     return [view.series.some((one) => one.values[row] !== null) ? totalText(view, row) : '—'];
   });
-  const room = Math.max(0, ...numbers.flat().map((text) => textWidth(text))) + (view.whole ? 0 : 8);
+  const weight = (row) => (row.focus && !sideBySide ? 500 : undefined);
+  const widths = numbers.flatMap((texts, row) => texts.map((text) => textWidth(text, weight(view.rows[row]))));
+  const room = Math.max(0, ...widths) + (view.whole ? 0 : 8);
   const left = names + (low < 0 ? room : 0);
   const span = Math.max(width - left - (high > 0 || low === 0 ? room : 0), 20);
   const x = (value) => left + ((value - low) / (high - low || 1)) * span;
@@ -312,7 +320,7 @@ function drawBars(view, width) {
         drawText(below ? x(lowest) - 8 : x(Math.max(furthest, 0)) + 8, middle + 4, numbers[i][0], {
           'text-anchor': below ? 'end' : undefined,
           fill: 'var(--foreground)',
-          'font-weight': row.focus ? 500 : undefined,
+          'font-weight': weight(row),
         }),
       );
     }
