@@ -1,3 +1,4 @@
+import { InlineMessage } from '@/components/ui/inline-message';
 import { Check } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -112,16 +113,16 @@ export default function TellAdmins({
       <Button
         type="button"
         variant="link"
-        size="xs"
+        size="inline"
         disabled={busy}
         onClick={() => void tell()}
       >
         {t('conversation.toolApproval.tellAdmins')}
       </Button>
       {failed && (
-        <p role="alert" className="text-destructive basis-full text-xs">
+        <InlineMessage level="danger" className="basis-full">
           {t('conversation.toolApproval.tellAdminsFailed')}
-        </p>
+        </InlineMessage>
       )}
     </>
   );

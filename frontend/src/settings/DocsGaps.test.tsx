@@ -269,6 +269,34 @@ describe('DocsGaps', () => {
     ).toBe('—');
   });
 
+  it('shows no change figure once the period before is not kept (L54)', async () => {
+    // The server sends null previous figures once the period before starts
+    // before the labels it keeps.
+    respond({
+      previous_labelled: null,
+      rows: [row({ previous_expected: null })],
+    });
+    await render();
+    const cell = container.querySelectorAll('tbody tr td')[3];
+    expect(cell.textContent).toBe('—settings.analytics.gaps.change.noEarlier');
+    expect(cell.textContent).not.toMatch(/new|upLabel|downLabel|none/);
+    const tile = container.querySelector('ul.lg\\:hidden > li')!;
+    expect(tile.textContent).not.toContain('settings.analytics.gaps.change');
+    await act(async () =>
+      container.querySelector<HTMLTableRowElement>('tbody tr')!.click(),
+    );
+    const dialog = document.body.querySelector('[role="dialog"]')!;
+    expect(
+      Array.from(dialog.querySelectorAll('dd')).map((dd) => dd.textContent)[2],
+    ).toBe('—');
+    const exportButton = Array.from(container.querySelectorAll('button')).find(
+      (button) => button.textContent === 'settings.analytics.gaps.export',
+    )!;
+    await act(async () => exportButton.click());
+    // previous_gaps is left empty, not written as 0.
+    expect(downloadCsv.mock.calls[0][0]).toContain(',0.2,0.11,0.33,,');
+  });
+
   const siteRows = (sources: (string | null)[]) =>
     sources.map((source, index) =>
       row({

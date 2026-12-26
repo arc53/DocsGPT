@@ -1,13 +1,11 @@
+import { ACTIONS } from '@/components/ui/actions';
 import {
   BookOpen,
   Eye,
   FolderInput,
   Info,
   Network,
-  RefreshCw,
-  Search,
   SlidersHorizontal,
-  Trash2,
   Users,
 } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
@@ -38,7 +36,7 @@ import { useMoveToWorkspace } from '../workspace/move/useMoveToWorkspace';
 import useRetrievalAvailability from './components/useRetrievalAvailability';
 import ConvertToWikiModal from './ConvertToWikiModal';
 import EnableGraphRAGModal from './EnableGraphRAGModal';
-import SourceConfigModal from './SourceConfigModal';
+import SourceConfigModal, { type ReingestOptions } from './SourceConfigModal';
 import SourceDetailsPanel from './SourceDetailsPanel';
 import {
   canSyncSource,
@@ -135,7 +133,7 @@ export function useSourceActions({
     availableModels,
     decision,
     sourceOcr,
-  } = useRetrievalAvailability(token);
+  } = useRetrievalAvailability(token, true, !!toTest || !!toConfigure);
 
   /** A failed action as a destructive toast: the forbidden message on a 403. */
   const showActionError = (message: string, status?: number) =>
@@ -186,7 +184,7 @@ export function useSourceActions({
   /** Re-ingests a source; `removeManual` also deletes its chunks added by hand (D23). */
   const reingest = async (
     doc: Doc,
-    { removeManual = false }: { removeManual?: boolean } = {},
+    { removeManual = false, storeRebuild }: ReingestOptions = {},
   ) => {
     if (!doc.id) return;
     const sourceId = doc.id;
@@ -217,6 +215,7 @@ export function useSourceActions({
         {
           source_id: sourceId,
           ...(removeManual ? { remove_manual: true } : {}),
+          ...(storeRebuild ? { store_rebuild: storeRebuild } : {}),
         },
         token,
       );
@@ -310,9 +309,13 @@ export function useSourceActions({
       });
     }
 
-    if (canEdit && doc.ingestStatus === 'failed') {
+    if (
+      canEdit &&
+      !doc.vector_store_mismatch &&
+      doc.ingestStatus === 'failed'
+    ) {
       options.push({
-        icon: RefreshCw,
+        icon: ACTIONS.syncNow.icon,
         label: t('settings.sources.reingest'),
         onClick: () => void reingest(doc),
       });
@@ -325,7 +328,7 @@ export function useSourceActions({
       (card || !syncNowIsPrimary(doc))
     ) {
       options.push({
-        icon: RefreshCw,
+        icon: ACTIONS.syncNow.icon,
         label: t('settings.sources.syncNow'),
         onClick: () => void syncNow(doc),
         disabled: doc.id === syncingId,
@@ -353,7 +356,7 @@ export function useSourceActions({
 
     if (card && doc.id) {
       options.push({
-        icon: Search,
+        icon: ACTIONS.testRetrieval.icon,
         label: t('settings.sources.testRetrieval.action'),
         onClick: () => openTestRetrieval(doc),
       });
@@ -403,13 +406,12 @@ export function useSourceActions({
 
     if (can(doc, 'delete')) {
       options.push({
-        icon: Trash2,
+        icon: ACTIONS.delete.icon,
         label: card
           ? t('settings.sources.delete')
           : t('settings.sources.deleteSource'),
         onClick: () => setToDelete(doc),
         variant: 'destructive',
-        separatorBefore: true,
       });
     }
 
@@ -566,5 +568,5 @@ export function useSourceActions({
     </>
   );
 
-  return { menuOptions, openTestRetrieval, syncNow, modals };
+  return { menuOptions, openTestRetrieval, settingsOpener, syncNow, modals };
 }

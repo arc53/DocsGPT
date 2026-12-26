@@ -156,7 +156,7 @@ describe('MessageInput draft', () => {
   // Picks a file in the composer; its upload starts and never finishes.
   const attachFile = async (name: string) => {
     const input = container.querySelector<HTMLInputElement>(
-      'label input[type="file"]',
+      'input[type="file"][multiple]',
     )!;
     Object.defineProperty(input, 'files', {
       value: [new File(['%PDF-1.4'], name, { type: 'application/pdf' })],
@@ -571,7 +571,7 @@ describe('MessageInput draft', () => {
     );
     await render(newChat, 'same');
     const input = container.querySelector<HTMLInputElement>(
-      'label input[type="file"]',
+      'input[type="file"][multiple]',
     )!;
     Object.defineProperty(input, 'files', {
       value: [new File(['%PDF-1.4'], 'late.pdf', { type: 'application/pdf' })],

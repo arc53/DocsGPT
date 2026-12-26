@@ -796,6 +796,176 @@ class TestUploadRemote:
         # The route picks the task id up front, so a second submit can join it.
         assert response.json["task_id"] == apply.call_args.kwargs["task_id"]
 
+    def _post_github(self, app, repo_url, headers=None):
+        from docsgpt.api.user.sources.upload import UploadRemote
+
+        with patch(
+            "docsgpt.api.user.sources.upload.ingest_remote.apply_async",
+            return_value=MagicMock(id="gh-task"),
+        ) as apply_async, app.test_request_context(
+            "/api/remote", method="POST", headers=headers or {},
+            data={"user": "u", "source": "github", "name": "gh", "data": json.dumps({"repo_url": repo_url})},
+            content_type="multipart/form-data",
+        ):
+            from flask import request
+            request.decoded_token = {"sub": "u"}
+            response = UploadRemote().post()
+        return response, apply_async
+
+    @pytest.mark.parametrize("repo_url", [
+        "https://github.com/Acme/handbook/tree/release-2026/docs",
+        "https://github.com/acme/handbook/tree/dev",
+        "https://github.com/acme/handbook/blob/main/README.md",
+        "github.com/acme/handbook/tree/main/",
+        "acme/handbook/blob/main/docs/intro.md",
+        "https://github.com/acme/handbook/issues/1",
+        "https://github.com/acme/handbook/wiki/Home#intro",
+        "https://github.com/acme/handbook/pull/12?diff=split",
+        "https://github.com/acme/handbook/tags",
+        "https://github.com/acme/handbook/%2574ree/main",
+        "https://github.com/%61cme/hand%62ook/wiki/Home",
+        "git@github.com:acme/handbook.git/extra",
+    ])
+    def test_a_github_address_past_the_root_is_refused(self, app: Flask, repo_url: str) -> None:
+        """Only a whole repository is read, so refuse any extra path before queuing an ingest."""
+        response, apply_async = self._post_github(app, repo_url)
+
+        assert response.status_code == 400
+        body = response.json
+        assert body["success"] is False
+        assert body["code"] == "github_branch_or_folder"
+        # The repository it would have read, to paste instead.
+        assert body["repo"].lower() == "acme/handbook"
+        assert "default branch" in body["error"]
+        assert f"https://github.com/{body['repo']}" in body["error"]
+        apply_async.assert_not_called()
+
+    @pytest.mark.parametrize("repo_url", [
+        "https://example.com/acme/handbook",
+        "https://github.com/acme",
+        "https://github.com/acme/handbook%2Fwiki",
+        "https://github.com/acme%2Frepo/handbook",
+        "https://github.com/acme/%2E%2e",
+        "https://github.com/%2e/handbook",
+        "https://github.com/acme/hand%252Dbook",
+        "acme/handbook.git.git",
+        "acme/handbook.GIT%2Egit/",
+        "acme/..",
+        "",
+        None,
+    ])
+    def test_missing_github_repository_does_not_queue_an_import(self, app: Flask, repo_url: str | None) -> None:
+        """A GitHub source needs both an owner and a repository."""
+        response, apply_async = self._post_github(app, repo_url)
+        assert response.status_code == 400
+        assert response.json["code"] == "invalid_config"
+        apply_async.assert_not_called()
+
+    @pytest.mark.parametrize("repo_url", [
+        "https://github.com/acme/handbook",
+        "https://github.com/acme/handbook.git/",
+        "https://github.com/acme/handbook?tab=readme-ov-file",
+        "https://github.com/acme/handbook/#links/intro",
+        "https://github.com/my%2Dorg/Docs%2EGPT",
+        "git@github.com:acme/handbook.git",
+        "ssh://git@github.com/acme/handbook.git",
+        "acme/handbook",
+        # A repository named "tree" is still a repository.
+        "https://github.com/acme/tree",
+    ])
+    def test_a_whole_repository_address_is_taken(self, app, repo_url):
+        response, apply_async = self._post_github(app, repo_url)
+
+        assert response.status_code == 200
+        apply_async.assert_called_once()
+
+    def test_a_refused_github_address_leaves_its_idempotency_key_free(self, app):
+        headers = {"Idempotency-Key": "paste-again"}
+        refused, _ = self._post_github(app, "https://github.com/acme/handbook/tree/dev", headers=headers)
+        taken, apply_async = self._post_github(app, "https://github.com/acme/handbook", headers=headers)
+
+        assert refused.status_code == 400 and taken.status_code == 200
+        apply_async.assert_called_once()
+
+    def test_a_github_branch_address_is_refused_before_its_key_is_claimed(self, app, pg_conn):
+        """A same-key retry racing the refused request must not be handed a task id that never runs."""
+        from sqlalchemy import text
+
+        from docsgpt.api.user.sources import upload
+
+        with patch.object(upload, "_claim_task_or_get_cached", wraps=upload._claim_task_or_get_cached) as claim:
+            refused, apply_async = self._post_github(
+                app, "https://github.com/acme/handbook/tree/dev", headers={"Idempotency-Key": "racing"},
+            )
+
+        assert refused.status_code == 400
+        assert refused.json["code"] == "github_branch_or_folder"
+        claim.assert_not_called()
+        apply_async.assert_not_called()
+        rows = pg_conn.execute(
+            text("SELECT 1 FROM task_dedup WHERE idempotency_key = :k"),
+            {"k": upload._scoped_idempotency_key("racing", "u")},
+        ).fetchall()
+        assert rows == []
+
+    def test_a_key_that_already_holds_a_task_still_replays_it(self, app):
+        headers = {"Idempotency-Key": "taken-once"}
+        taken, apply_async = self._post_github(app, "https://github.com/acme/handbook", headers=headers)
+        replay, replay_apply = self._post_github(app, "https://github.com/acme/handbook/tree/dev", headers=headers)
+
+        assert taken.status_code == 200 and replay.status_code == 200
+        assert replay.json["task_id"] == taken.json["task_id"]
+        apply_async.assert_called_once()
+        replay_apply.assert_not_called()
+
+    def test_a_branch_address_on_a_failed_key_is_refused_without_claiming_it_again(self, app, pg_conn):
+        """A failed task's key is not taken anew: a same-key retry racing it would get a task id that never runs."""
+        from sqlalchemy import text
+
+        from docsgpt.api.user.sources import upload
+
+        key = upload._scoped_idempotency_key("failed-once", "u")
+        pg_conn.execute(
+            text(
+                "INSERT INTO task_dedup (idempotency_key, task_name, task_id, status) "
+                "VALUES (:k, 'ingest_remote', 'old-task', 'failed')"
+            ),
+            {"k": key},
+        )
+
+        with patch.object(upload, "_claim_task_or_get_cached", wraps=upload._claim_task_or_get_cached) as claim:
+            refused, apply_async = self._post_github(
+                app, "https://github.com/acme/handbook/tree/dev", headers={"Idempotency-Key": "failed-once"},
+            )
+
+        assert refused.status_code == 400
+        assert refused.json["code"] == "github_branch_or_folder"
+        claim.assert_not_called()
+        apply_async.assert_not_called()
+        rows = pg_conn.execute(
+            text("SELECT task_id, status FROM task_dedup WHERE idempotency_key = :k"), {"k": key},
+        ).fetchall()
+        assert [tuple(row) for row in rows] == [("old-task", "failed")]
+
+    @pytest.mark.parametrize("raw", ["{not json", json.dumps(["https://github.com/acme/handbook/tree/dev"])])
+    def test_unreadable_github_data_is_answered_by_the_usual_path(self, app, raw):
+        from docsgpt.api.user.sources.upload import UploadRemote
+
+        with patch(
+            "docsgpt.api.user.sources.upload.ingest_remote.apply_async",
+        ) as apply_async, app.test_request_context(
+            "/api/remote", method="POST", headers={"Idempotency-Key": "unreadable"},
+            data={"user": "u", "source": "github", "name": "gh", "data": raw},
+            content_type="multipart/form-data",
+        ):
+            from flask import request
+            request.decoded_token = {"sub": "u"}
+            response = UploadRemote().post()
+
+        assert response.status_code == 400
+        assert response.json == {"success": False}
+        apply_async.assert_not_called()
+
     def test_uploads_url_source(self, app):
         from docsgpt.api.user.sources.upload import UploadRemote
 
@@ -837,6 +1007,7 @@ class TestUploadRemote:
         config = {
             "entries": [{"url": "https://docs.example.com/", "mode": "site", "max_pages": 50}],
             "keep_links": True,
+            "respect_robots": True,
         }
         response, apply_async = self._post_website(
             app, {"data": json.dumps(config), "sync_frequency": "weekly"},
@@ -849,6 +1020,7 @@ class TestUploadRemote:
         # The validated config is what gets stored and synced.
         assert kwargs["source_data"]["entries"][0]["discovery"] == "auto"
         assert kwargs["source_data"]["keep_links"] is True
+        assert kwargs["source_data"]["respect_robots"] is True
 
     def test_a_page_given_twice_is_stored_once(self, app):
         config = {"entries": [

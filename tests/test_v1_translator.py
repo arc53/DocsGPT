@@ -428,6 +428,34 @@ class TestPassthrough:
         assert translate_request(data, "k")["passthrough"] == {"user": "emp-42"}
 
 
+@pytest.mark.unit
+class TestTimezone:
+    """``docsgpt.timezone`` names the zone of ``{{ system.local_date }}``; the processor checks the name."""
+
+    def test_docsgpt_timezone_is_forwarded(self):
+        data = {"messages": [{"role": "user", "content": "Hi"}], "docsgpt": {"timezone": "Europe/Berlin"}}
+        assert translate_request(data, "k")["timezone"] == "Europe/Berlin"
+
+    def test_none_given_leaves_it_out(self):
+        data = {"messages": [{"role": "user", "content": "Hi"}]}
+        assert "timezone" not in translate_request(data, "k")
+
+    def test_continuation_keeps_it(self):
+        data = {
+            "messages": [
+                {"role": "user", "content": "Hi"},
+                {
+                    "role": "assistant",
+                    "content": None,
+                    "tool_calls": [{"id": "c1", "type": "function", "function": {"name": "f", "arguments": "{}"}}],
+                },
+                {"role": "tool", "tool_call_id": "c1", "content": "ok"},
+            ],
+            "docsgpt": {"timezone": "Asia/Tokyo"},
+        }
+        assert translate_request(data, "k")["timezone"] == "Asia/Tokyo"
+
+
 # ---------------------------------------------------------------------------
 # translate_response
 # ---------------------------------------------------------------------------

@@ -111,7 +111,12 @@ describe('CitationReader', () => {
     await act(async () => {
       root.render(
         <MemoryRouter>
-          <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+          <SidePanel
+            variant="docked"
+            surface="artifact"
+            open
+            onOpenChange={vi.fn()}
+          >
             <CitationReader source={source} number={2} onBack={onBack} />
           </SidePanel>
         </MemoryRouter>,
@@ -300,6 +305,36 @@ describe('CitationReader', () => {
     expect(rowLink?.getAttribute('rel')).toBe('noopener noreferrer');
   });
 
+  it('keeps the saved file label when a linkless citation loads a web page', async () => {
+    const address = 'HTTPS://example.com/Today';
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        chunk: { ...CHUNK.chunk, metadata: { source: address, url: address } },
+      }),
+    );
+    await render(FILE);
+    expect(body().textContent).toContain(FILE.source);
+    expect(body().textContent).not.toContain(address);
+    expect(container.querySelector('a[target="_blank"]')).toBeNull();
+  });
+
+  it('keeps the saved address even when the current chunk has another one', async () => {
+    const saved = 'https://example.com/Original';
+    service.getSourceChunk.mockReturnValue(
+      json(200, {
+        ...CHUNK,
+        chunk: { ...CHUNK.chunk, metadata: { url: 'https://example.com/New' } },
+      }),
+    );
+    await render({ ...FILE, url: saved });
+    const links = container.querySelectorAll('a[target="_blank"]');
+    expect([...links].map((link) => link.getAttribute('href'))).toEqual([
+      saved,
+      saved,
+    ]);
+  });
+
   it('labels a wiki chunk with its page', async () => {
     service.getSourceChunk.mockReturnValue(
       json(200, {
@@ -314,12 +349,17 @@ describe('CitationReader', () => {
     expect(rows).toContain('conversation.sources.reader.page');
     expect(body().textContent).toContain('/guide/leave.md');
   });
-  it('shows the relevance label beside the number only for a scored source', async () => {
+  it('keeps the relevance and citation number together outside the fixed controls', async () => {
     service.getSourceChunk.mockReturnValue(json(200, CHUNK));
     await render({ ...FILE, relevance: 0.45 });
-    expect(header().textContent).toContain(
+    // At 360px the German relevance and fixed controls together left
+    // only 14px for the title, pushing the passage out of the reader.
+    const meta = header().querySelector('[data-slot="panel-metadata"]')!;
+    expect(meta.textContent).toContain(
       'conversation.sources.relevance.possible',
     );
+    expect(meta.querySelector('[data-slot="badge"]')?.textContent).toBe('2');
+    expect(meta.querySelector('button')).toBeNull();
     await render(FILE);
     expect(header().textContent).not.toContain(
       'conversation.sources.relevance',
@@ -371,7 +411,12 @@ describe('CitationReader › Open in Knowledge', () => {
     await act(async () => {
       root.render(
         <MemoryRouter>
-          <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+          <SidePanel
+            variant="docked"
+            surface="artifact"
+            open
+            onOpenChange={vi.fn()}
+          >
             <CitationReader source={source} number={1} onBack={vi.fn()} />
           </SidePanel>
         </MemoryRouter>,
@@ -506,7 +551,12 @@ describe('CitationReader › provenance', () => {
     await act(async () => {
       root.render(
         <MemoryRouter>
-          <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+          <SidePanel
+            variant="docked"
+            surface="artifact"
+            open
+            onOpenChange={vi.fn()}
+          >
             <CitationReader
               source={source}
               number={1}

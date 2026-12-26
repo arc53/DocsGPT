@@ -17,6 +17,7 @@ import DocsGPTMarkWhite from './assets/logo-w.svg';
 import ActionButtons from './components/ActionButtons';
 import AdminRoute from './components/AdminRoute';
 import ErrorBoundary from './components/ErrorBoundary';
+import { EmptyState } from '@/components/ui/empty-state';
 import { LoadingState } from '@/components/ui/loading-state';
 import { Button } from './components/ui/button';
 import { ToastViewport } from './components/ui/toast';
@@ -54,28 +55,46 @@ import WaitingToast from './notifications/WaitingToast';
 import TeamNotificationToast from './notifications/TeamNotificationToast';
 import ActionToast from './notifications/ActionToast';
 import ConnectionHealthToast from './notifications/ConnectionHealthToast';
+import DeviceSaveToast from './notifications/DeviceSaveToast';
 import BackgroundNotifications from './backgroundJobs/BackgroundNotifications';
 
 function AuthWrapper({ children }: { children: React.ReactNode }) {
   const { t } = useTranslation();
   const {
     authType,
+    authConfigFailed,
     isAuthLoading,
     oidcFailed,
     oidcErrorCode,
     oidcProviderName,
     retryOidcLogin,
   } = useTokenAuth();
-  useDataInitializer(isAuthLoading, authType);
+  useDataInitializer(isAuthLoading || oidcFailed, authType);
   const [isDarkTheme] = useDarkTheme();
 
+  if (authConfigFailed) {
+    // Retry both startup config reads on this page without assuming SSO.
+    return (
+      <main className="bg-background flex min-h-dvh flex-col justify-center p-4">
+        <EmptyState
+          illustration="none"
+          tone="destructive"
+          titleAs="h1"
+          title={t('auth.configLoadError')}
+          onRetry={() => window.location.reload()}
+        />
+      </main>
+    );
+  }
   if (oidcFailed) {
     const message =
       oidcErrorCode === 'not_authorized'
         ? t('auth.notAuthorized')
         : oidcErrorCode === 'account_disabled'
           ? t('auth.accountDisabled')
-          : t('auth.signInToContinue');
+          : oidcErrorCode === 'auth_unavailable'
+            ? t('auth.unavailable')
+            : t('auth.signInToContinue');
     return (
       <div className="flex h-dvh flex-col items-center justify-center gap-6">
         <img
@@ -87,12 +106,14 @@ function AuthWrapper({ children }: { children: React.ReactNode }) {
           {message}
         </p>
         <Button
+          place="row"
           type="button"
           onClick={retryOidcLogin}
-          shape="pill"
           data-testid="oidc-signin"
         >
-          {t('auth.signInWith', { provider: oidcProviderName || 'SSO' })}
+          {oidcProviderName
+            ? t('auth.signInWith', { provider: oidcProviderName })
+            : t('auth.signInWithSSO')}
         </Button>
       </div>
     );
@@ -156,6 +177,7 @@ function MainLayout() {
             <ConnectionHealthToast />
             <WaitingToast />
             <UploadToast />
+            <DeviceSaveToast />
             <ActionToast />
           </ToastViewport>
         </div>

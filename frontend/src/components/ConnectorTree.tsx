@@ -1,7 +1,7 @@
 import React, { useCallback, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
-import { Check, Cloud, RefreshCw } from 'lucide-react';
+import { Check, Cloud } from 'lucide-react';
 
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
@@ -12,6 +12,7 @@ import ConfirmationModal from '../modals/ConfirmationModal';
 import { ActiveState } from '../models/misc';
 import { showActionToast } from '../notifications/actionToastSlice';
 import { selectToken } from '../preferences/preferenceSlice';
+import { ingestWarningMessage } from '../upload/uploadSlice';
 import {
   EMPTY_VALUE,
   formatCount,
@@ -73,10 +74,12 @@ export { providerLabel };
 
 /**
  * Why the worker skipped or failed a queued sync, by its failed event's
- * `reason`: the source became a wiki, was deleted, or its account's sign-in
- * was rejected (`busy` is a warning, worded apart).
+ * `reason`. A busy source gets a separate warning.
  */
 const SYNC_FAILURE_KEYS: Record<string, string> = {
+  linear_incomplete: 'settings.connectors.linear.incomplete',
+  linear_page_limit: 'settings.connectors.linear.pageLimit',
+  linear_unconfirmed: 'settings.connectors.linear.unconfirmed',
   wiki: 'settings.connectors.detail.syncRefusedWiki',
   gone: 'settings.sources.website.sourceGone',
   reconnect: 'settings.connectors.detail.expired',
@@ -161,13 +164,10 @@ const ConnectorTree: React.FC<ConnectorTreeProps> = ({
         // sync of this same source short-circuiting the current op; a
         // sync's events also carry its task id, which decides when present.
         const opStartedAt = Date.now();
-        const {
-          terminal,
-          reason,
-          itemsNotDownloaded = 0,
-        } = await waitForChange(docId, opStartedAt, {
+        const outcome = await waitForChange(docId, opStartedAt, {
           taskId,
         });
+        const { terminal, reason } = outcome;
 
         if (terminal === 'timeout') {
           // Still running past the wait: the toast said it started, and the
@@ -182,16 +182,9 @@ const ConnectorTree: React.FC<ConnectorTreeProps> = ({
           // ``completed`` with ``no_changes: true`` — treated as success
           // here; refreshing the directory is cheap and idempotent.
           setSyncProgress(100);
-          // Files that failed to download were left out of the index.
-          if (itemsNotDownloaded > 0)
-            dispatch(
-              showActionToast({
-                variant: 'warning',
-                message: t('modals.uploadDoc.progress.partialDownload', {
-                  count: itemsNotDownloaded,
-                }),
-              }),
-            );
+          const warning = ingestWarningMessage(t, outcome);
+          if (warning)
+            dispatch(showActionToast({ variant: 'warning', message: warning }));
 
           try {
             const refreshed = await controllerRef.current?.refreshDirectory();
@@ -219,7 +212,13 @@ const ConnectorTree: React.FC<ConnectorTreeProps> = ({
           const failure = reason ? SYNC_FAILURE_KEYS[reason] : undefined;
           if (failure)
             dispatch(
-              showActionToast({ variant: 'destructive', message: t(failure) }),
+              showActionToast({
+                variant: 'destructive',
+                message: t(failure, {
+                  picks: outcome.picks,
+                  interpolation: { escapeValue: false },
+                }),
+              }),
             );
           else toastSyncFailed();
         }
@@ -235,14 +234,14 @@ const ConnectorTree: React.FC<ConnectorTreeProps> = ({
     }
   };
 
+  const showSync = canEdit && canSync;
   const topRightAction = (
     <>
       {embedded ? null : headerAction}
-      {canEdit && canSync ? (
+      {showSync ? (
         <Button
+          place="chrome"
           type="button"
-          size="field"
-          shape="pill"
           onClick={() => setSyncConfirmationModal('ACTIVE')}
           disabled={isSyncing}
         >
@@ -252,9 +251,7 @@ const ConnectorTree: React.FC<ConnectorTreeProps> = ({
             // The busy state shows its percentage, so it keeps the label and
             // draws the app's ring spinner at icon size (DESIGN.md, Button).
             <Spinner size="xs" label={t('settings.sources.syncing')} />
-          ) : (
-            <RefreshCw />
-          )}
+          ) : null}
           {isSyncing
             ? `${syncProgress}%`
             : syncDone
@@ -338,6 +335,7 @@ const ConnectorTree: React.FC<ConnectorTreeProps> = ({
       sortEntries
       controllerRef={controllerRef}
       topRightAction={topRightAction}
+      hasPrimaryAction={showSync}
       headerMenu={headerMenu}
       extraContent={extraContent}
       onDirectoryDataLoaded={(data) => {

@@ -1,13 +1,13 @@
-import { useEffect, useId, useState } from 'react';
+import { useCallback, useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
 import { baseURL } from '../api/client';
 import connectorsService from '../api/services/connectorsService';
 import userService from '../api/services/userService';
+import { ACTIONS } from '../components/ui/actions';
 import { Alert, AlertAction, AlertDescription } from '../components/ui/alert';
 import { Collapsible, CollapsibleTrigger } from '../components/ui/collapsible';
-import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import { Input } from '../components/ui/input';
 import { FormField } from '../components/ui/form-field';
@@ -26,11 +26,16 @@ import { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
 import { Modal, ModalActions } from '../components/ui/modal';
 import { formatCount } from '../utils/dateTimeUtils';
+import McpTransportField from '../connectors/McpTransportField';
 import {
   connectionErrorCode,
   connectionErrorMessage,
+  suggestsSse,
 } from '../connectors/connectionErrors';
 import useMcpOAuth, { type McpOAuthRefusal } from '../connectors/useMcpOAuth';
+import useMcpServerChoice, {
+  type McpServerChoice,
+} from '../connectors/useMcpServerChoice';
 import { selectCanCreateHere, selectInTeam } from '../settings/workspaceAccess';
 import {
   roleAtLeast,
@@ -51,6 +56,8 @@ type TestResult = {
   authorization_url?: string;
   tools?: { name: string; description?: string }[];
   tools_count?: number;
+  /** The server advises choosing the SSE transport. */
+  trySse?: boolean;
 };
 
 const NOTICE_VARIANT = { waiting: 'info', popupBlocked: 'warning' } as const;
@@ -63,10 +70,13 @@ const NOTICE_VARIANT = { waiting: 'info', popupBlocked: 'warning' } as const;
 type TeamSignIn = 'member' | 'team';
 
 /**
- * A save in a team: the connection the server now runs on (the team's), or
- * null for a tool on each person's own sign-in. Personal saves leave it out.
+ * A team or personal save names the exact connection for the
+ * summary. A tool on each person's own sign-in has no team connection.
  */
-export type McpSaved = { connectionId: string | null };
+export type McpSaved = {
+  connectionId: string | null;
+  personalAction?: McpServerChoice['on_duplicate'];
+};
 
 interface MCPServerModalProps {
   modalState: ActiveState;
@@ -95,11 +105,14 @@ function originOf(url: string): string {
 }
 
 // The saved secret each auth type keeps, named for the host-change notice.
-const SECRET_FIELDS: Record<string, { field: string; nameKey: string }> = {
-  api_key: { field: 'api_key', nameKey: 'apiKey' },
-  bearer: { field: 'bearer_token', nameKey: 'bearer' },
-  basic: { field: 'password', nameKey: 'password' },
-};
+// Basic has no name: the server clears its username with the password, so
+// its notice names both.
+const SECRET_FIELDS: Record<string, { field: string; nameKey: string | null }> =
+  {
+    api_key: { field: 'api_key', nameKey: 'apiKey' },
+    bearer: { field: 'bearer_token', nameKey: 'bearer' },
+    basic: { field: 'password', nameKey: null },
+  };
 
 export default function MCPServerModal({
   modalState,
@@ -121,6 +134,8 @@ export default function MCPServerModal({
   const role = useSelector(selectWorkspaceRoleOrNull);
   const isTeamAdmin = inTeam && roleAtLeast(role, 'admin');
   const isNewServer = !server?.id;
+  const serverChoice = useMcpServerChoice(isNewServer && !inTeam);
+  const [signInChoice, setSignInChoice] = useState<McpServerChoice>();
   const offerOAuth =
     !inTeam || server?.auth_type === 'oauth' || (isNewServer && canCreate);
   // The team's own sign-in, reconnected from its connection.
@@ -136,18 +151,19 @@ export default function MCPServerModal({
     { label: t('settings.tools.mcp.authTypes.none'), value: 'none' },
     { label: t('settings.tools.mcp.authTypes.apiKey'), value: 'api_key' },
     { label: t('settings.tools.mcp.authTypes.bearer'), value: 'bearer' },
+    { label: t('settings.tools.mcp.authTypes.basic'), value: 'basic' },
     ...(offerOAuth
       ? [{ label: t('settings.tools.mcp.authTypes.oauth'), value: 'oauth' }]
       : []),
-    // { label: t('settings.tools.mcp.authTypes.basic'), value: 'basic' },
   ];
 
   const [formData, setFormData] = useState({
     name: server?.displayName || t('settings.tools.mcp.defaultServerName'),
     server_url: server?.server_url || '',
+    transport_type: server?.transport_type || 'auto',
     auth_type: server?.auth_type || 'none',
     api_key: '',
-    header_name: server?.api_key_header || 'X-API-Key',
+    header_name: server?.api_key_header || '',
     bearer_token: '',
     username: '',
     password: '',
@@ -172,6 +188,8 @@ export default function MCPServerModal({
   const teamMode =
     !!teamReconnectId ||
     (asksWhoSignsIn && teamSignIn === 'team' && isTeamAdmin);
+  // The failed save came with the server's advice to choose SSE.
+  const [saveTrySse, setSaveTrySse] = useState(false);
   const [saveActive, setSaveActive] = useState(false);
   const [showAdvanced, setShowAdvanced] = useState(false);
   const advancedId = useId();
@@ -197,6 +215,27 @@ export default function MCPServerModal({
     originOf(formData.server_url) !== originOf(server?.server_url || '');
   const keepSavedSecret = hasSavedSecret && !serverChanged;
 
+  const resetConnection = useCallback(() => {
+    serverChoice.reset();
+    oauth.cancel();
+    setSignInChoice(undefined);
+    setSaveActive(false);
+    setLoading(false);
+    setTesting(false);
+    setTestResult(null);
+    setDiscoveredTools([]);
+  }, [serverChoice.reset, oauth.cancel]);
+
+  useEffect(resetConnection, [
+    modalState,
+    server?.id,
+    server?.server_url,
+    server?.transport_type,
+    server?.auth_type,
+    inTeam,
+    resetConnection,
+  ]);
+
   useEffect(() => {
     if (modalState === 'ACTIVE' && server) {
       const oauthScopes = Array.isArray(server.oauth_scopes)
@@ -205,9 +244,10 @@ export default function MCPServerModal({
       setFormData({
         name: server.displayName || t('settings.tools.mcp.defaultServerName'),
         server_url: server.server_url || '',
+        transport_type: server.transport_type || 'auto',
         auth_type: server.auth_type || 'none',
         api_key: '',
-        header_name: server.api_key_header || 'X-API-Key',
+        header_name: server.api_key_header || '',
         bearer_token: '',
         username: '',
         password: '',
@@ -226,13 +266,14 @@ export default function MCPServerModal({
 
   const resetForm = () => {
     // Stops a sign-in still running, on the server too.
-    oauth.cancel();
+    resetConnection();
     setFormData({
       name: t('settings.tools.mcp.defaultServerName'),
       server_url: '',
+      transport_type: 'auto',
       auth_type: 'none',
       api_key: '',
-      header_name: 'X-API-Key',
+      header_name: '',
       bearer_token: '',
       username: '',
       password: '',
@@ -241,10 +282,6 @@ export default function MCPServerModal({
       oauth_task_id: '',
     });
     setErrors({});
-    setTestResult(null);
-    setDiscoveredTools([]);
-    setSaveActive(false);
-    setTesting(false);
     setTeamSignIn('member');
     setPersonalFirst(false);
   };
@@ -252,12 +289,8 @@ export default function MCPServerModal({
   // A sign-in for one choice is never saved under the other.
   const pickTeamSignIn = (value: string) => {
     if (value !== 'member' && value !== 'team') return;
-    oauth.cancel();
+    resetConnection();
     setTeamSignIn(value);
-    setTestResult(null);
-    setDiscoveredTools([]);
-    setSaveActive(false);
-    setTesting(false);
     setErrors((prev) => ({ ...prev, general: '' }));
     setPersonalFirst(false);
   };
@@ -287,8 +320,10 @@ export default function MCPServerModal({
         if (!formData.bearer_token.trim() && !keepSavedSecret)
           newErrors.bearer_token = t('settings.tools.mcp.errors.tokenRequired');
       },
+      // The username is saved with the password and never sent back: an
+      // empty one keeps the saved one, as the password does.
       basic: () => {
-        if (!formData.username.trim())
+        if (!formData.username.trim() && !keepSavedSecret)
           newErrors.username = t('settings.tools.mcp.errors.usernameRequired');
         if (!formData.password.trim() && !keepSavedSecret)
           newErrors.password = t('settings.tools.mcp.errors.passwordRequired');
@@ -326,7 +361,14 @@ export default function MCPServerModal({
   };
 
   const handleInputChange = (name: string, value: string | number) => {
-    setFormData((prev) => ({ ...prev, [name]: value }));
+    // Never use a test result, choice or sign-in for a different configuration.
+    const needsTest = name !== 'name' || loading;
+    if (needsTest) resetConnection();
+    setFormData((prev) => ({
+      ...prev,
+      [name]: value,
+      ...(needsTest && { oauth_task_id: '' }),
+    }));
     if (errors[name]) {
       setErrors((prev) => ({ ...prev, [name]: '' }));
     }
@@ -336,18 +378,26 @@ export default function MCPServerModal({
   const buildToolConfig = () => {
     const config: any = {
       server_url: formData.server_url.trim(),
+      transport_type: formData.transport_type,
       auth_type: formData.auth_type,
       timeout: formData.timeout === '' ? 30 : formData.timeout,
     };
 
     if (formData.auth_type === 'api_key') {
       config.api_key = formData.api_key.trim();
-      config.api_key_header = formData.header_name.trim() || 'X-API-Key';
+      // The header name can be encrypted with the saved key. Omit a blank
+      // field on reconnect so the server keeps the account's actual header.
+      const header = formData.header_name.trim();
+      if (header || !keepSavedSecret) {
+        config.api_key_header = header || 'X-API-Key';
+      }
     } else if (formData.auth_type === 'bearer') {
       config.bearer_token = formData.bearer_token.trim();
     } else if (formData.auth_type === 'basic') {
       config.username = formData.username.trim();
-      config.password = formData.password.trim();
+      // Spaces can be part of a password: send it as typed. Spaces alone
+      // count as empty, which keeps the saved password.
+      config.password = formData.password.trim() ? formData.password : '';
     } else if (formData.auth_type === 'oauth') {
       config.oauth_scopes = formData.oauth_scopes
         .split(',')
@@ -372,12 +422,17 @@ export default function MCPServerModal({
    * Signs in to the server over OAuth. Runs inside the Test click, before
    * anything is awaited, so the sign-in window opens as part of the click.
    */
-  const signIn = () => {
+  const signIn = (choice?: McpServerChoice) => {
+    const current = serverChoice.begin();
+    const config = { ...buildToolConfig(), oauth_task_id: '' };
+    setSignInChoice(undefined);
     setSaveActive(false);
     oauth.start(
-      buildToolConfig(),
+      config,
       {
         onDone: ({ taskId, tools, message }) => {
+          if (!current()) return;
+          setSignInChoice(choice);
           setTestResult(
             taskId
               ? {
@@ -388,22 +443,24 @@ export default function MCPServerModal({
               : { success: true, message: message ?? '' },
           );
           if (tools) setDiscoveredTools(tools);
-          if (taskId)
-            setFormData((prev) => ({ ...prev, oauth_task_id: taskId }));
+          setFormData((prev) => ({ ...prev, oauth_task_id: taskId ?? '' }));
           setSaveActive(true);
         },
-        onError: (message, refusal) => {
+        onError: (message, refusal, trySse) => {
+          if (!current()) return;
+          if (serverChoice.offer(refusal, config.server_url, signIn)) return;
           setTestResult({
             success: false,
             message: refusal
               ? refusalMessage(refusal)
               : message || t('settings.tools.mcp.errors.testFailed'),
+            trySse,
           });
           setSaveActive(false);
         },
       },
       // The id lets the server test with the saved settings.
-      { ...(server?.id && { id: server.id }), ...teamOwner() },
+      { ...(server?.id && { id: server.id }), ...teamOwner(), ...choice },
     );
   };
 
@@ -416,7 +473,9 @@ export default function MCPServerModal({
       return;
     }
     oauth.cancel();
+    const current = serverChoice.begin();
     setTesting(true);
+    setSaveActive(false);
     try {
       const config = buildToolConfig();
       // The id lets the server test with the saved secret left empty.
@@ -425,6 +484,7 @@ export default function MCPServerModal({
         token,
       );
       const result = await response.json();
+      if (!current()) return;
       setTestResult(
         connectionErrorCode(result)
           ? {
@@ -434,20 +494,21 @@ export default function MCPServerModal({
                 status: response.status,
               }),
             }
-          : result,
+          : { ...result, trySse: suggestsSse(result) },
       );
       if (result.success && result.tools && Array.isArray(result.tools)) {
         setDiscoveredTools(result.tools);
       }
       setSaveActive(result.success === true);
     } catch {
+      if (!current()) return;
       setTestResult({
         success: false,
         message: t('settings.tools.mcp.errors.testFailed'),
       });
       setSaveActive(false);
     } finally {
-      setTesting(false);
+      if (current()) setTesting(false);
     }
   };
 
@@ -458,6 +519,7 @@ export default function MCPServerModal({
       {
         connector_key: 'custom_mcp',
         server_url: formData.server_url.trim(),
+        transport_type: formData.transport_type,
         displayName: formData.name.trim(),
       },
       token,
@@ -469,6 +531,7 @@ export default function MCPServerModal({
       return;
     }
     setPersonalFirst(connectionErrorCode(result) === 'connect_personal_first');
+    setSaveTrySse(suggestsSse(result));
     setErrors({
       general: connectionErrorMessage(t, result, {
         fallback: t('settings.tools.mcp.errors.saveFailed'),
@@ -476,10 +539,12 @@ export default function MCPServerModal({
     });
   };
 
-  const handleSave = async () => {
+  const handleSave = async (choice?: McpServerChoice) => {
     if (!validateForm()) return;
+    const current = serverChoice.begin();
     setLoading(true);
     setPersonalFirst(false);
+    setSaveTrySse(false);
     try {
       if (memberMode) {
         await saveForEachPerson();
@@ -489,24 +554,38 @@ export default function MCPServerModal({
       const serverData = {
         displayName: formData.name,
         config,
-        status: true,
+        ...(choice?.on_duplicate !== 'update' && { status: true }),
         ...(server?.id && { id: server.id }),
         ...teamOwner(),
+        ...choice,
       };
 
       const response = await userService.saveMCPServer(serverData, token);
       const result = await response.json();
+      if (!current()) return;
+      if (
+        serverChoice.offer(
+          { status: response.status, body: result },
+          config.server_url,
+          config.auth_type === 'oauth' ? signIn : handleSave,
+        )
+      )
+        return;
 
       if (response.ok && result.success) {
         setTestResult({
           success: true,
           message: result.message,
         });
+        const personalAction =
+          inTeam || teamMode
+            ? undefined
+            : (choice?.on_duplicate ?? (server?.id ? 'update' : 'create'));
         onServerSaved(
           typeof result.id === 'string' ? result.id : undefined,
-          // A team's save names the team's connection it runs on.
-          teamMode
+          teamMode || personalAction
             ? {
+                ...(personalAction && { personalAction }),
                 connectionId:
                   typeof result.connection_id === 'string'
                     ? result.connection_id
@@ -517,6 +596,7 @@ export default function MCPServerModal({
         setModalState('INACTIVE');
         resetForm();
       } else {
+        setSaveTrySse(suggestsSse(result));
         setErrors({
           general: connectionErrorMessage(t, result, {
             status: response.status,
@@ -525,9 +605,10 @@ export default function MCPServerModal({
         });
       }
     } catch {
+      if (!current()) return;
       setErrors({ general: t('settings.tools.mcp.errors.saveFailed') });
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
   };
 
@@ -550,6 +631,19 @@ export default function MCPServerModal({
           }
         : null;
   const shownResult = oauthNotice ?? testResult;
+
+  // Advice under a failed connection, naming the picker as it is labelled.
+  // Gone once another transport is picked.
+  const sseHint = formData.transport_type === 'auto' && (
+    <p>
+      {t('settings.tools.mcp.sseHint', {
+        interpolation: { escapeValue: false },
+        section: t('settings.tools.mcp.advanced'),
+        field: t('settings.tools.mcp.transport'),
+        option: t('settings.tools.mcp.transports.sse'),
+      })}
+    </p>
+  );
 
   const renderAuthFields = () => {
     switch (formData.auth_type) {
@@ -581,7 +675,11 @@ export default function MCPServerModal({
                 onChange={(e) =>
                   handleInputChange('header_name', e.target.value)
                 }
-                placeholder="X-API-Key"
+                placeholder={
+                  keepSavedSecret
+                    ? t('settings.tools.mcp.placeholders.savedHeader')
+                    : t('settings.tools.mcp.placeholders.apiKeyHeader')
+                }
               />
             </FormField>
           </div>
@@ -614,6 +712,11 @@ export default function MCPServerModal({
               label={t('settings.tools.mcp.username')}
               required
               error={errors.username}
+              hint={
+                keepSavedSecret
+                  ? t('settings.tools.mcp.savedUsernameHint')
+                  : undefined
+              }
             >
               <Input
                 type="text"
@@ -628,7 +731,7 @@ export default function MCPServerModal({
               error={errors.password}
               hint={
                 keepSavedSecret
-                  ? t('settings.tools.mcp.savedKeyHint')
+                  ? t('settings.tools.mcp.savedPasswordHint')
                   : undefined
               }
             >
@@ -648,6 +751,7 @@ export default function MCPServerModal({
 
   return (
     <Modal
+      longForm
       open={modalState === 'ACTIVE'}
       onOpenChange={(o) => {
         if (!o) {
@@ -677,19 +781,17 @@ export default function MCPServerModal({
       footer={
         <ModalActions
           // Each person's own sign-in is tested when they sign in.
-          footerStart={
-            oauthOwnerOnly || memberMode ? undefined : (
-              <Button
-                type="button"
-                variant="outline"
-                onClick={testConnection}
-                loading={testing || oauth.pending}
-                size="lg"
-                shape="pill"
-              >
-                {t('settings.tools.mcp.testConnection')}
-              </Button>
-            )
+          extra={
+            oauthOwnerOnly || memberMode
+              ? undefined
+              : {
+                  kind: 'action',
+                  label: t('settings.tools.mcp.test'),
+                  icon: ACTIONS.test.icon,
+                  onClick: testConnection,
+                  disabled: loading,
+                  loading: testing || oauth.pending,
+                }
           }
           cancelLabel={t('settings.tools.mcp.cancel')}
           onCancel={() => {
@@ -697,12 +799,13 @@ export default function MCPServerModal({
             resetForm();
           }}
           submitLabel={t('settings.tools.mcp.save')}
-          onSubmit={handleSave}
+          onSubmit={() => handleSave(signInChoice)}
           pending={loading}
           disabled={memberMode ? false : !saveActive || oauthOwnerOnly}
         />
       }
     >
+      {serverChoice.dialog}
       <div className="flex flex-col gap-5">
         {errors.general && (
           <Alert variant={personalFirst ? 'warning' : 'destructive'}>
@@ -719,6 +822,7 @@ export default function MCPServerModal({
                         const newMcpServer = {
                           displayName: formData.name.trim(),
                           server_url: formData.server_url.trim(),
+                          transport_type: formData.transport_type,
                           auth_type: 'oauth',
                           oauth_scopes: formData.oauth_scopes,
                         };
@@ -732,6 +836,7 @@ export default function MCPServerModal({
                   </>
                 ) : null}
               </p>
+              {saveTrySse && sseHint}
             </AlertDescription>
           </Alert>
         )}
@@ -779,12 +884,14 @@ export default function MCPServerModal({
         {serverChanged && (
           <Alert variant="warning">
             <AlertDescription>
-              {t('settings.tools.mcp.serverChangedNotice', {
-                interpolation: { escapeValue: false },
-                credential: t(
-                  `settings.tools.mcp.credentialNames.${savedSecret.nameKey}`,
-                ),
-              })}
+              {savedSecret.nameKey
+                ? t('settings.tools.mcp.serverChangedNotice', {
+                    interpolation: { escapeValue: false },
+                    credential: t(
+                      `settings.tools.mcp.credentialNames.${savedSecret.nameKey}`,
+                    ),
+                  })
+                : t('settings.tools.mcp.serverChangedNoticeBasic')}
             </AlertDescription>
           </Alert>
         )}
@@ -858,36 +965,40 @@ export default function MCPServerModal({
             </Alert>
           ))}
 
-        {/* Scopes and timeout rarely need changing: behind Advanced. The
-            20px gap sits inside the body, so it folds away with it. Each
-            person's own sign-in sets its own (none here). */}
-        {memberMode ? null : (
-          <div>
-            <CollapsibleTrigger
-              open={advancedOpen}
-              onOpenChange={() => setShowAdvanced((open) => !open)}
-              controls={advancedId}
-              chevron="sm"
-            >
-              <span>{t('settings.tools.mcp.advanced')}</span>
-            </CollapsibleTrigger>
-            <Collapsible open={advancedOpen} id={advancedId}>
-              <div className="flex flex-col gap-5 pt-5">
-                {formData.auth_type === 'oauth' && (
-                  <FormField
-                    label={t('settings.tools.mcp.placeholders.oauthScopes')}
-                  >
-                    <Input
-                      type="text"
-                      value={formData.oauth_scopes}
-                      onChange={(e) =>
-                        handleInputChange('oauth_scopes', e.target.value)
-                      }
-                      placeholder="read, write"
-                      disabled={oauthOwnerOnly}
-                    />
-                  </FormField>
-                )}
+        {/* Each person's sign-in owns its scopes and timeout. The
+            transport belongs to the server in either sharing mode. */}
+        <div>
+          <CollapsibleTrigger
+            open={advancedOpen}
+            onOpenChange={() => setShowAdvanced((open) => !open)}
+            controls={advancedId}
+            chevron="sm"
+          >
+            <span>{t('settings.tools.mcp.advanced')}</span>
+          </CollapsibleTrigger>
+          <Collapsible open={advancedOpen} id={advancedId}>
+            <div className="flex flex-col gap-5 pt-5">
+              <McpTransportField
+                value={formData.transport_type}
+                onChange={(value) => handleInputChange('transport_type', value)}
+                disabled={oauthOwnerOnly}
+              />
+              {!memberMode && formData.auth_type === 'oauth' && (
+                <FormField
+                  label={t('settings.tools.mcp.placeholders.oauthScopes')}
+                >
+                  <Input
+                    type="text"
+                    value={formData.oauth_scopes}
+                    onChange={(e) =>
+                      handleInputChange('oauth_scopes', e.target.value)
+                    }
+                    placeholder="read, write"
+                    disabled={oauthOwnerOnly}
+                  />
+                </FormField>
+              )}
+              {!memberMode && (
                 <FormField
                   label={t('settings.tools.mcp.timeout')}
                   error={errors.timeout}
@@ -909,13 +1020,13 @@ export default function MCPServerModal({
                     placeholder="30"
                     min={1}
                     max={300}
+                    disabled={oauthOwnerOnly}
                   />
                 </FormField>
-              </div>
-            </Collapsible>
-          </div>
-        )}
-
+              )}
+            </div>
+          </Collapsible>
+        </div>
         {shownResult && (
           <Alert
             variant={
@@ -948,6 +1059,7 @@ export default function MCPServerModal({
                   </>
                 )}
               </p>
+              {shownResult.trySse && sseHint}
             </AlertDescription>
           </Alert>
         )}

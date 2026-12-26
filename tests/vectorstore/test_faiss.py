@@ -5,6 +5,7 @@ than asserting that calls were forwarded to a mock.
 """
 
 import json
+from collections.abc import Callable
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, patch
 
@@ -192,6 +193,23 @@ class TestFaissPersistence:
 
         reloaded = make_store(source_id="new-wiki")
         assert [c["metadata"]["source"] for c in reloaded.get_chunks()] == ["p.md"]
+
+    @pytest.mark.parametrize("known_width", [True, False])
+    def test_empty_build_uses_the_current_width_without_embedding_documents(
+        self, make_store: Callable[..., FaissStore], populated: FaissStore, monkeypatch: pytest.MonkeyPatch,
+        known_width: bool,
+    ) -> None:
+        """An explicit empty build starts fresh and probes only a model of unknown width."""
+        probe = Mock(return_value=[1.0, 0.0, 0.0, 0.0])
+        monkeypatch.setattr(_FakeEmbeddings, "dimension", 4 if known_width else None)
+        monkeypatch.setattr(_FakeEmbeddings, "embed_query", probe)
+        monkeypatch.setattr(_FakeEmbeddings, "embed_documents", Mock(side_effect=AssertionError("empty batch")))
+        assert populated.index.d == 3
+        empty = make_store(docs_init=[])
+        assert empty.index.d == 4
+        assert empty.index.ntotal == 0
+        assert empty.get_chunks() == []
+        assert probe.call_count == int(not known_width)
 
     def test_create_if_missing_still_refuses_a_sidecar_without_its_index(self, make_store, tmp_path):
         folder = tmp_path / "indexes" / "half-written"

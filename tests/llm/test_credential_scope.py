@@ -20,8 +20,11 @@ and endpoint each one produces.
 from __future__ import annotations
 
 import uuid
+from pathlib import Path
 from textwrap import dedent
+from types import SimpleNamespace
 from typing import Optional
+from unittest.mock import Mock, call, patch
 
 import pytest
 
@@ -35,9 +38,9 @@ from docsgpt.core.model_utils import (
 from docsgpt.core.model_yaml import BUILTIN_MODELS_DIR, load_model_yamls
 from docsgpt.core.settings import settings
 from docsgpt.llm.anthropic import AnthropicLLM
-from docsgpt.llm.credential_scope import CredentialScopeError, credential_hosts, endpoint_origin
+from docsgpt.llm.credential_scope import CredentialScopeError, check_credential_scope, credential_hosts, endpoint_origin
 from docsgpt.llm.google_ai import GoogleLLM
-from docsgpt.llm.groq import GroqLLM
+from docsgpt.llm.groq import GROQ_BASE_URL, GroqLLM
 from docsgpt.llm.llm_creator import LLMCreator, ModelNotAvailableError
 from docsgpt.llm.novita import NovitaLLM
 from docsgpt.llm.open_router import OpenRouterLLM
@@ -49,6 +52,7 @@ ANTHROPIC_URL = "https://api.anthropic.com"
 
 _LLM_SETTINGS = (
     "LLM_PROVIDER",
+    "ENABLE_HOSTED_DOCSGPT",
     "LLM_NAME",
     "API_KEY",
     "OPENAI_API_KEY",
@@ -70,6 +74,7 @@ def _deployment(monkeypatch):
     """No provider configured, no catalog key in the environment, an unloaded registry."""
     for name in _LLM_SETTINGS:
         monkeypatch.setattr(settings, name, None)
+    monkeypatch.setattr(settings, "LLM_ALLOW_PLAINTEXT_ENDPOINTS", False)
     monkeypatch.delenv("ANTHROPIC_BASE_URL", raising=False)
     for catalog in load_model_yamls([BUILTIN_MODELS_DIR]):
         if catalog.api_key_env:
@@ -141,17 +146,324 @@ class TestUnresolvableModels:
         # Existing handlers catch ValueError around create_llm.
         assert issubclass(ModelNotAvailableError, ValueError)
 
-    def test_an_unregistered_name_for_a_provider_with_its_own_endpoint_still_goes_there(self, monkeypatch):
-        # FALLBACK_LLM_NAME is documented to accept any name the provider serves.
-        configure(monkeypatch, LLM_PROVIDER="openai", API_KEY="sk-openai", ANTHROPIC_API_KEY="sk-ant")
-        llm = LLMCreator.create_llm("anthropic", "sk-ant", None, None, model_id="claude-from-the-future")
+    @pytest.mark.parametrize("provider,model_id", [
+        ("docsgpt", "docsgpt-local"), ("docsgpt", "mystery"), ("docsgpt", None),
+        ("openai", "docsgpt-local"), ("openai", "mystery"), ("openai", None),
+        ("openai_compatible", None), ("anthropic", "claude-opus-4-7"), ("opeani", None),
+    ])
+    def test_missing_model_cannot_construct_a_client(self, monkeypatch, provider, model_id):
+        from unittest.mock import Mock
+
+        from docsgpt.llm.providers import ALL_PROVIDERS
+
+        configure(monkeypatch, LLM_PROVIDER="anthropic", OPENAI_API_KEY="sk-openai")
+        constructor = Mock()
+        for plugin in ALL_PROVIDERS:
+            monkeypatch.setattr(plugin, "llm_class", constructor)
+        with pytest.raises(ModelNotAvailableError):
+            LLMCreator.create_llm(provider, "stale-key", None, None, model_id=model_id)
+        constructor.assert_not_called()
+
+    @pytest.mark.parametrize("field,value", [
+        ("enabled", False), ("base_url", None), ("base_url", "  "), ("base_url", "https://"),
+        ("base_url", "http://host:abc"), ("provider", None), ("api_key", None),
+    ])
+    def test_invalid_registry_entry_cannot_reach_a_client(self, monkeypatch, field, value):
+        from unittest.mock import Mock
+
+        configure(monkeypatch, LLM_PROVIDER="openai_compatible", DEEPSEEK_API_KEY="dk")
+        model = ModelRegistry().get_model("deepseek-v4-flash")
+        setattr(model, field, value)
+        constructor = Mock()
+        monkeypatch.setattr("docsgpt.llm.openai.OpenAI", constructor)
+        with pytest.raises(ModelNotAvailableError):
+            LLMCreator.create_llm("docsgpt", "old-key", None, None, model_id=model.id)
+        constructor.assert_not_called()
+
+    def test_hosted_opt_in_is_checked_again_at_dispatch(self, monkeypatch):
+        from unittest.mock import Mock
+
+        configure(monkeypatch, LLM_PROVIDER="openai", OPENAI_API_KEY="k", ENABLE_HOSTED_DOCSGPT=True)
+        assert ModelRegistry().get_model("docsgpt-local") is not None
+        monkeypatch.setattr(settings, "ENABLE_HOSTED_DOCSGPT", False)
+        constructor = Mock()
+        monkeypatch.setattr("docsgpt.llm.openai.OpenAI", constructor)
+        with pytest.raises(ModelNotAvailableError):
+            LLMCreator.create_llm("docsgpt", None, None, None, model_id="docsgpt-local")
+        constructor.assert_not_called()
+
+    def test_a_compatible_alias_for_the_hosted_service_also_needs_opt_in(self, monkeypatch):
+        from unittest.mock import Mock
+
+        configure(
+            monkeypatch, LLM_PROVIDER="openai", OPENAI_BASE_URL="https://OAI.arc53.com./v1", LLM_NAME="alias",
+        )
+        assert ModelRegistry().default_model_id is None
+        client = Mock()
+        monkeypatch.setattr("docsgpt.llm.openai.OpenAI", client)
+        with pytest.raises(ModelNotAvailableError):
+            chat("alias")
+        client.assert_not_called()
+
+        configure(monkeypatch, ENABLE_HOSTED_DOCSGPT=True)
+        assert ModelRegistry().get_model("alias").to_dict()["hosted_docsgpt"]
+        assert chat("alias").model_id == "alias"
+
+    def test_a_stale_compatible_endpoint_cannot_bypass_hosted_policy(self, monkeypatch):
+        from unittest.mock import Mock
+
+        configure(monkeypatch, LLM_PROVIDER="openai_compatible", DEEPSEEK_API_KEY="dk")
+        model = ModelRegistry().get_model("deepseek-v4-flash")
+        model.base_url = "https://oai.arc53.com/v1"
+        client = Mock()
+        monkeypatch.setattr("docsgpt.llm.openai.OpenAI", client)
+        with pytest.raises(ModelNotAvailableError):
+            chat(model.id)
+        client.assert_not_called()
+
+    def test_missing_provider_key_cannot_be_replaced_by_a_callers_key(self, monkeypatch):
+        configure(monkeypatch, LLM_PROVIDER="openai", OPENAI_API_KEY="k")
+        assert ModelRegistry().get_model("gpt-5.5") is not None
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", None)
+        with pytest.raises(ModelNotAvailableError):
+            LLMCreator.create_llm("openai", "old-key", None, None, model_id="gpt-5.5")
+
+    def test_only_an_explicit_global_backup_can_use_a_non_catalog_name(self, monkeypatch):
+        configure(
+            monkeypatch, LLM_PROVIDER="openai", API_KEY="sk-openai", FALLBACK_LLM_PROVIDER="anthropic",
+            FALLBACK_LLM_NAME="claude-from-the-future", FALLBACK_LLM_API_KEY="sk-ant",
+        )
+        with pytest.raises(ModelNotAvailableError):
+            LLMCreator.create_llm("anthropic", "sk-ant", None, None, model_id="claude-from-the-future")
+        llm = chat().fallback_llm
         assert isinstance(llm, AnthropicLLM)
         assert target(llm) == ("sk-ant", ANTHROPIC_URL)
         assert llm.model_id == "claude-from-the-future"
 
+    def test_hidden_hosted_model_is_never_a_global_backup(self, monkeypatch):
+        configure(
+            monkeypatch, LLM_PROVIDER="openai", API_KEY="k", FALLBACK_LLM_PROVIDER="docsgpt",
+            FALLBACK_LLM_NAME="docsgpt-local",
+        )
+        assert chat().fallback_llm is None
+        configure(monkeypatch, ENABLE_HOSTED_DOCSGPT=True)
+        assert chat().fallback_llm._provider_plugin == "docsgpt"
+
+    def test_skips_a_disabled_backup_and_keeps_an_enabled_one(self, monkeypatch):
+        configure(monkeypatch, LLM_PROVIDER="openai", API_KEY="sk-openai", DEEPSEEK_API_KEY="dk")
+        ModelRegistry().get_model("gpt-5.4-mini").enabled = False
+        llm = LLMCreator.create_llm(
+            "openai", "k", None, None, model_id="gpt-5.5", backup_models=["gpt-5.4-mini", "deepseek-v4-flash"]
+        )
+        assert target(llm.fallback_llm) == ("dk", DEEPSEEK_URL)
+
+
+@pytest.mark.unit
+class TestGlobalFallbackCatalog:
+    """The backup key grants access to one intended destination, including during a real fallback."""
+
+    @pytest.fixture
+    def outage(self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> Mock:
+        """Record SDK construction and requests for a failed Groq primary and its configured backup."""
+        configure(
+            monkeypatch, LLM_PROVIDER="groq", GROQ_API_KEY="primary-key", MODELS_CONFIG_DIR=str(tmp_path),
+            FALLBACK_LLM_PROVIDER="openai", FALLBACK_LLM_NAME="backup-1", FALLBACK_LLM_API_KEY="backup-key",
+        )
+        monkeypatch.setattr("docsgpt.llm.base.gen_cache", lambda method: method)
+        monkeypatch.setattr("docsgpt.llm.base.gen_token_usage", lambda method: method)
+        monkeypatch.setattr("docsgpt.usage._count_prompt_tokens", lambda messages, tools: 10)
+        sdk = Mock(side_effect=lambda **kw: sdk.primary if kw["base_url"] == GROQ_BASE_URL else sdk.backup)
+        reply = SimpleNamespace(message=SimpleNamespace(content="ok"))
+        sdk.primary.chat.completions.create.side_effect = RuntimeError("primary outage")
+        sdk.backup.chat.completions.create.return_value = SimpleNamespace(choices=[reply])
+        monkeypatch.setattr("docsgpt.llm.openai.OpenAI", sdk)
+        return sdk
+
+    @pytest.mark.parametrize("provider_key", [None, "normal-openai-key"])
+    def test_backup_uses_its_catalog_destination_and_capabilities(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider_key: str | None
+    ) -> None:
+        """A dedicated fallback key works without opening up the provider's other models."""
+        (tmp_path / "backup.yaml").write_text(dedent("""
+            provider: openai
+            models:
+              - id: backup-1
+                base_url: https://proxy.example/v1
+                upstream_model_id: proxy-model
+                context_window: 12345
+                max_output_tokens: 37
+        """))
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", provider_key)
+        if not provider_key:
+            with pytest.raises(ModelNotAvailableError):
+                chat("backup-1")
+            assert "gpt-5.5" not in ModelRegistry().models
+        primary = chat()
+        messages = [{"role": "user", "content": "private prompt"}]
+        assert primary.gen(model=primary.model_id, messages=messages) == "ok"
+        assert outage.call_args_list == [
+            call(api_key="primary-key", base_url=GROQ_BASE_URL),
+            call(api_key="backup-key", base_url="https://proxy.example/v1"),
+        ]
+        outage.primary.chat.completions.create.assert_called_once()
+        outage.backup.chat.completions.create.assert_called_once()
+        request = outage.backup.chat.completions.create.call_args.kwargs
+        assert request["model"] == "proxy-model"
+        assert request["messages"] == messages
+        assert request["max_completion_tokens"] == 37
+        assert primary.fallback_llm._canonical_model_id == "backup-1"
+        assert primary.fallback_llm.capabilities.context_window == 12345
+        assert credential_hosts()["backup-key"] == {"https://proxy.example:443"}
+        with pytest.raises(CredentialScopeError):
+            OpenAILLM(api_key="backup-key")
+
+    @pytest.mark.parametrize(
+        "definition",
+        [
+            "provider: openai\nmodels:\n  - id: backup-1\n    enabled: false",
+            "provider: openai\nmodels:\n  - id: backup-1\n    base_url: https://",
+            "provider: openai\nmodels:\n  - id: backup-1\n    base_url: http://proxy.example/v1",
+            "provider: openai\nmodels:\n  - id: backup-1\n    base_url: https://oai.arc53.com/v1",
+            "provider: anthropic\nmodels:\n  - id: backup-1",
+            "provider: openai_compatible\napi_key_env: MISSING_KEY\nbase_url: https://proxy.example/v1\n"
+            "models:\n  - id: backup-1",
+        ],
+        ids=[
+            "disabled", "invalid-endpoint", "blocked-http", "hosted-without-opt-in",
+            "other-provider", "missing-compatible-key",
+        ],
+    )
+    def test_unavailable_definition_is_never_an_unlisted_name(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, definition: str
+    ) -> None:
+        """Even if the original provider has a fallback key, an unusable replacement blocks it."""
+        monkeypatch.delenv("MISSING_KEY", raising=False)
+        (tmp_path / "a-original.yaml").write_text("provider: openai\nmodels:\n  - id: backup-1\n")
+        (tmp_path / "z-override.yaml").write_text(definition)
+        primary = chat()
+        with pytest.raises(RuntimeError, match="primary outage"):
+            primary.gen(model=primary.model_id, messages=[{"role": "user", "content": "private prompt"}])
+        outage.assert_called_once_with(api_key="primary-key", base_url=GROQ_BASE_URL)
+        outage.primary.chat.completions.create.assert_called_once()
+        outage.backup.chat.completions.create.assert_not_called()
+        assert credential_hosts()["backup-key"] == set()
+
+    def test_only_the_named_backup_can_use_the_fallback_key(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A flag on a different registered model cannot grant it the dedicated backup credential."""
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", "openai-key")
+        llm = LLMCreator.create_llm("openai", None, None, None, model_id="gpt-5.5", global_fallback=True)
+        assert target(llm) == ("openai-key", OPENAI_URL)
+
+    def test_builtin_fallback_with_its_own_key_keeps_catalog_capabilities(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The documented fallback-only setup still works for a stock model with a dedicated key."""
+        from docsgpt.llm.providers import PROVIDERS_BY_NAME
+        from docsgpt.pricing import resolve_model_rates
+
+        groq = PROVIDERS_BY_NAME["groq"]
+        primary_models = Mock(wraps=groq.get_models)
+        monkeypatch.setattr(groq, "get_models", primary_models)
+        monkeypatch.setattr(settings, "FALLBACK_LLM_NAME", "gpt-5.5")
+        backup = chat().fallback_llm
+        assert target(backup) == ("backup-key", OPENAI_URL)
+        assert backup.capabilities.api_flavor == "responses"
+        assert resolve_model_rates(backup._canonical_model_id).prompt == backup.capabilities.input_cost_per_million
+        assert not any(model.provider == ModelProvider.OPENAI for model in ModelRegistry().get_enabled_models())
+        assert primary_models.call_count == 1
+
+    def test_backup_only_context_limit_is_checked_before_sending_the_prompt(self, outage: Mock, tmp_path: Path) -> None:
+        """The fallback cannot take a ten-token request when the YAML allows only five."""
+        (tmp_path / "backup.yaml").write_text("provider: openai\nmodels:\n  - id: backup-1\n    context_window: 5\n")
+        primary = chat()
+        with pytest.raises(RuntimeError, match="primary outage"):
+            primary.gen(model=primary.model_id, messages=[{"role": "user", "content": "private prompt"}])
+        outage.backup.chat.completions.create.assert_not_called()
+
+    def test_a_suppressed_cloud_catalog_is_not_revived_by_a_backup_key(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """OPENAI_BASE_URL deliberately suppresses the OpenAI catalog, including as a backup."""
+        monkeypatch.setattr(settings, "FALLBACK_LLM_NAME", "gpt-5.5")
+        monkeypatch.setattr(settings, "OPENAI_BASE_URL", "http://localhost:11434/v1")
+        assert chat().fallback_llm is None
+        outage.assert_called_once()
+        assert credential_hosts()["backup-key"] == set()
+
+    def test_hosted_proxy_needs_current_opt_in(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A named proxy on the hosted service is subject to the same dispatch-time opt-in."""
+        (tmp_path / "backup.yaml").write_text(
+            "provider: openai\nmodels:\n  - id: backup-1\n    base_url: https://oai.arc53.com/v1\n"
+        )
+        monkeypatch.setattr(settings, "ENABLE_HOSTED_DOCSGPT", True)
+        assert target(chat().fallback_llm) == ("backup-key", "https://oai.arc53.com/v1")
+        monkeypatch.setattr(settings, "ENABLE_HOSTED_DOCSGPT", False)
+        assert chat().fallback_llm is None
+        assert credential_hosts()["backup-key"] == set()
+
+    @pytest.mark.parametrize("provider_key", [None, "regular-key"])
+    def test_catalog_backup_cannot_take_a_new_server_url_after_registration(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch, provider_key: str | None
+    ) -> None:
+        """A cached OpenAI catalog entry must not follow an SDK default to a newly hidden endpoint."""
+        monkeypatch.setattr(settings, "FALLBACK_LLM_NAME", "gpt-5.5")
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", provider_key)
+        primary = chat()
+        monkeypatch.setattr(settings, "OPENAI_BASE_URL", "https://oai.arc53.com/v1")
+        assert primary.fallback_llm is None
+        outage.assert_called_once()
+        assert credential_hosts()["backup-key"] == set()
+
+    def test_registered_compatible_backup_keeps_its_own_key_even_under_a_stale_provider(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A fallback provider hint cannot claim the endpoint of a model with a different provider."""
+        monkeypatch.setenv("DEEPSEEK_API_KEY", "deepseek-key")
+        monkeypatch.setattr(settings, "FALLBACK_LLM_NAME", "deepseek-v4-flash")
+        assert target(chat().fallback_llm) == ("deepseek-key", DEEPSEEK_URL)
+        assert credential_hosts()["backup-key"] == set()
+
+    @pytest.mark.parametrize(
+        "name", ["docsgpt", "docsgpt-local", "novita/deepseek/deepseek-ocr-2", "495dc894-8d85-4db1-bc9f-b123b65e831f"]
+    )
+    def test_reserved_names_are_not_unlisted_fixed_endpoint_backups(
+        self, outage: Mock, monkeypatch: pytest.MonkeyPatch, name: str
+    ) -> None:
+        """An absent custom model, OCR id or hosted alias cannot be synthesized at OpenAI."""
+        monkeypatch.setattr(settings, "FALLBACK_LLM_NAME", name)
+        assert chat().fallback_llm is None
+        outage.assert_called_once()
+        assert credential_hosts()["backup-key"] == set()
+
 
 @pytest.mark.unit
 class TestTheModelDecidesItsProvider:
+    def test_explicit_model_with_a_typo_in_the_deployment_provider_reaches_only_its_endpoint(self, monkeypatch):
+        from types import SimpleNamespace
+        from unittest.mock import Mock
+
+        configure(monkeypatch, LLM_PROVIDER="opeani", API_KEY="wrong", DEEPSEEK_API_KEY="dk")
+        client = Mock()
+        reply = SimpleNamespace(message=SimpleNamespace(content="ok"))
+        client.return_value.chat.completions.create.return_value = SimpleNamespace(choices=[reply])
+        monkeypatch.setattr("docsgpt.llm.openai.OpenAI", client)
+        monkeypatch.setattr("docsgpt.llm.base.gen_cache", lambda method: method)
+        monkeypatch.setattr("docsgpt.llm.base.gen_token_usage", lambda method: method)
+        llm = LLMCreator.create_llm("opeani", "wrong", None, None, model_id="deepseek-v4-flash")
+        assert llm.gen(model=llm.model_id, messages=[{"role": "user", "content": "hello"}]) == "ok"
+        client.assert_called_once_with(api_key="dk", base_url=DEEPSEEK_URL)
+        client.return_value.chat.completions.create.assert_called_once()
+        assert client.return_value.chat.completions.create.call_args.kwargs["model"] == "deepseek-v4-flash"
+
+    def test_registered_model_uses_current_credential_even_with_matching_provider(self, monkeypatch):
+        configure(monkeypatch, LLM_PROVIDER="openai", OPENAI_API_KEY="current")
+        llm = LLMCreator.create_llm("openai", "stale", None, None, model_id="gpt-5.5")
+        assert target(llm) == ("current", OPENAI_URL)
+
     def test_a_stale_provider_name_does_not_pair_its_key_with_another_providers_model(self, monkeypatch):
         configure(monkeypatch, LLM_PROVIDER="openai", OPENAI_API_KEY="sk-openai", DEEPSEEK_API_KEY="sk-ds")
         llm = LLMCreator.create_llm("openai", "sk-openai", None, None, model_id="deepseek-v4-flash")
@@ -364,15 +676,25 @@ class TestPlaintextEndpoints:
         "base_url",
         ["http://llm.example.com/v1", "http://8.8.8.8:8000/v1", "http://api.deepseek.com/v1"],
     )
-    def test_plain_http_to_a_public_endpoint_is_refused(self, monkeypatch, base_url):
+    def test_plain_http_to_a_public_endpoint_is_refused(self, monkeypatch: pytest.MonkeyPatch, base_url: str) -> None:
+        """Block the model before selection and guard the credential even outside the registry."""
         configure(monkeypatch, LLM_PROVIDER="openai", API_KEY="sk-remote", OPENAI_BASE_URL=base_url, LLM_NAME="m")
-        with pytest.raises(CredentialScopeError, match="plain http") as excinfo:
-            chat()
+        assert ModelRegistry().default_model_id is None
+        assert ModelRegistry().get_enabled_models() == []
+        with patch("docsgpt.llm.openai.OpenAI") as client:
+            with pytest.raises(ModelNotAvailableError):
+                chat("m")
+            with pytest.raises(CredentialScopeError, match="plain http") as excinfo:
+                OpenAILLM(api_key="sk-remote", base_url=base_url)
+        client.assert_not_called()
         assert endpoint_origin(base_url) in str(excinfo.value)
         assert "LLM_ALLOW_PLAINTEXT_ENDPOINTS" in str(excinfo.value)
         assert "sk-remote" not in str(excinfo.value)
 
-    def test_the_escape_hatch_allows_plain_http_to_a_configured_public_endpoint(self, monkeypatch):
+    def test_the_escape_hatch_allows_plain_http_to_a_configured_public_endpoint(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A cached registration cannot keep sending a key after the exception is revoked."""
         configure(
             monkeypatch,
             LLM_PROVIDER="openai",
@@ -382,6 +704,10 @@ class TestPlaintextEndpoints:
         )
         monkeypatch.setattr(settings, "LLM_ALLOW_PLAINTEXT_ENDPOINTS", True)
         assert target(chat()) == ("sk-remote", "http://llm.example.com/v1")
+        monkeypatch.setattr(settings, "LLM_ALLOW_PLAINTEXT_ENDPOINTS", False)
+        with patch("docsgpt.llm.openai.OpenAI") as client, pytest.raises(CredentialScopeError, match="plain http"):
+            chat("m")
+        client.assert_not_called()
 
     def test_the_escape_hatch_does_not_widen_where_a_key_may_go(self, monkeypatch):
         configure(monkeypatch, LLM_PROVIDER="openai", OPENAI_API_KEY="sk-openai")
@@ -389,7 +715,10 @@ class TestPlaintextEndpoints:
         with pytest.raises(CredentialScopeError, match="is configured for https://api"):
             OpenAILLM(api_key="sk-openai", base_url="http://api.openai.com/v1")
 
-    def test_a_plaintext_catalog_endpoint_is_refused_for_a_public_host(self, monkeypatch, tmp_path):
+    def test_a_plaintext_catalog_endpoint_is_refused_for_a_public_host(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A hidden catalog key still belongs to the deployment and must stay protected."""
         (tmp_path / "plain.yaml").write_text(
             dedent(
                 """
@@ -401,9 +730,34 @@ class TestPlaintextEndpoints:
                 """
             )
         )
-        configure(monkeypatch, LLM_PROVIDER="openai", MODELS_CONFIG_DIR=str(tmp_path), PLAIN_API_KEY="sk-plain")
-        with pytest.raises(CredentialScopeError, match="plain http"):
-            chat("plain-model")
+        configure(
+            monkeypatch, LLM_PROVIDER="openai_compatible", MODELS_CONFIG_DIR=str(tmp_path), PLAIN_API_KEY="sk-plain",
+            ANTHROPIC_API_KEY="other-key",
+        )
+        registry = ModelRegistry()
+        assert registry.default_model_id is None
+        enabled = {model.id for model in registry.get_enabled_models()}
+        assert "plain-model" not in enabled and "claude-opus-4-7" in enabled
+        with patch("docsgpt.llm.openai.OpenAI") as client:
+            with pytest.raises(ModelNotAvailableError):
+                chat("plain-model")
+            with pytest.raises(CredentialScopeError, match="plain http"):
+                OpenAILLM(api_key="sk-plain", base_url="http://llm.example.com/v1")
+        client.assert_not_called()
+
+    def test_keyless_catalog_is_independent_of_other_provider_keys(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """A keyless server has no deployment secret to send over HTTP."""
+        (tmp_path / "plain.yaml").write_text(
+            "provider: openai_compatible\nbase_url: http://llm.example.com/v1\nmodels:\n  - id: plain-model\n"
+        )
+        configure(
+            monkeypatch, LLM_PROVIDER="openai_compatible", MODELS_CONFIG_DIR=str(tmp_path), OPENAI_API_KEY="other"
+        )
+        with patch("docsgpt.llm.openai.OpenAI") as client:
+            assert chat().model_id == "plain-model"
+        client.assert_called_once_with(api_key=NO_API_KEY, base_url="http://llm.example.com/v1")
 
     def test_https_endpoints_are_unchanged(self, monkeypatch):
         configure(monkeypatch, LLM_PROVIDER="openai", API_KEY="sk-openai", DEEPSEEK_API_KEY="sk-ds")
@@ -425,6 +779,69 @@ class TestSdkEnvironmentEndpoints:
     environment when the caller passes none. The guard checks the endpoint
     the LLM class passes, so the client must use exactly that endpoint.
     """
+
+    @pytest.mark.parametrize(
+        ("provider", "module", "constructor"),
+        [
+            ("google", "google_ai", "genai.Client"),
+            ("anthropic", "anthropic", "Anthropic"),
+            ("openai", "openai", "OpenAI"),
+            ("groq", "openai", "OpenAI"),
+            ("openrouter", "openai", "OpenAI"),
+            ("novita", "openai", "OpenAI"),
+            ("openai_compatible", "openai", "OpenAI"),
+        ],
+    )
+    def test_model_endpoint_is_checked_and_passed_to_the_sdk(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, provider: str, module: str, constructor: str
+    ) -> None:
+        """An operator's per-model proxy must survive default selection and client construction."""
+        url = "https://proxy.example/gemini"
+        catalog = ""
+        if provider == "openai_compatible":
+            catalog = "base_url: https://catalog.example/v1\napi_key_env: PROXY_KEY\n"
+            monkeypatch.setenv("PROXY_KEY", "proxy-key")
+        (tmp_path / "proxy.yaml").write_text(
+            f"provider: {provider}\n{catalog}models:\n  - id: proxied\n    base_url: {url}\n"
+        )
+        configure(
+            monkeypatch, LLM_PROVIDER=provider, API_KEY="proxy-key", LLM_NAME="proxied", MODELS_CONFIG_DIR=str(tmp_path)
+        )
+        assert ModelRegistry().default_model_id == "proxied"
+        with (
+            patch(f"docsgpt.llm.{module}.check_credential_scope", wraps=check_credential_scope) as check,
+            patch(f"docsgpt.llm.{module}.{constructor}") as client,
+        ):
+            llm = chat()
+        check.assert_called_once_with("proxy-key", url, llm.provider_name)
+        client.assert_called_once()
+        args = client.call_args.kwargs
+        assert args["api_key"] == "proxy-key"
+        if provider == "google":
+            assert args["vertexai"] is False
+            assert args["http_options"] == {"base_url": url, "api_version": "v1beta"}
+        else:
+            assert args["base_url"] == url
+
+    def test_hosted_docsgpt_rejects_a_different_endpoint(
+        self, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    ) -> None:
+        """The hosted client has a fixed destination, even when an operator opts in."""
+        (tmp_path / "proxy.yaml").write_text(
+            "provider: docsgpt\nmodels:\n  - id: proxied\n    base_url: https://proxy.example/v1\n"
+        )
+        configure(
+            monkeypatch, LLM_PROVIDER="docsgpt", ENABLE_HOSTED_DOCSGPT=True, LLM_NAME="proxied",
+            MODELS_CONFIG_DIR=str(tmp_path),
+        )
+        registry = ModelRegistry()
+        assert registry.default_model_id is None
+        assert registry.get_model("proxied") is None
+        # Recheck stale registry entries before constructing the hosted client.
+        registry.get_model("docsgpt-local").base_url = "https://proxy.example/v1"
+        with patch("docsgpt.llm.openai.OpenAI") as client, pytest.raises(ModelNotAvailableError):
+            chat("docsgpt-local")
+        client.assert_not_called()
 
     def test_gemini_ignores_google_gemini_base_url(self, monkeypatch):
         configure(monkeypatch, LLM_PROVIDER="google", GOOGLE_API_KEY="g-key")

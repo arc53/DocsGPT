@@ -37,6 +37,8 @@ const selectTriggerVariants = cva(
         // 16px on phones like Input (iOS zooms on a smaller field), 14px
         // from md.
         field: 'h-9.5 text-base md:text-sm',
+        // A counted kind filter shares its row with a second filter even on phones.
+        filter: 'h-9.5 pl-4 pr-3 text-sm',
       },
       variant: {
         default:

@@ -2,6 +2,7 @@
 title: Personal Access Tokens
 sidebarTitle: 🎟️ Personal Access Tokens
 description: Scoped, revocable API tokens for managing agents, sources and other DocsGPT resources from the CLI, scripts and CI/CD pipelines.
+website: /product/integrations
 lastUpdated: 2026-11-26
 ---
 
@@ -72,9 +73,13 @@ curl -X POST "$DOCSGPT_URL/api/import_agent/plan" \
   -d "$(jq -Rs '{yaml: .}' support-bot.agent.yaml)"
 ```
 
-Sources are matched by **name**, and when several of your sources share a name the oldest one wins. A pipeline that re-uploads documentation on every push should therefore upload with `docsgpt-cli sources upload ... --wait --replace` (which removes the older same-named sources) and run `agents apply` afterwards, or the agent stays bound to the first upload.
+Export checks the token holder's own Editor access on the agent and every resource it uses, including workflow steps. Resource restrictions on the token also apply to those items. A team lock or an inaccessible dependency stops the entire export.
+
+An automatic source match needs a unique name in both the file and the destination, ignoring case. Check `plan.sources` for `reason: ambiguous` before applying. Use the [JSON resolution](/API/agent-api#the-resolution) to map each entry by its plan key, or by name if it has no key. An unresolved source stays unattached with a warning. If your pipeline intentionally replaces the previous upload, `docsgpt-cli sources upload ... --wait --replace` removes older sources of the same name.
 
 `/api/import_agent/plan` is a dry run that reports whether the agent would be created or updated and how each referenced source, tool and prompt resolves. `/api/import_agent` applies it. An agent is matched by `metadata.id`, then `metadata.slug`; when nothing matches, a new draft agent is created.
+
+Treat an import `409` as a reason to stop the pipeline and [review the update](/API/agent-api#review-an-update). This includes removals, a different agent matched by slug and unresolved workflow models. Pass explicit decisions through the JSON API. Never automatically accept a fresh review token on retry.
 
 ### GitHub Actions example
 
@@ -136,6 +141,7 @@ curl -H "Authorization: Bearer $DOCSGPT_TOKEN" \
 ```
 
 - `include` picks the extras: `steps` (each step's status, timing, error and tool calls, and a loop node's items with their own steps), `state` (the run's final state) and `artifacts` (the files the run produced; its input documents are left out). Without `include` the run comes back with its status and timing only.
+- If an AI Agent step's **system prompt** fails to render, the step and any affected loop item can include `error_detail`, such as "Summarize, prompt line 3. Unknown filter 'summarise'." You need permission to view the workflow and the `workflows:read` scope. For a saved prompt, you also need permission to read that prompt and the `prompts:read` scope. Otherwise you get only the short `error`. If the step's **Message** fails to render, the step uses the original message text and records no `error_detail` for that failure.
 - A state value larger than 32 KB is left out of `state` and listed in `state_truncated`. Fetch it whole with `?state_key=report`.
 - `error` is the first failed step's error when the run failed.
 
@@ -155,7 +161,7 @@ A `write` scope includes the matching `read` scope.
 | --- | --- |
 | `agents:read` | View agents, agent folders, guardrail events and export agent definitions |
 | `agents:write` | Create, update, delete, share and import (apply) agents, and manage agent folders and file agents in them |
-| `agents:keys` | Regenerate agent API keys and read incoming webhook URLs |
+| `agents:keys` | Regenerate agent API keys, and read, reset and turn off incoming webhook URLs |
 | `sources:read` | View sources, their files, chunks and ingestion task status, and Knowledge folders |
 | `sources:write` | Upload, ingest, sync, edit and delete sources and chunks, and manage Knowledge folders and file sources in them |
 | `prompts:read` / `prompts:write` | View / create, update and delete prompts |
@@ -217,14 +223,13 @@ For a restricted family the token:
 - **cannot create** new resources of that family, since a new resource would be outside the list;
 - cannot attach a resource outside the list to something else, for example set an agent's source to a source the token may not use;
 - is refused (`403`, `"error": "resource_not_allowed"`) wherever DocsGPT cannot prove the request stays inside the list:
-  - **Conversations, analytics and message replay** (`/api/messages/<id>/tail`, `/api/messages/<id>/events`) are closed to every restricted token. They span all agents and contain cited source text and tool output.
+  - **Conversations, analytics and message replay** (`/api/messages/<id>/tail`, `/api/messages/<id>/events`) are closed to every restricted token. They span all agents and contain cited source text and tool output. The one exception is an agent's topics and discovered topics, which a token restricted only on agents can read for the agents it lists.
   - **Schedules** run an agent with a free-form instruction and store the output. A token restricted to agents can list and create schedules for its agents; every other schedule route, and schedules altogether for tokens restricted on another family, are closed.
   - **Workflow writes** are closed to tokens restricted on sources, tools or prompts, because a workflow graph names those inside its nodes. Such a token also cannot attach a workflow to an agent unless it is restricted on workflows too, in which case only the listed workflows can be attached.
   - **Workflow runs** belong to the agent that ran them. A token restricted to agents lists and reads only those agents' runs and downloads only their files; any other run, and a run started from the workflow builder's preview, answers `404`. Runs and their files are closed to tokens restricted on another family, and the `/api/artifacts` routes are closed to every restricted token.
   - `/api/sources/paginated` is closed to source-restricted tokens (use `/api/sources`).
   - **Folders** (`/api/folders` and the `/api/agents/folders` routes) aren't on any list. A token restricted on agents can list agent folders and file the listed agents with `POST /api/folders/items`, but not create, rename, move or delete agent folders; a token restricted on sources gets the same for Knowledge folders and the listed sources.
   - **Knowledge folders on agents and in chat**: a folder brings in every source filed in it, which no list names, so a token restricted on sources is refused for a non-empty `folders` on `POST /api/create_agent` and `PUT /api/update_agent/<agent_id>`, and for `active_folders` in chat.
-  - **The chat prompt** (`/api/user/preferences`): a token restricted on prompts can't read it, since the stored pick may be outside its list. It can set it to a preset (`default`, `creative`, `strict`) or a prompt on its list. Sending `only_if_unset` is refused (`403`, `resource_not_allowed`), since the answer could carry a stored pick outside its list.
   - **The chat prompt** (`/api/user/preferences`): a token restricted on prompts never reads it, since the stored pick may be outside its list. With `models:read` it still reads the [task model](/Using/web-app#task-model) fields from the same route, and the answer leaves the chat prompt fields out; without `models:read` the read is refused. It can set the chat prompt to a preset (`default`, `creative`, `strict`) or a prompt on its list. Sending `only_if_unset` is refused (`403`, `resource_not_allowed`), since the answer could carry a stored pick outside its list. Setting the [task model](/Using/web-app#task-model) through the same route (`task_model_id`) needs `models:write` instead of `prompts:write`, and names no prompt, so the prompt list doesn't limit it.
 
 A restriction covers what the token *asks for*, not what an allowed resource already contains: an agent on the list runs with its own sources, prompt and tools even when the token is also restricted on those families. List an agent only if you are happy for the token to use everything that agent uses.
@@ -287,11 +292,11 @@ These endpoints need a signed-in session and cannot be called with a token.
 
 **Create tool for agents**, offered once when a token is created, adds an API tool named **DocsGPT API (*token name*)** under **Settings › Tools**. Add it to an agent and the agent can do in your account what the token's scopes allow: create and update agents, add sources and wiki pages, edit prompts, tools and workflows, manage schedules, and read conversations, logs and analytics. The token is stored, encrypted, as the tool's `Authorization` header; neither the model nor the chat sees it.
 
-The tool has one action per endpoint the token may call, so its scopes and resource restrictions decide what the agent gets: a token with `prompts:write` brings `list_prompts`, `create_prompt`, `update_prompt` and `delete_prompt`, and one with every scope brings about 120 actions. Each action's description is sent to the model with every request, so give the token only the scopes the agent's job needs. The actions are fixed when the tool is created. To change them, create a new token and tool.
+The tool has one action per endpoint the token may call, so its scopes and resource restrictions decide what the agent gets: a token with `prompts:write` brings `list_prompts`, `create_prompt`, `update_prompt` and `delete_prompt`, and one with every scope brings about 140 actions. Each action's description is sent to the model with every request, so give the token only the scopes the agent's job needs. The actions are fixed when the tool is created. To change them, create a new token and tool.
 
 Some actions start switched off, and you turn them on in the tool when you want them:
 
-- **Deletes** (`delete_agent`, `delete_source`, `delete_chunk`, `delete_prompt`, `delete_tool`, `delete_workflow`, `delete_schedule`, `delete_conversation`, `delete_agent_folder`), because they cannot be undone.
+- **Deletes** (`delete_agent`, `delete_source`, `delete_chunk`, `delete_prompt`, `delete_tool`, `delete_workflow`, `delete_schedule`, `delete_conversation`, `delete_agent_folder`, `delete_folder`) and `turn_off_agent_webhook`, because they cannot be undone.
 - **`ask_agent`**, which runs another agent for real and spends its tokens.
 
 A few things a token can do are never given to an agent:
@@ -306,7 +311,7 @@ An agent that can change tools still cannot read or move a credential a tool sto
 
 Treat the agent like the token: anyone who can chat with an agent that has this tool can ask it to act on your account, and so can text the agent reads, such as a web page or a document in a source. Do not add the tool to an agent you share publicly, and prefer read scopes for an agent that reads content you do not control.
 
-The tool calls the API at the address this web app uses. Agent tools can't call `localhost` or private IP addresses, so on an instance reached at such an address the button reports that agents can't reach it and creates nothing.
+The tool calls the API at the address this web app uses. Agent tools can't call `localhost` or private IP addresses, so on an instance reached at such an address the button reports that agents can't reach it and creates nothing. An operator can open a private host name, IP address or range by listing it in `SAFE_URL_ALLOWED_HOSTS`; the name `localhost` can't be opened.
 
 ## Good practice
 
@@ -314,3 +319,15 @@ The tool calls the API at the address this web app uses. Agent tools can't call 
 - Store tokens in your CI system's secret store. Never commit them. The `dgpt_pat_` prefix lets secret scanners recognise them.
 - Prefer short lifetimes for tokens used by automation you can easily re-provision.
 - Revoke a token as soon as it is no longer needed or may have been exposed.
+
+## Limits
+
+- Personal access tokens work only with `AUTH_TYPE=oidc` or with authentication off, not with `simple_jwt` or `session_jwt`, and `PAT_ENABLED=false` stops every token at once. See [Operator settings](#operator-settings).
+- A personal access token can't create, list, regenerate or revoke tokens; that takes a signed-in session. A team can't hold a token.
+- A personal access token never carries the `admin` role and can't reach the admin API, connectors and connections, remote devices, changes to teams and what is shared with them, conversation sharing, speech-to-text and text-to-speech, `/v1`, the live event stream, Activity (including reading, answering or cancelling a request), stopping a running answer, Draft with DocsGPT, the agent webhook trigger or moves between Personal and a team. See [Scopes](#scopes).
+- A personal access token's resource restrictions cover only agents, sources, prompts, tools and workflows, with at most 200 ids per family. A restricted token can't create in that family or reach conversations, analytics or message replay (a token restricted only on agents still reads its listed agents' topics), and a tools restriction can't be combined with `chat:run`. See [Resource restrictions](#resource-restrictions).
+- A personal access token expires after `PAT_DEFAULT_LIFETIME_DAYS` (90 by default) unless created with another lifetime, at most `PAT_MAX_LIFETIME_DAYS` (365 by default). A longer lifetime is refused with `400`, and a token that never expires needs `PAT_ALLOW_NON_EXPIRING=true`.
+- Each user holds at most `PAT_MAX_PER_USER` live personal access tokens (25 by default); creating one more is refused with `409`. A token's name is at most 100 characters and unique among the user's live tokens.
+- A revoked personal access token stops on the next request and can't be regenerated. An admin's **revoke sessions** (force-logout) revokes all of that user's tokens, and a deactivated user's tokens stop until the user is reactivated. See [Expiry and revocation](#expiry-and-revocation).
+- Personal access tokens don't follow the identity provider: a user disabled there, or removed from an `OIDC_ALLOWED_GROUPS` group, keeps the access their tokens give until the tokens expire or are revoked, or the account is deactivated in DocsGPT. See [SSO with OIDC](/Deploying/OIDC-SSO#limits).
+- The agent tool made from a personal access token never gets deleting all conversations, custom model changes, file uploads, agent imports or streaming chat, and its actions are fixed when it is created. See [Let an agent work in your account](#let-an-agent-work-in-your-account).

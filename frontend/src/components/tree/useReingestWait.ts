@@ -3,7 +3,11 @@ import { useStore } from 'react-redux';
 
 import type { SSEEvent } from '../../notifications/notificationsSlice';
 import type { RootState } from '../../store';
-import { itemsNotDownloaded } from '../../upload/uploadSlice';
+import {
+  ingestWarningKeys,
+  itemsNotDownloaded,
+  unconfirmedPicks,
+} from '../../upload/uploadSlice';
 
 const MAX_WAIT_MS = 5 * 60_000;
 /**
@@ -24,7 +28,8 @@ export type ReingestTerminal = 'completed' | 'failed' | 'timeout' | 'unmounted';
  * it wrote or removed in `paths`; null when the event doesn't say (a sync, a
  * rebuild, an upload), so any file may have changed. A connector sync that
  * finished without some of its files or folders (they failed to download)
- * counts them in `itemsNotDownloaded`; 0 otherwise.
+ * counts them in `itemsNotDownloaded`; 0 otherwise. A Linear sync that failed
+ * with `linear_unconfirmed` names the teams and projects in `picks`.
  */
 export interface ReingestOutcome {
   terminal: ReingestTerminal;
@@ -32,6 +37,8 @@ export interface ReingestOutcome {
   failedPages: string[];
   paths: string[] | null;
   itemsNotDownloaded: number;
+  warningKeys?: string[];
+  picks?: string;
 }
 
 /** An outcome that carries no event: an unmount or a timeout. */
@@ -187,6 +194,8 @@ export function useReingestSseWaiter() {
               failedPages: stringsOf(event.payload?.failed_pages) ?? [],
               paths: stringsOf(event.payload?.paths),
               itemsNotDownloaded: itemsNotDownloaded(event.payload ?? {}),
+              warningKeys: ingestWarningKeys(event.payload ?? {}),
+              picks: unconfirmedPicks(event.payload ?? {}),
             };
           }
           return null;

@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Provider } from 'react-redux';
 import { MemoryRouter } from 'react-router-dom';
+import type { McpSaved } from '../modals/MCPServerModal';
 
 // The wizard is tested on its own; here only what it is opened with matters.
 const wizardProps = vi.hoisted(() => ({
@@ -12,6 +13,7 @@ vi.mock('./ConnectWizard', () => ({
   default: ({
     mode,
     connectionId,
+    mcpTransport,
     purpose,
     owner,
     onSynced,
@@ -19,6 +21,7 @@ vi.mock('./ConnectWizard', () => ({
   }: {
     mode: string;
     connectionId?: string;
+    mcpTransport?: string;
     purpose?: string;
     owner?: string;
     onSynced?: (ids: string[]) => void;
@@ -28,6 +31,7 @@ vi.mock('./ConnectWizard', () => ({
     return (
       <div
         data-testid="wizard"
+        data-transport={mcpTransport}
         data-purpose={purpose ?? ''}
         data-owner={owner ?? ''}
       >
@@ -54,10 +58,7 @@ vi.mock('./ConnectWizard', () => ({
   },
 }));
 // The MCP server form, as a stub that saves on demand.
-type McpSavedStub = (
-  toolId?: string,
-  saved?: { connectionId: string | null },
-) => void;
+type McpSavedStub = (toolId?: string, saved?: McpSaved) => void;
 const mcpForm = vi.hoisted(() => ({
   onServerSaved: null as null | McpSavedStub,
   server: undefined as Record<string, unknown> | undefined,
@@ -188,9 +189,18 @@ describe('useConnectorLauncher', () => {
     await act(async () => launchRef!(LINEAR));
     expect(wizard()).toBe('connect:');
     await act(async () =>
-      launchRef!(LINEAR, { mode: 'reconnect', connectionId: 'c1' }),
+      launchRef!(LINEAR, {
+        mode: 'reconnect',
+        connectionId: 'c1',
+        mcpServer: { id: 'tool-1', transport_type: 'http' },
+      }),
     );
     expect(wizard()).toBe('reconnect:c1');
+    expect(
+      document
+        .querySelector('[data-testid="wizard"]')
+        ?.getAttribute('data-transport'),
+    ).toBe('http');
   });
 
   it.each([DRAWIO, EXCALIDRAW])(
@@ -299,6 +309,34 @@ describe('useConnectorLauncher', () => {
     expect(onConnected).toHaveBeenCalledWith(['mcp-1']);
   });
 
+  it.each(['create', 'update'] as const)(
+    'uses the connection named by a personal %s and reports only newly created tools',
+    async (personalAction) => {
+      const custom = {
+        ...DRAWIO,
+        key: 'custom_mcp',
+        mcp_url: null,
+        publisher: 'custom',
+      } as ConnectorDefinition;
+      await act(async () => launchRef!(custom));
+      await act(async () =>
+        mcpForm.onServerSaved!('chosen', {
+          connectionId: 'specific',
+          personalAction,
+        }),
+      );
+      expect(wizard()).toBe('done:specific');
+      expect(
+        container.querySelector<HTMLElement>('[data-testid="wizard"]')?.dataset
+          .owner,
+      ).toBe('');
+      await closeWith('connected');
+      expect(onConnected).toHaveBeenCalledWith(
+        personalAction === 'create' ? ['chosen'] : [],
+      );
+    },
+  );
+
   it('opens the API tool editor through its opener', async () => {
     const OPENAPI = {
       key: 'custom_openapi',
@@ -332,6 +370,52 @@ describe('useConnectorLauncher', () => {
     await act(async () => mcpForm.onServerSaved!('mcp-old'));
     expect(onConnected).toHaveBeenCalledWith([]);
   });
+
+  it('summarizes the reconnected personal account even when a sibling is newer', async () => {
+    const custom = {
+      ...DRAWIO,
+      key: 'custom_mcp',
+      mcp_url: null,
+      publisher: 'custom',
+    } as ConnectorDefinition;
+    const server_url = 'https://example.com/mcp';
+    vi.mocked(connectorsService.listConnections).mockResolvedValue({
+      success: true,
+      connections: [
+        {
+          id: 'newer',
+          connector_key: custom.key,
+          server_url,
+          updated_at: '2026-12-01',
+        },
+        {
+          id: 'older-account',
+          connector_key: custom.key,
+          server_url,
+          updated_at: '2026-10-01',
+        },
+      ],
+    });
+    await act(async () =>
+      launchRef!(custom, {
+        mode: 'reconnect',
+        mcpServer: { id: 'saved-tool', server_url },
+      }),
+    );
+    await act(async () =>
+      mcpForm.onServerSaved!('saved-tool', {
+        connectionId: 'older-account',
+        personalAction: 'update',
+      }),
+    );
+    expect(wizard()).toBe('done:older-account');
+    expect(
+      container.querySelector<HTMLElement>('[data-testid="wizard"]')?.dataset
+        .owner,
+    ).toBe('');
+    await closeWith('connected');
+    expect(onConnected).toHaveBeenCalledWith([]);
+  });
   it("reconnects a team's custom sign-in server by its connection, not by the tool", async () => {
     const CUSTOM_MCP = {
       key: 'custom_mcp',
@@ -345,6 +429,7 @@ describe('useConnectorLauncher', () => {
       id: 'tool-1',
       displayName: 'Ops MCP',
       server_url: 'https://mcp.example.com/mcp',
+      transport_type: 'sse' as const,
       auth_type: 'oauth',
     };
     await act(async () =>
@@ -360,6 +445,7 @@ describe('useConnectorLauncher', () => {
     expect(mcpForm.server).toEqual({
       displayName: 'Ops MCP',
       server_url: 'https://mcp.example.com/mcp',
+      transport_type: 'sse',
       auth_type: 'oauth',
       owner: 'team',
       connection_id: 'conn-team',

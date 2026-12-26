@@ -2,10 +2,11 @@ import type { CSSProperties } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Progress } from '@/components/ui/progress';
+import { StatusTag } from '@/components/ui/status-mark';
 import { cn } from '@/lib/utils';
 
 import { EMPTY_VALUE } from '../../utils/dateTimeUtils';
-import { formatShare, type BarRow } from './format';
+import { formatShare, TOPIC_STATUS_LEVEL, type BarRow } from './format';
 
 type ShareBarsProps = {
   /** In display order; the caller sorts and puts catch-all rows last. */
@@ -64,12 +65,24 @@ export default function ShareBars({
             key={row.key}
             className="flex flex-col gap-1 sm:min-h-7 sm:flex-row sm:items-center sm:gap-3"
           >
-            <span className="sr-only">{rowLabel}</span>
+            <span className="sr-only">
+              {rowLabel}
+              {row.trend &&
+                ` (${t(`settings.analytics.discovered.status.${row.trend}`)})`}
+            </span>
             <span
               aria-hidden="true"
-              className="text-xs wrap-break-word sm:w-40 sm:shrink-0"
+              className="flex flex-wrap items-center gap-1.5 text-xs wrap-break-word sm:w-40 sm:shrink-0"
             >
-              {row.label}
+              <span className="max-w-full min-w-0 wrap-anywhere">
+                {row.label}
+              </span>
+              {row.trend && (
+                <StatusTag
+                  level={TOPIC_STATUS_LEVEL[row.trend] ?? 'neutral'}
+                  label={t(`settings.analytics.discovered.status.${row.trend}`)}
+                />
+              )}
             </span>
             <span
               aria-hidden="true"

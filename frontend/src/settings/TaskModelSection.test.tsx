@@ -137,6 +137,8 @@ const MODELS = [
 let container: HTMLDivElement;
 let root: Root;
 
+const panel = () =>
+  container.querySelector('[data-slot="card"][data-variant="subtle"]');
 const select = () =>
   container.querySelector<HTMLElement>('[data-testid="select"]');
 const item = (value: string) =>
@@ -226,6 +228,49 @@ describe('Task model row', () => {
     await act(async () => root.render(<TaskModelSection />));
     expect(item('gpt-a')).not.toBeNull();
     expect(container.querySelector('[data-item="ops"]')).toBeNull();
+  });
+
+  it('lists a hidden model only while it is in use', async () => {
+    const answer = {
+      models: MODELS,
+      hidden_models: [
+        {
+          id: 'old',
+          display_name: 'Old',
+          provider: 'openai',
+          source: 'builtin',
+          hidden: true,
+        },
+      ],
+    };
+    const show = async (picked: string | null, instance: string) => {
+      getPreferences.mockResolvedValue(
+        json({
+          success: true,
+          task_model_id: picked,
+          instance_task_model_id: instance,
+        }),
+      );
+      getModels.mockResolvedValue(json(answer));
+      await act(async () =>
+        root.render(<TaskModelSection key={`${picked}-${instance}`} />),
+      );
+    };
+    await show('old', 'gpt-b');
+    expect(select()?.dataset.value).toBe('old');
+    // A refused save goes back to it; a stored one retires it.
+    updatePreferences.mockResolvedValueOnce({ ok: false });
+    await act(async () => item('mine').click());
+    expect(select()?.dataset.value).toBe('old');
+    updatePreferences.mockResolvedValueOnce({ ok: true });
+    await act(async () => item('mine').click());
+    expect(select()?.dataset.value).toBe('mine');
+    expect(item('old')).toBeNull();
+    await show(null, 'old');
+    expect(select()?.dataset.value).toBe('old');
+    await show('mine', 'gpt-b');
+    expect(select()?.dataset.value).toBe('mine');
+    expect(item('old')).toBeNull();
   });
 
   it('shows the stored pick', async () => {
@@ -529,8 +574,9 @@ describe('Task model row', () => {
     expect(container.querySelector('h2')?.textContent).toBe(
       'settings.general.sections.models',
     );
-    expect(container.querySelector('[aria-busy="true"]')).not.toBeNull();
-    expect(container.querySelector('[data-slot="skeleton"]')).not.toBeNull();
+    expect(
+      panel()?.querySelector('[aria-busy="true"] [data-slot="skeleton"]'),
+    ).toBeTruthy();
     expect(select()).toBeNull();
   });
 
@@ -538,7 +584,9 @@ describe('Task model row', () => {
     getPreferences.mockResolvedValue(json({}, false));
     getModels.mockResolvedValue(json({ models: MODELS }));
     await act(async () => root.render(<TaskModelSection />));
-    const error = container.querySelector(
+    const card = panel();
+    expect(card).not.toBeNull();
+    const error = card?.querySelector(
       '[data-slot="empty-state"][data-tone="destructive"]',
     );
     expect(error?.textContent).toContain('settings.general.taskModelLoadError');
@@ -552,6 +600,7 @@ describe('Task model row', () => {
     )!;
     await act(async () => retry.click());
     expect(select()?.dataset.value).toBe('mine');
+    expect(card?.contains(select())).toBe(true);
   });
 
   it('shows the load error when a request throws', async () => {

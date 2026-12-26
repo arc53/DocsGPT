@@ -2,7 +2,8 @@
 title: Observability
 sidebarTitle: 🔭 Observability
 description: Send traces, metrics, and logs from DocsGPT to any OpenTelemetry-compatible backend (Axiom, Honeycomb, Grafana, Datadog, Jaeger, etc.).
-lastUpdated: 2026-11-02
+website: /product/admin
+lastUpdated: 2026-12-09
 ---
 
 # Observability
@@ -105,6 +106,17 @@ tracing, so start it with
 `docker compose -f ~/.docsgpt/server/docker-compose.yaml -f ~/.docsgpt/server/docker-compose.otel.yaml up -d`
 afterwards.
 
+The image runs `gunicorn -w 1`. If you raise the worker count, move SDK
+initialization into a `post_worker_init` hook so the worker processes don't
+contend for one exporter thread.
+
+`asgi.py` mounts the Flask app inside a Starlette app through a2wsgi's
+`WSGIMiddleware`, and both instrumentors are installed, so each request
+produces a Starlette span enclosing a Flask span. If the duplication is
+noisy, set `OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=flask`, or uninstall
+`opentelemetry-instrumentation-flask` in your image. Don't edit
+`docsgpt/requirements.txt`: it is generated from `uv.lock`.
+
 For local dev, prepend `dotenv run --` so the `OTEL_*` vars from `.env`
 reach `opentelemetry-instrument` before it boots the SDK:
 
@@ -135,8 +147,9 @@ their spans never appear. `-B` keeps the beat scheduler running, as in productio
 Every request records an **execution trace**: a timed tree of the steps
 behind it. Traces are recorded for chat turns (`/stream`, `/api/answer`,
 `/v1/chat/completions`, including each round of a tool-approval pause),
-scheduled and webhook runs, workflows, the research agent, `/api/search`,
-the MCP `search_docs` tool, and graph builds.
+scheduled and webhook runs, follow-up turns after a
+[background job](/Tools/background-jobs), workflows, the research agent,
+`/api/search`, the MCP `search_docs` tool, and graph builds.
 
 | Step | Recorded when |
 | --- | --- |
@@ -147,7 +160,7 @@ the MCP `search_docs` tool, and graph builds.
 | `embeddings` | The query is embedded |
 | `search` | One source is searched |
 | `rerank` | LLM screening filters retrieved chunks, or the decision model scores them (`rerank relevance`) |
-| `guardrail` | A guardrail calls a remote check or fires |
+| `guardrail` | A guardrail calls a remote check, checks attached files or fires |
 | `decision` | A feature asks the [decision model](/Models/decision-model) (numbers only, never the text) |
 | `step` | A workflow node or research phase runs |
 
@@ -169,6 +182,7 @@ TRACES_CAPTURE_CONTENT=true    # keep previews in stored traces
 TRACES_PREVIEW_CHARS=2000      # characters kept per preview
 TRACES_MAX_SPANS=500           # steps kept per trace; the rest are counted
 TRACES_RETENTION_DAYS=30       # a daily task deletes older traces
+REQUEST_LOGS_RETENTION_DAYS=0  # a daily task deletes older request logs (user_logs, stack_logs); 0 keeps them
 TRACES_OTEL_EXPORT=true        # also export traces as OTel GenAI spans
 ```
 
@@ -366,18 +380,18 @@ Each vendor publishes a single-line `OTEL_EXPORTER_OTLP_ENDPOINT` plus
 `OTEL_EXPORTER_OTLP_HEADERS` recipe — drop them in alongside the
 service-name override.
 
-## Caveats
+<a id="caveats"></a>
 
-- The Dockerfile uses `gunicorn -w 1`. If you raise worker count, move
-  SDK init into a `post_worker_init` hook to avoid one-thread-per-process
-  exporter contention.
-- `asgi.py` mounts the Flask app inside a Starlette app through
-  a2wsgi's `WSGIMiddleware`. Both instrumentors are installed, so each
-  request produces a Starlette span enclosing a Flask span. If the
-  duplication is noisy, uninstall `opentelemetry-instrumentation-flask`
-  in your image, or set
-  `OTEL_PYTHON_DISABLED_INSTRUMENTATIONS=flask`. Don't edit
-  `docsgpt/requirements.txt`: it is generated from `uv.lock`.
-- OTEL packages add ~50 MB to the image. They install on every build —
-  the runtime cost is zero unless you set `opentelemetry-instrument` on
-  the command and set the OTLP env vars.
+## Limits
+
+- OpenTelemetry export is off by default: DocsGPT sends spans, metrics and logs to a backend only when the API and worker run under `opentelemetry-instrument` with the OTLP variables set. `docsgpt up`, `docsgpt restart` and `docsgpt upgrade` start a stack without it (see [Enabling](#enabling)).
+- OpenTelemetry tracing under `flask run` misses the [ASGI-only routes](/Deploying/Development-Environment#asgi-only-features): they return 404 there, so their spans never appear.
+- A request that Flask serves inside the ASGI app is traced twice in OpenTelemetry, as a Starlette span enclosing a Flask span, because both instrumentations are installed (see [Enabling](#enabling)).
+- [Draft with DocsGPT](/Agents/draft-with-docsgpt) leaves no [execution trace](#execution-traces), and neither do the [conversation-analytics sweep](#conversation-analytics) and background prompt-injection scoring, whose calls are only counted in `decision_usage`.
+- Stored execution traces never keep full prompts: they keep previews in which each text is cut to `TRACES_PREVIEW_CHARS` (2,000) characters and secret-named fields are redacted, and every preview is dropped from a trace when a guardrail fires during its request.
+- An execution trace keeps at most `TRACES_MAX_SPANS` (500) steps; steps past the cap are counted as dropped, not stored.
+- Execution traces are deleted after `TRACES_RETENTION_DAYS` (30) by a daily task, which runs only while [beat runs](/Deploying/Background-Jobs#running-beat).
+- GenAI spans are exported only when the request finishes, so a long research run appears only when it ends.
+- HTTP and database spans made during a step of an exported trace sit beside the step's GenAI span, not under it, and log records carry the request's span ids, not the step's.
+- Prompt and tool content is not exported over OTLP unless `OTEL_INSTRUMENTATION_GENAI_CAPTURE_MESSAGE_CONTENT` opts in, and then only as the same redacted previews the app stores.
+- The `sse_gauge` line's queue fields need a Redis broker, and its connection counts read 0 while `SSE_MAX_CONCURRENT_PER_USER` is 0 (see [Queue and connection gauge](#queue-and-connection-gauge)).

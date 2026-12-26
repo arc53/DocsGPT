@@ -12,8 +12,8 @@ export default function DockedPanelDemo() {
     <div className="relative flex h-96 overflow-hidden rounded-xl border">
       <div className="flex min-w-0 flex-1 flex-col items-start gap-3 p-6">
         <p className="text-muted-foreground text-sm">
-          The page stays live beside a docked panel: no scrim. Expand steps
-          compact, half and full.
+          Drag the left edge to resize. Expand fills the available space and
+          Collapse restores the previous width.
         </p>
         {!dockedPanelOpen ? (
           <Button variant="outline" onClick={() => setDockedPanelOpen(true)}>
@@ -23,7 +23,7 @@ export default function DockedPanelDemo() {
       </div>
       <SidePanel
         variant="docked"
-        expandable="design-demo"
+        surface="design-demo"
         open={dockedPanelOpen}
         onOpenChange={setDockedPanelOpen}
       >

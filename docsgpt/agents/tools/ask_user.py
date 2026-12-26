@@ -126,6 +126,36 @@ def question_payload(call: Mapping[str, Any]) -> Dict[str, Any]:
     return {"message": message, "questions": questions or []}
 
 
+def pending_call_card(call: Mapping[str, Any]) -> Dict[str, Any]:
+    """Project only the fields of a pending call shown in a live or reopened chat.
+
+    Args:
+        call: A pending call from the executor or its saved continuation.
+
+    Returns:
+        The tool_call event data, without provider and execution state.
+    """
+    card = {
+        "tool_name": call.get("tool_name"),
+        "call_id": call.get("call_id"),
+        "action_name": call.get("llm_name") or call.get("name") or call.get("action_name"),
+        "arguments": call.get("arguments") or {},
+        "status": call.get("pause_type"),
+    }
+    for key in (
+        "device_id", "secret_refs", "secret_ref_labels", "connection_required",
+        "connector_key", "connector_name", "access",
+    ):
+        if call.get(key):
+            card[key] = call[key]
+    if call.get("sent_arguments") is not None:
+        card["sent_arguments"] = call["sent_arguments"]
+    if is_awaiting_answer(call):
+        card.update(question_payload(call))
+        card["arguments"] = question_payload(call)
+    return card
+
+
 def client_pending_call(call: Any) -> Any:
     """A pending call as clients receive it (``tool_calls_pending``).
 

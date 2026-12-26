@@ -9,7 +9,7 @@ Covers every operation the legacy Mongo code performs on
 4. ``update_one`` in tools/routes.py and mcp.py (update fields)
 5. ``delete_one`` in tools/routes.py (delete)
 6. ``find`` by user+status in stream_processor.py and tool_executor.py (active tools)
-7. ``find_one`` by user+name in mcp.py (upsert check)
+7. Look up personal MCP tools by owner and full server address.
 """
 
 from __future__ import annotations
@@ -120,39 +120,53 @@ class UserToolsRepository:
         )
         return row_to_dict(result.fetchone())
 
-    def get(self, tool_id: str, user_id: str) -> Optional[dict]:
+    def get(self, tool_id: str, user_id: str, *, for_update: bool = False) -> Optional[dict]:
+        """Fetch a user's tool; ``for_update`` row-locks it until the transaction ends.
+
+        Args:
+            tool_id: The tool's id.
+            user_id: Its owner.
+            for_update: Lock the row, so no other save changes it before this transaction's write.
+
+        Returns:
+            The row, or None when the user has no such tool.
+        """
+        sql = "SELECT * FROM user_tools WHERE id = CAST(:id AS uuid) AND user_id = :user_id"
         result = self._conn.execute(
-            text("SELECT * FROM user_tools WHERE id = CAST(:id AS uuid) AND user_id = :user_id"),
+            text(sql + (" FOR UPDATE" if for_update else "")),
             {"id": tool_id, "user_id": user_id},
         )
         row = result.fetchone()
         return row_to_dict(row) if row is not None else None
 
     def get_by_legacy_id(
-        self, legacy_mongo_id: str, user_id: Optional[str] = None,
+        self, legacy_mongo_id: str, user_id: Optional[str] = None, *, for_update: bool = False,
     ) -> Optional[dict]:
-        """Fetch a user_tool by the original Mongo ObjectId string."""
+        """Fetch a user_tool by the original Mongo ObjectId string; ``for_update`` row-locks it."""
         legacy_mongo_id = str(legacy_mongo_id) if legacy_mongo_id is not None else None
         sql = "SELECT * FROM user_tools WHERE legacy_mongo_id = :legacy_id"
         params: dict = {"legacy_id": legacy_mongo_id}
         if user_id is not None:
             sql += " AND user_id = :user_id"
             params["user_id"] = user_id
+        if for_update:
+            sql += " FOR UPDATE"
         result = self._conn.execute(text(sql), params)
         row = result.fetchone()
         return row_to_dict(row) if row is not None else None
 
-    def get_any(self, tool_id: str, user_id: str) -> Optional[dict]:
+    def get_any(self, tool_id: str, user_id: str, *, for_update: bool = False) -> Optional[dict]:
         """Resolve a user_tool by PG UUID or legacy Mongo ObjectId string.
 
         Cutover helper: route handlers may receive either shape from
         older clients. Always returns a row scoped to ``user_id``.
+        ``for_update`` row-locks it until the transaction ends.
         """
         if looks_like_uuid(tool_id):
-            row = self.get(tool_id, user_id)
+            row = self.get(tool_id, user_id, for_update=for_update)
             if row is not None:
                 return row
-        return self.get_by_legacy_id(tool_id, user_id)
+        return self.get_by_legacy_id(tool_id, user_id, for_update=for_update)
 
     def get_by_id(self, tool_id: str) -> Optional[dict]:
         """Fetch a user_tool by id with NO ownership scoping.
@@ -252,8 +266,52 @@ class UserToolsRepository:
         )
         return [row_to_dict(r) for r in result.fetchall()]
 
+    def lock_server_save(self, user_id: str, server_url: Optional[str]) -> None:
+        """Hold one owner's saves of one MCP server address one after the other until the transaction ends.
+
+        A save of a server with no tool id looks the tool up by its address and
+        adds one when none is found; two overlapping saves would each find none
+        and add a tool each. Taken before that lookup, this lock makes the second
+        save wait, so its lookup sees the tool the first one committed.
+
+        Args:
+            user_id: The tool's owner.
+            server_url: The server address the save looks the tool up by.
+        """
+        self._conn.execute(
+            text("SELECT pg_advisory_xact_lock(hashtextextended(:key, 0))"),
+            {"key": f"user_tools:mcp_server:{user_id}:{server_url or ''}"},
+        )
+
+    def find_mcp_servers(self, user_id: str, server_url: str) -> list[dict]:
+        """List the owner's matching MCP tools for the add-server choice.
+
+        Args:
+            user_id: Personal owner, excluding tools shared with them.
+            server_url: Full address. Paths and query parameters can select different projects.
+
+        Returns:
+            Matching names, addresses and IDs in stable order, without stored credentials.
+        """
+        result = self._conn.execute(
+            text(
+                "SELECT id, custom_name, display_name FROM user_tools "
+                "WHERE user_id = :user_id AND name = 'mcp_tool' "
+                "AND btrim(config->>'server_url') = :server_url ORDER BY created_at, id"
+            ),
+            {"user_id": user_id, "server_url": server_url},
+        )
+        return [
+            {
+                "id": str(row.id),
+                "display_name": row.custom_name or row.display_name or server_url,
+                "server_url": server_url,
+            }
+            for row in result
+        ]
+
     def find_by_user_and_name(self, user_id: str, name: str) -> Optional[dict]:
-        """Used by the MCP save flow to decide between insert and update."""
+        """Return a tool of this type, for example when seeding built-in tools."""
         result = self._conn.execute(
             text(
                 "SELECT * FROM user_tools "

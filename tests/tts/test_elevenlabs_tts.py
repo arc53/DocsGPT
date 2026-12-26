@@ -7,7 +7,7 @@ import pytest
 from docsgpt.core.settings import Settings
 from docsgpt.tts.elevenlabs import ElevenlabsTTS
 
-DEFAULT_VOICE_ID = "nPczCjzI2devNBz1zQrb"
+DEFAULT_VOICE_ID = "8dEUmyPMdDdK91vboYih"
 
 
 @pytest.fixture

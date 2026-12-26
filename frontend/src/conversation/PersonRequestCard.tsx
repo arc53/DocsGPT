@@ -1,10 +1,11 @@
+import { StatusTag } from '@/components/ui/status-mark';
+import { StatusMark } from '@/components/ui/status-mark';
 import type { TFunction } from 'i18next';
 import { ChevronDown, Hourglass, UserCheck } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Alert, AlertDescription } from '../components/ui/alert';
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { IconButton } from '../components/ui/icon-button';
 import type { ActiveState } from '../models/misc';
@@ -324,40 +325,34 @@ function ChatRequestCard({
           leading={<RequestTile />}
           title={view.title}
           state={
-            // On a phone the Badge would squeeze the title: an amber dot
-            // there, its words kept for screen readers (DESIGN.md › Button,
-            // a label that doesn't fit beside a name on a phone).
             <>
-              <Badge variant="warning" className="hidden sm:inline-flex">
-                {t('conversation.personRequest.needsYourAnswer')}
-              </Badge>
-              <span
-                data-testid="person-request-state-dot"
-                className="flex shrink-0 items-center sm:hidden"
-              >
-                <span
-                  aria-hidden
-                  className="bg-warning size-2 shrink-0 rounded-full"
-                />
-                <span className="sr-only">
-                  {t('conversation.personRequest.needsYourAnswer')}
-                </span>
-              </span>
+              <StatusTag
+                className="hidden sm:inline-flex"
+                level="warning"
+                label={t('conversation.personRequest.needsYourAnswer')}
+              />
+              <StatusMark
+                className="sm:hidden"
+                level="warning"
+                label={t('conversation.personRequest.needsYourAnswer')}
+              />
             </>
           }
           actions={
             canAnswer &&
             answers.length > 0 && (
               <>
-                {answers.map((option, index) => (
+                {answers.map((option) => (
                   <Button
+                    place="row"
                     key={option.sourceHandle}
                     type="button"
-                    // The first answer is the primary one (answers are free labels).
-                    variant={index === 0 ? 'default' : 'outline'}
-                    size="xs"
-                    shape="pill"
-                    className="max-w-full min-w-0"
+                    variant="outline"
+                    className={
+                      answers.length > 2
+                        ? 'w-full min-w-0'
+                        : 'max-w-full min-w-0'
+                    }
                     loading={chat.pending === option.sourceHandle}
                     disabled={
                       chat.pending !== null &&
@@ -365,14 +360,15 @@ function ChatRequestCard({
                     }
                     onClick={() => void send(option.sourceHandle)}
                   >
-                    <span className="truncate">{option.label}</span>
+                    <span className="truncate" title={option.label}>
+                      {option.label}
+                    </span>
                   </Button>
                 ))}
                 <IconButton
+                  place="row"
                   label={t('conversation.toolApproval.details')}
                   variant="ghost-muted"
-                  size="icon-xs"
-                  shape="pill"
                   aria-expanded={detailsOpen}
                   onClick={() => setDetailsOpen(!detailsOpen)}
                 >
@@ -519,6 +515,9 @@ function RequestRecord({
       : FAILED_ENDS.has(reason)
         ? reason
         : 'resume_failed';
+  const modelUnavailable =
+    reason === 'resume_failed' &&
+    view.run_ended?.error_code === 'model_unavailable';
   return (
     <div
       ref={ref}
@@ -552,7 +551,9 @@ function RequestRecord({
         {failure && (
           <Alert variant="destructive" role="status" className="mt-1.5">
             <AlertDescription>
-              {t(`conversation.personRequest.runEnded.${failure}`)}
+              {modelUnavailable
+                ? t('conversation.errors.modelUnavailable')
+                : t(`conversation.personRequest.runEnded.${failure}`)}
             </AlertDescription>
           </Alert>
         )}

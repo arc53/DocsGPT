@@ -1,14 +1,13 @@
+import { connectionStatus } from '@/connectors/connectionStatus';
+import { ACTIONS } from '@/components/ui/actions';
+import { BookOpen, RotateCw, Unplug, X } from 'lucide-react';
 import {
-  BookOpen,
-  Pencil,
-  Plus,
-  RefreshCw,
-  RotateCw,
-  Trash2,
-  Unplug,
-  X,
-} from 'lucide-react';
-import { useCallback, useEffect, useRef, useState } from 'react';
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
 import { useDispatch, useSelector } from 'react-redux';
@@ -16,9 +15,8 @@ import { useNavigate } from 'react-router-dom';
 
 import connectorsService from '../api/services/connectorsService';
 import userService from '../api/services/userService';
-import { Alert, AlertAction, AlertDescription } from '../components/ui/alert';
+import { Alert, AlertDescription } from '../components/ui/alert';
 import { Avatar } from '../components/ui/avatar';
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Card } from '../components/ui/card';
 import { ActionMenu, type MenuOption } from '../components/ui/dropdown-menu';
@@ -36,7 +34,7 @@ import { SettingRow, SettingRows } from '../components/ui/setting-row';
 import { Switch } from '../components/ui/switch';
 import { PanelBody, PanelHeader, SidePanel } from '../components/ui/side-panel';
 import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group';
-import { Spinner } from '../components/ui/spinner';
+import { StatusTag } from '../components/ui/status-mark';
 import { showActionToast } from '../notifications/actionToastSlice';
 import type { SSEEvent } from '../notifications/notificationsSlice';
 import ConfirmationModal from '../modals/ConfirmationModal';
@@ -74,6 +72,7 @@ import {
   connectorName,
   isKeyHint,
 } from './i18n';
+import { suggestsSse } from './connectionErrors';
 import { requestSync, syncRefusal } from './syncRefusal';
 import {
   connectedByText,
@@ -94,38 +93,9 @@ import type {
   ConnectionDetail,
   ConnectionSource,
   ConnectionTool,
-  ConnectionStatus,
   ConnectorDefinition,
 } from './types';
 import type { LaunchOptions } from './useConnectorLauncher';
-
-const STATUS_VARIANT: Record<
-  ConnectionStatus,
-  'success' | 'warning' | 'neutral' | 'destructive'
-> = {
-  connected: 'success',
-  reconnect_needed: 'warning',
-  // A team's account nobody can use until an Admin reconnects it.
-  paused: 'warning',
-  disconnected: 'neutral',
-  error: 'warning',
-  pending: 'neutral',
-};
-
-/**
- * An account's state: an expired or failing sign-in is one word, Reconnect,
- * as on every other connector surface.
- */
-function StatusBadge({ detail }: { detail: ConnectionDetail }) {
-  const { t } = useTranslation();
-  return (
-    <Badge variant={STATUS_VARIANT[detail.status]}>
-      {connectionNeedsSignIn(detail)
-        ? t('settings.connectors.status.reconnect')
-        : t(`settings.connectors.connectionStatus.${detail.status}`)}
-    </Badge>
-  );
-}
 
 /**
  * What identifies an account under the name it was given, as the Tools
@@ -585,6 +555,8 @@ function AccountRow({
 >) {
   const { t } = useTranslation();
   const broken = connectionNeedsSignIn(detail);
+  const problem = useProblem();
+  const paused = isConnectionPaused(detail);
   // Reconnect, rename, disconnect and remove are the account's managers'
   // (a team's Admins); anyone else only reads the row.
   const canManage = view.can(detail, 'manage');
@@ -592,11 +564,23 @@ function AccountRow({
   const connectedBy = connectedByText(t, detail, view.me);
   const menu: MenuOption[] = [
     {
-      icon: Pencil,
+      icon: ACTIONS.edit.icon,
       label: t('settings.connectors.detail.rename'),
       onClick: () => onRename(detail),
     },
   ];
+  // An account can still be connected when a server has changed transport.
+  if (
+    detail.status === 'connected' &&
+    detail.connector_key === 'custom_mcp' &&
+    detail.tools.some((tool) => tool.mcp_config?.server_url)
+  ) {
+    menu.push({
+      icon: ACTIONS.reconnect.icon,
+      label: t('settings.connectors.status.reconnect'),
+      onClick: () => onReconnect(detail),
+    });
+  }
   // Disconnect only forgets the sign-in (Reconnect undoes it), so it is an
   // ordinary item; Remove deletes, after a rule.
   if (detail.status !== 'disconnected') {
@@ -607,11 +591,10 @@ function AccountRow({
     });
   }
   menu.push({
-    icon: Trash2,
+    icon: ACTIONS.delete.icon,
     label: t('settings.connectors.detail.remove'),
     onClick: () => onRemove(detail),
     variant: 'destructive',
-    separatorBefore: true,
   });
 
   return (
@@ -625,7 +608,7 @@ function AccountRow({
             type="button"
             data-account-select=""
             aria-current={selected ? 'true' : undefined}
-            className="block max-w-full cursor-pointer truncate text-left outline-none after:absolute after:inset-0"
+            className="block max-w-full cursor-pointer text-left wrap-anywhere outline-none after:absolute after:inset-0"
             onClick={onSelect}
           >
             {title}
@@ -634,29 +617,45 @@ function AccountRow({
           title
         )
       }
+      wrap
       description={
-        [detail.account_name ? accountIdentity(t, detail) : '', connectedBy]
-          .filter(Boolean)
-          .join(' · ') ||
-        (!broken && detail.last_error ? (
-          <span title={detail.last_error}>{detail.last_error}</span>
-        ) : undefined)
-      }
-      trailing={
-        <div className="relative z-10 flex shrink-0 items-center gap-2">
-          <StatusBadge detail={detail} />
-          {canManage && !broken && detail.status !== 'connected' && (
+        <span className="mt-1 flex min-w-0 flex-wrap items-center gap-1">
+          <span className="relative z-10 inline-flex max-w-full">
+            <StatusTag
+              {...connectionStatus(t, detail.status)}
+              hint={detail.last_error || undefined}
+            />
+          </span>
+          {[detail.account_name ? accountIdentity(t, detail) : '', connectedBy]
+            .filter(Boolean)
+            .join(' · ')}
+          {broken && <span className="basis-full">{problem(detail)}</span>}
+          {paused && (
+            <span className="basis-full">
+              {connectionPauseText(t, detail, view)}{' '}
+              {t(
+                canManage
+                  ? 'settings.connectors.team.pausedHintAdmin'
+                  : 'settings.connectors.team.pausedHintMember',
+              )}
+            </span>
+          )}
+          {canManage && detail.status !== 'connected' && (
             <Button
+              place="row"
+              className="relative z-10 mt-1"
               type="button"
-              size="sm"
-              shape="pill"
               variant="outline"
               onClick={() => onReconnect(detail)}
             >
-              <RefreshCw />
+              <ACTIONS.reconnect.icon aria-hidden />
               {t('settings.connectors.status.reconnect')}
             </Button>
           )}
+        </span>
+      }
+      trailing={
+        <div className="relative z-10 flex shrink-0 items-center gap-2">
           {canManage && (
             <ActionMenu
               triggerLabel={t('settings.connectors.detail.accountMenu')}
@@ -672,6 +671,49 @@ function AccountRow({
         <div className="has-[[data-account-select]:focus-visible]:ring-ring/50 relative has-[[data-account-select]:focus-visible]:ring-3 has-[[data-account-select]:focus-visible]:ring-inset" />
       ) : undefined}
     </ListRow>
+  );
+}
+
+/** As on the source card, include a schedule only when it has one. */
+function lastSyncText(t: TFunction, source: ConnectionSource) {
+  if (!source.last_sync) return;
+  const when =
+    formatRelative(source.last_sync) ?? formatDateTime(source.last_sync);
+  return source.sync_frequency && source.sync_frequency !== 'never'
+    ? t('settings.sources.website.synced', {
+        frequency: t(
+          `settings.sources.syncFrequency.${source.sync_frequency}`,
+          {
+            defaultValue: source.sync_frequency,
+          },
+        ),
+        when,
+        interpolation: { escapeValue: false },
+      })
+    : t('settings.connectors.detail.lastSync', {
+        when,
+        interpolation: { escapeValue: false },
+      });
+}
+
+/** Status below the source name leaves the whole row width for the name. */
+function SyncDescription({
+  status,
+  text,
+}: {
+  status: ReactNode;
+  text?: string;
+}) {
+  if (!status && !text) return null;
+  return (
+    <span className="flex flex-wrap items-center gap-1">
+      {status}
+      {text && (
+        <span className="truncate" title={text}>
+          {text}
+        </span>
+      )}
+    </span>
   );
 }
 
@@ -712,22 +754,27 @@ function AccountContent({
   // only whoever connected it browses it to choose what to sync.
   const canManage = view.can(detail, 'manage');
   const canSyncNow = view.can(detail, 'sync');
-  const canPick = view.can(detail, 'pick');
+  const connected = detail.status === 'connected';
+  const canPick = connected && view.can(detail, 'pick');
   const canAddTools =
     canManage &&
     recreatesTools(connector) &&
     detail.tools.length === 0 &&
-    detail.status === 'connected';
+    connected;
   const canSync = connector.setup.sync !== 'off' && !!connector.sync_ingestor;
-  const connected = detail.status === 'connected';
   // An Admin who didn't connect it learns who can choose what it syncs.
+  const ownerName = detail.connected_by?.label || detail.connected_by?.user_id;
   const pickerOwner =
-    canManage && !canPick && connected && detail.connected_by
+    canManage &&
+    !canPick &&
+    connected &&
+    ownerName &&
+    detail.connected_by?.user_id !== view.me
       ? t('settings.connectors.team.pickerOwnerOnly', {
-          name: detail.connected_by.label || detail.connected_by.user_id,
+          name: ownerName,
           interpolation: { escapeValue: false },
         })
-      : '';
+      : undefined;
   const hasSources =
     detail.sources.length + indexing.length + failedFirst.length > 0;
   const isMcp = detail.tools.some((tool) => tool.name === 'mcp_tool');
@@ -783,17 +830,16 @@ function AccountContent({
             as="h4"
             size="xs"
             title={t('settings.connectors.detail.sources')}
-            description={pickerOwner || undefined}
+            description={hasSources ? pickerOwner : undefined}
             actions={
-              canPick && connected && hasSources ? (
+              canPick && hasSources ? (
                 <Button
                   type="button"
-                  variant="link"
-                  size="sm"
-                  className="-mr-2.5"
+                  variant="outline"
+                  place="row"
                   onClick={() => onSyncMore(detail)}
                 >
-                  <Plus />
+                  <ACTIONS.add.icon aria-hidden />
                   {t('settings.connectors.detail.syncMore')}
                 </Button>
               ) : undefined
@@ -804,19 +850,23 @@ function AccountContent({
               size="sm"
               illustration="none"
               title={t('settings.connectors.detail.noSources')}
-              description={t('settings.connectors.detail.noSourcesHint', {
-                name: connectorName(t, connector),
-                interpolation: { escapeValue: false },
-              })}
+              description={
+                canPick
+                  ? t('settings.connectors.detail.noSourcesHint', {
+                      name: connectorName(t, connector),
+                      interpolation: { escapeValue: false },
+                    })
+                  : pickerOwner
+              }
               action={
-                canPick && connected ? (
+                canPick ? (
                   <Button
+                    place="row"
                     type="button"
                     variant="outline"
-                    size="sm"
-                    shape="pill"
                     onClick={() => onSyncMore(detail)}
                   >
+                    <ACTIONS.syncNow.icon />
                     {t('settings.connectors.syncContent')}
                   </Button>
                 ) : undefined
@@ -832,37 +882,39 @@ function AccountContent({
                   <ListRow
                     key={sync.id}
                     title={sync.name}
-                    description={t(
-                      'settings.connectors.detail.firstSyncStarted',
-                      {
-                        time: formatRelative(sync.startedAt) ?? '',
-                        interpolation: { escapeValue: false },
-                      },
-                    )}
-                    trailing={
-                      failed ? (
-                        <>
-                          <Badge variant="destructive">
-                            {t('settings.sources.ingestFailed')}
-                          </Badge>
-                          <IconButton
-                            variant="ghost-on-accent"
-                            size="icon-xs"
-                            icon={X}
-                            label={t(
-                              'settings.connectors.detail.dismissFailedSync',
-                              {
-                                name: sync.name,
-                                interpolation: { escapeValue: false },
-                              },
-                            )}
-                            onClick={() => dispatch(syncForgotten([sync.id]))}
+                    description={
+                      <SyncDescription
+                        status={
+                          <StatusTag
+                            level={failed ? 'danger' : 'progress'}
+                            label={
+                              failed
+                                ? t('settings.sources.ingestFailed')
+                                : t('settings.sources.ingestProcessing')
+                            }
                           />
-                        </>
-                      ) : (
-                        <Badge variant="neutral">
-                          {t('settings.connectors.detail.indexing')}
-                        </Badge>
+                        }
+                        text={t('settings.connectors.detail.firstSyncStarted', {
+                          time: formatRelative(sync.startedAt) ?? '',
+                          interpolation: { escapeValue: false },
+                        })}
+                      />
+                    }
+                    trailing={
+                      failed && (
+                        <IconButton
+                          place="row"
+                          variant="ghost-on-accent"
+                          icon={X}
+                          label={t(
+                            'settings.connectors.detail.dismissFailedSync',
+                            {
+                              name: sync.name,
+                              interpolation: { escapeValue: false },
+                            },
+                          )}
+                          onClick={() => dispatch(syncForgotten([sync.id]))}
+                        />
                       )
                     }
                   />
@@ -879,49 +931,36 @@ function AccountContent({
                         type="button"
                         data-source-open=""
                         title={source.name}
-                        className="block max-w-full cursor-pointer truncate text-left outline-none after:absolute after:inset-0"
+                        className="block max-w-full cursor-pointer text-left wrap-anywhere outline-none after:absolute after:inset-0"
                         onClick={() => openSource(source)}
                       >
                         {source.name}
                       </button>
                     }
-                    // Worded as on the source's card: "Weekly · synced 2 days
-                    // ago", or just when it last synced off a schedule.
                     description={
-                      !source.last_sync
-                        ? undefined
-                        : source.sync_frequency &&
-                            source.sync_frequency !== 'never'
-                          ? t('settings.sources.website.synced', {
-                              frequency: t(
-                                `settings.sources.syncFrequency.${source.sync_frequency}`,
-                                { defaultValue: source.sync_frequency },
-                              ),
-                              when:
-                                formatRelative(source.last_sync) ??
-                                formatDateTime(source.last_sync),
-                              interpolation: { escapeValue: false },
-                            })
-                          : t('settings.connectors.detail.lastSync', {
-                              when:
-                                formatRelative(source.last_sync) ??
-                                formatDateTime(source.last_sync),
-                              interpolation: { escapeValue: false },
-                            })
+                      <SyncDescription
+                        status={
+                          syncingIds.includes(source.id) ? (
+                            <StatusTag
+                              level="progress"
+                              label={t(
+                                'settings.connectors.detail.syncStarting',
+                              )}
+                            />
+                          ) : (
+                            source.sync_state === 'paused_reconnect' && (
+                              <StatusTag
+                                level="warning"
+                                label={t('settings.connectors.detail.paused')}
+                              />
+                            )
+                          )
+                        }
+                        text={lastSyncText(t, source)}
+                      />
                     }
                     trailing={
                       <div className="relative z-10 flex shrink-0 items-center gap-2">
-                        {source.sync_state === 'paused_reconnect' && (
-                          <Badge variant="warning">
-                            {t('settings.connectors.detail.paused')}
-                          </Badge>
-                        )}
-                        {syncingIds.includes(source.id) && (
-                          <Spinner
-                            size="xs"
-                            label={t('settings.connectors.detail.syncStarting')}
-                          />
-                        )}
                         <ActionMenu
                           triggerLabel={t(
                             'settings.connectors.detail.sourceMenu',
@@ -950,9 +989,8 @@ function AccountContent({
             actions={
               <Button
                 type="button"
-                variant="link"
-                size="sm"
-                className="-mr-2.5"
+                variant="outline"
+                place="row"
                 loading={addingTools}
                 onClick={() => {
                   setAddingTools(true);
@@ -962,7 +1000,7 @@ function AccountContent({
                     .finally(() => setAddingTools(false));
                 }}
               >
-                <Plus />
+                <ACTIONS.add.icon aria-hidden />
                 {t('settings.connectors.detail.addTools')}
               </Button>
             }
@@ -990,16 +1028,15 @@ function AccountContent({
               canManage && isMcp && detail.status === 'connected' ? (
                 <Button
                   type="button"
-                  variant="link"
-                  size="sm"
-                  className="-mr-2.5"
+                  variant="outline"
+                  place="row"
                   loading={refreshing}
                   onClick={() => {
                     setRefreshing(true);
                     onRefreshTools(detail).finally(() => setRefreshing(false));
                   }}
                 >
-                  <RotateCw />
+                  <ACTIONS.syncNow.icon aria-hidden />
                   {t('settings.connectors.detail.refreshTools')}
                 </Button>
               ) : undefined
@@ -1076,7 +1113,7 @@ function ServiceSection({
   onConnect: () => void;
 } & AccountHandlers) {
   const { t } = useTranslation();
-  const problem = useProblem();
+
   const shown = shownAccount(accounts, picked);
   const selectable = accounts.length > 1;
   // In a team, every connect here is for the team, and says so.
@@ -1094,12 +1131,11 @@ function ServiceSection({
               canConnect && service.available && accounts.length > 0 ? (
                 <Button
                   type="button"
-                  variant="link"
-                  size="sm"
-                  className="-mr-2.5"
+                  variant="outline"
+                  place="row"
                   onClick={onConnect}
                 >
-                  <Plus />
+                  <ACTIONS.add.icon aria-hidden />
                   {forTeam
                     ? t('settings.connectors.team.connectForTeam')
                     : t('settings.connectors.detail.connectAnother')}
@@ -1121,7 +1157,7 @@ function ServiceSection({
               title={t('settings.connectors.detail.noAccounts')}
               action={
                 canConnect && service.available ? (
-                  <Button type="button" shape="pill" onClick={onConnect}>
+                  <Button place="row" type="button" onClick={onConnect}>
                     {forTeam
                       ? t('settings.connectors.team.connectForTeam')
                       : t('settings.connectors.status.connect')}
@@ -1149,44 +1185,6 @@ function ServiceSection({
               ))}
             </ListRows>
           </Card>
-        )}
-        {/* An expired or failing sign-in gets its own box under the list,
-            with room to say what happened at any width. */}
-        {/* A team's paused account: why, and what can be done about it. */}
-        {shown && isConnectionPaused(shown) && (
-          <Alert variant="warning">
-            <AlertDescription>
-              <p>
-                {connectionPauseText(t, shown, view)}{' '}
-                {view.can(shown, 'manage') ? (
-                  <>
-                    {t('settings.connectors.team.pausedHintAdmin')}{' '}
-                    <AlertAction onClick={() => handlers.onReconnect(shown)}>
-                      {t('settings.connectors.status.reconnect')}
-                    </AlertAction>
-                  </>
-                ) : (
-                  t('settings.connectors.team.pausedHintMember')
-                )}
-              </p>
-            </AlertDescription>
-          </Alert>
-        )}
-        {shown && connectionNeedsSignIn(shown) && (
-          <Alert variant="warning">
-            {/* The provider's own message stays on hover, for debugging.
-                Reconnect fixes it: a link at the end of the text. */}
-            <AlertDescription title={shown.last_error ?? undefined}>
-              <p>
-                {problem(shown)}{' '}
-                {view.can(shown, 'manage') && (
-                  <AlertAction onClick={() => handlers.onReconnect(shown)}>
-                    {t('settings.connectors.status.reconnect')}
-                  </AlertAction>
-                )}
-              </p>
-            </AlertDescription>
-          </Alert>
         )}
       </div>
       {shown && (
@@ -1426,16 +1424,21 @@ export default function ConnectionDrawer({
     // through its own connector.
     const target = serviceOf(detail) ?? connector;
     const mcpTool = detail.tools.find((tool) => tool.name === 'mcp_tool');
+    const endpoint = mcpTool?.mcp_config?.server_url || detail.server_url;
     onConnect(target, {
       mode: 'reconnect',
       connectionId: detail.id,
       mcpServer:
-        mcpTool && detail.server_url
+        mcpTool && endpoint
           ? {
               id: mcpTool.id,
               displayName: mcpTool.display_name,
-              server_url: detail.server_url,
               auth_type: detail.auth_kind === 'mcp_oauth' ? 'oauth' : 'none',
+              ...mcpTool.mcp_config,
+              server_url: endpoint,
+              ...(detail.auth_kind === 'api_key' && {
+                has_encrypted_credentials: true,
+              }),
             }
           : undefined,
     });
@@ -1560,7 +1563,19 @@ export default function ConnectionDrawer({
             }
           : {
               variant: 'destructive',
-              message: t('settings.connectors.detail.refreshFailed'),
+              message: [
+                t('settings.connectors.detail.refreshFailed'),
+                ...(suggestsSse(data)
+                  ? [
+                      t('settings.connectors.detail.refreshFailedSseHint', {
+                        interpolation: { escapeValue: false },
+                        reconnect: t('settings.connectors.status.reconnect'),
+                        field: t('settings.tools.mcp.transport'),
+                        option: t('settings.tools.mcp.transports.sse'),
+                      }),
+                    ]
+                  : []),
+              ].join(' '),
             },
       ),
     );

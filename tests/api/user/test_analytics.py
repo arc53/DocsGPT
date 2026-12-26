@@ -5,6 +5,7 @@ Uses the ephemeral ``pg_conn`` fixture so analytics SQL runs against a real
 """
 
 import datetime
+import json
 from contextlib import contextmanager
 from unittest.mock import patch
 
@@ -63,7 +64,7 @@ class TestRangeForFilter:
 
     @pytest.mark.parametrize(
         "option",
-        ["last_hour", "last_24_hour", "last_7_days", "last_15_days", "last_30_days"],
+        ["last_hour", "last_24_hour", "last_7_days", "last_15_days", "last_30_days", "last_90_days"],
     )
     def test_returns_start_end_for_supported(self, option):
         from docsgpt.api.user.analytics.routes import _range_for_filter
@@ -73,6 +74,18 @@ class TestRangeForFilter:
         start, end, bucket_unit, pg_fmt = got
         assert start < end
         assert bucket_unit in {"minute", "hour", "day"}
+
+
+    def test_last_90_days_is_ninety_whole_days_by_day(self):
+        from docsgpt.api.user.analytics.routes import _range_for_filter
+
+        start, end, bucket_unit, pg_fmt = _range_for_filter("last_90_days")
+        today = datetime.datetime.now(datetime.timezone.utc).date()
+        assert start == datetime.datetime.combine(
+            today - datetime.timedelta(days=89), datetime.time.min, tzinfo=datetime.timezone.utc
+        )
+        assert end.date() == today and end.time() == datetime.time.max
+        assert (bucket_unit, pg_fmt) == ("day", "YYYY-MM-DD")
 
 
 class TestResolveAgent:
@@ -1199,6 +1212,155 @@ class TestUnifiedLogsWorkflowBranch:
         assert by_level["info"]["question"] == "My Flow"
 
 
+_PROMPT_PUBLIC = "Summarize: This step failed because its prompt uses a filter that doesn't exist."
+_PROMPT_DETAIL = "Summarize, prompt line 3. Unknown filter 'summarise'."
+_INLINE_DETAIL = "Summarize, prompt line 1. Undefined variable 'topic'."
+
+
+def _detail_steps():
+    """A failed step and a loop item (with its own failed step), each holding a prompt's detail."""
+    failed = {
+        "node_id": "summarize", "node_type": "agent", "status": "failed",
+        "error": _PROMPT_PUBLIC, "error_detail": _PROMPT_DETAIL,
+    }
+    loop = {
+        "node_id": "loop", "node_type": "loop", "status": "failed", "error": _PROMPT_PUBLIC,
+        "items": [{
+            "item_index": 0, "status": "failed", "error": _PROMPT_PUBLIC, "error_detail": _PROMPT_DETAIL,
+            "steps": [dict(failed, node_id="body")],
+        }],
+    }
+    return [failed, loop]
+
+
+def _logged_details(steps):
+    """Every error_detail in a Logs row's steps: step, loop item and the item's steps."""
+    found = []
+    for step in steps or []:
+        found.append(step.get("error_detail"))
+        for item in step.get("items") or []:
+            found.append(item.get("error_detail"))
+            found.extend(sub.get("error_detail") for sub in item.get("steps") or [])
+    return [d for d in found if d is not None]
+
+
+class TestLogsWorkflowErrorDetail:
+    """A failed step prompt's detail quotes the workflow's prompt source: the Logs view keeps it only for a
+    reader who may open the workflow, and gives anyone else the step's public error alone."""
+
+    def _flow(self, pg_conn, owner="wf-owner"):
+        """The owner's workflow and the workflow agent that runs it."""
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+        from docsgpt.storage.db.repositories.workflows import WorkflowsRepository
+
+        wf = str(WorkflowsRepository(pg_conn).create(owner, "Flow")["id"])
+        agent = AgentsRepository(pg_conn).create(
+            owner, "flow", "published", agent_type="workflow", workflow_id=wf, key="wf-detail-key",
+        )
+        return wf, str(agent["id"])
+
+    def _failed_run(self, pg_conn, wf, agent_id, starter):
+        import datetime as _dt
+
+        from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
+
+        now = _dt.datetime.now(_dt.timezone.utc)
+        WorkflowRunsRepository(pg_conn).create(
+            wf, starter, "failed", inputs={"query": "q", "agent_id": agent_id},
+            steps=_detail_steps(), started_at=now, ended_at=now,
+        )
+
+    def test_logs_strip_error_detail_for_an_ordinary_reader(self, app, pg_conn):
+        wf, agent_id = self._flow(pg_conn)
+        _share_with(pg_conn, "agent", agent_id, "wf-owner", "wf-viewer", "viewer")
+        self._failed_run(pg_conn, wf, agent_id, "wf-viewer")
+
+        logs = _post_logs(app, pg_conn, "wf-viewer", {"event_type": "workflow"}).json["logs"]
+
+        assert len(logs) == 1
+        steps = logs[0]["steps"]
+        assert _logged_details(steps) == []
+        assert steps[0]["error"] == _PROMPT_PUBLIC
+        assert steps[1]["items"][0]["error"] == _PROMPT_PUBLIC
+        assert steps[1]["items"][0]["steps"][0]["error"] == _PROMPT_PUBLIC
+        assert "workflow_id" not in logs[0]
+
+    def test_logs_keep_error_detail_for_a_reader_who_can_view_the_workflow(self, app, pg_conn):
+        wf, agent_id = self._flow(pg_conn)
+        self._failed_run(pg_conn, wf, agent_id, "wf-owner")
+        self._failed_run(pg_conn, wf, agent_id, "wf-owner")
+
+        logs = _post_logs(app, pg_conn, "wf-owner", {"event_type": "workflow"}).json["logs"]
+
+        assert [_logged_details(log["steps"]) for log in logs] == [[_PROMPT_DETAIL] * 3] * 2
+
+    def test_an_agent_editor_reading_its_logs_gets_the_detail(self, app, pg_conn):
+        wf, agent_id = self._flow(pg_conn)
+        _share_with(pg_conn, "agent", agent_id, "wf-owner", "wf-editor", "editor")
+        self._failed_run(pg_conn, wf, agent_id, "wf-owner")
+
+        logs = _post_logs(
+            app, pg_conn, "wf-editor", {"event_type": "workflow", "api_key_id": agent_id}
+        ).json["logs"]
+
+        assert [_logged_details(log["steps"]) for log in logs] == [[_PROMPT_DETAIL] * 3]
+
+    def test_a_token_without_workflows_read_gets_no_detail(self, app, pg_conn):
+        from docsgpt.api.user.analytics.routes import GetUserLogs
+
+        wf, agent_id = self._flow(pg_conn)
+        self._failed_run(pg_conn, wf, agent_id, "wf-owner")
+
+        def _logs(scopes):
+            with _patch_analytics_db(pg_conn), app.test_request_context(
+                "/api/get_user_logs", method="POST", json={"event_type": "workflow"}
+            ):
+                from flask import request
+
+                request.decoded_token = {"sub": "wf-owner", "auth_method": "pat", "scopes": scopes}
+                return GetUserLogs().post().json["logs"]
+
+        assert _logged_details(_logs(["analytics:read"])[0]["steps"]) == []
+        assert _logged_details(_logs(["analytics:read", "workflows:read"])[0]["steps"]) == [_PROMPT_DETAIL] * 3
+
+    def _saved_prompt_run(self, pg_conn, wf, agent_id):
+        """A failed run whose steps rendered the owner's private saved prompt, next to one inline step."""
+        import datetime as _dt
+
+        from docsgpt.storage.db.repositories.prompts import PromptsRepository
+        from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
+
+        prompt_id = str(PromptsRepository(pg_conn).create("wf-owner", "Private", "{{ foo secretword }}")["id"])
+        steps = _detail_steps()
+        steps[0]["error_prompt_id"] = prompt_id
+        item = steps[1]["items"][0]
+        item["error_prompt_id"] = prompt_id
+        item["steps"][0]["error_prompt_id"] = prompt_id
+        steps.append({
+            "node_id": "inline", "node_type": "agent", "status": "failed",
+            "error": _PROMPT_PUBLIC, "error_detail": _INLINE_DETAIL,
+        })
+        now = _dt.datetime.now(_dt.timezone.utc)
+        WorkflowRunsRepository(pg_conn).create(
+            wf, "wf-owner", "failed", inputs={"query": "q", "agent_id": agent_id},
+            steps=steps, started_at=now, ended_at=now,
+        )
+
+    def test_a_saved_prompts_detail_needs_access_to_that_prompt(self, app, pg_conn):
+        wf, agent_id = self._flow(pg_conn)
+        _share_with(pg_conn, "agent", agent_id, "wf-owner", "wf-editor", "editor")
+        self._saved_prompt_run(pg_conn, wf, agent_id)
+
+        editor = _post_logs(
+            app, pg_conn, "wf-editor", {"event_type": "workflow", "api_key_id": agent_id}
+        ).json["logs"]
+        owner = _post_logs(app, pg_conn, "wf-owner", {"event_type": "workflow"}).json["logs"]
+
+        assert [_logged_details(log["steps"]) for log in editor] == [[_INLINE_DETAIL]]
+        assert [_logged_details(log["steps"]) for log in owner] == [[_PROMPT_DETAIL] * 3 + [_INLINE_DETAIL]]
+        assert "error_prompt_id" not in json.dumps(editor + owner)
+
+
 class TestSharedAgentVisibility:
     """Per-agent dashboards show the agent's full traffic, including
     conversations a *shared* agent's callers create under their own
@@ -1497,6 +1659,38 @@ class TestConversationInsights:
         assert previous["sentiment"]["options"]["negative"]["expected"] == pytest.approx(0.7)
         assert data["totals"]["answer_status"]["n_turns"] == 2
 
+    @pytest.mark.parametrize(("retention", "kept"), [(14, True), (13, False)])
+    def test_no_previous_period_once_it_starts_before_retention(
+        self, app, pg_conn, analytics_on, monkeypatch, retention, kept
+    ):
+        """7 days compares with the 7 before, from midnight 13 days back: kept at 14 days of retention, partly
+        purged at 13, where a figure over what is left would mislead, so ``previous`` is null."""
+        from docsgpt.analytics import insights
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "ANALYTICS_RETENTION_DAYS", retention)
+        _labelled_conversation(pg_conn, "u-kept", ago_minutes=60 * 24 * 9)
+        data = _insights(app, pg_conn, "u-kept", {"filter_option": "last_7_days"}).json
+        assert data["success"] and data["enabled"]
+        assert data["retention_days"] == retention
+        if kept:
+            assert set(data["previous"]) == set(insights.PREVIOUS_LABELS)
+            assert data["previous"]["answer_status"]["n_turns"] == 2
+        else:
+            assert data["previous"] is None
+
+    def test_ninety_days_has_no_previous_period_at_the_default_retention(
+        self, app, pg_conn, analytics_on, monkeypatch
+    ):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "ANALYTICS_RETENTION_DAYS", 90)
+        _labelled_conversation(pg_conn, "u-ninety", ago_minutes=60 * 24 * 60)
+        data = _insights(app, pg_conn, "u-ninety", {"filter_option": "last_90_days"}).json
+        assert data["retention_days"] == 90
+        assert data["previous"] is None
+        assert data["totals"]["answer_status"]["n_turns"] == 2
+
     def test_answer_status_rates_are_over_requests(self, app, pg_conn, analytics_on):
         from docsgpt.analytics import calibration
 
@@ -1663,6 +1857,30 @@ class TestDocsGaps:
         assert page["source"] is None
         # the window before holds the 9-day-old conversation's two labelled turns
         assert data["previous_labelled"] == 2
+
+    @pytest.mark.parametrize(("retention", "kept"), [(14, True), (13, False)])
+    def test_no_previous_figures_once_the_period_before_starts_before_retention(
+        self, app, pg_conn, analytics_on, monkeypatch, retention, kept
+    ):
+        """7 days compares with the 7 before, from midnight 13 days back: kept at 14 days of retention, partly
+        purged at 13, where a change over what is left would mislead, so the previous figures are null (L54)."""
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "ANALYTICS_RETENTION_DAYS", retention)
+        install = [{"title": "Install", "source": "docs/install.md", "text": "x"}]
+        sure = {"docs missing": 0.9, "none": 0.1}
+        _labelled_conversation(pg_conn, "u-gap-kept", sources=install, gap=sure)
+        _labelled_conversation(pg_conn, "u-gap-kept", sources=install, gap=sure, ago_minutes=60 * 24 * 9)
+        data = _gaps(app, pg_conn, "u-gap-kept", {"filter_option": "last_7_days", "group_by": "page"}).json
+        assert data["success"] and data["enabled"]
+        [row] = data["rows"]
+        assert row["key"] == "docs/install.md" and row["expected_gaps"] == pytest.approx(1.8)
+        if kept:
+            assert data["previous_labelled"] == 2
+            assert row["previous_expected"] == pytest.approx(1.8)
+        else:
+            assert data["previous_labelled"] is None
+            assert row["previous_expected"] is None
 
     def test_page_groups_name_their_majority_source(self, app, pg_conn, analytics_on):
         import uuid

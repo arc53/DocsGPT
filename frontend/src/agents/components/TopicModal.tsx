@@ -2,34 +2,16 @@ import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { FormField } from '@/components/ui/form-field';
-import { Input } from '@/components/ui/input';
 import { Modal, ModalActions } from '@/components/ui/modal';
 import { SettingRow } from '@/components/ui/setting-row';
 import { Switch } from '@/components/ui/switch';
-import { Textarea } from '@/components/ui/textarea';
 
 import { formatCount } from '../../utils/dateTimeUtils';
-import {
-  descriptionMax,
-  nameTaken,
-  RESERVED_TOPIC_NAME,
-  TOPIC_NAME_MAX,
-  units,
-} from '../analyticsConfig';
+import { TOPIC_NAME_MAX } from '../analyticsConfig';
 import type { TopicFolder } from '../types';
+import { useTopicFields, type TopicText } from './useTopicFields';
 
-export type TopicDraft = {
-  name: string;
-  description: string;
-  overlap: boolean;
-};
-
-/** The description's counter shows past this share of its budget. */
-const COUNTER_FROM = 0.8;
-
-/** Length in code points, as the server counts a name. */
-const chars = (text: string) => Array.from(text).length;
+export type TopicDraft = TopicText & { overlap: boolean };
 
 type TopicModalProps = {
   /** The owner's topic being edited; left out to add one or edit a folder. */
@@ -77,10 +59,13 @@ export default function TopicModal({
   const { t } = useTranslation();
   const k = (key: string) => `agents.form.analytics.modal.${key}`;
   const overlapId = useId();
-  const [name, setName] = useState('');
-  const [description, setDescription] = useState('');
   const [overlap, setOverlap] = useState(false);
   const [submitted, setSubmitted] = useState(false);
+  const { fields, draft, setName, setDescription } = useTopicFields({
+    others,
+    overlap,
+    submitted,
+  });
 
   useEffect(() => {
     if (!open) return;
@@ -98,31 +83,7 @@ export default function TopicModal({
     setSubmitted(false);
     // The list doesn't change while the dialog is open, so the limits only
     // move between openings.
-  }, [open, item, folder, onePickFull, overlapFull]);
-
-  const trimmedName = name.trim();
-  const trimmedDescription = description.trim();
-  const nameError = !trimmedName
-    ? t('agents.form.analytics.errors.nameRequired')
-    : chars(trimmedName) > TOPIC_NAME_MAX
-      ? t('agents.form.analytics.errors.topicNameTooLong', {
-          max: formatCount(TOPIC_NAME_MAX),
-        })
-      : nameTaken(trimmedName, [RESERVED_TOPIC_NAME])
-        ? t('agents.form.analytics.errors.topicNameReserved')
-        : nameTaken(trimmedName, others)
-          ? t('agents.form.analytics.errors.topicNameTaken')
-          : null;
-  const max = descriptionMax(overlap);
-  const used = units(trimmedDescription);
-  const descriptionError =
-    used > max
-      ? t('agents.form.analytics.errors.topicDescriptionTooLong', {
-          max: formatCount(max),
-        })
-      : null;
-  // The budget shows only once it is close.
-  const showCount = used > COUNTER_FROM * max;
+  }, [open, item, folder, onePickFull, overlapFull, setName, setDescription]);
 
   // A kind that is full can't be picked; the switch stays on the other.
   const locked = overlap ? onePickFull : overlapFull;
@@ -135,8 +96,7 @@ export default function TopicModal({
 
   const submit = () => {
     setSubmitted(true);
-    if (nameError || descriptionError) return;
-    onSubmit({ name: trimmedName, description: trimmedDescription, overlap });
+    if (draft) onSubmit({ ...draft, overlap });
   };
 
   const editing = item !== undefined || folder !== undefined;
@@ -172,44 +132,7 @@ export default function TopicModal({
           submit();
         }}
       >
-        <FormField
-          label={t(k('name'))}
-          required
-          error={submitted ? nameError : undefined}
-        >
-          <Input
-            value={name}
-            placeholder={t(k('namePlaceholder'))}
-            onChange={(event) => setName(event.target.value)}
-          />
-        </FormField>
-        <FormField
-          label={t(k('description'))}
-          hint={
-            <>
-              {t(k('descriptionHint'))}
-              {showCount && (
-                <>
-                  {' '}
-                  <span className="tabular-nums">
-                    {t('agents.form.analytics.countOf', {
-                      count: formatCount(Math.ceil(used)),
-                      max: formatCount(max),
-                    })}
-                  </span>
-                </>
-              )}
-            </>
-          }
-          error={submitted ? descriptionError : undefined}
-        >
-          <Textarea
-            rows={3}
-            value={description}
-            placeholder={t(k('descriptionPlaceholder'))}
-            onChange={(event) => setDescription(event.target.value)}
-          />
-        </FormField>
+        {fields}
         {(overlapAllowed || item?.overlap) && (
           <SettingRow
             label={t(k('overlap'))}

@@ -38,6 +38,8 @@ const mockState = {
     sourceDocs: [],
     selectedAgent: null,
     prompts: [],
+    // The instance's per-turn limits (/api/config); null until it loads.
+    turnLimitDefaults: null as null | Record<string, number>,
   },
   agentPreview: { queries: [], status: 'idle' },
 };
@@ -65,6 +67,7 @@ const mocks = vi.hoisted(() => {
     ),
     tools: null as unknown[] | null,
     models: [] as unknown[],
+    hiddenModels: [] as unknown[],
     defaultModelId: '',
     connections: [] as unknown[],
     catalog: [] as unknown[],
@@ -78,7 +81,6 @@ const mocks = vi.hoisted(() => {
     reconnect: vi.fn(),
     signInOptions: null as null | { onNavigate?: (to: string) => void },
     toolsCalls: [] as number[],
-    fileUploadProps: null as null | { onUpload: (files: File[]) => void },
     addToolProps: null as null | {
       modalState: string;
       onToolsCreated: (ids: string[]) => void;
@@ -222,6 +224,7 @@ vi.mock('../api/services/modelService', () => ({
     getModels: () =>
       mocks.jsonResponse({
         models: mocks.models,
+        hidden_models: mocks.hiddenModels,
         default_model_id: mocks.defaultModelId,
       }),
     transformModels: (models: unknown[]) => models,
@@ -276,6 +279,7 @@ vi.mock('../components/MultiSelectPopover', () => ({
           data-item={item.id}
           data-description={item.description}
         >
+          {item.status}
           {item.descriptionNode}
           <button
             type="button"
@@ -372,17 +376,10 @@ vi.mock('../navigation/SectionPageHeader', () => ({
   CurrentSectionHeader: ({ title }: { title?: React.ReactNode }) =>
     title ? <h1>{title}</h1> : null,
 }));
-vi.mock('../components/FileUpload', () => ({
-  FileUpload: (props: { onUpload: (files: File[]) => void }) => {
-    mocks.fileUploadProps = props;
-    return null;
-  },
-}));
 vi.mock('../components/SourcesPopoverFooter', () => ({ default: () => null }));
 vi.mock('../components/ToolIcon', () => ({ default: () => null }));
 
 import NewAgent from './NewAgent';
-import { agentsListPath } from './paths';
 
 // The router's navigate and the location's state, for browser Back.
 const probe = {
@@ -530,6 +527,7 @@ describe('NewAgent form', () => {
     mocks.tools = null;
     mocks.models = [];
     mocks.defaultModelId = '';
+    mocks.hiddenModels = [];
     mocks.connections = [];
     mocks.catalog = [];
     media.isMobile = false;
@@ -638,7 +636,7 @@ describe('NewAgent form', () => {
       const add = Array.from(document.body.querySelectorAll('button')).find(
         (b) => b.textContent === 'settings.prompts.addPrompt',
       )!;
-      expect(add.getAttribute('data-variant')).toBe('outline-primary');
+      expect(add.getAttribute('data-variant')).toBe('outline');
       await click(rows[1] as HTMLElement);
       expect(trigger.textContent).toContain('Tone');
     } finally {
@@ -1024,7 +1022,7 @@ describe('NewAgent form', () => {
     expect(asked()).toBe(true);
   });
 
-  it('asks before the header Cancel leaves unsaved changes', async () => {
+  it('discards a new draft in place and clears dirty state', async () => {
     const where = { pathname: '' };
     function PathProbe() {
       where.pathname = useLocation().pathname;
@@ -1032,18 +1030,16 @@ describe('NewAgent form', () => {
     }
     await mountForm(root, 'new', { after: <PathProbe /> });
     await typeName('Support bot');
-    await click(buttonByText('agents.form.buttons.cancel'));
-    expect(asked()).toBe(true);
+    await click(buttonByText('actions.discard'));
+    expect(asked()).toBe(false);
     expect(where.pathname).toBe('/');
-    await click(
-      container.querySelector<HTMLElement>('[data-testid="confirm-delete"]')!,
-    );
-    expect(where.pathname).toBe(agentsListPath());
+    expect(nameInput(container).value).toBe('');
+    expect(buttonByText('actions.discard')).toBeUndefined();
   });
 
   // Asked mid-save, the prompt would still say the changes are lost once the
   // save has kept them.
-  it('holds the header Cancel while a save is out', async () => {
+  it('holds the header Discard while a save is out', async () => {
     let answer: (value: {
       ok: boolean;
       json: () => Promise<unknown>;
@@ -1056,16 +1052,176 @@ describe('NewAgent form', () => {
     );
     await render();
     await typeName('Support bot');
-    expect(buttonByText('agents.form.buttons.cancel').disabled).toBe(false);
+    expect(buttonByText('actions.discard').disabled).toBe(false);
     await pickMenuItem(container, 'agents.form.buttons.saveDraft');
-    expect(buttonByText('agents.form.buttons.cancel').disabled).toBe(true);
-    await click(buttonByText('agents.form.buttons.cancel'));
+    expect(buttonByText('actions.discard').disabled).toBe(true);
+    await click(buttonByText('actions.discard'));
     expect(asked()).toBe(false);
     await act(async () =>
       answer({ ok: true, json: () => Promise.resolve({ id: 'agent-9' }) }),
     );
-    expect(buttonByText('agents.form.buttons.cancel')).toBeUndefined();
+    expect(buttonByText('actions.discard')).toBeUndefined();
     expect(asked()).toBe(false);
+  });
+
+  const toggleModel = (id: string) =>
+    click(container.querySelector<HTMLButtonElement>(`[data-toggle="${id}"]`)!);
+  const defaultModel = () =>
+    container.querySelector<HTMLButtonElement>(
+      '[data-publish-blocker="defaultModel"] [role="combobox"]',
+    )!;
+  const chooseDefaultModel = async (name: string) => {
+    await act(async () => {
+      defaultModel().dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    await click(
+      Array.from(
+        document.querySelectorAll<HTMLElement>('[role="option"]'),
+      ).find((option) => option.textContent === name)!,
+    );
+  };
+
+  it.each(['', 'missing', 'docsgpt-local'])(
+    'keeps a new agent unselected when the server default is %s and accepts a deliberate choice',
+    async (defaultModelId) => {
+      mocks.models = [
+        { id: 'first', display_name: 'First model', provider: 'x' },
+        { id: 'alternate', display_name: 'Selected model', provider: 'y' },
+      ];
+      mocks.defaultModelId = defaultModelId;
+      await render();
+      const picker = container.querySelector(
+        '[data-title="agents.form.modelsPopup.title"]',
+      )!;
+      expect(picker.textContent).toContain(
+        'agents.form.placeholders.selectModels',
+      );
+      expect(container.textContent).not.toContain(
+        'agents.form.labels.defaultModel',
+      );
+      await toggleModel('alternate');
+      expect(picker.textContent).toContain('Selected model');
+      expect(picker.textContent).not.toContain('First model');
+      expect(defaultModel().textContent).toBe('Selected model');
+    },
+  );
+
+  it('lets a draft keep an alternative but requires a default before publishing it', async () => {
+    mocks.models = [
+      { id: 'docsgpt-local', display_name: 'Hosted DocsGPT' },
+      { id: 'alternate', display_name: 'Alternative' },
+    ];
+    mocks.defaultModelId = 'docsgpt-local';
+    await render();
+    await typeName('Support');
+    await type(
+      container.querySelector<HTMLTextAreaElement>(
+        'textarea[placeholder="agents.form.placeholders.describeAgent"]',
+      )!,
+      'Answers questions',
+    );
+    await toggleModel('alternate');
+    expect(defaultModel().textContent).toBe('Hosted DocsGPT');
+    await toggleModel('docsgpt-local');
+    const publish = () => buttonByText('agents.form.buttons.publish');
+    expect(publish().disabled).toBe(true);
+    expect(defaultModel().getAttribute('aria-invalid')).toBe('true');
+    await click(publish());
+    expect(mocks.createAgent).not.toHaveBeenCalled();
+
+    mocks.createAgent.mockImplementationOnce(() =>
+      jsonResponse({ id: 'agent-1' }),
+    );
+    await pickMenuItem(container, 'agents.form.buttons.saveDraft');
+    const draft = (mocks.createAgent.mock.calls[0] as unknown as [FormData])[0];
+    expect(draft.get('status')).toBe('draft');
+    expect(JSON.parse(String(draft.get('models')))).toEqual(['alternate']);
+    expect(draft.has('default_model_id')).toBe(false);
+    expect(publish().disabled).toBe(true);
+
+    await chooseDefaultModel('Alternative');
+    await click(publish());
+    const published = mocks.updateAgent.mock.calls[0][1];
+    expect(published.get('status')).toBe('published');
+    expect(JSON.parse(String(published.get('models')))).toEqual(['alternate']);
+    expect(published.get('default_model_id')).toBe('alternate');
+  });
+
+  it('requires a new default when an existing primary is removed and keeps the chosen replacement', async () => {
+    mocks.models = [
+      { id: 'docsgpt-local', display_name: 'Hosted DocsGPT' },
+      { id: 'first', display_name: 'First' },
+      { id: 'alternate', display_name: 'Alternative' },
+    ];
+    mocks.defaultModelId = 'docsgpt-local';
+    await renderEdit({
+      models: ['first', 'alternate'],
+      default_model_id: 'docsgpt-local',
+    });
+    await toggleModel('docsgpt-local');
+    const save = buttonByText('agents.form.buttons.save');
+    expect(save.disabled).toBe(true);
+    expect(defaultModel().textContent).toBe(
+      'agents.form.placeholders.selectDefaultModel',
+    );
+    await chooseDefaultModel('Alternative');
+    await toggleModel('docsgpt-local');
+    await click(save);
+    const sent = mocks.updateAgent.mock.calls[0][1];
+    expect(JSON.parse(String(sent.get('models')))).toEqual([
+      'first',
+      'alternate',
+      'docsgpt-local',
+    ]);
+    expect(sent.get('default_model_id')).toBe('alternate');
+  });
+
+  it('keeps the saved default visible when it is no longer in the catalogue', async () => {
+    mocks.models = [{ id: 'm1', display_name: 'Model one', provider: 'x' }];
+    mocks.defaultModelId = 'm1';
+    await renderEdit({
+      models: ['m1', 'docsgpt-local'],
+      default_model_id: 'docsgpt-local',
+    });
+    expect(container.textContent).toContain(
+      'agents.form.modelsPopup.unavailable',
+    );
+    expect(container.textContent).toContain(
+      'conversation.models.hostedDocsGPT',
+    );
+  });
+
+  it('names a saved hidden model with no warning, and lets it be ticked again', async () => {
+    mocks.models = [{ id: 'acme-2', display_name: 'Acme 2', provider: 'x' }];
+    mocks.hiddenModels = [
+      { id: 'acme-1', display_name: 'Acme 1', provider: 'x', hidden: true },
+      { id: 'acme-0', display_name: 'Acme 0', provider: 'x', hidden: true },
+    ];
+    await renderEdit({ models: ['acme-1'], default_model_id: 'acme-1' });
+    expect(container.textContent).not.toContain(
+      'agents.form.modelsPopup.unavailable',
+    );
+    expect(defaultModel().textContent).toBe('Acme 1');
+    const offered = (id: string) =>
+      container.querySelector(`[data-toggle="${id}"]`) !== null;
+    // Only the one this agent saved.
+    expect(offered('acme-0')).toBe(false);
+    await toggleModel('acme-1');
+    expect(offered('acme-1')).toBe(true);
+    await toggleModel('acme-1');
+    expect(defaultModel().textContent).toBe('Acme 1');
+  });
+
+  it('does not offer a hidden model to a new agent', async () => {
+    mocks.models = [{ id: 'acme-2', display_name: 'Acme 2', provider: 'x' }];
+    mocks.hiddenModels = [
+      { id: 'acme-1', display_name: 'Acme 1', provider: 'x', hidden: true },
+    ];
+    await render();
+    expect(container.querySelector('[data-toggle="acme-2"]')).not.toBeNull();
+    expect(container.querySelector('[data-toggle="acme-1"]')).toBeNull();
   });
 
   it("takes the instance's default model with no uncontrolled Select warning", async () => {
@@ -1096,7 +1252,7 @@ describe('NewAgent form', () => {
     );
     await render();
     await act(async () => undefined);
-    expect(buttonByText('agents.form.buttons.cancel')).toBeUndefined();
+    expect(buttonByText('actions.discard')).toBeUndefined();
     await click(goToTools());
     expect(asked()).toBe(false);
   });
@@ -1113,6 +1269,80 @@ describe('NewAgent form', () => {
     expect(asked()).toBe(false);
   });
 
+  const avatarPreview = () =>
+    container
+      .querySelector('img[alt="components.fileUpload.preview"]')
+      ?.getAttribute('src');
+  const pickAvatar = async (name = 'a.png') => {
+    const input =
+      container.querySelector<HTMLInputElement>('input[type="file"]')!;
+    const file = new File([name], name, { type: 'image/png' });
+    Object.defineProperty(input, 'files', {
+      value: [file],
+      configurable: true,
+    });
+    await act(async () => {
+      input.dispatchEvent(new Event('change', { bubbles: true }));
+    });
+    // Dropzone accepts the file asynchronously, then FileReader loads it.
+    await vi.waitFor(async () => {
+      await act(async () => new Promise((resolve) => setTimeout(resolve, 5)));
+      expect(avatarPreview()).toBe(`data:image/png;base64,${btoa(name)}`);
+      expect(removeAvatar()).not.toBeNull();
+    });
+    return file;
+  };
+  const removeAvatar = () =>
+    container.querySelector('[aria-label="components.fileUpload.remove"]');
+
+  it('Discard restores the saved avatar and leaves no upload to remove or save', async () => {
+    await renderEdit({ image: '/img/saved.png' });
+    await pickAvatar();
+    await click(buttonByText('actions.discard'));
+    expect(buttonByText('actions.discard')).toBeUndefined();
+    expect(removeAvatar()).toBeNull();
+    expect(avatarPreview()).toBe('/img/saved.png');
+    await typeName('Renamed');
+    await click(buttonByText('agents.form.buttons.save'));
+    expect(mocks.updateAgent.mock.calls.at(-1)![1].get('image')).toBeNull();
+  });
+
+  it.each(['save', 'discard'])(
+    'keeps an avatar picked while saving until the next %s',
+    async (nextAction) => {
+      const pending = Promise.withResolvers<unknown>();
+      mocks.updateAgent.mockReturnValueOnce(pending.promise);
+      await renderEdit({});
+      const first = await pickAvatar();
+      await click(buttonByText('agents.form.buttons.save'));
+      expect(mocks.updateAgent.mock.calls.at(-1)![1].get('image')).toBe(first);
+      const second = await pickAvatar('b.png');
+      const secondPreview = avatarPreview();
+
+      await act(async () =>
+        pending.resolve(jsonResponse({ image: '/img/a.png' })),
+      );
+      expect(avatarPreview()).toBe(secondPreview);
+      expect(buttonByText('actions.discard')).toBeDefined();
+
+      if (nextAction === 'save') {
+        mocks.updateAgent.mockReturnValueOnce(
+          jsonResponse({ image: '/img/b.png' }),
+        );
+        await click(buttonByText('agents.form.buttons.save'));
+        expect(mocks.updateAgent.mock.calls.at(-1)![1].get('image')).toBe(
+          second,
+        );
+        expect(avatarPreview()).toBe('/img/b.png');
+      } else {
+        await click(buttonByText('actions.discard'));
+        expect(avatarPreview()).toBe('/img/a.png');
+      }
+      expect(removeAvatar()).toBeNull();
+      expect(buttonByText('actions.discard')).toBeUndefined();
+    },
+  );
+
   it('uploads a picked avatar once, not again with the next draft save', async () => {
     mocks.createAgent.mockImplementationOnce(() =>
       jsonResponse({ id: 'agent-9', image: '/img/a.png' }),
@@ -1120,8 +1350,7 @@ describe('NewAgent form', () => {
     mocks.updateAgent.mockImplementation(() => jsonResponse({ id: 'agent-9' }));
     await render();
     await typeName('Support bot');
-    const file = new File(['x'], 'a.png', { type: 'image/png' });
-    await act(async () => mocks.fileUploadProps!.onUpload([file]));
+    const file = await pickAvatar();
     const saveDraft = () =>
       pickMenuItem(container, 'agents.form.buttons.saveDraft');
     await saveDraft();
@@ -1289,6 +1518,78 @@ describe('NewAgent form', () => {
     expect(nameInput(container).value).toBe('Renamed');
   });
 
+  it.each([
+    {
+      label: 'folder',
+      saved: { folders: ['ops'] },
+      change: ['folder:ops'],
+      title: 'Ops',
+    },
+    {
+      label: 'source',
+      saved: { source: 's1' },
+      change: ['s1'],
+      title: 'Handbook',
+    },
+    {
+      label: 'multiple sources',
+      saved: { sources: ['s1', 's2'] },
+      change: ['s2'],
+      title: 'Handbook, Policies',
+    },
+    {
+      label: 'empty selection',
+      saved: {},
+      change: ['s1', 'folder:ops'],
+      title: '',
+    },
+  ])(
+    'Discard restores the saved Knowledge $label in the picker and the next save',
+    async ({ saved, change, title }) => {
+      const withFolders = mockState as typeof mockState & { folders?: unknown };
+      withFolders.folders = {
+        tree: {
+          items: [{ id: 'ops', name: 'Ops', parent_id: null }],
+          loaded: true,
+        },
+      };
+      mockState.preference.sourceDocs = [
+        { id: 's1', name: 'Handbook' },
+        { id: 's2', name: 'Policies' },
+      ] as never[];
+      try {
+        await renderEdit(saved);
+        const selection = () =>
+          container
+            .querySelector(
+              '[data-title="conversation.sources.knowledge"] [role="combobox"] span',
+            )
+            ?.getAttribute('title');
+        expect(selection()).toBe(title);
+        for (const id of change) {
+          await click(
+            container.querySelector<HTMLButtonElement>(
+              `[data-toggle="${id}"]`,
+            )!,
+          );
+        }
+        expect(selection()).not.toBe(title);
+        await click(buttonByText('actions.discard'));
+        expect(selection()).toBe(title);
+        expect(buttonByText('actions.discard')).toBeUndefined();
+        await typeName('Renamed');
+        await click(buttonByText('agents.form.buttons.save'));
+        const form = mocks.updateAgent.mock.calls.at(-1)![1];
+        expect(form.get('source')).toBe(saved.source ?? '');
+        expect(form.get('sources')).toBe(JSON.stringify(saved.sources ?? []));
+        expect(form.get('folders')).toBe(JSON.stringify(saved.folders ?? []));
+      } finally {
+        delete withFolders.folders;
+        mockState.preference.sourceDocs = [];
+      }
+    },
+  );
+
   it('saves the knowledge folders it was opened with', async () => {
     await renderEdit({
       folders: ['ops'],
@@ -1441,7 +1742,7 @@ describe('NewAgent form', () => {
         { id: 't-a', name: 'api_tool', display_name: 'My API' },
       ],
     });
-    expect(buttonByText('agents.form.buttons.cancel')).toBeUndefined();
+    expect(buttonByText('actions.discard')).toBeUndefined();
     await click(goToTools());
     expect(asked()).toBe(false);
   });
@@ -1556,10 +1857,9 @@ describe('NewAgent form', () => {
     // A row with a status badge keeps the badge above its one line.
     const linear = container.querySelector('[data-item="linear"]')!;
     expect(linear.querySelector('[data-slot="badge"]')).not.toBe(null);
-    const lines = Array.from(linear.querySelectorAll('p')).map(
-      (p) => p.textContent,
+    expect(linear.getAttribute('data-description')).toBe(
+      'a@x · agents.form.sponsors.addedBy',
     );
-    expect(lines).toEqual(['a@x · agents.form.sponsors.addedBy']);
   });
 
   // The picked prompt's mark is a hint under its picker, seen while closed.
@@ -1585,7 +1885,7 @@ describe('NewAgent form', () => {
   });
 
   // F4: one word for the state, as a warning Badge like the device pill.
-  it('marks a tool whose account needs signing in with a Reconnect badge', async () => {
+  it('marks a tool whose account needs signing in with a Needs reconnecting tag', async () => {
     mocks.tools = [
       {
         id: 'linear',
@@ -1608,7 +1908,9 @@ describe('NewAgent form', () => {
       '[data-item="linear"] [data-slot="badge"]',
     );
     expect(badge?.getAttribute('data-variant')).toBe('warning');
-    expect(badge?.textContent).toBe('settings.connectors.status.reconnect');
+    expect(badge?.textContent).toBe(
+      'settings.connectors.status.needsReconnecting',
+    );
     expect(
       container.querySelector('[data-item="linear"] p.text-warning'),
     ).toBeNull();
@@ -1737,12 +2039,26 @@ describe('NewAgent form', () => {
       await click(trigger);
     }
   };
-  const limitInput = (key: 'contextLimitTokens' | 'historyLimitTokens') =>
+  const limitInput = (
+    key:
+      | 'contextLimitTokens'
+      | 'historyLimitTokens'
+      | 'toolRoundsCount'
+      | 'turnDeadlineSeconds'
+      | 'searchCallsCount',
+  ) =>
     container.querySelector<HTMLInputElement>(
       `input[aria-label="agents.form.advanced.${key}"]`,
     )!;
   // A row's Switch, found through its label's `for`.
-  const limitSwitch = (key: 'contextLimit' | 'historyLimit') => {
+  const limitSwitch = (
+    key:
+      | 'contextLimit'
+      | 'historyLimit'
+      | 'toolRounds'
+      | 'turnDeadline'
+      | 'searchCalls',
+  ) => {
     const label = Array.from(container.querySelectorAll('label')).find(
       (el) => el.textContent === `agents.form.advanced.${key}`,
     )!;
@@ -1917,6 +2233,166 @@ describe('NewAgent form', () => {
     expect(limitSwitch('historyLimit').disabled).toBe(true);
   });
 
+  it("switches the per-turn limits on at the instance's values and saves them", async () => {
+    mockState.preference.turnLimitDefaults = {
+      max_tool_rounds: 40,
+      turn_deadline_seconds: 0,
+      max_search_calls: 5,
+    };
+    try {
+      await renderEdit({
+        allowed_actions: ['edit', 'view', 'edit_policy'],
+        config: { api_write_allowlist: ['t:a'] },
+      });
+      await openAdvanced();
+      // Off keeps the instance's setting, and says so.
+      for (const key of [
+        'toolRoundsCount',
+        'turnDeadlineSeconds',
+        'searchCallsCount',
+      ] as const) {
+        expect(limitInput(key).disabled).toBe(true);
+        expect(limitInput(key).placeholder).toBe(
+          'agents.form.placeholders.instanceDefault',
+        );
+      }
+      await click(limitSwitch('toolRounds'));
+      await click(limitSwitch('turnDeadline'));
+      await click(limitSwitch('searchCalls'));
+      expect(limitInput('toolRoundsCount').value).toBe('40');
+      // The instance sets no deadline: on, the field shows 0, "none".
+      expect(limitInput('turnDeadlineSeconds').value).toBe('0');
+      expect(limitInput('searchCallsCount').value).toBe('5');
+      await type(limitInput('toolRoundsCount'), '10');
+      await type(limitInput('turnDeadlineSeconds'), '120');
+      await click(buttonByText('agents.form.buttons.save'));
+      expect(sentConfig()).toMatchObject({
+        api_write_allowlist: ['t:a'],
+        max_tool_rounds: 10,
+        turn_deadline_seconds: 120,
+        max_search_calls: 5,
+      });
+    } finally {
+      mockState.preference.turnLimitDefaults = null;
+    }
+  });
+
+  it('switches a per-turn limit on at the shipped default before the config loads', async () => {
+    await renderEdit({ allowed_actions: ['edit', 'view', 'edit_policy'] });
+    await openAdvanced();
+    await click(limitSwitch('toolRounds'));
+    expect(limitInput('toolRoundsCount').value).toBe('25');
+  });
+
+  it('refuses a per-turn limit out of range, and saves off as null', async () => {
+    await renderEdit({
+      allowed_actions: ['edit', 'view', 'edit_policy'],
+      config: { max_search_calls: 10, max_tool_rounds: 30 },
+    });
+    await openAdvanced();
+    const input = limitInput('searchCallsCount');
+    expect(input.value).toBe('10');
+    expect(limitSwitch('searchCalls').getAttribute('aria-checked')).toBe(
+      'true',
+    );
+    const save = buttonByText('agents.form.buttons.save');
+    await type(input, '1500');
+    expect(save.disabled).toBe(true);
+    expect(input.getAttribute('aria-invalid')).toBe('true');
+    expect(container.textContent).toContain(
+      'agents.form.advanced.searchCallsRange',
+    );
+    // 0 is no limit, a valid value.
+    await type(input, '0');
+    expect(save.disabled).toBe(false);
+    await type(limitInput('toolRoundsCount'), '0');
+    expect(save.disabled).toBe(true);
+    expect(container.textContent).toContain(
+      'agents.form.advanced.toolRoundsRange',
+    );
+    await click(limitSwitch('toolRounds'));
+    expect(save.disabled).toBe(false);
+    await click(save);
+    expect(sentConfig()).toMatchObject({
+      max_search_calls: 0,
+      max_tool_rounds: null,
+    });
+  });
+
+  it('shows the per-turn limits read-only without edit_policy', async () => {
+    await renderEdit({ config: { turn_deadline_seconds: 60 } });
+    await openAdvanced();
+    expect(limitInput('turnDeadlineSeconds').value).toBe('60');
+    expect(limitInput('turnDeadlineSeconds').disabled).toBe(true);
+    expect(limitSwitch('turnDeadline').disabled).toBe(true);
+  });
+
+  // A research agent runs its own steps and timeout, so the per-turn limits
+  // don't reach it: the form hides them, and a stored value out of range
+  // neither keeps Publish off nor goes back to the server.
+  it('hides the per-turn limits on a research agent and publishes past a bad stored value', async () => {
+    await renderEdit({
+      status: 'draft',
+      agent_type: 'research',
+      allowed_actions: ['edit', 'view', 'edit_policy', 'publish'],
+      config: { max_tool_rounds: 0, max_search_calls: 5 },
+    });
+    await openAdvanced();
+    const labels = Array.from(container.querySelectorAll('label')).map(
+      (el) => el.textContent,
+    );
+    for (const key of ['toolRounds', 'turnDeadline', 'searchCalls']) {
+      expect(labels).not.toContain(`agents.form.advanced.${key}`);
+    }
+    expect(labels).toContain('agents.form.advanced.contextLimit');
+    const publish = buttonByText('agents.form.buttons.publish');
+    expect(publish.disabled).toBe(false);
+    await click(publish);
+    expect(sentConfig()).toMatchObject({
+      max_tool_rounds: null,
+      max_search_calls: 5,
+    });
+  });
+
+  // The form keeps what the save stored, so a switch to Classic after it
+  // shows the hidden bad value unset, as a reload would.
+  it('keeps a hidden bad limit unset after the save that cleared it', async () => {
+    await renderEdit({
+      status: 'draft',
+      agent_type: 'research',
+      allowed_actions: ['edit', 'view', 'edit_policy', 'publish'],
+      config: { max_tool_rounds: 0, max_search_calls: 5 },
+    });
+    await click(buttonByText('agents.form.buttons.publish'));
+    expect(sentConfig()).toMatchObject({ max_tool_rounds: null });
+    const typeTrigger = Array.from(
+      container.querySelectorAll<HTMLButtonElement>('button[role="combobox"]'),
+    ).find(
+      (b) => b.labels?.[0]?.textContent === 'agents.form.sections.agentType',
+    )!;
+    await act(async () => {
+      typeTrigger.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          button: 0,
+          pointerType: 'mouse',
+        }),
+      );
+    });
+    const classic = Array.from(
+      document.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((o) => o.textContent === 'agents.form.agentTypes.classic')!;
+    await click(classic);
+    await openAdvanced();
+    expect(limitSwitch('toolRounds').getAttribute('aria-checked')).toBe(
+      'false',
+    );
+    expect(limitInput('toolRoundsCount').getAttribute('aria-invalid')).not.toBe(
+      'true',
+    );
+    expect(buttonByText('agents.form.buttons.save').disabled).toBe(false);
+  });
+
   it('edits the starters and saves them cleaned', async () => {
     await renderEdit({ starters: ['Run due diligence on a new vendor'] });
     const fields = () =>
@@ -2057,7 +2533,7 @@ describe('NewAgent form', () => {
   it('titles the new-agent page and puts its actions in the agent toolbar', async () => {
     await render();
     expect(container.querySelector('h1')?.textContent).toBe('agents.newAgent');
-    const toolbar = container.querySelector('[data-slot="page-toolbar"]')!;
+    const toolbar = container.querySelector('[data-slot="action-bar"]')!;
     expect(toolbar.textContent).toContain('agents.form.byline.new');
     expect(toolbar.contains(buttonByText('agents.form.buttons.publish'))).toBe(
       true,
@@ -2105,8 +2581,8 @@ describe('NewAgent form', () => {
 
   it('offers Save Draft and Preview first in the toolbar menu', async () => {
     await render();
-    const toolbar = container.querySelector('[data-slot="page-toolbar"]')!;
-    // The row keeps Cancel, the wand and the main button.
+    const toolbar = container.querySelector('[data-slot="action-bar"]')!;
+    // The row keeps Discard, the wand and the main button.
     expect(
       Array.from(toolbar.querySelectorAll('button')).some(
         (b) =>
@@ -2119,7 +2595,7 @@ describe('NewAgent form', () => {
     )!;
     expect(menu.getAttribute('data-size')).toBe('icon');
     // Last in the toolbar row, after the page's buttons.
-    expect(menu.closest('[data-slot="page-toolbar"]')).toBe(toolbar);
+    expect(menu.closest('[data-slot="action-bar"]')).toBe(toolbar);
     expect(menu.parentElement!.lastElementChild).toBe(menu);
     const items = await openToolbarMenu(container);
     expect(items.map((item) => item.textContent).slice(0, 2)).toEqual([
@@ -2127,17 +2603,19 @@ describe('NewAgent form', () => {
       'agents.form.sections.preview',
     ]);
     const preview = items[1];
+    expect(items[0].querySelector('.lucide-save')).not.toBeNull();
+    expect(preview.querySelector('.lucide-eye')).not.toBeNull();
     await click(preview);
     const sheet = document.querySelector('[data-slot="sheet-content"]')!;
     expect(sheet.textContent).toContain('agents.form.preview.publishTitle');
   });
 
   // By the toolbar's width, as its row stacks: also with the drawer docked.
-  it('stretches the main button while the toolbar row is stacked', async () => {
+  it('keeps the main button at its natural width', async () => {
     await render();
     const publish = buttonByText('agents.form.buttons.publish')!;
-    expect(publish.className).toContain('flex-1');
-    expect(publish.className).toContain('@2xl:flex-none');
+    expect(publish.className).not.toContain('flex-1');
+    expect(publish.className).not.toContain('@2xl:flex-none');
     expect(publish.className).not.toContain('sm:flex-none');
   });
 
@@ -2298,7 +2776,7 @@ describe('NewAgent form', () => {
     expect(trigger.textContent).toBe('Fresh notes');
   });
 
-  it('shows the device status as a Badge once the picker opens', async () => {
+  it('suppresses an Online device badge once the picker opens', async () => {
     await render();
     expect(container.querySelector('[data-slot="badge"]')).toBeNull();
     const tools = Array.from(
@@ -2310,8 +2788,8 @@ describe('NewAgent form', () => {
       tools.querySelector<HTMLButtonElement>('[data-testid="picker-open"]')!,
     );
     const badge = container.querySelector('[data-slot="badge"]');
-    expect(badge?.textContent).toBe('settings.devices.online');
-    expect(badge?.getAttribute('data-variant')).toBe('success');
+    expect(badge).toBeNull();
+    expect(container.textContent).not.toContain('settings.devices.online');
   });
 
   it('renders Publish as a pill button', async () => {
@@ -2325,12 +2803,12 @@ describe('NewAgent form', () => {
   });
 
   // Item 42: the header's Cancel (shown once the form is dirty) is ghost.
-  it('renders the header Cancel as a ghost pill once the form changes', async () => {
+  it('renders the header Discard as a ghost pill once the form changes', async () => {
     await render();
     const name = nameInput(container);
     await type(name, 'Support bot');
-    const cancel = buttonByText('agents.form.buttons.cancel');
-    expect(cancel.getAttribute('data-variant')).toBe('ghost');
+    const cancel = buttonByText('actions.discard');
+    expect(cancel.getAttribute('data-variant')).toBe('ghost-destructive');
     expect(cancel.getAttribute('data-size')).toBe('field');
     expect(cancel.getAttribute('data-shape')).toBe('pill');
   });
@@ -2359,18 +2837,13 @@ describe('NewAgent form', () => {
     expect(schema.getAttribute('data-size')).toBe('default');
 
     await type(schema, '{ not json');
-    const invalid = Array.from(container.querySelectorAll('div')).find(
-      (el) => el.textContent === 'agents.form.advanced.invalidJson',
-    )!;
-    expect(invalid.className).toContain('text-destructive');
-    expect(invalid.querySelector('svg.lucide-circle-x')).not.toBeNull();
-
+    const invalid = container.querySelector('[data-status-level="danger"]');
+    expect(invalid?.textContent).toBe('agents.form.advanced.invalidJson');
+    expect(invalid?.querySelector('svg.lucide-circle-alert')).not.toBeNull();
     await type(schema, '{}');
-    const valid = Array.from(container.querySelectorAll('div')).find(
-      (el) => el.textContent === 'agents.form.advanced.validJson',
-    )!;
-    expect(valid.className).toContain('text-success');
-    expect(valid.querySelector('svg.lucide-circle-check')).not.toBeNull();
+    const valid = container.querySelector('[data-status-level="success"]');
+    expect(valid?.textContent).toBe('agents.form.advanced.validJson');
+    expect(valid?.querySelector('svg.lucide-circle-check')).not.toBeNull();
   });
 
   // Card surfaces: the form is a place, so each section is a subtle panel
@@ -2559,7 +3032,7 @@ describe('NewAgent gating by role', () => {
     };
     await act(async () => details().onConfigChange(saved));
     expect(details().getSavedConfig()).toEqual(saved);
-    expect(buttonByText('agents.form.buttons.cancel')).toBeUndefined();
+    expect(buttonByText('actions.discard')).toBeUndefined();
   });
 
   // "What this agent uses" in Share sends the owner to the API write
@@ -2679,6 +3152,7 @@ describe('NewAgent drafter', () => {
     await act(async () => root.unmount());
     container.remove();
     drafter.config = null;
+    localStorage.removeItem('docsgpt-side-panel:drafter');
     stream.reset();
     drafter.gaps = null;
     drafter.gapsCalls = [];
@@ -2849,7 +3323,7 @@ describe('NewAgent drafter', () => {
   it('offers Improve on a filled agent, and Preview first in the ⋯', async () => {
     await renderEdit(['edit', 'publish', 'use', 'view']);
     expect(wand()!.textContent).toContain('drafter.improve');
-    const toolbar = container.querySelector('[data-slot="page-toolbar"]')!;
+    const toolbar = container.querySelector('[data-slot="action-bar"]')!;
     expect(
       buttons(toolbar).some((b) =>
         b.textContent?.includes('agents.form.sections.preview'),
@@ -2857,6 +3331,7 @@ describe('NewAgent drafter', () => {
     ).toBe(false);
     const items = await openToolbarMenu(container);
     expect(items[0].textContent).toBe('agents.form.sections.preview');
+    expect(items[0].querySelector('.lucide-eye')).not.toBeNull();
   });
 
   describe('opened from the New agent modal', () => {
@@ -3339,6 +3814,29 @@ describe('NewAgent drafter', () => {
     expect(doneLine().textContent).toBe('drafter.agent.build.done');
   });
 
+  it('uncovers the missing field when the drawer fills a narrow desktop host', async () => {
+    stream.scripts = [
+      [
+        proposal(
+          { description: 'Helps with shipping' },
+          { steps: ['basics', 'knowledge', 'prompt', 'safety'] },
+        ),
+        { type: 'end' },
+      ],
+    ];
+    await render();
+    Object.defineProperty(container.firstElementChild!, 'clientWidth', {
+      value: 720,
+    });
+    await ask('Shipping agent');
+    await click(next()!);
+    expect(panel()!.dataset.width).toBe('full');
+    await click(buttonByText('drafter.agent.build.goTo', panel()!)!);
+    await act(() => new Promise((resolve) => requestAnimationFrame(resolve)));
+    expect(panel()).toBeNull();
+    expect(document.activeElement).toBe(nameInput(container));
+  });
+
   it('reads an agent as unchanged once its drafted guardrails are undone', async () => {
     stream.scripts = [
       [
@@ -3361,10 +3859,10 @@ describe('NewAgent drafter', () => {
         onUndo: () => void;
       };
     expect(guardrails().drafted).toBe(true);
-    expect(buttonByText('agents.form.buttons.cancel')).toBeDefined();
+    expect(buttonByText('actions.discard')).toBeDefined();
     await act(async () => guardrails().onUndo());
     expect(guardrails().drafted).toBe(false);
-    expect(buttonByText('agents.form.buttons.cancel')).toBeUndefined();
+    expect(buttonByText('actions.discard')).toBeUndefined();
   });
 
   it('starts the build over from the drawer, back at its plan', async () => {
@@ -3838,6 +4336,25 @@ describe('NewAgent drafter', () => {
         prompt_id: 'default',
         prompt_draft: null,
       });
+    });
+
+    it('Discard clears a parked prompt and allows leaving the agent', async () => {
+      stream.scripts = [writes()];
+      await render();
+      await ask('A shipping agent');
+      await click(crumb());
+      expect(parked()).toBeDefined();
+      await click(buttonByText('actions.discard')!);
+      expect(parked()).toBeUndefined();
+      expect(buttonByText('actions.discard')).toBeUndefined();
+      await click(
+        container.querySelector<HTMLAnchorElement>(
+          '[data-title="settings.tools.label"] [data-testid="picker-footer"] a',
+        )!,
+      );
+      expect(
+        container.querySelector('[data-testid="confirm-delete"]'),
+      ).toBeNull();
     });
 
     it('keeps a parked prompt and its conversation through Publish', async () => {
@@ -4597,6 +5114,26 @@ describe('NewAgent drafter', () => {
     ];
     const review = () =>
       view()?.querySelector<HTMLElement>('[data-slot="prompt-review"]') ?? null;
+
+    it('uncovers the agent prompt for one-by-one review with a saved full drawer', async () => {
+      localStorage.setItem(
+        'docsgpt-side-panel:drafter',
+        JSON.stringify({ w: 480, full: true }),
+      );
+      await renderWithPrompt('p1');
+      stream.scripts = [
+        promptEdits([
+          { id: 'e1', find: 'Text', replace: 'Words', reason: 'Plainer.' },
+        ]),
+      ];
+      await ask('Make the prompt plainer');
+      expect(panel()!.dataset.width).toBe('full');
+      await click(buttonByText('drafter.prompt.reviewOneByOne', panel()!)!);
+      expect(panel()).toBeNull();
+      expect(document.activeElement).toBe(
+        review()!.querySelector('[data-change-id="e1"] [data-action="accept"]'),
+      );
+    });
 
     it("reviews changes to the agent's own prompt in its view, then saves it", async () => {
       await renderWithPrompt('p1');

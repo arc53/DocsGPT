@@ -6,7 +6,7 @@ Endpoints tested:
 - /api/get_conversations (GET) - List conversations
 - /api/get_single_conversation (GET) - Get single conversation
 - /api/delete_conversation (POST) - Delete conversation
-- /api/delete_all_conversations (GET) - Delete all conversations
+- /api/delete_all_conversations (DELETE) - Delete all conversations
 - /api/update_conversation_name (POST) - Rename conversation
 - /api/share (POST) - Share conversation
 - /api/shared_conversation/{id} (GET) - Get shared conversation
@@ -331,12 +331,15 @@ class ConversationTests(DocsGPTTestBase):
         self.print_info("Verifying endpoint exists...")
 
         try:
-            # Just verify endpoint responds (don't actually call it)
-            # We can test with a GET to see if endpoint exists
+            # The delete is a DELETE: a GET reaches the route without deleting,
+            # and 405 shows the route exists.
             response = self.get("/api/delete_all_conversations", timeout=10)
 
-            # Any response means endpoint exists
-            self.print_success(f"Endpoint responded: {response.status_code}")
+            if response.status_code != 405:
+                self.print_error(f"Expected 405 for GET, got {response.status_code}")
+                self.record_result(test_name, False, f"Status {response.status_code}")
+                return False
+            self.print_success("Endpoint exists and refuses GET")
             self.record_result(test_name, True, "Endpoint verified")
             return True
 

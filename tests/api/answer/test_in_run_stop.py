@@ -85,7 +85,9 @@ def _stream(flask_app, agent, *, decoded_token, persist=True, agent_id=None, use
     from docsgpt.api.answer.routes.base import BaseAnswerResource
 
     # The journal and the turn log write through the app's own engine; these turns' rows are mocks.
-    with flask_app.app_context(), patch("docsgpt.api.answer.routes.base.BatchedJournalWriter"):
+    with flask_app.app_context(), patch(
+        "docsgpt.api.answer.routes.base.BatchedJournalWriter", return_value=MagicMock(lost=False)
+    ):
         resource = BaseAnswerResource()
         resource._persist_turn_log = MagicMock()
         resource.conversation_service = MagicMock()

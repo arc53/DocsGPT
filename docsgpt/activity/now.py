@@ -19,22 +19,21 @@ from sqlalchemy.engine import Connection
 from docsgpt.activity.common import (
     approval_tools,
     as_datetime,
-    call_waits_for_user_sql,
     in_workspace_sql,
     owner_team_sql,
     query_rows,
     request_item,
     schedule_team_sql,
     starter_conversation_sql,
+    waiting_call_sql,
     workflow_run_team_sql,
     workspace_params,
 )
 from docsgpt.activity.flags import list_runs
 from docsgpt.activity.labels import tool_labels
 from docsgpt.activity.syncs import LATE_GRACE, due_batches
-from docsgpt.agents.scheduler_utils import ScheduleValidationError, cron_runs
+from docsgpt.agents.scheduler_utils import ScheduleValidationError, autopause_threshold, cron_runs
 from docsgpt.background.service import job_summary
-from docsgpt.core.settings import settings
 from docsgpt.person_requests.notices import person_labels, person_ref
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.person_requests import answerable_sql, may_answer_sql
@@ -704,8 +703,8 @@ def _paused_turns(conn: Connection, user_id: str, kind: str, team_id: Optional[s
 
     An ``approval`` waits for the user to approve a tool call and lists the
     ``tools`` waiting; a ``question`` waits for answers to the assistant's
-    questions and has no ``tools``. A turn paused on both is in each list;
-    ``build_now`` keeps only its approval.
+    questions and has no ``tools``. Select one action per turn before applying
+    the per-kind limit, so mixed turns do not crowd other questions out.
 
     Args:
         conn: A read-only connection.
@@ -729,16 +728,12 @@ def _paused_turns(conn: Connection, user_id: str, kind: str, team_id: Optional[s
           AND p.status = 'pending'
           AND p.expires_at > now()
           AND {chat_in_workspace}
-          AND EXISTS (
-              SELECT 1 FROM json_array_elements(p.pending_tool_calls) e
-              WHERE e ->> 'pause_type' = :pause_type AND {call_waits}
-          )
+          AND ({waiting_call}) = :pause_type
         ORDER BY p.expires_at ASC
         LIMIT :limit
         """.format(
             chat_in_workspace=in_workspace_sql("c.team_id::text"),
-            # An outside caller's questions are the caller's (``notify_paused_turn``).
-            call_waits=call_waits_for_user_sql("p", "e"),
+            waiting_call=waiting_call_sql(),
         ),
         {"user_id": user_id, "pause_type": pause_type, "limit": PER_KIND_LIMIT, **workspace_params(team_id)},
     )
@@ -834,9 +829,22 @@ def _autopaused_schedules(conn: Connection, user_id: str, team_id: Optional[str]
     """Schedules the scheduler paused after repeated failures, with their last error.
 
     Only a paused schedule at or past ``SCHEDULE_AUTOPAUSE_FAILURES``
-    consecutive failures counts, so a healthy one paused by hand stays out.
+    consecutive failures counts, so a healthy one paused by hand stays out:
+    the SQL form of ``scheduler_utils.is_autopaused``. With auto-pause off
+    (threshold below 1) none counts, so this returns ``[]`` without a query:
+    a threshold of 0 in the filter would match every paused schedule.
+
+    Args:
+        conn: Open database connection.
+        user_id: Owner of the schedules.
+        team_id: Workspace team, or None for the personal workspace.
+
+    Returns:
+        One ``schedule_paused`` item per autopaused schedule, newest first.
     """
-    threshold = max(1, int(settings.SCHEDULE_AUTOPAUSE_FAILURES or 1))
+    threshold = autopause_threshold()
+    if threshold < 1:
+        return []
     rows = query_rows(
         conn,
         """
@@ -1088,7 +1096,7 @@ def build_now(
     running += _running_ingests(conn, owner, markers)
 
     approvals = _paused_turns(conn, user_id, "approval", team_id)
-    # One row per turn: a turn paused on an approval and questions shows as its approval.
+    # A chat may have paused again between the two queries. Keep only one row per chat.
     approval_chats = {item["conversation_id"] for item in approvals}
     questions = [
         item for item in _paused_turns(conn, user_id, "question", team_id)

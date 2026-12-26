@@ -1,12 +1,7 @@
-import {
-  ChevronDown,
-  Circle,
-  CircleCheck,
-  CircleX,
-  Hourglass,
-  type LucideIcon,
-  Workflow,
-} from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { InlineMessage } from '@/components/ui/inline-message';
+import { StatusGlyph } from '@/components/ui/status-mark';
+import { ChevronDown, Circle, type LucideIcon, Workflow } from 'lucide-react';
 import {
   Fragment,
   useCallback,
@@ -26,7 +21,6 @@ import { Card } from '@/components/ui/card';
 import { Collapsible } from '@/components/ui/collapsible';
 import { EmptyState } from '@/components/ui/empty-state';
 import { SectionHeader } from '@/components/ui/section-header';
-import { Spinner } from '@/components/ui/spinner';
 import {
   MessageScroller,
   MessageScrollerButton,
@@ -43,7 +37,10 @@ import { getSendReadiness } from '../../components/message-input/armedSend';
 import { ChatCompanionContext } from '../../conversation/chatCompanion';
 import ConversationBubble from '../../conversation/ConversationBubble';
 import { Query } from '../../conversation/conversationModels';
+import { curatedErrorText } from '../../conversation/curatedError';
 import AgentStarters from '../../hero/AgentStarters';
+import { ModelSelect } from '../../Hero';
+import type { Model } from '../../models/types';
 import { selectToken } from '../../preferences/preferenceSlice';
 import { AppDispatch } from '../../store';
 import {
@@ -79,6 +76,12 @@ interface WorkflowData {
 
 interface WorkflowPreviewProps {
   workflowData: WorkflowData;
+  /** An unsaved graph has no agent default. Offer a choice if the deployment has none either. */
+  chooseModel?: boolean;
+  /** A preview runs as the caller. Its explicit steps can use the owner's models. */
+  runModels: Model[];
+  /** The same owner-scoped display names as the canvas, including hosted aliases. */
+  modelNames: Record<string, string>;
   // Saved workflow id (when the draft has been persisted); enables run-artifact
   // listing by persisting a ``workflow_runs`` row for the preview run.
   workflowId?: string | null;
@@ -91,6 +94,48 @@ interface WorkflowPreviewProps {
  * button whose muted icon sits on the answer's ml-6 column, then the panel it
  * opens in place on that column.
  */
+function PreviewStatus({
+  status,
+  retrying,
+}: {
+  status: string;
+  retrying?: string | null;
+}) {
+  const { t } = useTranslation();
+  switch (status) {
+    case 'completed':
+      return <StatusGlyph level="success" label={t('actions.done')} />;
+    case 'failed':
+      return (
+        <StatusGlyph
+          level="danger"
+          label={t('activity.history.status.failed')}
+        />
+      );
+    case 'waiting':
+      return (
+        <StatusGlyph
+          level="warning"
+          label={t('activity.history.status.waiting')}
+        />
+      );
+    case 'running':
+      return (
+        <StatusGlyph
+          level="progress"
+          label={retrying || t('conversation.inlineSteps.running')}
+        />
+      );
+    default:
+      return (
+        <StatusGlyph
+          level="neutral"
+          label={t('conversation.workflow.notStarted')}
+        />
+      );
+  }
+}
+
 function StepDisclosure({
   icon: Icon,
   label,
@@ -110,9 +155,9 @@ function StepDisclosure({
   return (
     <div className="my-2 flex w-full flex-col">
       <Button
+        place="row"
         type="button"
         variant="ghost"
-        size="sm"
         onClick={onToggle}
         aria-expanded={isOpen}
         aria-controls={bodyId}
@@ -282,9 +327,11 @@ export function ExecutionDetails({
                 if (el && stepRefs) stepRefs.current.set(step.nodeId, el);
               }}
               variant="subtle"
+              tone={step.status === 'failed' ? 'destructive' : 'default'}
               padding="sm"
             >
               <div className="flex items-center gap-2">
+                <PreviewStatus status={step.status} />
                 <span className="text-muted-foreground flex size-5 shrink-0 items-center justify-center text-xs font-medium">
                   {stepIndex + 1}.
                 </span>
@@ -301,17 +348,6 @@ export function ExecutionDetails({
                 >
                   {displayName}
                 </span>
-                <div className="ml-auto shrink-0">
-                  {step.status === 'completed' && (
-                    <CircleCheck className="text-success size-4" />
-                  )}
-                  {step.status === 'failed' && (
-                    <CircleX className="text-destructive size-4" />
-                  )}
-                  {step.status === 'waiting' && (
-                    <Hourglass className="text-warning size-4" />
-                  )}
-                </div>
               </div>
               {step.attempts && step.attempts > 1 && (
                 <p className="text-muted-foreground text-xs">
@@ -356,16 +392,12 @@ export function ExecutionDetails({
                 </p>
               )}
               {step.error && (
-                <Alert variant="destructive" role="status">
-                  <AlertDescription>
-                    <span className="font-medium">
-                      {t('agents.workflow.preview.errorLabel')}{' '}
-                    </span>
-                    <span className="wrap-break-word whitespace-pre-wrap">
-                      {step.error}
-                    </span>
-                  </AlertDescription>
-                </Alert>
+                <p
+                  role="status"
+                  className="text-foreground text-sm wrap-break-word whitespace-pre-wrap"
+                >
+                  {t('agents.workflow.preview.errorLabel')} {step.error}
+                </p>
               )}
               {stateVars.length > 0 && (
                 <div className="flex flex-wrap gap-2">
@@ -399,11 +431,12 @@ export function ExecutionDetails({
               {canLoadFull && (
                 <div className="flex flex-wrap items-center gap-2">
                   <Button
+                    place="row"
                     variant="ghost"
-                    size="sm"
                     loading={load === 'loading'}
                     onClick={() => loadFullStep(step.stepIndex as number)}
                   >
+                    <ACTIONS.preview.icon aria-hidden />
                     {t('agents.workflow.preview.showFullOutput')}
                   </Button>
                   {load === 'pending' && (
@@ -412,9 +445,9 @@ export function ExecutionDetails({
                     </span>
                   )}
                   {load === 'failed' && (
-                    <span className="text-destructive text-xs">
+                    <InlineMessage level="danger">
                       {t('agents.workflow.preview.fullOutputFailed')}
-                    </span>
+                    </InlineMessage>
                   )}
                 </div>
               )}
@@ -428,11 +461,13 @@ export function ExecutionDetails({
 
 export function WorkflowMiniMap({
   nodes,
+  modelNames = {},
   activeNodeId,
   executionSteps,
   onNodeClick,
 }: {
   nodes: WorkflowNode[];
+  modelNames?: Record<string, string>;
   activeNodeId: string | null;
   executionSteps: WorkflowExecutionStep[];
   onNodeClick?: (nodeId: string) => void;
@@ -444,8 +479,12 @@ export function WorkflowMiniMap({
     return node.title || node.data?.title || node.type;
   };
 
-  const getNodeSubtitle = (node: WorkflowNode) => {
-    const step = executionSteps.find((s) => s.nodeId === node.id);
+  const getNodeSubtitle = (
+    node: WorkflowNode,
+    step?: WorkflowExecutionStep,
+  ) => {
+    // The preview receives no recipient details for an Ask a Person request.
+    if (step?.status === 'waiting') return t('activity.history.status.waiting');
     if (step?.status === 'running' && step.attempt) {
       return step.maxAttempts
         ? t('agents.workflow.preview.retryingOf', {
@@ -454,22 +493,27 @@ export function WorkflowMiniMap({
           })
         : t('agents.workflow.preview.retrying', { attempt: step.attempt });
     }
-    const items = step?.items;
-    if (node.type === 'loop' && items) {
-      return t('agents.workflow.preview.loopItems', {
-        done: items.done,
-        total: items.total,
-      });
+    const parts: string[] = [];
+    if (step?.status === 'failed')
+      parts.push(t('activity.history.status.failed'));
+    if (node.type === 'loop' && step?.items) {
+      parts.push(
+        t('agents.workflow.preview.loopItems', {
+          done: step.items.done,
+          total: step.items.total,
+        }),
+      );
     }
-    if (node.type === 'agent' && node.data?.model_id) {
-      return node.data.model_id;
+    const modelId = node.data?.model_id;
+    if (node.type === 'agent' && modelId) {
+      parts.push(
+        modelNames[modelId] ||
+          (modelId === 'docsgpt-local'
+            ? t('conversation.models.hostedDocsGPT')
+            : modelId),
+      );
     }
-    return null;
-  };
-
-  const getNodeStatus = (nodeId: string) => {
-    const step = executionSteps.find((s) => s.nodeId === nodeId);
-    return step?.status || 'pending';
+    return parts.join(' · ');
   };
 
   const executedOrder = new Map(executionSteps.map((s, i) => [s.nodeId, i]));
@@ -496,15 +540,13 @@ export function WorkflowMiniMap({
       return (a.position?.y || 0) - (b.position?.y || 0);
     });
 
-  const hasStepData = (nodeId: string) => {
-    const step = executionSteps.find((s) => s.nodeId === nodeId);
-    return step && (step.status === 'completed' || step.status === 'failed');
-  };
-
   return (
     <div className="flex flex-col gap-1">
       {sortedNodes.map((node, index) => {
-        const status = getNodeStatus(node.id);
+        const step = executionSteps.find((s) => s.nodeId === node.id);
+        const status = step?.status ?? 'pending';
+        const subtitle = getNodeSubtitle(node, step);
+        const hasStepData = status === 'completed' || status === 'failed';
         const NodeIcon = NODE_ICONS[node.type] || Circle;
         const isActive = node.id === activeNodeId;
         return (
@@ -514,30 +556,25 @@ export function WorkflowMiniMap({
             )}
 
             <Button
+              place="row"
               type="button"
               variant="outline"
-              size="xs"
-              onClick={() => hasStepData(node.id) && onNodeClick?.(node.id)}
-              disabled={!hasStepData(node.id)}
+              onClick={() => hasStepData && onNodeClick?.(node.id)}
+              disabled={!hasStepData}
               /* eslint-disable shadcn/no-restyle --
-                 Preview minimap status row: the fill, border and ring follow the step status (success, primary running + pulse,
-                 destructive, muted pending), pending and running rows stay unfaded while disabled, and clickable rows dim on hover.
-                 No Button variant is status-tinted. See DESIGN.md, Approved exceptions. */
+                 Minimap needs a selection ring and unfaded disabled nodes. Only a failed step has a danger tint. */
               className={cn(
                 'h-12 w-full justify-start disabled:opacity-100',
-                isActive
-                  ? 'bg-secondary ring-primary hover:bg-secondary dark:bg-secondary dark:hover:bg-secondary ring-2'
-                  : status === 'completed'
-                    ? 'border-success/50 bg-success/10 hover:bg-success/10 dark:border-success/50 dark:bg-success/10 dark:hover:bg-success/10'
-                    : status === 'running'
-                      ? 'border-primary/50 bg-secondary hover:bg-secondary dark:border-primary/50 dark:bg-secondary dark:hover:bg-secondary animate-pulse'
-                      : status === 'failed'
-                        ? 'border-destructive/50 bg-destructive/10 hover:bg-destructive/10 dark:border-destructive/50 dark:bg-destructive/10 dark:hover:bg-destructive/10'
-                        : 'border-border bg-muted hover:bg-muted dark:border-border dark:bg-muted dark:hover:bg-muted',
-                hasStepData(node.id) && 'hover:opacity-80',
+                isActive && 'ring-primary ring-2',
+                status === 'failed' &&
+                  'border-destructive/50 bg-destructive/10 hover:bg-destructive/10 dark:border-destructive/50 dark:bg-destructive/10 dark:hover:bg-destructive/10',
               )}
               /* eslint-enable shadcn/no-restyle */
             >
+              <PreviewStatus
+                status={status}
+                retrying={step?.attempt ? subtitle : null}
+              />
               <div
                 className={cn(
                   'flex size-5 shrink-0 items-center justify-center rounded-full',
@@ -553,27 +590,13 @@ export function WorkflowMiniMap({
                 >
                   {getNodeDisplayName(node)}
                 </div>
-                {getNodeSubtitle(node) && (
+                {subtitle && (
                   <div
                     className="text-muted-foreground truncate text-xs"
-                    title={getNodeSubtitle(node) ?? undefined}
+                    title={subtitle}
                   >
-                    {getNodeSubtitle(node)}
+                    {subtitle}
                   </div>
-                )}
-              </div>
-              <div className="shrink-0">
-                {status === 'running' && (
-                  <Spinner size="xs" className="text-primary" />
-                )}
-                {status === 'completed' && (
-                  <CircleCheck className="text-success size-3.5" />
-                )}
-                {status === 'failed' && (
-                  <CircleX className="text-destructive size-3.5" />
-                )}
-                {status === 'waiting' && (
-                  <Hourglass className="text-warning size-3.5" />
                 )}
               </div>
             </Button>
@@ -588,10 +611,26 @@ export default function WorkflowPreview({
   workflowData,
   workflowId,
   starters,
+  chooseModel = false,
+  runModels,
+  modelNames,
 }: WorkflowPreviewProps) {
   const { t } = useTranslation();
   const dispatch = useDispatch<AppDispatch>();
 
+  const [runModelId, setRunModelId] = useState<string>();
+  const [refusedModels, setRefusedModels] = useState<string[]>([]);
+  const submittedModelId = useRef<string | undefined>(undefined);
+  const availableModels = runModels.filter(
+    (model) => !refusedModels.includes(model.id),
+  );
+  const runModel =
+    availableModels.find((model) => model.id === runModelId) ?? null;
+  // Don't silently resume using a removed id if it is listed again later.
+  if (runModelId && !runModel) setRunModelId(undefined);
+  const previewModelId = runModel?.id;
+  const showModelPicker = chooseModel || !!runModel || refusedModels.length > 0;
+  const needsModel = showModelPicker && !previewModelId;
   const queries = useSelector(selectWorkflowPreviewQueries) as WorkflowQuery[];
   const status = useSelector(selectWorkflowPreviewStatus);
   const executionSteps = useSelector(selectWorkflowExecutionSteps);
@@ -599,11 +638,11 @@ export default function WorkflowPreview({
   const sendableAttachments = useSelector(selectSendableAttachments);
   const hasCompletedAttachment = sendableAttachments.length > 0;
   const attachments = useSelector(selectAttachments);
-  // A starter that must wait for pending attachments is parked here;
-  // MessageInput consumes it into an armed composer send.
+  // Starters can seed an empty draft while awaiting a model, or queue
+  // behind an upload once a model is set.
   const [queuedQuestion, setQueuedQuestion] = useState<string | null>(null);
 
-  const [lastQueryReturnedErr, setLastQueryReturnedErr] = useState(false);
+  const lastQuery = queries.at(-1);
   const [sendBlockedMessage, setSendBlockedMessage] = useState<string | null>(
     null,
   );
@@ -644,17 +683,19 @@ export default function WorkflowPreview({
 
   const handleFetchAnswer = useCallback(
     ({ question, index }: { question: string; index?: number }) => {
+      submittedModelId.current = previewModelId;
       const promise = dispatch(
         fetchWorkflowPreviewAnswer({
           question,
           workflowData,
+          modelId: previewModelId,
           indx: index,
           workflowId,
         }),
       );
       fetchStream.current = promise;
     },
-    [dispatch, workflowData, workflowId],
+    [dispatch, workflowData, workflowId, previewModelId],
   );
 
   const handleQuestion = useCallback(
@@ -685,6 +726,10 @@ export default function WorkflowPreview({
       // Doc-driven nodes read ``input_documents`` rather than the query, so an
       // attachment-only run is allowed to proceed with an empty question.
       if (trimmedQuestion === '' && !hasCompletedAttachment) return;
+      if (needsModel) {
+        if (index === undefined) setQueuedQuestion(trimmedQuestion);
+        return;
+      }
 
       if (isRetry) {
         dispatch(clearQueryRun({ index: index ?? queries.length - 1 }));
@@ -709,6 +754,7 @@ export default function WorkflowPreview({
     [
       dispatch,
       handleFetchAnswer,
+      needsModel,
       hasCompletedAttachment,
       workflowId,
       queries,
@@ -735,20 +781,18 @@ export default function WorkflowPreview({
       });
     } else if ((question || hasCompletedAttachment) && status !== 'loading') {
       const currentInput = (question ?? '').trim();
-      if (lastQueryReturnedErr && queries.length > 0) {
-        const lastQueryIndex = queries.length - 1;
-        handleQuestion({
-          question: currentInput,
-          isRetry: true,
-          index: lastQueryIndex,
-        });
-      } else {
-        handleQuestion({
-          question: currentInput,
-          isRetry: false,
-          index: undefined,
-        });
-      }
+      // Only retry the same question. A different prompt or a new file
+      // starts its own run and leaves the failed preview available to inspect.
+      const retry = Boolean(
+        lastQuery?.error &&
+        lastQuery.prompt === currentInput &&
+        !attachments.length,
+      );
+      handleQuestion({
+        question: currentInput,
+        isRetry: retry,
+        index: retry ? queries.length - 1 : undefined,
+      });
     }
   };
 
@@ -762,14 +806,16 @@ export default function WorkflowPreview({
   }, [dispatch]);
 
   useEffect(() => {
-    if (queries.length > 0) {
-      const lastQuery = queries[queries.length - 1];
-      setLastQueryReturnedErr(!!lastQuery.error);
-    } else setLastQueryReturnedErr(false);
-  }, [queries]);
+    // The builder's list can outlive a model. Retire the model we sent,
+    // even if the picker has since moved on to a different one.
+    const submitted = submittedModelId.current;
+    if (lastQuery?.errorCode === 'model_unavailable' && submitted) {
+      submittedModelId.current = undefined;
+      setRefusedModels((ids) => [...ids, submitted]);
+    }
+  }, [lastQuery]);
 
-  const lastQuerySteps =
-    queries.length > 0 ? queries[queries.length - 1].executionSteps || [] : [];
+  const lastQuerySteps = lastQuery?.executionSteps ?? [];
 
   return (
     <div className="flex h-full min-h-0 flex-col">
@@ -785,6 +831,7 @@ export default function WorkflowPreview({
           <div className="flex-1 overflow-y-auto p-3">
             <WorkflowMiniMap
               nodes={workflowData.nodes}
+              modelNames={modelNames}
               activeNodeId={activeNodeId}
               executionSteps={
                 lastQuerySteps.length > 0 ? lastQuerySteps : executionSteps
@@ -852,6 +899,7 @@ export default function WorkflowPreview({
                                   className={index === 0 ? 'mt-5' : ''}
                                   message={query.prompt}
                                   type="QUESTION"
+                                  needsModel={needsModel}
                                   handleUpdatedQuestionSubmission={
                                     handleQuestionSubmission
                                   }
@@ -918,7 +966,13 @@ export default function WorkflowPreview({
                                   {query.error && (
                                     <ConversationBubble
                                       className="mb-7"
-                                      message={query.error}
+                                      message={curatedErrorText(
+                                        t,
+                                        query.error,
+                                        query.errorCode,
+                                        query.errorParams,
+                                      )}
+                                      errorCode={query.errorCode}
                                       type="ERROR"
                                     />
                                   )}
@@ -941,7 +995,16 @@ export default function WorkflowPreview({
                 <AlertDescription>{t(sendBlockedMessage)}</AlertDescription>
               </Alert>
             )}
+            {showModelPicker && (
+              <ModelSelect
+                availableModels={availableModels}
+                selectedModel={runModel}
+                onSelect={(model) => setRunModelId(model.id)}
+              />
+            )}
             <MessageInput
+              attachmentModel={runModel}
+              sendBlocked={needsModel}
               onSubmit={(text) => handleQuestionSubmission(text)}
               queuedQuestion={queuedQuestion}
               onQueuedQuestionConsumed={() => setQueuedQuestion(null)}

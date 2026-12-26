@@ -76,3 +76,31 @@ describe('TraceWaterfall selection', () => {
     expect(row.className).not.toContain('bg-accent');
   });
 });
+
+describe('TraceWaterfall row shape', () => {
+  const tree = {
+    ...trace,
+    spans: [trace.spans[0], { ...trace.spans[1], parent_id: 's-1' }],
+  } as unknown as Trace;
+
+  it('draws the chevron, the span button and the selected fill as pills', async () => {
+    await act(async () => root.render(<TraceWaterfall trace={tree} />));
+    const [parent, child] =
+      container.querySelectorAll<HTMLElement>('[role="treeitem"]');
+    const chevron = parent.querySelector<HTMLElement>('button[aria-expanded]')!;
+    const select = parent.querySelector<HTMLButtonElement>(
+      'button[aria-pressed]',
+    )!;
+    expect(chevron.dataset.shape).toBe('pill');
+    expect(select.dataset.shape).toBe('pill');
+    await act(async () => select.click());
+    const row = parent.firstElementChild as HTMLElement;
+    expect(row.className).toContain('bg-secondary');
+    expect(row.className).toContain('rounded-full');
+    expect(row.className).not.toContain('rounded-md');
+    // Still a tree: the child sits one indent step in.
+    expect(child.getAttribute('aria-level')).toBe('2');
+    expect(child.style.getPropertyValue('--trace-indent')).toBe('0.875rem');
+    expect(child.querySelector('.pl-\\(--trace-indent\\)')).not.toBeNull();
+  });
+});

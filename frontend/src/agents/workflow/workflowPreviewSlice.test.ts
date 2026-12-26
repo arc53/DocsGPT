@@ -1,22 +1,116 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 
+import conversationService from '../../api/services/conversationService';
 import { Attachment } from '../../upload/uploadSlice';
 import reducer, {
   addQuery,
   clearQueryRun,
   collectCompletedAttachmentIds,
   collectRunAttachmentIds,
+  fetchWorkflowPreviewAnswer,
   previewSendBlockReason,
+  raiseError,
   resetWorkflowPreview,
   setPersonRequest,
   setPreviewOpen,
   setWorkflowRunId,
   UNSAVED_DRAFT_ATTACHMENTS_MESSAGE,
+  setStatus,
+  updateStreamingQuery,
   updateExecutionStep,
   updateLoopItem,
 } from './workflowPreviewSlice';
 
 const seedState = () => reducer(undefined, { type: '@@INIT' });
+
+it('starts a retry without any text or run details from the previous attempt', () => {
+  let state = reducer(
+    seedState(),
+    addQuery({
+      prompt: 'Review',
+      response: 'First item',
+      thought: 'Previous reasoning',
+      error: 'Choose another model for Review.',
+      errorCode: 'workflow_model_unavailable',
+    }),
+  );
+  state = reducer(
+    state,
+    setWorkflowRunId({ index: 0, workflowRunId: 'previous', saved: true }),
+  );
+  state = reducer(state, clearQueryRun({ index: 0 }));
+  state = reducer(state, setStatus('loading'));
+  state = reducer(
+    state,
+    updateStreamingQuery({ index: 0, query: { response: 'New answer' } }),
+  );
+  expect(state.queries).toEqual([
+    { prompt: 'Review', response: 'New answer', executionSteps: [] },
+  ]);
+});
+
+it('keeps a translatable stream error for this run only', () => {
+  const state = reducer(seedState(), addQuery({ prompt: 'Review' }));
+  const failed = reducer(
+    state,
+    raiseError({
+      index: 0,
+      message: 'Choose another model for Review.',
+      code: 'workflow_model_unavailable',
+      params: { step: 'Review' },
+    }),
+  );
+  expect(failed.queries[0]).toMatchObject({
+    errorCode: 'workflow_model_unavailable',
+    errorParams: { step: 'Review' },
+  });
+  const retry = reducer(failed, clearQueryRun({ index: 0 }));
+  expect(retry.queries[0].error).toBeUndefined();
+  expect(retry.queries[0].errorCode).toBeUndefined();
+  expect(retry.queries[0].errorParams).toBeUndefined();
+});
+
+it('sends an explicit preview model only when one was requested', async () => {
+  const stream = vi
+    .spyOn(conversationService, 'answerStream')
+    .mockImplementation(async () => new Response('data: {"type":"end"}\n\n'));
+  try {
+    for (const modelId of [undefined, 'alternative']) {
+      const input = {
+        question: 'Start here',
+        workflowData: { name: 'Test', nodes: [], edges: [] },
+        modelId,
+      };
+      const result = await fetchWorkflowPreviewAnswer(input)(
+        vi.fn(),
+        () => ({
+          preference: { token: null },
+          workflowPreview: seedState(),
+          upload: { attachments: [] },
+        }),
+        undefined,
+      );
+      expect(result.type).toBe(fetchWorkflowPreviewAnswer.fulfilled.type);
+      const payload = stream.mock.calls.at(-1)![0];
+      if (modelId) expect(payload).toHaveProperty('model_id', modelId);
+      else expect(payload).not.toHaveProperty('model_id');
+    }
+  } finally {
+    stream.mockRestore();
+  }
+});
+
+it('keeps a refused model code for the localized preview error and clears it on retry', () => {
+  let state = reducer(seedState(), addQuery({ prompt: 'Question' }));
+  state = reducer(
+    state,
+    raiseError({ index: 0, message: 'Unavailable', code: 'model_unavailable' }),
+  );
+  expect(state.queries[0].errorCode).toBe('model_unavailable');
+  state = reducer(state, clearQueryRun({ index: 0 }));
+  expect(state.queries[0].errorCode).toBeUndefined();
+  expect(state.queries[0].error).toBeUndefined();
+});
 
 const att = (over: Partial<Attachment>): Attachment => ({
   id: 'a1',

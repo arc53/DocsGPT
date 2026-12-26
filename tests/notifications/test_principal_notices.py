@@ -163,25 +163,29 @@ class TestNotifyUser:
         assert [n["user_id"] for n in sent] == ["lena"]
 
 
-class TestDocsGapsDigest:
-    def test_the_digest_for_a_team_agent_reaches_the_teams_admins(self, db, monkeypatch):
-        from docsgpt.analytics import tasks
+class TestInsightsDigest:
+    def test_the_summary_for_a_team_agent_reaches_the_teams_editors(self, db, monkeypatch):
+        """A team's agent is edited by its editors, admins and owner: each gets the summary, its viewers don't."""
+        from docsgpt.analytics import digest, tasks
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
         from docsgpt.storage.db.repositories.conversation_labels import ConversationLabelsRepository
 
         _, principal = _team(db)
-        agent = {"id": str(uuid.uuid4()), "user_id": principal, "name": "Team bot"}
+        agent = AgentsRepository(db).create(principal, "Team bot", "published", key=f"k-{uuid.uuid4().hex[:8]}")
         monkeypatch.setattr(tasks, "enabled", lambda: True)
-        monkeypatch.setattr(tasks, "db_readonly", db_readonly_of(db))
-        monkeypatch.setattr(ConversationLabelsRepository, "digest_agents", lambda self: [agent])
+        monkeypatch.setattr(digest, "db_readonly", db_readonly_of(db))
+        monkeypatch.setattr(ConversationLabelsRepository, "digest_agents",
+                            lambda self: [{"id": str(agent["id"]), "user_id": principal, "name": "Team bot"}])
         monkeypatch.setattr(ConversationLabelsRepository, "docs_gaps",
                             lambda self, *a: {"expected": 3.0, "topics": {"install": 2.0}})
         delivered = []
         monkeypatch.setattr(notify, "_notify", lambda **kwargs: delivered.append(kwargs) or notify.STORED)
 
-        assert tasks.gap_digest() == {"sent": 1}
+        assert tasks.gap_digest() == {"sent": 3, "agents": 1}
 
-        assert sorted(n["user_id"] for n in delivered) == ["adam", "alice"]
-        assert {n["kind"] for n in delivered} == {"docs_gaps"}
+        assert sorted(n["user_id"] for n in delivered) == ["adam", "alice", "eddie"]
+        assert {n["kind"] for n in delivered} == {"insights_digest"}
+        assert {n["subject"] for n in delivered} == {str(agent["id"])}
 
 
 def db_readonly_of(conn):

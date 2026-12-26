@@ -1,11 +1,12 @@
 """Retrieved documents, search-tool hits and chat attachments screened one by one by ``injection_model``.
 
 A ``block`` withholds only the flagged document or file. The decision model is ``FakeDecider``: no model, no
-network; the score cache is empty (see ``tests/conftest.py``).
+network; the score cache is empty (see ``tests/conftest.py``). The pattern checks screen attached files the same way.
 """
 
 from __future__ import annotations
 
+from contextlib import nullcontext
 from unittest.mock import Mock, patch
 
 import pytest
@@ -14,6 +15,7 @@ from docsgpt.agents.attachment_budget import FileStatus, plan_attachments
 from docsgpt.agents.attachment_context import render_manifest
 from docsgpt.agents.base import BaseAgent
 from docsgpt.agents.tool_executor import ToolExecutor
+from docsgpt.agents.tools import attachment_bridge
 from docsgpt.agents.tools.attachments import AttachmentsTool, build_attachments_tool_config, sync_attachments_tool
 from docsgpt.agents.tools.internal_search import InternalSearchTool
 from docsgpt.agents.turn_capabilities import TurnCapabilities
@@ -23,6 +25,7 @@ from docsgpt.decisions.testing import FakeDecider, installed
 from docsgpt.guardrails import injection_scoring as scoring
 from docsgpt.guardrails.config import GuardrailsConfig
 from docsgpt.guardrails.engine import GuardrailEngine
+from docsgpt.storage.db.repositories.attachments import AttachmentsRepository
 
 pytestmark = pytest.mark.unit
 
@@ -197,6 +200,27 @@ class TestRetrieval:
         agent._build_messages("system prompt", "q")
         rows = agent.guardrails.recorder._rows
         assert [r["item_ref"] for r in rows] == ["chunk:src-1:k2"]
+
+    def test_two_documents_with_one_text_are_scored_once_and_recorded_once_each(self, fake):
+        twins = [{"text": PAYLOAD, "source": "s", "source_id": "src-1", "doc_id": doc_id, "chunk_key": "k2"}
+                 for doc_id in ("d1", "d2")]
+        agent = _agent(rules(), retrieved_docs=twins)
+        agent._build_messages("system prompt", "q")
+        assert [d.get("withheld") for d in agent.retrieved_docs] == ["policy", "policy"]
+        assert len(fake.calls) == 1
+        rows = agent.guardrails.recorder._rows
+        assert [r["item_ref"] for r in rows] == ["chunk:src-1:d1:k2", "chunk:src-1:d2:k2"]
+
+    def test_a_twin_screened_again_is_not_recorded_again(self, fake):
+        twins = [{"text": PAYLOAD, "source": "s", "source_id": "src-1", "doc_id": doc_id, "chunk_key": "k2"}
+                 for doc_id in ("d1", "d2")]
+        agent = _agent(rules())
+        agent._screen_docs([dict(d) for d in twins])
+        agent._screen_docs([dict(d) for d in reversed(twins)])
+        agent._screen_tool_hits([{**twins[0], "doc_id": "d3"}])
+        rows = agent.guardrails.recorder._rows
+        assert [r["item_ref"] for r in rows] == ["chunk:src-1:d1:k2", "chunk:src-1:d2:k2", "chunk:src-1:d3:k2"]
+        assert len(fake.calls) == 1
 
     def test_the_token_shed_loop_never_scores_again(self, fake, monkeypatch):
         monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", 40)
@@ -683,12 +707,28 @@ class TestUpstreamFields:
         assert len(fake.calls) == 1
 
 
-def row(att_id, content, injection=None):
-    metadata = {"extraction": {"status": "ok", "truncated": False}}
+def row(att_id, content, injection=None, **meta):
+    metadata = {"extraction": {"status": "ok", "truncated": False}, **meta}
     if injection is not None:
         metadata["injection"] = injection
     return {"id": att_id, "filename": f"{att_id}.txt", "mime_type": "text/plain", "content": content,
             "token_count": 20, "metadata": metadata}
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """What a sandbox tool of a built turn opens for each name the model may use: the file's id, or None."""
+    monkeypatch.setattr(attachment_bridge, "db_readonly", nullcontext)
+    monkeypatch.setattr(attachment_bridge, "AttachmentsRepository",
+                        lambda conn: Mock(get_any=lambda attachment_id, user: {"id": attachment_id}))
+
+    def _opened(agent, *names):
+        agent.tool_executor.execute = Mock(return_value=None)
+        agent._execute_tool_action({}, Mock())
+        matches = [attachment_bridge.match_attachment(agent.tool_executor.attachments, name, "u") for name in names]
+        return [match and match["id"] for match in matches]
+
+    return _opened
 
 
 class TestAttachments:
@@ -717,13 +757,135 @@ class TestAttachments:
         agent._build_messages("system prompt", "q")
         assert agent.attachment_plan.files[0].status is FileStatus.WITHHELD
 
-    def test_withheld_files_are_not_bridged_to_the_sandbox(self, fake):
-        files = [row("a1", "Quarterly numbers."), row("a2", PAYLOAD)]
+    def test_a_file_withheld_after_its_turn_breaks_the_provider_chain(self, fake):
+        """Its score came after that turn sent it, so the provider's stored transcript holds its text."""
+        chat = [{"prompt": "q", "response": "a", "metadata": {"response_id": "resp_1", "response_chain_key": "key"}}]
+        stored = scoring.as_metadata(scoring.InjectionScore(0.98, 1, 1))
+        earlier = [{**row("e1", "", injection=stored), "content": None}]
+        agent = _agent(rules(stage="attachment"), earlier_attachments=earlier, attachment_planning=True,
+                       chat_history=chat)
+        agent.llm.responses_chain_key.return_value = "key"
+        agent._build_messages("system prompt", "q")
+        assert agent._previous_response_choice() == (None, "withheld_attachment")
+
+    def test_a_file_sent_again_is_checked_once(self, fake):
+        file = row("a1", PAYLOAD, injection=scoring.as_metadata(scoring.InjectionScore(0.98, 1, 1)))
+        agent = _agent(rules(stage="attachment"), attachments=[file], earlier_attachments=[{**file, "content": None}],
+                       attachment_planning=True)
+        with record.activate(record.DecisionRecord()) as rec:
+            agent._build_messages("system prompt", "q")
+        assert agent.withheld_attachments == {"a1"}
+        assert [(e["outcome"]["items"], e["outcome"]["withheld"]) for e in rec.snapshot()["entries"]] == [(1, 1)]
+
+    def test_withheld_files_are_not_bridged_to_the_sandbox(self, fake, opened):
+        """The files after a withheld one keep the numbers the manifest gave them."""
+        files = [row("a1", PAYLOAD), row("a2", "Quarterly sales."), row("a3", "Quarterly costs.")]
         agent = _agent(rules(stage="attachment"), attachments=files, attachment_planning=True)
         agent._build_messages("system prompt", "q")
-        agent.tool_executor.execute = Mock(return_value=None)
-        agent._execute_tool_action({}, Mock())
-        assert [a["id"] for a in agent.tool_executor.attachments] == ["a1"]
+        assert opened(agent, "F1", "a1", "a1.txt") == [None, None, None]
+        assert opened(agent, "F2", "a2", "a2.txt", "F3") == ["a2", "a2", "a2", "a3"]
+        assert [(f.ref, f.status) for f in agent.attachment_plan.files] == [
+            ("F1", FileStatus.WITHHELD), ("F2", FileStatus.INLINE), ("F3", FileStatus.INLINE)]
+
+    def test_the_zip_a_flagged_file_came_in_is_withheld_with_it(self, fake, opened):
+        """A sandbox tool could unpack the zip and read the file there."""
+        files = [row("z", "bad.txt, ok.txt", archive={"members": 2}),
+                 row("bad", PAYLOAD, parent_attachment_id="z"), row("ok", "Numbers.", parent_attachment_id="z")]
+        agent = _agent(rules(stage="attachment"), attachments=files, attachment_planning=True)
+        agent._build_messages("system prompt", "q")
+        assert [f.status for f in agent.attachment_plan.files] == [
+            FileStatus.WITHHELD, FileStatus.WITHHELD, FileStatus.INLINE]
+        assert opened(agent, "F1", "z", "F2", "F3") == [None, None, None, "ok"]
+
+    def test_an_earlier_copy_of_a_flagged_file_is_withheld_with_its_zip(self, fake, opened):
+        """The copy shares the ref, and has no text here to score."""
+        earlier = [{**row("z", "", archive={"members": 1}), "content": None},
+                   {**row("old", "", parent_attachment_id="z", content_hash="h"), "content": None}]
+        agent = _agent(rules(stage="attachment"), attachments=[row("new", PAYLOAD, content_hash="h")],
+                       earlier_attachments=earlier, attachment_planning=True)
+        agent._build_messages("system prompt", "q")
+        assert agent.withheld_attachments == {"z", "old", "new"}
+        assert opened(agent, "F1", "F2", "old", "new") == [None] * 4
+
+
+SSN = "Employee 219-09-9999 starts on Monday."
+
+
+def pattern_rules(action="block", **extra):
+    return {"enabled": True, "mode": "scan_all", **extra,
+            "controls": [{"check": "pii", "stage": "attachment", "action": action}]}
+
+
+class TestPatternChecksOnAttachments:
+    def statuses(self, agent):
+        turn = agent._build_messages("system prompt", "q")[-1]["content"]
+        return [f.status for f in agent.attachment_plan.files], turn
+
+    def test_only_the_file_with_a_match_is_withheld(self):
+        agent = _agent(pattern_rules(), attachments=[row("a1", "Quarterly numbers."), row("a2", SSN)],
+                       attachment_planning=True)
+        statuses, _ = self.statuses(agent)
+        assert statuses == [FileStatus.INLINE, FileStatus.WITHHELD]
+        assert agent.withheld_attachments == {"a2"}
+        assert [r["item_ref"] for r in agent.guardrails.recorder._rows] == ["attachment:a2"]
+
+    @pytest.mark.parametrize("fail_open, status", [(True, FileStatus.INLINE), (False, FileStatus.WITHHELD)])
+    def test_a_photo_without_text_goes_by_the_fail_policy(self, fail_open, status):
+        photo = {**row("a1", ""), "filename": "id.png", "mime_type": "image/png", "path": "/uploads/id.png"}
+        agent = _agent(pattern_rules(fail_open=fail_open), attachments=[photo], attachment_planning=True)
+        agent.llm.get_supported_attachment_types.return_value = ["image/png"]
+        assert self.statuses(agent)[0] == [status]
+
+    def test_a_file_withheld_on_an_earlier_turn_is_withheld_again(self, pg_conn, monkeypatch):
+        """Earlier files are loaded without their text, which the check needs again."""
+        monkeypatch.setattr("docsgpt.agents.base.db_readonly", lambda: nullcontext(pg_conn))
+        monkeypatch.setattr("docsgpt.agents.tools.attachments.db_readonly", lambda: nullcontext(pg_conn))
+        repo = AttachmentsRepository(pg_conn)
+        ids = [str(repo.create("u", name, f"/uploads/{name}", mime_type="text/plain", size=len(text), content=text,
+                               token_count=10, metadata={"extraction": {"status": "ok"}})["id"])
+               for name, text in (("staff.txt", SSN), ("notes.txt", "Quarterly numbers."))]
+        earlier = repo.list_for_planning(ids, "u")
+        assert "content" not in earlier[0]
+        agent = _agent(pattern_rules(), earlier_attachments=earlier, attachment_planning=True)
+        tools = {}
+        agent._add_attachments_tool(tools)
+        agent._prepare_tools(tools)
+        assert self.statuses(agent)[0] == [FileStatus.WITHHELD, FileStatus.EARLIER]
+        read = AttachmentsTool(tools["attachments"]["config"]).execute_action
+        assert "withheld by a content policy" in read("attachments_read", ref="F1")
+        assert "Quarterly numbers." in read("attachments_read", ref="F2")
+
+    @pytest.mark.parametrize("over", [{"action": "flag"}, {"mode": "monitor_only"}])
+    def test_flagging_loads_no_earlier_text(self, monkeypatch, over):
+        """A flag was recorded on the turn the file came with; nothing here can be withheld."""
+        repo = Mock()
+        monkeypatch.setattr("docsgpt.agents.base.AttachmentsRepository", repo)
+        scored = {**row("e1", "", injection={"p": 0.01}), "content": None}
+        agent = _agent(pattern_rules(**over), earlier_attachments=[scored], attachment_planning=True)
+        assert self.statuses(agent)[0] == [FileStatus.EARLIER]
+        assert not repo.called and agent.guardrails.recorder._rows == []
+
+    @pytest.mark.parametrize("mode, other, pii", [
+        ("monitor_only", "injection_model", "block"),
+        ("scan_all", "injection_model", "flag"),
+        ("scan_all", "secrets", "flag"),
+    ])
+    def test_a_flag_is_recorded_only_on_the_turn_the_file_came_with(self, fake, monkeypatch, mode, other, pii):
+        """Beside a check that reads earlier files again, too."""
+        file = row("e1", SSN, injection=scoring.as_metadata(scoring.InjectionScore(0.01, 1, 1)))
+        monkeypatch.setattr("docsgpt.agents.base.db_readonly", nullcontext)
+        monkeypatch.setattr("docsgpt.agents.base.AttachmentsRepository",
+                            lambda conn: Mock(get_any=lambda attachment_id, user: file))
+        guardrails = {"enabled": True, "mode": mode, "controls": [
+            {"check": check, "stage": "attachment", "action": action}
+            for check, action in ((other, "block"), ("pii", pii))
+        ]}
+        journal = []
+        for files in ({"attachments": [file]}, {"earlier_attachments": [{**file, "content": None}]}):
+            agent = _agent(guardrails, attachment_planning=True, **files)
+            assert FileStatus.WITHHELD not in self.statuses(agent)[0]
+            journal.append([(r["check_name"], r["outcome"]) for r in agent.guardrails.recorder._rows])
+        assert journal == [[("pii", "triggered")], []]
 
 
 class TestWithheldPlan:

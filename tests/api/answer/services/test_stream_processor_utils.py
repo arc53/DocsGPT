@@ -338,8 +338,8 @@ class TestGetAgentKey:
             StreamProcessor,
         )
         sp = StreamProcessor({}, {"sub": "u"})
-        key, is_shared, tok = sp._get_agent_key(None, "u")
-        assert key is None and is_shared is False and tok is None
+        key, is_shared = sp._get_agent_key(None, "u")
+        assert key is None and is_shared is False
 
     def test_raises_for_missing_agent(self, pg_conn):
         from docsgpt.api.answer.services.stream_processor import (
@@ -362,7 +362,7 @@ class TestGetAgentKey:
         )
         sp = StreamProcessor({}, {"sub": "owner"})
         with _patch_db(pg_conn):
-            key, shared, tok = sp._get_agent_key(str(agent["id"]), "owner")
+            key, shared = sp._get_agent_key(str(agent["id"]), "owner")
         assert key == "the-key"
         assert shared is False
 
@@ -730,7 +730,25 @@ class TestPreFetchDocs:
         assert docs is None and raw is None
 
 
+def _webpage_reads(monkeypatch) -> list:
+    """Answer the read_webpage tool with its tool id; returns the ids it ran for."""
+    from docsgpt.agents.tools.read_webpage import ReadWebpageTool
+
+    ran = []
+
+    def _execute(self, action_name, **kwargs):
+        ran.append(self.config["tool_id"])
+        return f"page of {self.config['tool_id']}"
+
+    monkeypatch.setattr(ReadWebpageTool, "execute_action", _execute)
+    return ran
+
+
 class TestPreFetchTools:
+    @pytest.fixture(autouse=True)
+    def _prefetch_on(self, monkeypatch):
+        monkeypatch.setattr(sp_mod.settings, "ENABLE_TOOL_PREFETCH", True)
+
     def test_disabled_globally_returns_none(self):
         from docsgpt.api.answer.services.stream_processor import (
             StreamProcessor,
@@ -769,7 +787,7 @@ class TestPreFetchTools:
             got = sp.pre_fetch_tools()
         assert got is None
 
-    def test_unresolvable_prompt_prefetches_only_explicit_rows(self, pg_conn):
+    def test_unresolvable_prompt_runs_no_tool(self, pg_conn, monkeypatch):
         from docsgpt.api.answer.services.stream_processor import (
             StreamProcessor,
         )
@@ -780,60 +798,38 @@ class TestPreFetchTools:
         UserToolsRepository(pg_conn).create(
             user_id="u-explicit-prefetch", name="read_webpage", status=True
         )
+        ran = _webpage_reads(monkeypatch)
         sp = StreamProcessor({}, {"sub": "u-explicit-prefetch"})
-        # A broken custom prompt id disables action filtering; explicit
-        # rows still prefetch, defaults stay skipped.
         sp.agent_config = {
             "prompt_id": "00000000-0000-0000-0000-000000000000"
         }
-        fetched = []
-
-        def _fake_fetch(tool_doc, required_actions):
-            fetched.append(tool_doc)
-            return {"ok": True}
-
-        with _patch_db(pg_conn), patch(
-            "docsgpt.api.answer.services.stream_processor.settings.ENABLE_TOOL_PREFETCH",
-            True,
-        ), patch.object(sp, "_fetch_tool_data", _fake_fetch):
-            got = sp.pre_fetch_tools()
-        assert got is not None
-        assert "read_webpage" in got
-        assert all(not d.get("default") for d in fetched)
-        assert any(d.get("name") == "read_webpage" for d in fetched)
+        with _patch_db(pg_conn):
+            assert sp.pre_fetch_tools() is None
+        assert ran == []
 
     def test_default_tool_prefetched_when_template_references_it(
-        self, pg_conn
+        self, pg_conn, monkeypatch
     ):
         from docsgpt.agents.default_tools import default_tool_id
         from docsgpt.api.answer.services.stream_processor import (
             StreamProcessor,
         )
 
+        _webpage_reads(monkeypatch)
         sp = StreamProcessor({}, {"sub": "u-tpl-default"})
-        sp._required_tool_actions = {"read_webpage": {None}}
-        fetched = []
-
-        def _fake_fetch(tool_doc, required_actions):
-            fetched.append(tool_doc)
-            return {"ok": True}
-
-        with _patch_db(pg_conn), patch(
-            "docsgpt.api.answer.services.stream_processor.settings.ENABLE_TOOL_PREFETCH",
-            True,
-        ), patch.object(sp, "_fetch_tool_data", _fake_fetch):
+        sp._prompt_content = "{{ tools.read_webpage }}"
+        with _patch_db(pg_conn):
             got = sp.pre_fetch_tools()
-        assert got is not None
-        assert any(
-            d.get("name") == "read_webpage" and d.get("default")
-            for d in fetched
-        )
-        assert default_tool_id("read_webpage") in got
+        default_id = default_tool_id("read_webpage")
         # No explicit row of the same name exists, so the default also
         # claims the name key (what preset templates reference).
-        assert got.get("read_webpage") == {"ok": True}
+        page = {"read_webpage": f"page of {default_id}"}
+        assert got == {"read_webpage": page, default_id: page}
 
-    def test_explicit_row_keeps_name_key_over_default(self, pg_conn):
+    def test_explicit_row_keeps_name_key_over_default(self, pg_conn, monkeypatch):
+        """An explicit row and the synthesized default of the same name
+        coexist: the name key stays on the explicit row, the default is
+        reachable by its synthetic id only."""
         from docsgpt.agents.default_tools import default_tool_id
         from docsgpt.api.answer.services.stream_processor import (
             StreamProcessor,
@@ -842,63 +838,48 @@ class TestPreFetchTools:
             UserToolsRepository,
         )
 
-        UserToolsRepository(pg_conn).create(
+        explicit_id = str(UserToolsRepository(pg_conn).create(
             user_id="u-shadow-default", name="read_webpage", status=True
-        )
+        )["id"])
+        default_id = default_tool_id("read_webpage")
+        _webpage_reads(monkeypatch)
         sp = StreamProcessor({}, {"sub": "u-shadow-default"})
-        sp._required_tool_actions = {"read_webpage": {None}}
-
-        def _fake_fetch(tool_doc, required_actions):
-            return {"is_default": bool(tool_doc.get("default"))}
-
-        with _patch_db(pg_conn), patch(
-            "docsgpt.api.answer.services.stream_processor.settings.ENABLE_TOOL_PREFETCH",
-            True,
-        ), patch.object(sp, "_fetch_tool_data", _fake_fetch):
+        sp._prompt_content = "{{ tools.read_webpage }}"
+        with _patch_db(pg_conn):
             got = sp.pre_fetch_tools()
-        assert got is not None
-        # The explicit row owns the name key; the default stays reachable
-        # by its synthetic id.
-        assert got["read_webpage"] == {"is_default": False}
-        assert got[default_tool_id("read_webpage")] == {"is_default": True}
+        assert got["read_webpage"] == {"read_webpage": f"page of {explicit_id}"}
+        assert got[explicit_id] == got["read_webpage"]
+        assert got[default_id] == {"read_webpage": f"page of {default_id}"}
 
-    def test_fetch_tool_data_executes_referenced_memory_view(self, pg_conn):
-        from unittest.mock import MagicMock
-
-        from docsgpt.agents.default_tools import synthesize_default_tool
+    def test_only_the_referenced_memory_action_runs(self, pg_conn, monkeypatch):
+        from docsgpt.agents.tools.memory import MemoryTool
         from docsgpt.api.answer.services.stream_processor import (
             StreamProcessor,
         )
 
+        calls = []
+
+        def _execute(self, action_name, **kwargs):
+            calls.append((action_name, kwargs))
+            return "Directory: /\n(empty)"
+
+        monkeypatch.setattr(MemoryTool, "execute_action", _execute)
         sp = StreamProcessor({}, {"sub": "u-mem-prefetch"})
-        tool_doc = synthesize_default_tool("memory")
+        sp._prompt_content = "{{ tools.memory.memory_view }}"
+        with _patch_db(pg_conn):
+            got = sp.pre_fetch_tools()
 
-        mock_tool = MagicMock()
-        mock_tool.get_actions_metadata.return_value = tool_doc["actions"]
-        mock_tool.execute_action.return_value = "Directory: /\n(empty)"
-        mock_manager = MagicMock()
-        mock_manager.load_tool.return_value = mock_tool
-
-        with patch(
-            "docsgpt.agents.tools.tool_manager.ToolManager",
-            return_value=mock_manager,
-        ):
-            got = sp._fetch_tool_data(tool_doc, {"memory_view"})
-
-        # Only the referenced action ran, with no path kwarg — the tool's
-        # own "/" default applies.
-        assert got == {"memory_view": "Directory: /\n(empty)"}
-        mock_tool.execute_action.assert_called_once_with("memory_view")
+        # With no path argument, so the tool's own "/" default applies.
+        assert got["memory"] == {"memory_view": "Directory: /\n(empty)"}
+        assert calls == [("memory_view", {})]
 
     def test_custom_prompt_memory_view_renders_prefetched_listing(
-        self, pg_conn
+        self, pg_conn, monkeypatch
     ):
         """The documented custom-prompt form ``tools.memory.memory_view``
         prefetches the memory root and renders it; results are keyed by
         action name, so a ``tools.memory.root`` lookup stays empty."""
-        from unittest.mock import MagicMock
-
-        from docsgpt.agents.default_tools import synthesize_default_tool
+        from docsgpt.agents.tools.memory import MemoryTool
         from docsgpt.api.answer.services.prompt_renderer import PromptRenderer
         from docsgpt.api.answer.services.stream_processor import (
             StreamProcessor,
@@ -909,24 +890,13 @@ class TestPreFetchTools:
             "{{ tools.memory.memory_view }}{% endif %}"
             "[{{ tools.memory.root }}]"
         )
+        monkeypatch.setattr(
+            MemoryTool, "execute_action",
+            lambda self, action_name, **kwargs: "Directory: /\n- notes.md",
+        )
         sp = StreamProcessor({}, {"sub": "u-mem-render"})
         sp._prompt_content = template
-
-        mock_tool = MagicMock()
-        mock_tool.get_actions_metadata.return_value = synthesize_default_tool(
-            "memory"
-        )["actions"]
-        mock_tool.execute_action.return_value = "Directory: /\n- notes.md"
-        mock_manager = MagicMock()
-        mock_manager.load_tool.return_value = mock_tool
-
-        with _patch_db(pg_conn), patch(
-            "docsgpt.api.answer.services.stream_processor.settings.ENABLE_TOOL_PREFETCH",
-            True,
-        ), patch(
-            "docsgpt.agents.tools.tool_manager.ToolManager",
-            return_value=mock_manager,
-        ):
+        with _patch_db(pg_conn):
             tools_data = sp.pre_fetch_tools()
 
         assert tools_data["memory"] == {"memory_view": "Directory: /\n- notes.md"}
@@ -943,58 +913,17 @@ class TestPreFetchTools:
 
         assert not hasattr(StreamProcessor, "_fetch_memory_tool_data")
 
-    def test_agent_bound_invocation_omits_default_tool_prefetch(self, pg_conn):
+    def test_agent_bound_invocation_omits_default_tool_prefetch(self, pg_conn, monkeypatch):
         from docsgpt.api.answer.services.stream_processor import (
             StreamProcessor,
         )
 
+        ran = _webpage_reads(monkeypatch)
         sp = StreamProcessor({"agent_id": "agent-xyz"}, {"sub": "u-ag"})
-        sp._required_tool_actions = {"read_webpage": {None}}
-        with _patch_db(pg_conn), patch(
-            "docsgpt.api.answer.services.stream_processor.settings.ENABLE_TOOL_PREFETCH",
-            True,
-        ):
-            got = sp.pre_fetch_tools()
-        assert got is None
-
-    def test_template_name_key_favors_explicit_over_default(self, pg_conn):
-        """An explicit row and the synthesized default of the same name
-        coexist: name key stays on the explicit, default reachable by
-        synthetic id only."""
-        from docsgpt.agents.default_tools import default_tool_id
-        from docsgpt.api.answer.services.stream_processor import (
-            StreamProcessor,
-        )
-        from docsgpt.storage.db.repositories.user_tools import (
-            UserToolsRepository,
-        )
-
-        user = "u-collision"
-        explicit = UserToolsRepository(pg_conn).create(
-            user_id=user, name="read_webpage", status=True,
-        )
-        explicit_id = str(explicit["id"])
-        default_id = default_tool_id("read_webpage")
-
-        sp = StreamProcessor({}, {"sub": user})
-        sp._required_tool_actions = {"read_webpage": {None}}
-
-        def _fake_fetch(tool_doc, required_actions):
-            return {
-                "is_default": bool(tool_doc.get("default")),
-                "id": str(tool_doc.get("_id") or tool_doc.get("id")),
-            }
-
-        with _patch_db(pg_conn), patch(
-            "docsgpt.api.answer.services.stream_processor.settings.ENABLE_TOOL_PREFETCH",
-            True,
-        ), patch.object(sp, "_fetch_tool_data", _fake_fetch):
-            got = sp.pre_fetch_tools()
-        assert got is not None
-        assert got["read_webpage"]["is_default"] is False
-        assert got["read_webpage"]["id"] == explicit_id
-        assert got[explicit_id]["is_default"] is False
-        assert got[default_id]["is_default"] is True
+        sp._prompt_content = "{{ tools.read_webpage }}"
+        with _patch_db(pg_conn):
+            assert sp.pre_fetch_tools() is None
+        assert ran == []
 
 
 class TestValidateAndSetModelAgentAuthority:
@@ -1017,7 +946,7 @@ class TestValidateAndSetModelAgentAuthority:
             return True
 
         with patch(
-            "docsgpt.api.answer.services.stream_processor.validate_model_id",
+            "docsgpt.api.answer.services.stream_processor.model_is_usable",
             side_effect=_fake_validate,
         ), patch(
             "docsgpt.api.answer.services.stream_processor.get_default_model_id",
@@ -1037,7 +966,7 @@ class TestValidateAndSetModelAgentAuthority:
         sp._agent_data = {"user": "u"}
         sp.agent_config = {"default_model_id": "", "user_id": "u"}
         with patch(
-            "docsgpt.api.answer.services.stream_processor.validate_model_id",
+            "docsgpt.api.answer.services.stream_processor.model_is_usable",
             return_value=False,
         ), patch(
             "docsgpt.api.answer.services.stream_processor.get_default_model_id",
@@ -1045,7 +974,7 @@ class TestValidateAndSetModelAgentAuthority:
         ):
             sp._validate_and_set_model()
         assert sp.model_id == "global-default"
-        assert sp.model_user_id is None
+        assert sp.model_user_id == "u"  # An inherited model can have owner-scoped backups.
 
     def test_agentless_body_model_still_wins(self):
         from docsgpt.api.answer.services.stream_processor import (
@@ -1054,7 +983,7 @@ class TestValidateAndSetModelAgentAuthority:
         sp = StreamProcessor({"model_id": "body-model"}, {"sub": "u"})
         sp._agent_data = None
         with patch(
-            "docsgpt.api.answer.services.stream_processor.validate_model_id",
+            "docsgpt.api.answer.services.stream_processor.model_is_usable",
             return_value=True,
         ):
             sp._validate_and_set_model()
@@ -1210,7 +1139,7 @@ class TestAgentBoundFieldsAuthoritative:
         sp = StreamProcessor(body, {"sub": owner})
 
         with _patch_db(pg_conn), patch(
-            "docsgpt.api.answer.services.stream_processor.validate_model_id",
+            "docsgpt.api.answer.services.stream_processor.model_is_usable",
             return_value=True,
         ), patch(
             "docsgpt.api.answer.services.stream_processor.get_default_model_id",

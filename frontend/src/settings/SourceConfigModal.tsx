@@ -4,20 +4,14 @@ import { useSelector } from 'react-redux';
 
 import userService from '../api/services/userService';
 import ViewOnlyNotice from '../components/ViewOnlyNotice';
+import { ACTIONS } from '../components/ui/actions';
 import { Alert, AlertDescription } from '../components/ui/alert';
-import { Button } from '../components/ui/button';
 import { Checkbox } from '../components/ui/checkbox';
 import { Label } from '../components/ui/label';
 import { Modal, ModalActions } from '../components/ui/modal';
 import { SettingRows } from '../components/ui/setting-row';
-import {
-  Tooltip,
-  TooltipContent,
-  TooltipTrigger,
-} from '../components/ui/tooltip';
 import { ActiveState, Doc } from '../models/misc';
 import type { Model } from '../models/types';
-import { cn, focusRing } from '../lib/utils';
 import { selectToken } from '../preferences/preferenceSlice';
 import {
   type SyncFrequency,
@@ -36,6 +30,7 @@ import SourceDetailsFields, {
   sourceDetailsChanges,
 } from './SourceDetailsFields';
 import { canSyncSource } from './sourceKinds';
+import SourceStoreWarning from './SourceStoreWarning';
 import { useCanChangeSyncSchedule } from './sourceSyncPause';
 import WebsiteSettingsFields, {
   ScheduleRow,
@@ -97,13 +92,18 @@ function removeManualHint(
   return `${keep} ${loose}`;
 }
 
+export type ReingestOptions = {
+  removeManual?: boolean;
+  storeRebuild?: string;
+};
+
 interface SourceConfigModalProps {
   modalState: ActiveState;
   setModalState: (state: ActiveState) => void;
   document: Doc | null;
   // Fired after a save that flips requires_reingest, when the user confirms
   // the re-ingest. Reuses the existing Sources.tsx reingest action.
-  onReingest: (document: Doc, options?: { removeManual?: boolean }) => void;
+  onReingest: (document: Doc, options?: ReingestOptions) => void;
   hybridAvailable?: boolean;
   graphRAGAvailable?: boolean;
   // The vector store's capabilities (see RetrievalOptions).
@@ -163,7 +163,7 @@ export default function SourceConfigModal({
   const open = modalState === 'ACTIVE';
   // The first section, by kind (editors only).
   const section: 'website' | 'schedule' | null =
-    !document || isReadOnly
+    !document || isReadOnly || document.vector_store_mismatch
       ? null
       : document.website && document.id
         ? 'website'
@@ -207,6 +207,13 @@ export default function SourceConfigModal({
   >(false);
   // The re-ingest also deletes the chunks added by hand (D23); off by default.
   const [removeManual, setRemoveManual] = useState(false);
+  // Only the response to this save can confirm a change of store. Closing
+  // the dialog never leaves permission for an ordinary sync or reingest.
+  const [rebuild, setRebuild] = useState<{
+    token: string;
+    change: NonNullable<Doc['vector_store_mismatch']>;
+    hasManual: boolean;
+  } | null>(null);
   // How many chunks were added by hand, from the save's answer (D23): the
   // option shows only for a source that holds some. Null: not counted (an
   // older server, a store that couldn't be read), so the option shows
@@ -218,16 +225,11 @@ export default function SourceConfigModal({
   // and Escape closes it while a save is out, so a save that lands after
   // another opening must leave the form alone.
   const opening = useRef(0);
-  // Numbers saves in the order they started, and keeps, per source, the
-  // latest save that reported each field: an earlier save of the source
-  // that lands after it leaves that field to it. A source's config write
-  // that is out holds its turn until its save has reported, so the next
-  // one is sent after it has answered and the server takes them in order.
-  const saves = useRef({
-    count: 0,
-    reported: new Map<string, Map<string, number>>(),
-    configWrites: new Map<string, Promise<void>>(),
-  });
+  // Per source, the save whose writes are out: it holds the source's turn
+  // until it has reported, so the next save of the source (its rename,
+  // website or schedule, config) is sent after it has answered and the
+  // server takes them in the order they were saved.
+  const turns = useRef(new Map<string, Promise<void>>());
 
   useEffect(() => {
     if (modalState === 'ACTIVE') {
@@ -245,6 +247,7 @@ export default function SourceConfigModal({
       setSaving(false);
       setError(null);
       setReingestPrompt(false);
+      setRebuild(null);
       setRemoveManual(false);
       setManualChunks(null);
     }
@@ -316,7 +319,10 @@ export default function SourceConfigModal({
           entries: settings.entries,
           skip: settings.skip,
           keep_links: settings.keepLinks,
-          sync_frequency: settings.syncFrequency,
+          respect_robots: settings.respectRobots,
+          ...(website.scheduleChanged && {
+            sync_frequency: settings.syncFrequency,
+          }),
         },
         token,
       );
@@ -330,7 +336,9 @@ export default function SourceConfigModal({
         return null;
       }
       if (stillOpen()) website.markSaved();
-      return { syncFrequency: settings.syncFrequency };
+      return website.scheduleChanged
+        ? { syncFrequency: settings.syncFrequency }
+        : {};
     }
     if (scheduleChanged) {
       const response = await userService.manageSync(
@@ -365,28 +373,35 @@ export default function SourceConfigModal({
     // The form, its prompt and closing it belong to this opening only; the
     // save is still reported, for the source it was made on.
     const stillOpen = () => opening.current === savedOpening;
-    const save = ++saves.current.count;
     setSaving(true);
     setError(null);
     // What has saved so far, until onSaved reports it: a later request that
     // throws (a fetch rejected) still reports it from the catch.
     let unreported: Partial<Doc> = {};
-    // Hands the source's config-write turn on, once this save has reported.
-    let endConfigTurn: () => void = () => undefined;
+    // Hands the source's turn on, once this save has reported.
+    let endTurn: () => void = () => undefined;
     const report = (patch: Partial<Doc>) => {
       unreported = {};
-      const reported =
-        saves.current.reported.get(sourceId) ?? new Map<string, number>();
-      saves.current.reported.set(sourceId, reported);
-      const fresh = Object.fromEntries(
-        Object.entries(patch).filter(
-          ([field]) => (reported.get(field) ?? 0) < save,
-        ),
-      ) as Partial<Doc>;
-      Object.keys(fresh).forEach((field) => reported.set(field, save));
-      if (Object.keys(fresh).length) onSaved?.(fresh, source);
+      if (Object.keys(patch).length) onSaved?.(patch, source);
     };
     try {
+      // Waits out any earlier save of the source that is still out, then
+      // takes the turn. Nothing is awaited between the two, so saves waiting
+      // on the same one take their turns in the order they started.
+      for (
+        let ahead = turns.current.get(sourceId);
+        ahead;
+        ahead = turns.current.get(sourceId)
+      )
+        await ahead;
+      const turn = new Promise<void>((resolve) => {
+        endTurn = () => {
+          if (turns.current.get(sourceId) === turn)
+            turns.current.delete(sourceId);
+          resolve();
+        };
+      });
+      turns.current.set(sourceId, turn);
       const detailsPatch = await saveDetails(stillOpen);
       if (detailsPatch === null) return;
       unreported = detailsPatch;
@@ -404,33 +419,11 @@ export default function SourceConfigModal({
         onEnableGraphRAG(source);
         return;
       }
-      // Waits out any config write of the source that is still out, so a
-      // later save's write has reported before the check below.
-      const { configWrites } = saves.current;
-      for (
-        let ahead = configWrites.get(sourceId);
-        ahead;
-        ahead = configWrites.get(sourceId)
-      )
-        await ahead;
-      // A later save of the source has already written its config: this
-      // one's is older, so it is not sent over it (the whole config goes in
-      // one write, so it would undo that save on the server).
-      const configSavedLater =
-        (saves.current.reported.get(sourceId)?.get('config') ?? 0) > save;
-      if (!retrievalChanged || configSavedLater) {
+      if (!retrievalChanged) {
         report(patch);
         if (stillOpen()) closeModal();
         return;
       }
-      const turn = new Promise<void>((resolve) => {
-        endConfigTurn = () => {
-          if (configWrites.get(sourceId) === turn)
-            configWrites.delete(sourceId);
-          resolve();
-        };
-      });
-      configWrites.set(sourceId, turn);
       const response = await userService.updateSourceConfig(
         sourceId,
         optionsToConfig(options),
@@ -442,6 +435,10 @@ export default function SourceConfigModal({
         if (!stillOpen()) return;
         if (response.status === 403) {
           setError(t('settings.sources.configModal.errors.forbidden'));
+        } else if (data?.code === 'vector_store_unchecked') {
+          setError(
+            t('settings.connectors.detail.syncRefusedVectorStoreUnchecked'),
+          );
         } else {
           setError(
             data?.message ||
@@ -460,8 +457,15 @@ export default function SourceConfigModal({
       setInitial(options);
       setManualChunks(manualChunkCounts(data.manual_chunks));
       if (data.requires_reingest) {
+        if (data.store_rebuild && data.vector_store_mismatch) {
+          setRebuild({
+            token: data.store_rebuild,
+            change: data.vector_store_mismatch,
+            hasManual: data.has_manual_chunks === true,
+          });
+        }
         setReingestPrompt('chunking');
-      } else if (data.reingest_for_ocr) {
+      } else if (data.reingest_for_ocr && !source.vector_store_mismatch) {
         setReingestPrompt('ocr');
       } else {
         closeModal();
@@ -471,14 +475,17 @@ export default function SourceConfigModal({
       if (stillOpen())
         setError(t('settings.sources.configModal.errors.saveFailed'));
     } finally {
-      endConfigTurn();
+      endTurn();
       if (stillOpen()) setSaving(false);
     }
   };
 
   const handleConfirmReingest = () => {
     if (document) {
-      onReingest(document, { removeManual });
+      onReingest(document, {
+        removeManual,
+        ...(rebuild ? { storeRebuild: rebuild.token } : {}),
+      });
     }
     closeModal();
   };
@@ -493,47 +500,13 @@ export default function SourceConfigModal({
   // The backend rejects an incoherent prescreen config; block save up-front.
   const prescreenValid = isPrescreenConfigValid(options);
 
-  // A sync fetches with the saved settings: off until the edits are saved,
-  // or they'd be lost when the dialog closes behind it.
-  const syncNow = (
-    <Button
-      type="button"
-      variant="outline"
-      size="lg"
-      shape="pill"
-      disabled={saving || hasChanges || syncing}
-      onClick={() => {
-        onSyncNow?.();
-        closeModal();
-      }}
-    >
-      {t('settings.sources.syncNow')}
-    </Button>
-  );
-  const syncNowButton = hasChanges ? (
-    <Tooltip>
-      <TooltipTrigger asChild>
-        <span
-          tabIndex={0}
-          className={cn('flex flex-col rounded-full outline-none', focusRing)}
-        >
-          {syncNow}
-        </span>
-      </TooltipTrigger>
-      <TooltipContent>
-        {t('settings.sources.configModal.syncAfterSave')}
-      </TooltipContent>
-    </Tooltip>
-  ) : (
-    syncNow
-  );
-
   const footer = reingestPrompt ? (
     <ModalActions
       cancelLabel={t('settings.sources.configModal.reingestLater')}
       onCancel={closeModal}
       submitLabel={t('settings.sources.reingest')}
       onSubmit={handleConfirmReingest}
+      disabled={!!rebuild?.hasManual && !removeManual}
     />
   ) : isReadOnly ? (
     <ModalActions cancelLabel={t('common.close')} onCancel={closeModal} />
@@ -546,7 +519,25 @@ export default function SourceConfigModal({
       onSubmit={handleSave}
       pending={saving}
       disabled={!hasChanges || !prescreenValid || nameMissing}
-      footerStart={section && onSyncNow ? syncNowButton : undefined}
+      // A sync fetches with the saved settings: off until the edits are
+      // saved, or they'd be lost when the dialog closes behind it.
+      extra={
+        section && onSyncNow
+          ? {
+              kind: 'action',
+              label: t('settings.sources.syncNow'),
+              icon: ACTIONS.syncNow.icon,
+              onClick: () => {
+                onSyncNow();
+                closeModal();
+              },
+              disabled: saving || hasChanges || syncing,
+              disabledReason: hasChanges
+                ? t('settings.sources.configModal.syncAfterSave')
+                : undefined,
+            }
+          : undefined
+      }
     />
   );
 
@@ -574,16 +565,20 @@ export default function SourceConfigModal({
       <div>
         {reingestPrompt ? (
           <div className="flex flex-col gap-4">
-            <Alert variant="warning">
-              <AlertDescription>
-                {t(
-                  reingestPrompt === 'ocr'
-                    ? 'settings.sources.configModal.reingestForOcr'
-                    : 'settings.sources.configModal.reingestRequired',
-                )}
-              </AlertDescription>
-            </Alert>
-            {manualChunks === null ? (
+            {rebuild ? (
+              <SourceStoreWarning change={rebuild.change} confirming />
+            ) : (
+              <Alert variant="warning">
+                <AlertDescription>
+                  {t(
+                    reingestPrompt === 'ocr'
+                      ? 'settings.sources.configModal.reingestForOcr'
+                      : 'settings.sources.configModal.reingestRequired',
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
+            {(rebuild ? rebuild.hasManual : manualChunks === null) ? (
               <div className="flex items-center gap-3">
                 <Checkbox
                   id="reingest-remove-manual"
@@ -593,10 +588,14 @@ export default function SourceConfigModal({
                   }
                 />
                 <Label htmlFor="reingest-remove-manual">
-                  {t('settings.sources.configModal.removeManualChunks')}
+                  {t(
+                    rebuild
+                      ? 'settings.sources.storeChange.omitManual'
+                      : 'settings.sources.configModal.removeManualChunks',
+                  )}
                 </Label>
               </div>
-            ) : manualChunks.total > 0 ? (
+            ) : !rebuild && manualChunks && manualChunks.total > 0 ? (
               <div className="flex items-start gap-3">
                 <Checkbox
                   id="reingest-remove-manual"
@@ -627,6 +626,9 @@ export default function SourceConfigModal({
         ) : (
           <div className="flex flex-col gap-4">
             {isReadOnly && <ViewOnlyNotice />}
+            {document?.vector_store_mismatch && (
+              <SourceStoreWarning change={document.vector_store_mismatch} />
+            )}
             <SourceDetailsFields
               value={details}
               onChange={setDetails}

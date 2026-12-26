@@ -91,9 +91,13 @@ def test_a_continuation_turn_runs_as_its_message_and_can_hand_off(pg_conn, monke
         user_id="owner-1", name="a", status="draft", tools=[], default_model_id="m",
     )
     context = BackgroundContext(user_id="owner-1", conversation_id="c1", origin_message_id="m-9", continuation=True)
-    executor, _ = _run(row, pg_conn, monkeypatch, conversation_id="c1", message_id="m-9", background=context)
+    executor, _ = _run(
+        row, pg_conn, monkeypatch, conversation_id="c1", message_id="m-9", background=context,
+        model_id_override="last-turn-model",
+    )
     assert executor.message_id == "m-9"
     assert executor.background is context
+    assert context.model_id == "last-turn-model"
     assert executor.headless is True
 
 

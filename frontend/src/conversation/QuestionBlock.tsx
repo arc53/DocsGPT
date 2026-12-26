@@ -1,8 +1,11 @@
 import { useTranslation } from 'react-i18next';
 
 import { QuestionCards } from '../components/QuestionCards';
+import AnswerBy from './AnswerBy';
 import { Card } from '../components/ui/card';
+import { UndoDecisionButton, WaitingForOthersNote } from './heldDecision';
 import {
+  answeredCall,
   type QuestionAction,
   questionMessageOf,
   questionsOf,
@@ -38,12 +41,22 @@ export default function QuestionBlock({
   disabled?: boolean;
 }) {
   const { t } = useTranslation();
-  const state = questionState(call);
+  const held =
+    call.status === 'awaiting_answer' &&
+    call.local_decision?.decision === 'answered'
+      ? call.local_decision
+      : undefined;
+  const shown = held ? { ...call, ...answeredCall(call, held.action) } : call;
+  const state = questionState(shown);
   const questions = questionsOf(call);
   const message = questionMessageOf(call);
   if (!state) return null;
   const active = state === 'awaiting' && Boolean(onAction) && !disabled;
-  const result = resultText(call);
+  const deadline =
+    call.status === 'awaiting_answer' && call.expires_at ? (
+      <AnswerBy expiresAt={call.expires_at} />
+    ) : undefined;
+  const result = resultText(shown);
   const { answers, reply } =
     state === 'answered'
       ? readAnswers(questions, result)
@@ -75,6 +88,11 @@ export default function QuestionBlock({
               {message}
             </p>
           )}
+          {call.not_run === 'expired' && (
+            <p className="text-muted-foreground text-sm">
+              {t('personRequests.errors.expired')}
+            </p>
+          )}
           {reply ? (
             <Card
               variant="subtle"
@@ -91,6 +109,7 @@ export default function QuestionBlock({
                   {question.text}
                 </p>
               ))}
+              {deadline}
               <p className="text-muted-foreground text-sm">
                 {t('questions.answeredInMessage')}
               </p>
@@ -99,6 +118,7 @@ export default function QuestionBlock({
             <QuestionCards
               questions={questions}
               active={active}
+              meta={deadline}
               onAnswer={(answer) => onAction?.(call.call_id, { answer })}
               onSkip={() => onAction?.(call.call_id, { skipped: true })}
               skipLabel={t('questions.justAnswer')}
@@ -123,6 +143,12 @@ export default function QuestionBlock({
             data-slot="question-reply"
           >
             {reply}
+          </div>
+        )}
+        {held && !held.sent && (
+          <div className="flex flex-wrap items-center gap-2">
+            <WaitingForOthersNote />
+            <UndoDecisionButton callId={call.call_id} />
           </div>
         )}
       </div>

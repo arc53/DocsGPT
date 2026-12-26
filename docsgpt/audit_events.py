@@ -53,6 +53,7 @@ _NAMESPACES: dict[str, str] = {
     "team": "access",
     "source": "data",
     "agent": "data",
+    "prompt": "data",
     "conversation": "data",
     "monitor": "data",
     "device": "device",

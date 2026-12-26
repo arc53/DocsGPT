@@ -93,34 +93,50 @@ describe('TestRetrievalModal notices', () => {
     expect(warning?.querySelector('svg')).not.toBeNull();
   });
 
-  it('shows a failed run as a destructive Alert with an icon', async () => {
-    testSourceRetrieval.mockRejectedValue(new Error('network'));
-    render(doc(undefined));
+  it.each(['failed', 'modelUnavailable'])(
+    'explains a %s run in a destructive alert',
+    async (kind) => {
+      if (kind === 'modelUnavailable') {
+        testSourceRetrieval.mockResolvedValue({
+          ok: false,
+          json: async () => ({
+            success: false,
+            code: 'model_unavailable',
+            message: 'English only',
+          }),
+        });
+      } else {
+        testSourceRetrieval.mockRejectedValue(new Error('network'));
+      }
+      render(doc(undefined));
 
-    const input =
-      document.body.querySelector<HTMLInputElement>('input[type="text"]');
-    expect(input).not.toBeNull();
-    const setValue = Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
-      'value',
-    )?.set;
-    act(() => {
-      setValue?.call(input, 'fuel surcharge');
-      input?.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await act(async () => {
-      input?.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      const input =
+        document.body.querySelector<HTMLInputElement>('input[type="text"]');
+      expect(input).not.toBeNull();
+      const setValue = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set;
+      act(() => {
+        setValue?.call(input, 'fuel surcharge');
+        input?.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => {
+        input?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+      });
+
+      const error = alerts().find((el) =>
+        el.textContent?.includes(
+          'settings.sources.testRetrieval.errors.' + kind,
+        ),
       );
-    });
-
-    const error = alerts().find((el) =>
-      el.textContent?.includes('settings.sources.testRetrieval.errors.failed'),
-    );
-    expect(error).toBeDefined();
-    expect(error?.className).toContain('text-destructive');
-    expect(error?.querySelector('svg')).not.toBeNull();
-  });
+      expect(error).toBeDefined();
+      expect(error?.className).toContain('text-destructive');
+      expect(error?.querySelector('svg')).not.toBeNull();
+    },
+  );
 
   it('says no chunks in a small text-only EmptyState, not a dashed box', async () => {
     testSourceRetrieval.mockResolvedValue({
@@ -350,9 +366,7 @@ describe('TestRetrievalModal notices', () => {
   const saveButton = () =>
     Array.from(
       document.body.querySelectorAll<HTMLButtonElement>('button'),
-    ).find(
-      (b) => b.textContent === 'settings.sources.testRetrieval.saveToSource',
-    );
+    ).find((b) => b.textContent === 'actions.save');
 
   it('re-runs the test with the strictness picked in the settings', async () => {
     okRun();
@@ -459,6 +473,27 @@ describe('TestRetrievalModal notices', () => {
     expect(testSourceRetrieval).toHaveBeenCalledTimes(1);
     expect(footer()).toBeNull();
     expect(saveButton()).toBeUndefined();
+  });
+
+  it('keeps the status above a stacked phone footer and a single desktop action row', () => {
+    renderWith(doc({ retrieval: { chunks: 4 } }));
+    setChunks('8');
+
+    const status = footer()!.querySelector('[role="status"]')!;
+    const row = saveButton()!.parentElement!;
+    expect(status.nextElementSibling).toBe(row);
+    expect(row.classList.contains('flex-col')).toBe(true);
+    expect(row.classList.contains('sm:flex-row')).toBe(true);
+    expect(
+      Array.from(
+        row.querySelectorAll('button'),
+        (button) => button.textContent,
+      ),
+    ).toEqual([
+      'settings.sources.testRetrieval.reset',
+      'actions.cancel',
+      'actions.save',
+    ]);
   });
 
   it('enables Save only once the shown result ran with the changed settings', async () => {

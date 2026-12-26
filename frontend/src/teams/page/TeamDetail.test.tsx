@@ -78,17 +78,34 @@ vi.mock('./SettingsTab', async () => {
     default: function MockSettingsTab({
       role,
       onDirtyChange,
+      onLeaveSave,
     }: {
       role: string;
       onDirtyChange?: (dirty: boolean) => void;
+      onLeaveSave?: (save: (() => Promise<void>) | null) => void;
     }) {
-      useEffect(() => () => onDirtyChange?.(false), []);
+      useEffect(
+        () => () => {
+          onDirtyChange?.(false);
+          onLeaveSave?.(null);
+        },
+        [],
+      );
       return (
         <div data-testid="tab-settings" data-role={role}>
           <button
             type="button"
             data-testid="settings-edit"
             onClick={() => onDirtyChange?.(true)}
+          />
+          {/* An edit with a name: the tab hands the page its save. */}
+          <button
+            type="button"
+            data-testid="settings-edit-savable"
+            onClick={() => {
+              onDirtyChange?.(true);
+              onLeaveSave?.(saveSettings);
+            }}
           />
         </div>
       );
@@ -101,6 +118,7 @@ vi.mock('./UsageTab', () => ({
   ),
 }));
 
+const saveSettings = vi.fn(() => Promise.resolve());
 const listGrants = vi.fn();
 vi.mock('../../api/services/teamsService', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../../api/services/teamsService')>()),
@@ -111,7 +129,7 @@ vi.mock('../../api/services/teamsService', async (importOriginal) => ({
 }));
 
 import Teams from '../../settings/Teams';
-import { TEAM_TABS, teamPath, visibleTeamTabs } from './teamTabs';
+import { ownsTeam, TEAM_TABS, teamPath, visibleTeamTabs } from './teamTabs';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -152,6 +170,17 @@ describe('the team tabs config', () => {
       'members',
       'shared',
     ]);
+  });
+
+  it('checks live demotion, explicit ownership and the legacy owner id', () => {
+    const old = { id: 't1', name: 'Support', slug: 'support', owner_id: 'me' };
+    expect(ownsTeam(old, 'admin', 'me')).toBe(true);
+    expect(ownsTeam({ ...old, is_owner: false }, 'admin', 'me')).toBe(false);
+    expect(
+      ownsTeam({ ...old, role: 'owner', is_owner: true }, 'admin', 'me'),
+    ).toBe(false);
+    expect(ownsTeam(old, 'editor', 'me')).toBe(false);
+    expect(ownsTeam(old, 'admin', 'someone')).toBe(false);
   });
 
   it('puts the tab in the path, and Members at the team root', () => {
@@ -214,7 +243,7 @@ describe('TeamDetail', () => {
   const tabLinks = () =>
     Array.from(
       body().querySelectorAll<HTMLElement>(
-        'nav[aria-label="settings.teams.tabs.label"] [data-slot="nav-tab"]',
+        '[data-slot="action-bar-lead"] nav[aria-label="settings.teams.tabs.label"] [data-slot="nav-tab"]',
       ),
     );
   const where = () =>
@@ -222,6 +251,7 @@ describe('TeamDetail', () => {
 
   it('opens on Members, with a tab per page the role may open', async () => {
     await render('/teams/t1');
+    expect(body().querySelector('[aria-haspopup="menu"]')).not.toBeNull();
     expect(tabLinks().map((tab) => tab.textContent)).toEqual([
       'settings.teams.tabs.members',
       'settings.teams.tabs.shared',
@@ -250,7 +280,7 @@ describe('TeamDetail', () => {
 
   const leaveDialog = () =>
     Array.from(body().querySelectorAll<HTMLElement>('[role="dialog"]')).find(
-      (el) => el.textContent?.includes('agents.form.leave.title'),
+      (el) => el.textContent?.includes('components.unsavedChanges.leaveTitle'),
     );
   const dialogButton = (label: string) =>
     Array.from(leaveDialog()!.querySelectorAll('button')).find(
@@ -271,7 +301,7 @@ describe('TeamDetail', () => {
     await flush();
     expect(where()).toBe('/teams/t1/settings');
     expect(leaveDialog()).toBeDefined();
-    act(() => dialogButton('agents.form.leave.submit').click());
+    act(() => dialogButton('components.unsavedChanges.leave').click());
     await flush();
     expect(where()).toBe('/teams/t1');
     expect(leaveDialog()).toBeUndefined();
@@ -297,8 +327,40 @@ describe('TeamDetail', () => {
     );
     await flush();
     expect(where()).toBe('/teams/t1/settings');
-    act(() => dialogButton('agents.form.leave.submit').click());
+    act(() => dialogButton('components.unsavedChanges.leave').click());
     await flush();
+    expect(where()).toBe('/teams');
+  });
+
+  const saveDialog = () =>
+    Array.from(body().querySelectorAll<HTMLElement>('[role="dialog"]')).find(
+      (el) => el.textContent?.includes('components.unsavedChanges.saveTitle'),
+    );
+
+  it('offers Save when the Settings edit can be saved: saves, then goes', async () => {
+    saveSettings.mockClear();
+    await render('/teams/t1/settings');
+    act(() =>
+      body()
+        .querySelector<HTMLButtonElement>(
+          '[data-testid="settings-edit-savable"]',
+        )!
+        .click(),
+    );
+    act(() =>
+      body().querySelector<HTMLButtonElement>('[data-testid="crumb"]')!.click(),
+    );
+    await flush();
+    const dialog = saveDialog()!;
+    expect(dialog.textContent).toContain(
+      'components.unsavedChanges.saveDescriptionNamed(Operations)',
+    );
+    const save = Array.from(dialog.querySelectorAll('button')).find(
+      (el) => el.textContent === 'components.unsavedChanges.save',
+    )!;
+    await act(async () => save.click());
+    await flush();
+    expect(saveSettings).toHaveBeenCalledTimes(1);
     expect(where()).toBe('/teams');
   });
 

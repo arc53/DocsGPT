@@ -1,12 +1,15 @@
 import { PAUSE_REASONS, type PauseReason } from '../../payer/types';
-import type { ScheduleRun } from '../types/schedule';
 
 // A run skipped while the agent's owner (or the schedule's user) is
 // deactivated carries this in `error`; rows written before it had an
 // error_type value read through it.
 export const OWNER_INACTIVE = 'owner_inactive';
 
-type RunFields = Pick<ScheduleRun, 'status' | 'error' | 'error_type'>;
+type RunFields = {
+  status: string;
+  error?: string | null;
+  error_type?: string | null;
+};
 
 const isPauseReason = (value: unknown): value is PauseReason =>
   PAUSE_REASONS.includes(value as PauseReason);

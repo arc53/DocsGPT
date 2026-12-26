@@ -6,8 +6,11 @@ import { useLocation, useNavigate } from 'react-router-dom';
 import { Button } from '@/components/ui/button';
 import { MetaLine } from '@/components/ui/meta-line';
 
-import userService from '../api/services/userService';
 import type { Prompt } from '../models/misc';
+import {
+  fetchPromptList,
+  latestPromptList,
+} from '../preferences/preferenceApi';
 import { selectToken, setPrompts } from '../preferences/preferenceSlice';
 import UsedByAgents from '../settings/UsedByAgents';
 import { selectCanCreateHere } from '../settings/workspaceAccess';
@@ -149,14 +152,14 @@ export function usePromptView({
   /**
    * Load the prompts the pickers read again (after a prompt is saved). An
    * answer from before a workspace switch is dropped: it lists the old
-   * workspace's prompts.
+   * workspace's prompts. One overtaken by a later load gets that load's
+   * list (`fetchPromptList`, `latestPromptList`).
    */
   const reloadPrompts = () => {
     const workspace = captureWorkspace();
-    return userService
-      .getPrompts(token)
-      .then((response: Response) => (response.ok ? response.json() : null))
-      .then((list: Prompt[] | null) => {
+    return fetchPromptList(token)
+      .then((fetched) => {
+        const list = latestPromptList(fetched);
         if (Array.isArray(list) && workspace.isCurrent())
           dispatch(setPrompts(list));
       })
@@ -261,8 +264,8 @@ export function usePromptView({
    * Args:
    *   popped: Browser Back left the view's history entry.
    *   then: Where the host goes once the view is left (its panel closes,
-   *     another step opens): at once, or after the question's Save and
-   *     leave or Leave without saving; never when the user stays.
+   *     another step opens): at once, or after the question's Save or
+   *     Don't save; never when the user stays.
    */
   const leave = (popped = false, then?: () => void): boolean => {
     afterLeave.current = then ?? null;
@@ -301,28 +304,32 @@ export function usePromptView({
    * A save went through: the pickers' list has it at once (and is read
    * again), the host hears of it, and the view closes. A save that lands
    * after its prompt was left (another may be open now) only updates the
-   * list.
+   * list. After a workspace switch the list on hand is the old workspace's:
+   * it isn't written, only read again for the workspace now open.
    */
   const handleSaved = ({
     id,
     name,
     current,
+    sameWorkspace,
   }: {
     id: string;
     name: string;
     current: boolean;
+    sameWorkspace: boolean;
   }) => {
     const target = detail.target;
     const listed = prompts.find((prompt) => prompt.id === id);
-    dispatch(
-      setPrompts(
-        listed
-          ? prompts.map((prompt) =>
-              prompt.id === id ? { ...prompt, name } : prompt,
-            )
-          : [...prompts, { id, name, type: 'private' }],
-      ),
-    );
+    if (sameWorkspace)
+      dispatch(
+        setPrompts(
+          listed
+            ? prompts.map((prompt) =>
+                prompt.id === id ? { ...prompt, name } : prompt,
+              )
+            : [...prompts, { id, name, type: 'private' }],
+        ),
+      );
     void reloadPrompts();
     if (!current) return;
     const created =
@@ -399,9 +406,8 @@ export function usePromptView({
             {actions}
             {canDuplicate && saved && (
               <Button
+                place="chrome"
                 type="button"
-                size="field"
-                shape="pill"
                 onClick={() => void detail.duplicate(saved)}
               >
                 {t('settings.prompts.duplicate')}

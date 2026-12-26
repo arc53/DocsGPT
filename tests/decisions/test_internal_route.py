@@ -13,7 +13,7 @@ from docsgpt.decisions import Budget, Q, server, states, usage
 from docsgpt.decisions.backends.http import ApiProcessBackend, DecideBackend
 from docsgpt.decisions.backends.vllm import VllmBackend
 from docsgpt.decisions.client import DecisionClient
-from docsgpt.decisions.models import V02
+from docsgpt.decisions.models import V03
 from docsgpt.decisions.types import Request
 
 from .fakes import FakeBackend, FakeDecideServer, expected_p
@@ -218,7 +218,7 @@ class TestEndToEnd:
                             budget=Budget.hot(2.0))
         assert res is not None
         assert res.p("injection") == pytest.approx(expected_p('{\n  "text": "hello"\n}', Q.INJECTION))
-        assert (res.model.id, res.model.mode, res.model.runtime) == (V02.id, "local", "api-process:onnx-int8")
+        assert (res.model.id, res.model.mode, res.model.runtime) == (V03.id, "local", "api-process:onnx-int8")
         assert [path for path, _ in sent] == [f"{ROUTES}/v1/models", f"{ROUTES}/v1/decide"]
         assert all(h["x-internal-key"] == KEY and "authorization" not in h for _, h in sent)
 

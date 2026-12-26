@@ -12,6 +12,8 @@ export type PromptReview = {
   decisions: Record<string, PromptDecision>;
   /** The change "Review one by one" is on; null before it starts. */
   current: string | null;
+  /** Each "Change n" click requests focus, even for the current change. */
+  focusRequest?: number;
 };
 
 export type PromptReviewState = {
@@ -141,7 +143,7 @@ export function usePromptReview(
   const goTo = useCallback((id: string) => {
     setReview((prev) =>
       prev && prev.proposal.edits.some((edit) => edit.id === id)
-        ? { ...prev, current: id }
+        ? { ...prev, current: id, focusRequest: (prev.focusRequest ?? 0) + 1 }
         : prev,
     );
   }, []);

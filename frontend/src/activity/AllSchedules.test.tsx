@@ -92,6 +92,17 @@ describe('AllSchedules', () => {
   const headings = () =>
     Array.from(container.querySelectorAll('h2')).map((h) => h.textContent);
 
+  it('keeps New schedule text only in the toolbar and empty state', async () => {
+    service.listAll.mockResolvedValue({ schedules: [] });
+    await render();
+    const actions = Array.from(container.querySelectorAll('button')).filter(
+      (b) => b.textContent === 'agents.schedules.newRecurring',
+    );
+    expect(actions).toHaveLength(2);
+    for (const action of actions)
+      expect(action.querySelector('svg')).toBeNull();
+  });
+
   it('groups by agent and puts the chat-made schedules last', async () => {
     service.listAll.mockResolvedValue({
       schedules: [
@@ -157,7 +168,7 @@ describe('AllSchedules', () => {
     await render('/activity/schedules?schedule=s2');
     const runsToggle = (id: string, label: string) =>
       container.querySelector(
-        `[data-schedule-id="${id}"] button[aria-label="agents.schedules.${label}"]`,
+        `[data-schedule-id="${id}"] button[aria-label$="agents.schedules.${label}"]`,
       );
     expect(runsToggle('s2', 'hideRuns')?.getAttribute('aria-expanded')).toBe(
       'true',

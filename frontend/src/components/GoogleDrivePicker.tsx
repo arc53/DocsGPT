@@ -363,8 +363,8 @@ const GoogleDrivePicker: React.FC<GoogleDrivePickerProps> = ({
       }
       trailing={
         <IconButton
+          place="row"
           variant="ghost-muted"
-          size="icon-sm"
           icon={X}
           label={t('modals.uploadDoc.connectors.googleDrive.removeItem', {
             name: item.name,
@@ -429,8 +429,8 @@ const GoogleDrivePicker: React.FC<GoogleDrivePickerProps> = ({
               title={t('modals.uploadDoc.connectors.googleDrive.selectedFiles')}
             />
             <Button
+              place="row"
               type="button"
-              size="sm"
               onClick={() => handleOpenPicker()}
               loading={isLoading}
             >

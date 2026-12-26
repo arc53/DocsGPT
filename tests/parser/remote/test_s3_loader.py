@@ -1,6 +1,8 @@
 """Tests for S3 loader implementation."""
 
+import io
 import json
+from typing import Any
 import pytest
 from unittest.mock import MagicMock, patch
 
@@ -348,8 +350,7 @@ class TestGetObjectContent:
         mock_client = MagicMock()
         s3_loader.s3_client = mock_client
 
-        mock_body = MagicMock()
-        mock_body.read.return_value = b"Hello, World!"
+        mock_body = io.BytesIO(b"Hello, World!")
         mock_client.get_object.return_value = {"Body": mock_body}
 
         result = s3_loader.get_object_content("test-bucket", "readme.txt")
@@ -364,7 +365,7 @@ class TestGetObjectContent:
         mock_client = MagicMock()
         s3_loader.s3_client = mock_client
 
-        result = s3_loader.get_object_content("test-bucket", "image.png")
+        result = s3_loader.get_object_content("test-bucket", "clip.gif")
 
         assert result is None
         mock_client.get_object.assert_not_called()
@@ -374,8 +375,7 @@ class TestGetObjectContent:
         mock_client = MagicMock()
         s3_loader.s3_client = mock_client
 
-        mock_body = MagicMock()
-        mock_body.read.return_value = b"   \n\t  "
+        mock_body = io.BytesIO(b"   \n\t  ")
         mock_client.get_object.return_value = {"Body": mock_body}
 
         result = s3_loader.get_object_content("test-bucket", "empty.txt")
@@ -387,8 +387,7 @@ class TestGetObjectContent:
         mock_client = MagicMock()
         s3_loader.s3_client = mock_client
 
-        mock_body = MagicMock()
-        mock_body.read.return_value = b"\xff\xfe"  # Invalid UTF-8
+        mock_body = io.BytesIO(b"\xff\xfe")  # Invalid UTF-8
         mock_client.get_object.return_value = {"Body": mock_body}
 
         result = s3_loader.get_object_content("test-bucket", "binary.txt")
@@ -426,8 +425,7 @@ class TestGetObjectContent:
         mock_client = MagicMock()
         s3_loader.s3_client = mock_client
 
-        mock_body = MagicMock()
-        mock_body.read.return_value = b"PDF content"
+        mock_body = io.BytesIO(b"PDF content")
         mock_client.get_object.return_value = {"Body": mock_body}
 
         with patch.object(
@@ -456,8 +454,7 @@ class TestLoadData:
 
         # Setup mock get_object
         def get_object_side_effect(Bucket, Key):
-            mock_body = MagicMock()
-            mock_body.read.return_value = f"Content of {Key}".encode()
+            mock_body = io.BytesIO(f"Content of {Key}".encode())
             return {"Body": mock_body}
 
         mock_client.get_object.side_effect = get_object_side_effect
@@ -488,8 +485,7 @@ class TestLoadData:
         mock_client.get_paginator.return_value = paginator
         paginator.paginate.return_value = [{"Contents": [{"Key": "file.txt"}]}]
 
-        mock_body = MagicMock()
-        mock_body.read.return_value = b"File content"
+        mock_body = io.BytesIO(b"File content")
         mock_client.get_object.return_value = {"Body": mock_body}
 
         input_json = json.dumps(
@@ -514,8 +510,7 @@ class TestLoadData:
         mock_client.get_paginator.return_value = paginator
         paginator.paginate.return_value = [{"Contents": [{"Key": "docs/readme.md"}]}]
 
-        mock_body = MagicMock()
-        mock_body.read.return_value = b"Documentation"
+        mock_body = io.BytesIO(b"Documentation")
         mock_client.get_object.return_value = {"Body": mock_body}
 
         input_data = {
@@ -601,15 +596,14 @@ class TestLoadData:
             {
                 "Contents": [
                     {"Key": "readme.txt"},
-                    {"Key": "image.png"},  # Unsupported
-                    {"Key": "photo.jpg"},  # Unsupported
+                    {"Key": "clip.gif"},  # Unsupported
+                    {"Key": "program.wasm"},  # Unsupported
                 ]
             }
         ]
 
         def get_object_side_effect(Bucket, Key):
-            mock_body = MagicMock()
-            mock_body.read.return_value = b"Text content"
+            mock_body = io.BytesIO(b"Text content")
             return {"Body": mock_body}
 
         mock_client.get_object.side_effect = get_object_side_effect
@@ -635,8 +629,7 @@ class TestLoadData:
         mock_client.get_paginator.return_value = paginator
         paginator.paginate.return_value = [{"Contents": [{"Key": "file.txt"}]}]
 
-        mock_body = MagicMock()
-        mock_body.read.return_value = b"Content"
+        mock_body = io.BytesIO(b"Content")
         mock_client.get_object.return_value = {"Body": mock_body}
 
         input_data = {
@@ -851,8 +844,7 @@ class TestGetObjectContentAdditional:
         mock_client = MagicMock()
         s3_loader.s3_client = mock_client
 
-        mock_body = MagicMock()
-        mock_body.read.return_value = b"PDF bytes"
+        mock_body = io.BytesIO(b"PDF bytes")
         mock_client.get_object.return_value = {"Body": mock_body}
 
         with patch.object(s3_loader, "_process_document", return_value="Extracted") as mock_proc:
@@ -902,8 +894,7 @@ class TestGetObjectContentAdditional:
         client = MagicMock()
         mock_boto3.client.return_value = client
         client.get_paginator.return_value.paginate.return_value = [{"Contents": [{"Key": "a.txt"}]}]
-        body = MagicMock()
-        body.read.return_value = b"text"
+        body = io.BytesIO(b"text")
         client.get_object.return_value = {"Body": body}
         s3_loader.fetch_failed = {"old.txt": "SlowDown"}
 
@@ -916,8 +907,7 @@ class TestGetObjectContentAdditional:
         mock_client = MagicMock()
         s3_loader.s3_client = mock_client
 
-        mock_body = MagicMock()
-        mock_body.read.return_value = b""
+        mock_body = io.BytesIO(b"")
         mock_client.get_object.return_value = {"Body": mock_body}
 
         result = s3_loader.get_object_content("bucket", "empty.txt")
@@ -1047,11 +1037,13 @@ class TestLoadDataFileCap:
         from docsgpt.parser.ingest_limits import IngestTooLarge
 
         monkeypatch.setattr(settings, "INGEST_MAX_FILES", 2)
+        monkeypatch.setattr(settings, "OCR_ENABLED", False)
         mock_client = MagicMock()
         mock_boto3.client.return_value = mock_client
         paginator = MagicMock()
         mock_client.get_paginator.return_value = paginator
-        # Images are never read, so they don't count.
+        mock_client.get_object.side_effect = lambda **kwargs: {"Body": io.BytesIO(b"content")}
+        # Images are not read with OCR off, so they don't count.
         paginator.paginate.return_value = [
             {"Contents": [{"Key": "a.md"}, {"Key": "b.txt"}, {"Key": "c.png"}, {"Key": "d.jpg"}]},
         ]
@@ -1107,3 +1099,19 @@ class TestObjectFactsAndParserMetadata:
 
         facts = object_facts({"Metadata": {"team": "ops", "author": "ada"}})
         assert facts["origin"]["metadata"] == [{"name": "author", "value": "ada"}, {"name": "team", "value": "ops"}]
+
+
+def test_ocr_pack_failures_name_the_object_and_never_the_temporary_file(s3_loader: Any) -> None:
+    """Both a partial document and an unreadable scan have the S3 key as their public path."""
+    from docsgpt.parser.file.ocr_parser import OcrLanguageError
+    from docsgpt.parser.schema.base import Document
+
+    problem = {"unavailable": ["chi_sim"]}
+    partial = Document(text="digital layer", extra_info={"ocr_language_warning": problem})
+    with patch("docsgpt.parser.file.bulk.SimpleDirectoryReader") as reader:
+        reader.return_value.load_data.side_effect = [[partial], OcrLanguageError(problem, "tmp-private.pdf")]
+        assert s3_loader._process_document(b"pdf", "reports/mixed.pdf") == "digital layer"
+        assert s3_loader._process_document(b"pdf", "reports/scan.pdf") is None
+    assert s3_loader.ocr_language_warnings == {"reports/mixed.pdf": problem, "reports/scan.pdf": problem}
+    assert "tmp-private" not in s3_loader.fetch_failed["reports/scan.pdf"]
+    assert "chi_sim" in s3_loader.fetch_failed["reports/scan.pdf"]
