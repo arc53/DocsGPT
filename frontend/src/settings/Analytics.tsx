@@ -440,6 +440,7 @@ export default function Analytics({
                 datasets: tokenDatasets,
               }}
               isStacked={true}
+              grouped={tokenGroupBy !== 'none'}
             />
           }
         />

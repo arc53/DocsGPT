@@ -31,6 +31,8 @@ type AnalyticsChartProps = {
   isStacked: boolean;
   /** Off when the caller names the series itself. */
   legend?: boolean;
+  /** The series are the groups of a "Group by": also a single one is named. */
+  grouped?: boolean;
   /** A value in the tooltip and on the highest column; a count by default. */
   formatValue?: (value: number) => string;
   /** A number on the axis; without one the axis has whole counts only. */
@@ -83,6 +85,7 @@ export default function AnalyticsChart({
   data,
   isStacked,
   legend = true,
+  grouped = false,
   formatValue = formatCount,
   formatTick,
   tooltipFooter,
@@ -177,7 +180,7 @@ export default function AnalyticsChart({
   const nonZero = shown.filter((dataset) => dataset.data[index]);
   return (
     <div className="flex flex-1 flex-col">
-      {legend && many && (
+      {legend && (many || grouped) && (
         <ul
           role="list"
           className="text-muted-foreground mb-1 flex flex-wrap gap-x-3.5 text-xs"

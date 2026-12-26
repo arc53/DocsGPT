@@ -220,6 +220,13 @@ describe('AnalyticsChart', () => {
     expect(legend()).toHaveLength(0);
   });
 
+  it('names the only series of a grouping', () => {
+    render({ data: ONE, grouped: true });
+    expect(legend().map((item) => item.textContent)).toEqual([
+      ONE.datasets[0].label,
+    ]);
+  });
+
   it('lists every series of the column under the pointer', () => {
     render({ tooltipFooter: (index) => `footer ${index}` });
     const { interaction, plugins } = bar.props!.options;

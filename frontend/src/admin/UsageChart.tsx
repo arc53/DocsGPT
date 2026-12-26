@@ -14,6 +14,8 @@ const currencyTick = (value: number) => `$${dollars(value)}`;
 
 type UsageChartProps = {
   data: React.ComponentProps<typeof AnalyticsChart>['data'];
+  /** The series are the groups of the "Group by". */
+  grouped?: boolean;
   /** Values are USD rather than token counts. */
   currency?: boolean;
 };
@@ -21,12 +23,14 @@ type UsageChartProps = {
 /** The shared bar chart, with short numbers on its axis. */
 export default function UsageChart({
   data,
+  grouped = false,
   currency = false,
 }: UsageChartProps) {
   return (
     <AnalyticsChart
       data={data}
       isStacked
+      grouped={grouped}
       formatTick={currency ? currencyTick : tokenTick}
       formatValue={currency ? fmtUsd : fmtNumber}
     />

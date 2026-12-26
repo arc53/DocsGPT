@@ -180,7 +180,13 @@ export default function Usage() {
         title={metric === 'cost' ? 'Spend' : 'Token usage'}
         loading={loading}
         empty={series.length === 0 ? 'No usage in this period.' : undefined}
-        chart={<UsageChart data={chartData} currency={metric === 'cost'} />}
+        chart={
+          <UsageChart
+            data={chartData}
+            grouped={groupBy !== 'none'}
+            currency={metric === 'cost'}
+          />
+        }
       />
 
       <Card
