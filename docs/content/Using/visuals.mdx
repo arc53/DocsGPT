@@ -85,7 +85,7 @@ They then appear when someone chats with the agent in the web app, and in the bu
 
 The choice applies to every chat, older answers included: a visual made last month follows it too.
 
-Until an admin saves a choice, the `INLINE_VISUALS` setting decides: `on` (the default), `no_scripts` or `off`. A saved choice wins over the setting. Every server process follows a change within 30 seconds, and a visual that is already on someone's screen stays until they open the chat again.
+Until an admin saves a choice, the `INLINE_VISUALS` setting decides: `on` (the default), `no_scripts` or `off`. A saved choice wins over the setting. The page needs an [admin](/Deploying/Access-Control#admin-dashboard), which an install without a login or with `AUTH_TYPE=simple_jwt` normally doesn't have: there, set `INLINE_VISUALS` and restart DocsGPT. Every server process follows a change within 30 seconds, and a visual that is already on someone's screen stays until they open the chat again.
 
 A visual runs in a closed frame of its own, apart from the app: it can't read the chat or your sign-in, and it loads nothing from the internet.
 

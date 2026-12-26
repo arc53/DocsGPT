@@ -659,8 +659,10 @@ timelines. They are on for chats without an agent. An agent makes none until you
 tools, so your existing agents answer as before.
 
 - To keep answers to text and tables, set `INLINE_VISUALS=off` before you upgrade, or choose **Off** in
-  **Admin → Defaults → Visuals** afterwards. Your own `DEFAULT_CHAT_TOOLS` list doesn't turn visuals off, unless
-  it is `none` or `[]`.
+  **Admin → Defaults → Visuals** afterwards. That page needs an [admin](/Deploying/Access-Control#admin-dashboard),
+  which an install without a login or with `AUTH_TYPE=simple_jwt` normally doesn't have: there, set
+  `INLINE_VISUALS` and restart. Your own `DEFAULT_CHAT_TOOLS` list doesn't turn visuals off, unless it is `none`
+  or `[]`.
 - Someone who has turned every default chat tool off gets **Visuals** as a tool all the same, so their questions
   carry its description and their answers no longer come from the
   [response cache](/Deploying/DocsGPT-Settings#llm-response-cache). Turning **Visuals** off too, in
