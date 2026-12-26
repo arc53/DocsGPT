@@ -364,6 +364,10 @@ describe('VisualView', () => {
       { type: 'failed', reason: 'empty' },
     );
     expect(text()).toContain('conversation.visual.failed');
+    // On a phone the button wraps, and keeps its distance to the lines around it.
+    expect(button('actions.retry')!.parentElement!.className).toMatch(
+      /flex-wrap .*gap-y-2 mb-2/,
+    );
     expect(text()).toContain('conversation.visual.asText');
     expect(text()).toContain('The fee is 420 euro');
     expect(text()).toContain('conversation.visual.reported');

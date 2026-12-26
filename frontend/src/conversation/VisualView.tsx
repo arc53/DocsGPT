@@ -36,6 +36,7 @@ import { cleanLabel } from './visualMessages';
 import { useReadVisual, type VisualPage } from './visualPage';
 import type { VisualBlock } from './visualText';
 import { visualTheme, type VisualTheme } from './visualTheme';
+import { cn } from '@/lib/utils';
 
 /** A visual that loads faster than this says nothing about it. */
 const QUIET_LOAD_MS = 400;
@@ -385,7 +386,12 @@ const Visual = memo(function Visual({
         )}
         {words && (
           <div className="mx-2 text-sm">
-            <div className="flex min-h-8 flex-wrap items-center gap-x-3">
+            <div
+              className={cn(
+                'flex min-h-8 flex-wrap items-center gap-x-3 gap-y-2',
+                canRetry && 'mb-2',
+              )}
+            >
               <p role="status" className="text-muted-foreground">
                 {words}
               </p>
