@@ -172,7 +172,7 @@ def mixed_ocr_enabled(monkeypatch):
 
 @pytest.mark.unit
 @pytest.mark.parametrize("empty", ["", "  \n\t"])
-def test_empty_selective_ocr_marks_page_incomplete(monkeypatch, mixed_ocr_enabled, empty):
+def test_empty_selective_ocr_counts_as_a_read_page(monkeypatch, mixed_ocr_enabled, empty):
     from docsgpt.parser import document_reader
 
     class _Parser:
@@ -185,8 +185,27 @@ def test_empty_selective_ocr_marks_page_incomplete(monkeypatch, mixed_ocr_enable
 
     monkeypatch.setattr(document_reader, "_pick_parser", lambda *a, **kw: _Parser())
     result = extract_document_lines(_mixed_pdf_bytes(two_scans=True), "mixed.pdf")
-    assert result["lines"] == ["(p.1) First text", "(p.2) Recognised", "(p.4) Last text"]
-    assert result["ocr_skipped"] == {"reason": "failed", "pages": 1}
+    assert result == {"lines": ["(p.1) First text", "(p.2) Recognised", "(p.4) Last text"], "tables": []}
+
+
+@pytest.mark.unit
+def test_scan_with_a_blank_page_fails_when_ocr_is_off(monkeypatch):
+    pytest.importorskip("reportlab")
+    from PIL import Image
+    from reportlab.lib.utils import ImageReader
+    from reportlab.pdfgen import canvas
+
+    from docsgpt.core.settings import settings
+
+    monkeypatch.setattr(settings, "OCR_ENABLED", False)
+    buf = io.BytesIO()
+    pdf = canvas.Canvas(buf)
+    pdf.drawImage(ImageReader(Image.new("RGB", (20, 20), "black")), 72, 700, 100, 50)
+    pdf.showPage()
+    pdf.showPage()
+    pdf.save()
+
+    assert extract_document_lines(buf.getvalue(), "scan.pdf") == {"error": "could not read the pdf document."}
 
 
 @pytest.mark.unit

@@ -318,7 +318,7 @@ def _pdf_lines(data: bytes, safe_name: str) -> Dict[str, Any]:
     # pages with no extracted text, while excluding genuinely blank pages.
     candidates = set(scanned) | {index for index, page in enumerate(pages) if not page.strip()}
     missing = [index for index in sorted(candidates) if index < len(pages) and _pdf_page_may_have_content(reader.pages[index])]
-    if not any(page.strip() for page in pages) and missing and len(missing) == len(pages):
+    if not any(page.strip() for page in pages):
         text = _parse_with_configured_parser(data, safe_name, ".pdf")
         if "\f" not in text:
             return _text_lines(text)
@@ -404,8 +404,7 @@ def _ocr_missing_pdf_pages(data: bytes, safe_name: str, indices: List[int]) -> D
             _ocr_skipped.set({"reason": "failed", "pages": len(indices)})
             return {}
         # Cleanup can fail after OCR succeeded. Keep the paid results.
-    # An empty OCR response cannot establish that a scanned page was read.
-    texts = {index: text for index, text in texts.items() if text and text.strip()}
+    # A page read without finding text is "" (a photo); only a page left out of ``texts`` failed.
     refused = getattr(parser, "last_ocr_refused", None)
     warning = (getattr(parser, "last_ocr_usage", None) or {}).get("ocr_language_warning")
     if refused:
