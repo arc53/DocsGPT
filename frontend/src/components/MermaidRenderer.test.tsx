@@ -360,7 +360,8 @@ describe('MermaidRenderer', () => {
 
   describe('files', () => {
     beforeEach(() => {
-      const font = { ok: true, blob: async () => new Blob(['letters']) };
+      const letters = new TextEncoder().encode('letters').buffer;
+      const font = { ok: true, arrayBuffer: async () => letters };
       vi.stubGlobal('fetch', vi.fn().mockResolvedValue(font));
     });
 

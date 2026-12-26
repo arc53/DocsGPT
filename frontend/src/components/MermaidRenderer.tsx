@@ -4,6 +4,7 @@ import type { RenderResult } from 'mermaid';
 import { useTranslation } from 'react-i18next';
 
 import StreamingStatusLine from '../conversation/StreamingStatusLine';
+import { loadFont } from '../conversation/visualHost';
 import { useDarkTheme } from '../hooks';
 import { downloadBlob } from '../utils/browserUtils';
 import { renderMermaidDiagram } from './mermaidSecurity';
@@ -101,14 +102,13 @@ function showDiagram(
 
 /** The app's font as a style for a picture, which can't use the fonts of the page. */
 async function fontStyle(): Promise<string> {
-  const response = await fetch('/fonts/Inter-Variable.ttf');
-  if (!response.ok) throw new Error(`No font: ${response.status}`);
-  const file = await response.blob();
+  const font = await loadFont();
+  if (!font) return '';
   const address = await new Promise((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = () => resolve(reader.result);
     reader.onerror = () => reject(reader.error);
-    reader.readAsDataURL(file);
+    reader.readAsDataURL(new Blob([font]));
   });
   return `<style>@font-face{font-family:Inter;font-weight:100 900;src:url(${address})}</style>`;
 }

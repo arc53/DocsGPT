@@ -201,9 +201,9 @@ function startWatching() {
 let fontFile: Promise<ArrayBuffer | null> | undefined;
 /**
  * The app's font as bytes. Each frame gets a copy in a message, so its policy
- * needs no address at all.
+ * needs no address at all, and the PNG of a Mermaid drawing has it inside.
  */
-const loadFont = () =>
+export const loadFont = () =>
   (fontFile ??= fetch('/fonts/Inter-Variable.ttf').then(
     (response) => (response.ok ? response.arrayBuffer() : null),
     () => null,
