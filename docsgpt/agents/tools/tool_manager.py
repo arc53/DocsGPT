@@ -17,20 +17,12 @@ def tool_class(tool_name: str) -> Optional[Type[Tool]]:
     return (own or found or [None])[0]
 
 
-def tool_output_tokens(tool_name: str) -> Optional[int]:
-    """The output room the tool ``tool_name`` asks for (``Tool.output_tokens``), or None."""
+def tool_class_or_base(tool_name: str) -> Type[Tool]:
+    """The class of the tool ``tool_name``, to read its attributes; ``Tool`` with the defaults when it has none."""
     try:
-        return getattr(tool_class(tool_name), "output_tokens", None)
+        return tool_class(tool_name) or Tool
     except ImportError:
-        return None
-
-
-def tool_announces_start(tool_name: str) -> bool:
-    """Whether the client is told when the model begins a call of ``tool_name`` (``Tool.announces_start``)."""
-    try:
-        return getattr(tool_class(tool_name), "announces_start", False)
-    except ImportError:
-        return False
+        return Tool
 
 
 def accepts_user_id(tool_cls: Type[Tool]) -> bool:

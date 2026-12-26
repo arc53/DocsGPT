@@ -31,7 +31,7 @@ from docsgpt.agents.tools import ask_user
 from docsgpt.agents.tools.report_cannot_complete import REPORT_CANNOT_COMPLETE
 from docsgpt.agents.tools.show_visual import CODE_NOTE, SHOW_VISUAL
 from docsgpt.agents.tools.tool_action_parser import ToolActionParser
-from docsgpt.agents.tools.tool_manager import ToolManager, tool_announces_start, tool_output_tokens
+from docsgpt.agents.tools.tool_manager import ToolManager, tool_class_or_base
 from docsgpt.agents.unattended_approvals import TOO_MANY_WAITING
 from docsgpt.guardrails.types import (
     TOOL_RESULT_BLOCKED_NOTE,
@@ -1532,8 +1532,7 @@ class ToolExecutor:
         self._name_to_tool = {}
         self._tool_to_name = {}
         own_tools = {entry[1] for entry in entries if not entry[4]}
-        needs = {name: tool_output_tokens(name) for name in own_tools}
-        announced = {name for name in own_tools if tool_announces_start(name)}
+        classes = {name: tool_class_or_base(name) for name in own_tools}
         self.output_tokens = {}
         self.announced_tools = {}
         all_llm_names: set = set()
@@ -1582,12 +1581,13 @@ class ToolExecutor:
             all_llm_names.add(llm_name)
             self._name_to_tool[llm_name] = (tool_id, action_name)
             self._tool_to_name[(tool_id, action_name)] = llm_name
-            if not is_client and needs[tool_name]:
-                self.output_tokens[llm_name] = needs[tool_name]
-            if not is_client and tool_name in announced:
-                self.announced_tools[llm_name] = tool_name
-            if not is_client and tool_name == SHOW_VISUAL:
-                self.page_calls.add(llm_name)
+            if not is_client:
+                if classes[tool_name].output_tokens:
+                    self.output_tokens[llm_name] = classes[tool_name].output_tokens
+                if classes[tool_name].announces_start:
+                    self.announced_tools[llm_name] = tool_name
+                if tool_name == SHOW_VISUAL:
+                    self.page_calls.add(llm_name)
 
             if is_client:
                 params = action.get("parameters", {})
