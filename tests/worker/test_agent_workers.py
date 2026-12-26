@@ -398,6 +398,9 @@ class TestAgentWebhookWorker:
                     self.llm = _MockLLM()
                     self.conversation_id = None
 
+                def bind_guardrail_message_id(self, message_id):
+                    pass
+
                 def gen(self, query):
                     # arguments must be a JSON string for the default OpenAI-shaped parser.
                     import json as _json

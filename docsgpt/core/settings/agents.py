@@ -55,8 +55,10 @@ class AgentSettings(SettingsGroup):
     ENABLE_TOOL_PREFETCH: bool = Field(
         default=True,
         description=(
-            "Run the tool actions a prompt template names before the agent's first turn, so its tools "
-            "variables render with their results. Does not affect document retrieval."
+            "Run the read-only tool actions a prompt template names before the agent's first turn, in chats and "
+            "in scheduled, webhook and follow-up runs, so its tools variables render with their results. Actions "
+            "that write, are off or ask first, and tools on a connected account, never run this way. Does not "
+            "affect document retrieval."
         ),
     )
     TOOL_RESULT_MAX_TOKENS: int = Field(

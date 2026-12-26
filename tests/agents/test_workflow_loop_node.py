@@ -16,9 +16,10 @@ from docsgpt.agents.workflows.schemas import (
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine, _failed_item_line
 from docsgpt.api.user.workflows.routes import validate_workflow_structure
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 
-class PromptAgent:
+class PromptAgent(StandInNodeAgent):
     """A node agent whose answer is ``reply(prompt)``; raising fails the node.
 
     Any other iterable plays its entries in turn: a text is one chunk, a dict is an event as is, an exception is raised.
@@ -75,7 +76,7 @@ def _engine(loop_config: Dict[str, Any], body: List[WorkflowNode], body_edges=()
     ]
     edges = [_edge("start", "each"), _edge("each", "end"), *body_edges]
     graph = WorkflowGraph(workflow=Workflow(name="Loop"), nodes=nodes, edges=edges)
-    agent = SimpleNamespace(
+    agent = StandInRunAgent(
         endpoint="stream",
         llm_name="openai",
         model_id="gpt-4o-mini",

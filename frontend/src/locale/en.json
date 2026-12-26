@@ -3564,8 +3564,8 @@
         "other": "DocsGPT already adds this line"
       },
       "templateInvalid": "The template doesn't parse",
-      "toolVariables_one": "{{variables}} runs its tool before every message",
-      "toolVariables_other": "{{variables}} run their tools before every message"
+      "toolVariables_one": "{{variables}} runs its tool before every message, read-only actions only",
+      "toolVariables_other": "{{variables}} run their tools before every message, read-only actions only"
     },
     "checksHint": {
       "count_one": "{{count}} thing to check",
@@ -5740,7 +5740,7 @@
         "settings": {
           "loadError": "Could not load the wiki settings.",
           "outsideEdits": {
-            "description": "When this is off, people who use an agent through its API key or widget can read this wiki but not change it. Public-link visitors can only edit wikis they can edit themselves, and are asked before each edit. You and the wiki's editors can always edit it.",
+            "description": "When this is off, people who use an agent through its API key or widget can read this wiki but not change it. Public-link visitors can only edit wikis they can edit themselves, and are asked before each edit. A workflow can't ask them, so there this setting decides. You and the wiki's editors can always edit it.",
             "label": "Let API and widget users edit this wiki"
           },
           "saveError": "Could not save the change. Please try again.",
