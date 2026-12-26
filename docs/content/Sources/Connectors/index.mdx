@@ -240,7 +240,7 @@ Under **Repository access**, pick **Only select repositories** (or all repositor
 
 ### Grant read access
 
-Under **Repository permissions**, set **Contents** to **Read-only**. **Metadata** is read-only by default. Add read-only access to **Issues** and **Pull requests** if agents should read those through the tools, or **Read and write** if agents should also [make changes](#letting-agents-make-changes).
+Under **Repository permissions**, set **Contents** to **Read-only**. **Metadata** is read-only by default. Add read-only access to **Issues** and **Pull requests** if agents should read those through the tools. If agents should also [make changes](#letting-agents-make-changes), set only what they may change to **Read and write**: **Issues**, **Pull requests**, or **Contents** for editing files.
 
 ### Paste it into DocsGPT
 
@@ -264,7 +264,7 @@ In GitHub, open **Settings > Developer settings > GitHub Apps > New GitHub App**
 - Turn on **Request user authorization (OAuth) during installation**. Choosing repositories from DocsGPT then returns to DocsGPT, which reloads the repository list.
 - Leave **Expire user authorization tokens** on (DocsGPT refreshes them).
 - **Webhook**: turn off **Active**; DocsGPT does not use webhooks.
-- **Repository permissions**: **Contents** read-only (**Metadata** read-only is added automatically). Add **Issues** and **Pull requests** read-only for the tools, or read and write if members should be able to let agents [make changes](#letting-agents-make-changes). A member's token can only do what both the app and the member may do, so an app without write permissions keeps every agent read-only. When you add permissions later, each installation has to accept them on GitHub first.
+- **Repository permissions**: **Contents** read-only (**Metadata** read-only is added automatically). Add **Issues** and **Pull requests** read-only for the tools. If members should be able to let agents [make changes](#letting-agents-make-changes), make only what agents may change read and write: **Issues**, **Pull requests**, or **Contents** for editing files. A member's token can only do what both the app and the member may do, so an app without write permissions keeps every agent read-only. When you add permissions later, each installation has to accept them on GitHub first.
 - **Where can this GitHub App be installed?**: **Any account** for members outside your organization, otherwise **Only on this account**.
 
 ### Create a client secret
@@ -297,7 +297,7 @@ GitHub still checks the token: changes need a token, or a GitHub App, with write
 | Open, update and review pull requests, comment on them | **Pull requests**: Read and write |
 | Create or edit files, push commits, create branches | **Contents**: Read and write |
 
-Leave **Contents** read-only unless agents should edit files. Without a permission, GitHub refuses that action and the agent reports the error.
+Leave **Contents** read-only unless agents should edit files. An agent that edits files and opens a pull request with the changes needs both **Contents** and **Pull requests**. Without a permission, GitHub refuses that action and the agent reports the error.
 
 #### Public repositories and GITHUB_ACCESS_TOKEN
 
