@@ -878,22 +878,32 @@ def merge_tool_call(tool_calls: Dict[Any, ToolCall], call: ToolCall) -> None:
             existing.thought_signature = call.thought_signature
 
 
-def mark_cut_off_call(calls: List[ToolCall]) -> bool:
+def _takes_no_arguments(tools: Optional[List[Dict]], name: str) -> bool:
+    """Whether ``tools`` declares the tool ``name`` with no parameters at all."""
+    schema = next((tool["function"].get("parameters") for tool in tools or [] if tool["function"]["name"] == name), None)
+    return isinstance(schema, dict) and schema.get("properties") == {}
+
+
+def mark_cut_off_call(calls: List[ToolCall], tools: Optional[List[Dict]]) -> bool:
     """Mark the unfinished call of a round that was cut off, when it has one.
 
     A model writes its calls in order, so only the last can be unfinished:
-    its arguments do not parse, or are empty (``{}`` too, which Anthropic's
-    stream gives for none). A provider that sends calls whole gives a dict.
-    What did arrive is dropped, so half a call is never run, shown or sent back.
+    its arguments do not parse, or none arrived for a tool that has some. A
+    provider that sends calls whole gives a dict. What did arrive is dropped,
+    so half a call is never run, shown or sent back.
 
     Args:
         calls: The round's calls, in order; the last is changed in place.
+        tools: The tool schemas the round was offered.
 
     Returns:
         True when a call was marked.
     """
     last = calls[-1] if calls else None
-    if last is None or isinstance(last.arguments, dict) or _parsed_arguments(last.arguments):
+    if last is None or isinstance(last.arguments, dict):
+        return False
+    whole = _parsed_arguments(last.arguments) is not None if last.arguments else _takes_no_arguments(tools, last.name)
+    if whole:
         return False
     last.cut_off = True
     last.arguments = "{}"
@@ -2987,9 +2997,9 @@ class LLMHandler(ABC):
         trace_unexecuted_tool_call(call, data)
         yield {"type": "tool_call", "data": data}
 
-    def _note_cut_off_call(self, calls: List["ToolCall"]) -> None:
+    def _note_cut_off_call(self, calls: List["ToolCall"], tools: Optional[List[Dict]]) -> None:
         """Mark the unfinished call of a round that was cut off; the turn's second one closes the tools."""
-        if mark_cut_off_call(calls):
+        if mark_cut_off_call(calls, tools):
             self._tools_closed = self._tools_closed or self._call_cut_off
             self._call_cut_off = True
 
@@ -3170,7 +3180,7 @@ class LLMHandler(ABC):
             iteration += 1
             reasoning_for_round = parsed.reasoning_content or ""
             if parsed.finish_reason == "length":
-                self._note_cut_off_call(parsed.tool_calls)
+                self._note_cut_off_call(parsed.tool_calls, agent.tools)
             # Known before the tools run, so a round that ends the loop keeps its results whole.
             loop = loop_detector.record(parsed.tool_calls)
             # Past the cap the next call has no tools: a stored result could not be read.
@@ -3431,7 +3441,7 @@ class LLMHandler(ABC):
             # The round was cut off after or within its calls: the whole
             # ones run, a half one is reported.
             finish_reason = "tool_calls"
-            self._note_cut_off_call(round_calls)
+            self._note_cut_off_call(round_calls, agent.tools)
 
         if finish_reason != "tool_calls":
             # Silent-loss recovery: the stream ended cleanly (finish=stop

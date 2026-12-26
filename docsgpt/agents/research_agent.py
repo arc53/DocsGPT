@@ -703,7 +703,7 @@ class ResearchAgent(BaseAgent):
                 return self._take_step_marker(report, executor) if marks_answer else report
 
             if parsed.finish_reason == "length":
-                mark_cut_off_call(parsed.tool_calls)
+                mark_cut_off_call(parsed.tool_calls, self.tools)
 
             # Execute tool calls
             messages, last_search_empty = self._execute_step_tools_with_refinement(

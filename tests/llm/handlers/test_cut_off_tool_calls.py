@@ -24,6 +24,8 @@ TOOLS = [
     {"type": "function", "function": {"name": name, "description": name, "parameters": {"type": "object"}}}
     for name in ("search", "draw")
 ]
+NOTHING = {"type": "object", "properties": {}}
+TOOLS.append({"type": "function", "function": {"name": "list", "description": "list", "parameters": NOTHING}})
 TOOLS_DICT = {"t1": {"name": "search_tool", "actions": ["search"]}, "t2": {"name": "draw_tool", "actions": ["draw"]}}
 SEARCH = ("c1", "search", '{"q": "fees"}')
 CUT_DRAW = ("c2", "draw", '{"page": "<svg><rect wid')
@@ -216,6 +218,13 @@ class TestEveryProvider:
         assert [name for name, _ in executed] == ["search"]
         assert events == []
 
+    @pytest.mark.parametrize("arguments", ["", "{}"])
+    def test_a_call_of_a_tool_without_parameters_is_complete(self, build, arguments):
+        text, events, executed, _, _ = _turn(build, ("", [("c2", "list", arguments)], "length"), ("Two.", [], "stop"))
+
+        assert (text, events) == ("Two.", [])
+        assert [name for name, _ in executed] == ["list"]
+
     def test_text_cut_without_a_call_stays_the_answer(self, build):
         text, events, _, sent, _ = _turn(build, ("Half an ans", [], "length"))
 
@@ -236,11 +245,12 @@ class TestAStreamThatBreaksOffWithoutAReason:
         assert [e["call_id"] for e in events] == ["c2"]
         assert CUT_OFF_RESULT in str(sent[1])
 
-    def test_a_whole_call_runs(self):
-        text, events, executed, _, _ = _turn(_openai(), ("", [SEARCH], None), ("Fees rose.", [], "stop"))
+    @pytest.mark.parametrize("call", [SEARCH, ("c1", "search", "{}"), ("c1", "list", "{}"), ("c1", "list", "")])
+    def test_a_whole_call_runs(self, call):
+        text, events, executed, _, _ = _turn(_openai(), ("", [call], None), ("Fees rose.", [], "stop"))
 
         assert (text, events) == ("Fees rose.", [])
-        assert [name for name, _ in executed] == ["search"]
+        assert [name for name, _ in executed] == [call[1]]
 
 
 @pytest.mark.unit

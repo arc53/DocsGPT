@@ -796,10 +796,9 @@ class AnthropicLLM(BaseLLM):
                             "type": "tool_use",
                             "id": pending["id"],
                             "name": pending["name"],
-                            # A tool with no arguments produces no
-                            # input_json_delta at all; "" would blow up the
-                            # executor's json.loads.
-                            "arguments": pending["json"] or "{}",
+                            # Empty for a tool without parameters, and for a
+                            # call cut off before its first argument.
+                            "arguments": pending["json"],
                         }
 
                 elif event_type == "message_delta":
