@@ -63,5 +63,8 @@ def test_a_permanent_failure_keeps_the_batch_a_document_error(tmp_path):
         "b.pdf": DocumentParseError("not a PDF"),
     })
     reader = SimpleDirectoryReader(input_dir=str(tmp_path), file_extractor={".pdf": parser})
-    with pytest.raises(DocumentParseError, match="None of the 2 files"):
+    with pytest.raises(DocumentParseError, match="None of the 2 files") as exc_info:
         reader.load_data()
+    # ``TransientParseError`` subclasses ``DocumentParseError``, so the match alone
+    # would also accept the retryable kind this batch must not be.
+    assert type(exc_info.value) is DocumentParseError

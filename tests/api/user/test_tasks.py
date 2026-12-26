@@ -702,6 +702,198 @@ class TestFinalAttemptForTransientRetry:
             db.assert_not_called()
 
 
+class TestTransientRetryGatesInWorkers:
+    """Worker failure paths leave a transient retry open instead of closing it as final."""
+
+    @staticmethod
+    def _task(retries, max_retries=3, durable=True):
+        from types import SimpleNamespace
+
+        from docsgpt.parser.file.base_parser import DocumentParseError
+
+        return SimpleNamespace(
+            _retries_transient_parse_error=durable,
+            autoretry_for=(Exception,),
+            dont_autoretry_for=(DocumentParseError,),
+            max_retries=max_retries,
+            request=SimpleNamespace(retries=retries),
+            update_state=lambda **kwargs: None,
+        )
+
+    @pytest.mark.unit
+    def test_celery_will_retry_for_a_transient_parse_error_with_attempts_left(self):
+        from docsgpt.parser.file.base_parser import TransientParseError
+        from docsgpt.worker import _celery_will_retry
+
+        assert _celery_will_retry(self._task(0), TransientParseError("503")) is True
+        assert _celery_will_retry(self._task(2), TransientParseError("503")) is True
+
+    @pytest.mark.unit
+    def test_celery_will_retry_is_false_for_spent_or_permanent_errors(self):
+        from docsgpt.parser.file.base_parser import DocumentParseError, TransientParseError
+        from docsgpt.worker import _celery_will_retry
+
+        assert _celery_will_retry(self._task(3), TransientParseError("503")) is False
+        assert _celery_will_retry(self._task(0), DocumentParseError("no text")) is False
+
+    @staticmethod
+    def _run_reingest(monkeypatch, retries):
+        import os
+        import sys
+        import types
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from docsgpt import worker
+        from docsgpt.parser.file.base_parser import DocumentParseError, TransientParseError
+
+        published = []
+        progress_failed = []
+        chunk_ids_by_path = MagicMock(name="chunk_ids_by_path")
+        delete_chunk_ids = MagicMock(name="delete_chunk_ids")
+
+        source = {
+            "id": "src-1",
+            "name": "doc-set",
+            "file_path": "inputs/alice/doc-set",
+            "directory_structure": {
+                "notes.md": {
+                    "type": "text/markdown",
+                    "size_bytes": 8,
+                    "sha256": "old-hash",
+                    "token_count": 2,
+                }
+            },
+            "config": None,
+            "metadata": {},
+        }
+
+        class _SourcesRepository:
+            def __init__(self, conn):
+                pass
+
+            def get_any(self, source_id, user):
+                return dict(source)
+
+            def update(self, *args, **kwargs):
+                pass
+
+            def set_metadata_key(self, *args, **kwargs):
+                pass
+
+            def clear_sync_indexed(self, *args, **kwargs):
+                pass
+
+        class _IngestChunkProgressRepository:
+            def __init__(self, conn):
+                pass
+
+            def mark_failed(self, source_id):
+                progress_failed.append(source_id)
+
+        @contextmanager
+        def _yield_conn():
+            yield MagicMock(name="conn")
+
+        class _TransientReader:
+            directory_structure = {
+                "notes.md": {
+                    "type": "text/markdown",
+                    "size_bytes": 8,
+                    "sha256": "new-hash",
+                    "token_count": 2,
+                }
+            }
+            file_token_counts = {"notes.md": 2}
+            failed_files = []
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def scan_directory(self):
+                return None
+
+            def load_data(self):
+                raise TransientParseError("503 from the parse endpoint")
+
+        def _write_notes(storage, source_file_path, temp_dir):
+            with open(os.path.join(temp_dir, "notes.md"), "w", encoding="utf-8") as fh:
+                fh.write("new body")
+            return True
+
+        @contextmanager
+        def _no_lock(source_id):
+            yield
+
+        @contextmanager
+        def _ocr_none(*args, **kwargs):
+            yield None
+
+        reembed_stub = types.ModuleType("docsgpt.scripts.reembed")
+        reembed_stub.ReembedError = type("ReembedError", (Exception,), {})
+        monkeypatch.setitem(sys.modules, "docsgpt.scripts.reembed", reembed_stub)
+
+        task = SimpleNamespace(
+            _retries_transient_parse_error=True,
+            autoretry_for=(Exception,),
+            dont_autoretry_for=(DocumentParseError,),
+            max_retries=3,
+            request=SimpleNamespace(retries=retries),
+            update_state=lambda **kwargs: None,
+        )
+
+        monkeypatch.setattr(worker, "db_readonly", _yield_conn)
+        monkeypatch.setattr(worker, "db_session", _yield_conn)
+        monkeypatch.setattr(worker, "SourcesRepository", _SourcesRepository)
+        monkeypatch.setattr(worker, "source_index_lock", _no_lock)
+        monkeypatch.setattr(worker, "_reembed_for_current_model", lambda source, user: 0)
+        monkeypatch.setattr(worker, "_mark_ingest_running", lambda user, actor_id, queued: None)
+        monkeypatch.setattr(worker, "StorageCreator", SimpleNamespace(get_storage=lambda: MagicMock()))
+        monkeypatch.setattr(worker, "_download_source_files_to_dir", _write_notes)
+        monkeypatch.setattr(worker, "SimpleDirectoryReader", _TransientReader)
+        monkeypatch.setattr(worker, "begin_catalog_write", lambda source_id: None)
+        monkeypatch.setattr(
+            "docsgpt.vectorstore.vector_creator.VectorCreator",
+            SimpleNamespace(create_vectorstore=lambda *args, **kwargs: MagicMock()),
+        )
+        monkeypatch.setattr(worker, "upload_original_paths", lambda *args, **kwargs: {})
+        monkeypatch.setattr(worker, "_previous_upload_paths", lambda *args, **kwargs: {})
+        monkeypatch.setattr(worker, "note_original_paths", lambda *args, **kwargs: None)
+        monkeypatch.setattr(worker, "_ocr_billed", _ocr_none)
+        monkeypatch.setattr(worker, "IngestChunkProgressRepository", _IngestChunkProgressRepository)
+        monkeypatch.setattr(
+            worker,
+            "_publish_source_event",
+            lambda user, actor_id, event_type, payload, **kwargs: published.append((event_type, payload)),
+        )
+        monkeypatch.setattr(worker.incremental, "chunk_ids_by_path", chunk_ids_by_path)
+        monkeypatch.setattr(worker.incremental, "delete_chunk_ids", delete_chunk_ids)
+
+        with pytest.raises(TransientParseError):
+            worker.reingest_source_worker(task, "src-1", "alice")
+
+        return published, progress_failed, chunk_ids_by_path, delete_chunk_ids
+
+    @pytest.mark.unit
+    def test_reingest_reraises_transient_and_keeps_the_old_chunks(self, monkeypatch):
+        published, progress_failed, chunk_ids_by_path, delete_chunk_ids = self._run_reingest(monkeypatch, retries=0)
+
+        assert "source.ingest.failed" not in [kind for kind, _ in published]
+        assert progress_failed == []
+        chunk_ids_by_path.assert_not_called()
+        delete_chunk_ids.assert_not_called()
+
+    @pytest.mark.unit
+    def test_reingest_publishes_the_failure_once_retries_are_spent(self, monkeypatch):
+        published, progress_failed, _, _ = self._run_reingest(monkeypatch, retries=3)
+
+        failed = [payload for kind, payload in published if kind == "source.ingest.failed"]
+        assert len(failed) == 1
+        assert failed[0]["source_id"] == "src-1"
+        assert progress_failed == ["src-1"]
+
+
 class TestProcessAgentWebhookIdempotency:
     """Wrapper short-circuits a second call with the same key on the durable webhook task."""
 
