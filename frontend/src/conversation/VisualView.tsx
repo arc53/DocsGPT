@@ -65,7 +65,7 @@ type Troubles = {
 type VisualViewProps = {
   toolCall: ToolCallsType;
   isLive: boolean;
-  /** The ordinary step, for a call that drew nothing. */
+  /** The ordinary step, for a call that never came back. */
   fallback: ReactNode;
 };
 
@@ -83,7 +83,21 @@ export default function VisualView({
         className="my-2 ml-6"
       />
     );
-  if (toolCall.status === 'error' || !toolCall.visual) return fallback;
+  if (toolCall.status === 'error') {
+    // Why it was refused is written for the model.
+    const reason = toolCall.error || toolCall.result;
+    return (
+      <div className="my-2 mr-5 ml-6 text-sm">
+        <p role="status" className="text-muted-foreground">
+          {t('conversation.visual.failed')}
+        </p>
+        {typeof reason === 'string' && reason && (
+          <VisualDetails message={reason} />
+        )}
+      </div>
+    );
+  }
+  if (!toolCall.visual) return fallback;
   const { id, title } = toolCall.visual;
   return <Visual key={id} id={id} title={title} />;
 }

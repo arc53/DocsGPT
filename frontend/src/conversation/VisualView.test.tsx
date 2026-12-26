@@ -175,13 +175,32 @@ describe('VisualView', () => {
     expect(getVisual).not.toHaveBeenCalled();
   });
 
-  it.each([
-    ['failed', { status: 'error' as const, error: 'cut off', arguments: {} }],
-    ['was left behind', { status: 'pending' as const }],
-  ])('is an ordinary step when the call %s', async (_, change) => {
-    await render({ ...call, visual: undefined, ...change });
+  it('is an ordinary step when the call was left behind', async () => {
+    await render({ ...call, visual: undefined, status: 'pending' });
     expect(text()).toBe('STEP');
   });
+
+  it.each([{ result: 'html is too big' }, { error: 'html is too big' }])(
+    'is one quiet line when the call was refused, with the reason in Details',
+    async (reason) => {
+      await render({
+        ...call,
+        visual: undefined,
+        status: 'error',
+        arguments: {},
+        ...(reason as object),
+      });
+      expect(container.querySelector('[role=status]')?.textContent).toBe(
+        'conversation.visual.failed',
+      );
+      const details = button('conversation.toolApproval.details');
+      expect(details?.getAttribute('aria-expanded')).toBe('false');
+      expect(container.querySelector('code')?.textContent).toBe(
+        'html is too big',
+      );
+      expect(text()).not.toContain('STEP');
+    },
+  );
 
   it('loads its page and starts it', async () => {
     await render();
