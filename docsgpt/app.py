@@ -269,7 +269,6 @@ def get_config():
     from docsgpt.stt.stt_creator import STTCreator
     from docsgpt.tts.tts_creator import TTSCreator
     from docsgpt.vectorstore.vector_creator import VectorCreator
-    from docsgpt.visuals import mode as visuals_mode
 
     decision_available = decisions.available()
     # Every file goes in one request, so the request cap, less the form's
@@ -314,8 +313,6 @@ def get_config():
         # details (status, speed, feature verdicts) are admin-only:
         # /api/admin/decisions.
         "decision_available": decision_available,
-        # Whether an answer can hold visuals: "on", "no_scripts" or "off".
-        "visuals": visuals_mode.current(),
         # Whether sources may turn relevance on (DECISION_RELEVANCE_ENABLED,
         # with the model available); the source settings show its controls
         # only then. Read from settings and the client's own state, so this

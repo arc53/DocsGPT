@@ -76,11 +76,3 @@ class TestMode:
         monkeypatch.setattr(mode, "db_readonly", down)
         mode.invalidate()
         assert mode.current() == "on"
-
-
-@pytest.mark.unit
-def test_the_config_tells_the_mode(monkeypatch):
-    from docsgpt.app import app
-
-    monkeypatch.setattr("docsgpt.visuals.mode._mode", "no_scripts")
-    assert app.test_client().get("/api/config").get_json()["visuals"] == "no_scripts"

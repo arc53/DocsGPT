@@ -15,7 +15,7 @@ applies at once, to existing sources and monitors too. Members read it from
 ``GET /api/user/preferences`` (``instance_task_model_id``).
 
 Visuals holds whether answers may show visuals (``docsgpt.visuals.mode``), for
-every chat at once. Everybody reads it from ``GET /api/config`` (``visuals``).
+every chat at once.
 """
 
 from __future__ import annotations
