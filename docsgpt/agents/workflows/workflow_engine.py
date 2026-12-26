@@ -74,6 +74,7 @@ from docsgpt.agents.context_overflow import is_context_length_error
 from docsgpt.core.run_budget import StreamCancelled, is_budget_exhausted, round_seconds_left
 from docsgpt.core.settings.agents import WORKFLOW_MAX_VISITS
 from docsgpt.error import sanitize_api_error, user_facing_error
+from docsgpt.guardrails.runtime import step_config
 from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.templates.namespaces import NamespaceManager
 from docsgpt.templates.template_engine import (
@@ -104,7 +105,7 @@ _RUN_DOCUMENTS = object()
 
 
 def _uses_template_syntax(text: Optional[str]) -> bool:
-    """Whether a step's system prompt is a template, by the rule chat prompts follow (``PromptRenderer``).
+    """Whether a step's system prompt or message is a template, by the rule chat prompts follow (``PromptRenderer``).
 
     Text without ``{{ }}`` is sent as typed.
     """
@@ -199,6 +200,15 @@ class WorkflowToolPauseError(ValueError):
 
 class WorkflowAskPersonError(ValueError):
     """An Ask a Person step could not stop the run to ask; the message is safe to show."""
+
+
+class WorkflowStepBlockedError(ValueError):
+    """A guardrail blocked an agent step; the message is the block message, shown as written."""
+
+    def __init__(self, message: str, guardrail: Optional[Dict[str, Any]]) -> None:
+        """Keep what blocked it: chats and unattended runs then drop the text sent before the block."""
+        super().__init__(message)
+        self.guardrail = guardrail
 
 
 # What a failed step says about its prompt to chat, the widget, shared links and API callers: one fixed
@@ -335,7 +345,7 @@ class _LoopItemFailed(Exception):
 
     def __init__(
         self, message: str, detail: Optional[str] = None, prompt_id: Optional[str] = None,
-        *, model_step: Optional[str] = None,
+        *, model_step: Optional[str] = None, guardrail: Optional[Dict[str, Any]] = None,
     ) -> None:
         """Pass the public failure and any step-specific details to the loop."""
         super().__init__(message)
@@ -343,6 +353,7 @@ class _LoopItemFailed(Exception):
         self.detail = detail
         self.prompt_id = prompt_id
         self.model_step = model_step
+        self.guardrail = guardrail
 
 
 class _LoopItemCancelled(Exception):
@@ -854,7 +865,10 @@ class WorkflowEngine:
                 )
                 curated: Dict[str, Any] = {}
                 model_step = None
-                if isinstance(e, ModelNotAvailableError):
+                if isinstance(e, WorkflowStepBlockedError):
+                    user_friendly_error = str(e)
+                    curated = {"guardrail": e.guardrail}
+                elif isinstance(e, ModelNotAvailableError):
                     # Digits in a model UUID can look like an HTTP status to the sanitizer.
                     user_friendly_error = log_entry["error"]
                     model_step = node.title or node.type.value
@@ -894,7 +908,8 @@ class WorkflowEngine:
                     raise
                 if self._loop_item is not None:
                     raise _LoopItemFailed(
-                        user_friendly_error, detail=prompt_detail, prompt_id=prompt_id, model_step=model_step
+                        user_friendly_error, detail=prompt_detail, prompt_id=prompt_id, model_step=model_step,
+                        guardrail=curated.get("guardrail"),
                     ) from e
                 yield {
                     "type": "error",
@@ -1326,6 +1341,7 @@ class WorkflowEngine:
         )
 
         from docsgpt.api.answer.services.prompt_renderer import (
+            fill_legacy_marker,
             prompt_embeds_documents as _prompt_embeds_documents,
             prompt_requests_citations as _prompt_requests_citations,
         )
@@ -1354,7 +1370,7 @@ class WorkflowEngine:
         )
 
         if node_config.prompt_template:
-            formatted_prompt = self._format_template(node_config.prompt_template)
+            formatted_prompt = self._format_template(fill_legacy_marker(node_config.prompt_template))
         else:
             formatted_prompt = self.state.get("query", "")
         node_json_schema = self._normalize_node_json_schema(
@@ -1407,7 +1423,6 @@ class WorkflowEngine:
         # template syntax is sent as typed.
         raw_system_prompt, saved_prompt_id = self._node_system_prompt(node_config)
         renders_system_prompt = _uses_template_syntax(raw_system_prompt)
-        template_embeds_documents = _prompt_embeds_documents(node_config.prompt_template)
         doc_manifest = self._node_document_manifest(node_config)
 
         def _with_notes(prompt: str) -> str:
@@ -1420,11 +1435,9 @@ class WorkflowEngine:
 
         node_prompt = _with_notes(raw_system_prompt)
 
-        # No ``agent_config`` here, deliberately: per-agent guardrails are not
-        # wired through workflows yet, so a node runs the instance floor (which
-        # ``resolve_config(None)`` still applies) but none of the parent
-        # agent's own controls. Passing it would need an aggregate output guard
-        # in WorkflowAgent to be meaningful.
+        # No ``agent_config`` here, deliberately: a node would take the agent's
+        # tool rounds, deadline and search limits with it. The agent's
+        # guardrails that apply in a node are set below (``step_config``).
         factory_kwargs = {
             "agent_type": node_config.agent_type,
             "endpoint": self.agent.endpoint,
@@ -1443,11 +1456,13 @@ class WorkflowEngine:
             "agent_id": getattr(self.agent, "agent_id", None),
             "json_schema": node_json_schema,
             "retrieved_docs": node_docs,
-            # A template (the message, or a rendered system prompt) that
-            # interpolates the documents itself already carries them; suppress
-            # the user-turn block so they are not sent twice.
-            "prompt_embeds_documents": template_embeds_documents or (
-                renders_system_prompt and _prompt_embeds_documents(raw_system_prompt)
+            # A template (the message or the system prompt) that interpolates
+            # the documents itself already carries them; suppress the user-turn
+            # block so they are not sent twice. Text without template syntax is
+            # sent as typed, ``{summaries}`` included, so it carries none.
+            "prompt_embeds_documents": any(
+                _uses_template_syntax(text) and _prompt_embeds_documents(text)
+                for text in (node_config.prompt_template, raw_system_prompt)
             ),
             # A system prompt with ``{{ source.citation_rules }}`` asks for
             # ``[n]`` citations itself, as in chat.
@@ -1460,6 +1475,12 @@ class WorkflowEngine:
             # still budgets against that model's own window.
             "context_window_limit": getattr(self.agent, "context_window_limit", None),
         }
+
+        # Not beside a JSON schema: some models refuse the two together, and the
+        # request that follows a tool call carries no schema.
+        wiki_config = None if node_json_schema else self._node_wiki_config(_node_sources())
+        if wiki_config:
+            factory_kwargs["wiki_config"] = wiki_config
 
         # Agentic/research agents need retriever_config for on-demand search
         if node_config.agent_type in (AgentType.AGENTIC, AgentType.RESEARCH):
@@ -1480,6 +1501,10 @@ class WorkflowEngine:
 
         node_agent = WorkflowNodeAgentFactory.create(**factory_kwargs)
         self._share_run_request_id(node_agent)
+        # Set before anything reads it: the first read builds the node's checks.
+        # Only when the run has any: step_config adds the instance floor, which GUARDRAILS_ENABLED=false turns off.
+        if self.agent.guardrails_config.enabled:
+            node_agent.guardrails_config = step_config(self.agent.guardrails_config)
         # Attribute this node's tool calls to the run's message and, crucially,
         # namespace their durability journal keys by it: node executors are built
         # without a message_id, so providers that reuse deterministic call ids
@@ -1490,6 +1515,7 @@ class WorkflowEngine:
             run_executor = getattr(self.agent, "tool_executor", None)
             node_executor.message_id = getattr(run_executor, "message_id", None)
             self._inherit_caller_policy(node_executor, run_executor)
+            node_agent.bind_guardrail_message_id(node_executor.message_id)
         # Run-scope the node agent's tools so artifact_generator / code_executor
         # address artifacts by this workflow run: a short ref (A1) created by one
         # node resolves for edit_artifact in a later node within the same run. Only
@@ -1569,6 +1595,9 @@ class WorkflowEngine:
                     raise WorkflowToolPauseError(
                         tool_pause_message((event.get("data") or {}).get("pending_tool_calls"))
                     )
+                # A guardrail's block, the one error a step's agent yields.
+                if event.get("type") == "error":
+                    raise WorkflowStepBlockedError(str(event.get("error")), event.get("guardrail"))
                 if event.get("type") == "tool_call":
                     last_round_parts = []
                 if "answer" in event:
@@ -1585,6 +1614,7 @@ class WorkflowEngine:
         finally:
             # Counted however the node ends: a failed or retried attempt spent its tokens too.
             self._add_node_token_usage(node_agent, node_events)
+            node_agent.flush_guardrail_audit()
 
         self._last_node_tool_calls = self._summarize_tool_calls(node_agent)
         full_response = "".join(full_response_parts).strip()
@@ -2764,6 +2794,9 @@ class WorkflowEngine:
             # Name the item that failed, not one the failure only stopped.
             causes = [i for i, message in failures.items() if message != _ITEM_STOPPED_MESSAGE]
             index = min(causes or failures)
+            guardrail = (item_logs[index] or {}).get("guardrail")
+            if guardrail:
+                raise WorkflowStepBlockedError(failures[index], guardrail)
             model_step = (item_logs[index] or {}).get("model_step")
             raise WorkflowLoopError(
                 f'Loop "{title}": item {index + 1} of {len(items)} failed: {failures[index]}',
@@ -2818,6 +2851,7 @@ class WorkflowEngine:
             error_detail: Optional[str] = None
             error_prompt_id: Optional[str] = None
             model_step: Optional[str] = None
+            guardrail: Optional[Dict[str, Any]] = None
             child: Optional[WorkflowEngine] = None
             try:
                 events.put(self._loop_item_event(node, index, count, "running"))
@@ -2829,7 +2863,7 @@ class WorkflowEngine:
             except _LoopItemFailed as exc:
                 status, error = ExecutionStatus.FAILED, exc.message
                 error_detail, error_prompt_id = exc.detail, exc.prompt_id
-                model_step = exc.model_step
+                model_step, guardrail = exc.model_step, exc.guardrail
                 if config.on_item_error == "fail":
                     # At once, not when the relay reaches this item's marker:
                     # an earlier success marker would otherwise start a new item.
@@ -2859,6 +2893,8 @@ class WorkflowEngine:
                         log["error_prompt_id"] = error_prompt_id
                 if model_step is not None:
                     log["model_step"] = model_step
+                if guardrail is not None:
+                    log["guardrail"] = guardrail
                 if child is not None and child._item_docs:
                     item_docs[index] = child._item_docs
                 events.put((done_marker, index, status, error, result, log))
@@ -3224,8 +3260,9 @@ class WorkflowEngine:
                 ``TemplateEngine.diagnose``); the render error's own text, which
                 can quote a run value, stays in the server log.
         """
-        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+        from docsgpt.api.answer.services.prompt_renderer import fill_legacy_marker, format_docs_for_prompt
 
+        prompt = fill_legacy_marker(prompt)
         if self._template_engine.references_variable(prompt, DOCUMENTS_STATE_KEY, via={"agent"}):
             self._load_all_documents()
         context = self._build_template_context(
@@ -3335,9 +3372,10 @@ class WorkflowEngine:
             if not isinstance(text, str):
                 continue
 
-            filename = doc.get("filename") or doc.get("title") or doc.get("source")
-            if isinstance(filename, str) and filename.strip():
-                docs_together_parts.append(f"{filename}\n{text}")
+            # The title first, as in a chat's prompt: a control that blocks reads it, not the file name beside it.
+            name = doc.get("title") or doc.get("filename") or doc.get("source")
+            if isinstance(name, str) and name.strip():
+                docs_together_parts.append(f"{name}\n{text}")
             else:
                 docs_together_parts.append(text)
 
@@ -3476,6 +3514,39 @@ class WorkflowEngine:
             logger.exception("Workflow node source authorization failed; dropping all.")
             return []
 
+    def _node_wiki_config(self, source_ids: list) -> Optional[Dict[str, Any]]:
+        """The Wiki tool's config for a step whose sources hold a wiki its run may use, or None.
+
+        A step can't stop to ask, so its edits follow the rule of a headless
+        run (``unattended_wiki_config``) in a chat too. A failed lookup is
+        logged and leaves the step without the tool.
+
+        Args:
+            source_ids: The step's sources, its knowledge folders' included.
+
+        Returns:
+            The ``wiki_config`` of the step's agent, or None.
+        """
+        if not source_ids:
+            return None
+        from docsgpt.api.answer.services.stream_processor import unattended_wiki_config
+        from docsgpt.storage.db.session import db_readonly
+
+        executor = getattr(self.agent, "tool_executor", None)
+        try:
+            with db_readonly() as conn:
+                return unattended_wiki_config(
+                    conn,
+                    source_ids,
+                    getattr(self.agent, "wiki_user_id", None) or self._resolve_user_id(),
+                    endpoint=self.agent.endpoint,
+                    external_caller=getattr(executor, "external_caller", False),
+                    public_link_caller=getattr(executor, "public_link_caller", False),
+                )
+        except Exception:
+            logger.exception("Failed to resolve the wiki tool config of a workflow step")
+            return None
+
     def _retrieve_node_sources(
         self, node_config: AgentNodeConfig, source_ids: Optional[Callable[[], list]] = None
     ) -> list:
@@ -3494,6 +3565,7 @@ class WorkflowEngine:
             list: Retrieved documents, empty when there was nothing to fetch.
         """
         from docsgpt.retriever.base import SearchOutcome, search_outcome_of
+        from docsgpt.retriever.labels import without_withheld_fields
         from docsgpt.retriever.retriever_creator import RetrieverCreator
         from docsgpt.retriever.stages.relevance import apply_relevance
 
@@ -3535,6 +3607,11 @@ class WorkflowEngine:
                     or getattr(self.agent, "request_id", None),
                 )
             if docs:
+                # Screened here, so whatever prints them (the message, the system
+                # prompt, a later step) has the withheld or redacted text. Labels
+                # are read whole, since a template prints them uncut.
+                docs = self.agent._screen_tool_hits(docs, whole_labels=True)
+                docs = [without_withheld_fields(doc) for doc in docs]
                 # The parent copy still backs ``{{ source.* }}`` template
                 # resolution; the return value is what reaches the node agent.
                 if self._loop_item is not None:
