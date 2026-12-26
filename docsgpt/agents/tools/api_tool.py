@@ -121,7 +121,8 @@ class APITool(Tool):
         timeout = settings.API_TOOL_TIMEOUT_SECONDS
         max_bytes = settings.API_TOOL_MAX_RESPONSE_BYTES
 
-        if method.upper() not in _VALID_METHODS:
+        method_upper = method.upper()
+        if method_upper not in _VALID_METHODS:
             return {
                 "status": "error",
                 "status_code": None,
@@ -152,6 +153,10 @@ class APITool(Tool):
                     serialized_body, body_headers = RequestBodySerializer.serialize(
                         body, content_type, encoding_rules
                     )
+                    body_header_keys = {k.lower() for k in body_headers}
+                    request_headers = {
+                        k: v for k, v in request_headers.items() if k.lower() not in body_header_keys
+                    }
                     request_headers.update(body_headers)
                 except ValueError as e:
                     logger.error(f"Body serialization failed: {str(e)}")
@@ -163,11 +168,11 @@ class APITool(Tool):
                     }
             else:
                 serialized_body = None
-            if "Content-Type" not in request_headers and method not in [
+            if not any(k.lower() == "content-type" for k in request_headers) and method_upper not in (
                 "GET",
                 "HEAD",
                 "DELETE",
-            ]:
+            ):
                 request_headers["Content-Type"] = ContentType.JSON
             logger.debug(
                 f"API Call: {method} {request_url} | Content-Type: {request_headers.get('Content-Type', 'N/A')}"
