@@ -2,25 +2,28 @@ import { useEffect, useRef } from 'react';
 import { useDispatch, useSelector } from 'react-redux';
 
 import { usePageVisible } from '../backgroundJobs/usePageVisible';
+import type { PushHealth } from '../notifications/notificationsSlice';
 import { selectToken } from '../preferences/preferenceSlice';
 import type { AppDispatch } from '../store';
 import type { WorkspaceState } from '../workspace/workspaceSlice';
-import { loadActivityNow, resetActivity } from './activitySlice';
+import {
+  loadActivityNow,
+  resetActivity,
+  selectActivityError,
+} from './activitySlice';
 
 /**
- * A slow refresh while the tab is visible. Events keep the snapshot current;
- * this only catches what they can't say, such as an answer whose stream died
- * without ending.
+ * Fallback refresh while the event stream is down or a refresh failed.
+ * While the stream is healthy and error-free, no periodic interval runs.
  */
 export const ACTIVITY_REFRESH_MS = 60_000;
 
 /**
  * Keeps the Activity snapshot loaded for the whole app: the sidebar's marks
- * and count read it. Loads per token and when the tab comes back into view;
- * `activityListenerMiddleware` refetches after the events that change it.
- * A new token clears what the last one loaded first, so its runs and marks
- * don't show until the new snapshot lands. A switch of workspace clears it
- * too (in the slice) and loads the new workspace's at once.
+ * and count read it. Loads per token, workspace, and when the tab comes back
+ * into view; `activityListenerMiddleware` refetches after the events that
+ * change it. Falls back to a timer only while the event stream is down, and
+ * catches up once when it reconnects.
  */
 export default function useActivityLoader(): void {
   const dispatch = useDispatch<AppDispatch>();
@@ -28,8 +31,15 @@ export default function useActivityLoader(): void {
   const workspaceId = useSelector(
     (state: { workspace?: WorkspaceState }) => state.workspace?.current,
   );
+  const streamHealth = useSelector(
+    (state: { notifications?: { health?: PushHealth } }) =>
+      state.notifications?.health,
+  );
+  const streamHealthy = streamHealth === 'healthy';
+  const hasError = useSelector(selectActivityError);
   const visible = usePageVisible();
   const loadedFor = useRef(token);
+  const sawUnhealthy = useRef(false);
 
   useEffect(() => {
     if (loadedFor.current === token) return;
@@ -40,10 +50,25 @@ export default function useActivityLoader(): void {
   useEffect(() => {
     if (!visible) return;
     void dispatch(loadActivityNow('poll'));
+  }, [dispatch, token, visible, workspaceId]);
+
+  useEffect(() => {
+    if (streamHealth === 'unhealthy') {
+      sawUnhealthy.current = true;
+      return;
+    }
+    if (streamHealthy && sawUnhealthy.current) {
+      sawUnhealthy.current = false;
+      if (visible) void dispatch(loadActivityNow('poll'));
+    }
+  }, [dispatch, streamHealth, streamHealthy, visible]);
+
+  useEffect(() => {
+    if (!visible || (streamHealthy && !hasError)) return;
     const timer = window.setInterval(
       () => void dispatch(loadActivityNow('poll')),
       ACTIVITY_REFRESH_MS,
     );
     return () => window.clearInterval(timer);
-  }, [dispatch, token, visible, workspaceId]);
+  }, [dispatch, token, visible, workspaceId, streamHealthy, hasError]);
 }

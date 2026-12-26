@@ -16,9 +16,10 @@ vi.mock('../backgroundJobs/usePageVisible', () => ({
 }));
 
 import activityService from '../api/services/activityService';
+import type { PushHealth } from '../notifications/notificationsSlice';
 import reducer, { loadActivityNow, resetActivity } from './activitySlice';
 import type { NowSnapshot } from './types';
-import useActivityLoader from './useActivityLoader';
+import useActivityLoader, { ACTIVITY_REFRESH_MS } from './useActivityLoader';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -79,6 +80,67 @@ describe('useActivityLoader', () => {
       store.dispatch(preference.actions.setToken('token-b')),
     );
     expect(store.getState().activity.now).toBeNull();
+  });
+
+  it('skips periodic polling while the event stream is healthy, polls while unhealthy, and catches up on reconnect', async () => {
+    vi.useFakeTimers();
+    try {
+      vi.mocked(activityService.now).mockClear();
+      vi.mocked(activityService.now).mockResolvedValue(snapshot('Live'));
+      const notifications = createSlice({
+        name: 'notifications',
+        initialState: { health: 'healthy' as PushHealth },
+        reducers: {
+          setHealth: (state, action: PayloadAction<PushHealth>) => {
+            state.health = action.payload;
+          },
+        },
+      });
+      const store = configureStore({
+        reducer: {
+          activity: reducer,
+          preference: preference.reducer,
+          notifications: notifications.reducer,
+        },
+      });
+
+      await act(async () =>
+        root.render(
+          <Provider store={store}>
+            <Loader />
+          </Provider>,
+        ),
+      );
+      expect(activityService.now).toHaveBeenCalledTimes(1);
+
+      // No periodic polling while the stream is healthy.
+      await act(async () => {
+        vi.advanceTimersByTime(ACTIVITY_REFRESH_MS * 10);
+      });
+      expect(activityService.now).toHaveBeenCalledTimes(1);
+
+      // Stream drops: fallback polling runs.
+      await act(async () => {
+        store.dispatch(notifications.actions.setHealth('unhealthy'));
+      });
+      await act(async () => {
+        vi.advanceTimersByTime(ACTIVITY_REFRESH_MS);
+      });
+      expect(activityService.now).toHaveBeenCalledTimes(2);
+
+      // Stream reconnects: catches up once, then stops polling again.
+      await act(async () => {
+        store.dispatch(notifications.actions.setHealth('healthy'));
+      });
+      expect(activityService.now).toHaveBeenCalledTimes(3);
+
+      await act(async () => {
+        vi.advanceTimersByTime(ACTIVITY_REFRESH_MS * 10);
+      });
+      expect(activityService.now).toHaveBeenCalledTimes(3);
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });
 

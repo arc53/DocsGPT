@@ -1,7 +1,16 @@
 import { act, createElement } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
-const store = vi.hoisted(() => ({ preference: { token: 't' } }));
+const store = vi.hoisted(() => ({
+  preference: { token: 't' },
+  notifications: undefined as
+    | {
+        health?: 'connecting' | 'healthy' | 'unhealthy';
+        insightsVersion?: number;
+        insightsVersionsByAgent?: Record<string, number>;
+      }
+    | undefined,
+}));
 vi.mock('react-redux', () => ({
   useSelector: (selector: (state: unknown) => unknown) => selector(store),
 }));
@@ -60,6 +69,7 @@ describe('useConversationInsights refresh while labelling', () => {
     vi.useFakeTimers();
     getConversationInsights.mockReset();
     statuses.length = 0;
+    store.notifications = undefined;
     hidden = false;
     Object.defineProperty(document, 'hidden', {
       configurable: true,
@@ -197,5 +207,310 @@ describe('useConversationInsights refresh while labelling', () => {
       resolveStale({ ok: true, json: () => Promise.resolve(body(5, 37)) });
     });
     expect(seen.data?.coverage.labelled_turns).toBe(20);
+  });
+
+  it('does not poll while the event stream is healthy and refreshes on matching insights.updated', async () => {
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 0,
+      insightsVersionsByAgent: {},
+    };
+    getConversationInsights
+      .mockReturnValueOnce(respond(body(2, 40)))
+      .mockReturnValueOnce(respond(body(10, 32)));
+    await mount();
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    await tick(INSIGHTS_REFRESH_MS * 3);
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    // Event for another agent is ignored.
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 1,
+      insightsVersionsByAgent: { other: 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    // Event without agent_id is ignored on an agent-scoped view.
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 2,
+      insightsVersionsByAgent: { other: 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    // Event for this agent triggers a quiet refresh.
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 3,
+      insightsVersionsByAgent: { other: 1, 'agent-1': 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+    expect(seen.data?.coverage.labelled_turns).toBe(10);
+  });
+
+  it('catches up once when the event stream reconnects after being unhealthy', async () => {
+    store.notifications = { health: 'unhealthy', insightsVersion: 0 };
+    getConversationInsights
+      .mockReturnValueOnce(respond(body(2, 40)))
+      .mockReturnValueOnce(respond(body(7, 35)));
+    await mount();
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    store.notifications = { health: 'healthy', insightsVersion: 0 };
+    await act(async () => root.render(createElement(Probe)));
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+    expect(seen.data?.coverage.labelled_turns).toBe(7);
+
+    // No further polling now that the stream is healthy.
+    await tick(INSIGHTS_REFRESH_MS * 2);
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+  });
+
+  it('defers a matching event while hidden and refreshes when the tab returns', async () => {
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 0,
+      insightsVersionsByAgent: {},
+    };
+    getConversationInsights
+      .mockReturnValueOnce(respond(body(2, 40)))
+      .mockReturnValueOnce(respond(body(15, 27)));
+    await mount();
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    hidden = true;
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 1,
+      insightsVersionsByAgent: { 'agent-1': 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+    expect(seen.data?.coverage.labelled_turns).toBe(15);
+  });
+
+  it('does not supersede an unfinished initial load when returning to the tab', async () => {
+    let resolveInitial: (value: unknown) => void = () => undefined;
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 0,
+      insightsVersionsByAgent: {},
+    };
+    getConversationInsights
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveInitial = resolve;
+        }),
+      )
+      .mockReturnValueOnce(respond(body(12, 30)));
+
+    act(() => root.render(createElement(Probe)));
+    expect(seen.status).toBe('loading');
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    // Matching event arrives while hidden and initial load is still in flight.
+    hidden = true;
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 1,
+      insightsVersionsByAgent: { 'agent-1': 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    // Tab becomes visible while initial load is still unfinished: must NOT supersede it.
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    // Once initial load resolves, the deferred refresh runs quietly.
+    await act(async () => {
+      resolveInitial({ ok: true, json: () => Promise.resolve(body(2, 40)) });
+    });
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+    expect(seen.status).toBe('ready');
+    expect(seen.data?.coverage.labelled_turns).toBe(12);
+  });
+
+  it('preserves a newer hidden invalidation when an older background response resolves', async () => {
+    let resolveBg: (value: unknown) => void = () => undefined;
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 0,
+      insightsVersionsByAgent: {},
+    };
+    getConversationInsights
+      .mockReturnValueOnce(respond(body(2, 40)))
+      .mockReturnValueOnce(
+        new Promise((resolve) => {
+          resolveBg = resolve;
+        }),
+      )
+      .mockReturnValueOnce(respond(body(18, 24)));
+
+    await mount();
+    expect(getConversationInsights).toHaveBeenCalledTimes(1);
+
+    // First event starts a background refresh.
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 1,
+      insightsVersionsByAgent: { 'agent-1': 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+
+    // Second event arrives while tab is hidden and first background read is in flight.
+    hidden = true;
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 2,
+      insightsVersionsByAgent: { 'agent-1': 2 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+
+    // Older background response resolves; it must NOT drop the newer hidden invalidation.
+    await act(async () => {
+      resolveBg({ ok: true, json: () => Promise.resolve(body(6, 36)) });
+    });
+    await flush();
+
+    // Returning to the tab triggers the deferred refresh for the newer event.
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(3);
+    expect(seen.data?.coverage.labelled_turns).toBe(18);
+  });
+
+  it('does not schedule a retry if a background request fails after unmount', async () => {
+    let rejectBg: (err: unknown) => void = () => undefined;
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 0,
+      insightsVersionsByAgent: {},
+    };
+    getConversationInsights
+      .mockReturnValueOnce(respond(body(2, 40)))
+      .mockReturnValueOnce(
+        new Promise((_, reject) => {
+          rejectBg = reject;
+        }),
+      );
+
+    await mount();
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 1,
+      insightsVersionsByAgent: { 'agent-1': 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+
+    act(() => root.unmount());
+    await act(async () => {
+      rejectBg({ status: 503 });
+    });
+    await tick(10_000);
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+  });
+
+  it('skips the transient background retry when the tab becomes hidden before it fires', async () => {
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 0,
+      insightsVersionsByAgent: {},
+    };
+    getConversationInsights
+      .mockReturnValueOnce(respond(body(2, 40)))
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+      .mockReturnValueOnce(respond(body(14, 28)));
+
+    await mount();
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 1,
+      insightsVersionsByAgent: { 'agent-1': 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+
+    // Tab hides before the 5s retry timer fires -> retry must be skipped.
+    hidden = true;
+    await tick(10_000);
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+
+    // Visibility return catches up from the preserved pendingRefresh flag.
+    hidden = false;
+    await act(async () => {
+      document.dispatchEvent(new Event('visibilitychange'));
+    });
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(3);
+    expect(seen.data?.coverage.labelled_turns).toBe(14);
+  });
+
+  it('skips the transient background retry when stream health drops to unhealthy before it fires', async () => {
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 0,
+      insightsVersionsByAgent: {},
+    };
+    getConversationInsights
+      .mockReturnValueOnce(respond(body(2, 40)))
+      .mockResolvedValueOnce({ ok: false, status: 503 })
+      .mockReturnValueOnce(respond(body(16, 26)));
+
+    await mount();
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 1,
+      insightsVersionsByAgent: { 'agent-1': 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+
+    // Stream switches healthy -> unhealthy before the 5s retry timer fires.
+    store.notifications = {
+      health: 'unhealthy',
+      insightsVersion: 1,
+      insightsVersionsByAgent: { 'agent-1': 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    await tick(10_000);
+    // Scheduled 5s retry was skipped (no fetch before the 60s unhealthy poll).
+    expect(getConversationInsights).toHaveBeenCalledTimes(2);
+
+    // Reconnecting healthy triggers catch-up from the preserved pendingRefresh flag.
+    store.notifications = {
+      health: 'healthy',
+      insightsVersion: 1,
+      insightsVersionsByAgent: { 'agent-1': 1 },
+    };
+    await act(async () => root.render(createElement(Probe)));
+    await flush();
+    expect(getConversationInsights).toHaveBeenCalledTimes(3);
+    expect(seen.data?.coverage.labelled_turns).toBe(16);
   });
 });

@@ -103,6 +103,10 @@ BUILD_FAILED = "build_failed"
 #: Reasons a state was not answered that count an attempt on its message (or conversation); the others leave it to
 #: the next sweep.
 _RETRIED = ("backend_error", "bad_item")
+#: SSE event emitted once per (user_id, agent_id) when a sweep changes conversation insights labels.
+INSIGHTS_UPDATED = "insights.updated"
+#: Redis set holding agent IDs whose Insights recipient lookup failed so the next sweep retries them.
+PENDING_AGENTS_KEY = "analytics:insights_pending_agents"
 
 TURN_QUESTIONS = {"answer_status": schema.ANSWER_STATUS, "unanswered_reason": schema.UNANSWERED_REASON}
 REACTION_QUESTIONS = {"reaction": schema.REACTION, "frustrated": schema.FRUSTRATED,
@@ -318,6 +322,8 @@ class Sweep:
         self._failing: set[str] = set()  # conversations failed alone since a call last answered
         self._cut = False  # LONE_FAILURES of them: the running pass ends
         self._lone_stop: Optional[str] = None  # how the sweep reports parked items no call vouched for
+        self._touched: set[tuple[str, Optional[str]]] = set()  # (user_id, agent_id) changed this sweep
+        self._touched_agents: set[str] = set()  # agent_ids whose authorized readers should be notified
 
     # ---- control --------------------------------------------------------------------------------------------------
 
@@ -349,18 +355,21 @@ class Sweep:
         """The passes, each while the sweep is still going: pending resolutions (no model call), messages until
         ``MESSAGE_SHARE`` of the budget left is spent, conversations, then messages again with what is left; then
         what failed alone with no call answering is set aside (``_park``)."""
-        self.pending_pass()
-        if self.deadline is not None and self._going():
-            now = time.monotonic()
-            self._pass_deadline = now + MESSAGE_SHARE * (self.deadline - now)
-        for step in (self.message_pass, self.conversation_pass, self.message_pass):
-            self._cut = False
-            if self._going():
-                step()
-            self._pass_deadline = None
-        if self._parked:  # failed alone and no call answered: the backend's fault, as a stop, unless told apart later
-            self.stopped = self.stopped or self._lone_stop
-            self._park()
+        try:
+            self.pending_pass()
+            if self.deadline is not None and self._going():
+                now = time.monotonic()
+                self._pass_deadline = now + MESSAGE_SHARE * (self.deadline - now)
+            for step in (self.message_pass, self.conversation_pass, self.message_pass):
+                self._cut = False
+                if self._going():
+                    step()
+                self._pass_deadline = None
+            if self._parked:  # failed alone and no call answered: the backend's fault, as a stop, unless told apart later
+                self.stopped = self.stopped or self._lone_stop
+                self._park()
+        finally:
+            self._publish_insights_updated()
         report = {**{k: self.stats.get(k, 0) for k in (
             "messages", "conversations", "resolutions", "calls", "states", "rows", "errors", "retries", "timeouts",
             "truncated")}, "stopped": self.stopped, "ms": round((time.monotonic() - self._started) * 1000)}
@@ -592,6 +601,7 @@ class Sweep:
                 if seen.again(cid):
                     continue
                 seen.add(cid, ())
+                deleted = False
                 try:
                     with db_session() as conn:
                         repo = ConversationLabelsRepository(conn)
@@ -600,13 +610,17 @@ class Sweep:
                             repo.upsert_many(rows)
                         else:
                             repo.delete_outcome(cid)
+                            deleted = True
                 except IntegrityError:  # deleted meanwhile, as in ``_write``
                     logger.debug("Analytics: conversation %s changed while it was settled; skipped", cid)
                     rows = []
+                    deleted = False
                 self._release()
                 if rows:
                     self.stats["resolutions"] += 1
                     self.stats["rows"] += len(rows)
+                if rows or deleted:
+                    self._touch(candidate.get("user_id"), candidate.get("agent_id"))
 
     # ---- calls and writes -----------------------------------------------------------------------------------------
 
@@ -785,9 +799,14 @@ class Sweep:
         if not groups:
             return
         try:
+            touched: list[tuple[Optional[str], Optional[str]]] = []
             with db_session() as conn:
                 for cid, group in groups.items():
-                    self._write_group(conn, cid, group, conversation_level)
+                    pair = self._write_group(conn, cid, group, conversation_level)
+                    if pair is not None:
+                        touched.append(pair)
+            for user_id, agent_id in touched:
+                self._touch(user_id, agent_id)
             self._written(rows, conversation_level)
             return
         except IntegrityError:
@@ -795,7 +814,9 @@ class Sweep:
         for cid, group in groups.items():
             try:
                 with db_session() as conn:
-                    self._write_group(conn, cid, group, conversation_level)
+                    pair = self._write_group(conn, cid, group, conversation_level)
+                if pair is not None:
+                    self._touch(*pair)
                 self._written(group, conversation_level)
             except IntegrityError:
                 logger.debug("Analytics: conversation %s changed while it was labelled; skipped", cid)
@@ -807,7 +828,9 @@ class Sweep:
             if row["label"] in markers:
                 seen.written(row["conversation_id"], row["message_id"])
 
-    def _write_group(self, conn, cid: str, rows: list[dict], conversation_level: bool) -> None:
+    def _write_group(
+        self, conn, cid: str, rows: list[dict], conversation_level: bool
+    ) -> Optional[tuple[Optional[str], Optional[str]]]:
         repo = ConversationLabelsRepository(conn)
         self.stats["rows"] += repo.upsert_many(rows)
         if conversation_level and any(row["label"] == "goal_met" for row in rows):
@@ -827,6 +850,107 @@ class Sweep:
         derived = [row for row in derived if not _unchanged(row, labels)]
         if derived:
             self.stats["rows"] += repo.upsert_many(derived)
+        if rows or derived:
+            return (rows[0].get("user_id"), rows[0].get("agent_id"))
+        return None
+
+    def _touch(self, user_id: Optional[str], agent_id: Optional[str]) -> None:
+        """Record a ``(user_id, agent_id)`` (and agent) whose Insights changed so ``run`` emits one event each."""
+        if user_id:
+            self._touched.add((str(user_id), agent_id))
+        if agent_id:
+            self._touched_agents.add(str(agent_id))
+
+    def _load_pending_agents(self) -> set[str]:
+        """Read agent IDs queued from earlier sweeps whose recipient lookup failed; never raises."""
+        try:
+            from docsgpt.cache import get_redis_instance
+
+            redis = get_redis_instance()
+            if redis is None:
+                return set()
+            raw = redis.smembers(PENDING_AGENTS_KEY) or set()
+            return {v.decode("utf-8") if isinstance(v, (bytes, bytearray)) else str(v) for v in raw}
+        except Exception:  # noqa: BLE001
+            logger.debug("Analytics: failed to read %s", PENDING_AGENTS_KEY, exc_info=True)
+            return set()
+
+    def _update_pending_agent(self, agent_id: str, *, failed: bool) -> None:
+        """Persist or clear an agent ID in the retry set; never raises."""
+        try:
+            from docsgpt.cache import get_redis_instance
+
+            redis = get_redis_instance()
+            if redis is None:
+                return
+            if failed:
+                redis.sadd(PENDING_AGENTS_KEY, agent_id)
+            else:
+                redis.srem(PENDING_AGENTS_KEY, agent_id)
+        except Exception:  # noqa: BLE001
+            logger.debug("Analytics: failed to update %s for agent %s", PENDING_AGENTS_KEY, agent_id, exc_info=True)
+
+    def _resolve_agent_recipients(self, agent_id: str, *, retries: int = 3) -> tuple[list[str], bool]:
+        """Resolve current authorized Insights readers for ``agent_id`` (team-aware); retries and never raises.
+
+        Returns:
+            Tuple of ``(recipient_ids, ok)`` where ``ok`` is ``False`` only when all attempts raised.
+        """
+        from docsgpt.analytics.digest import editor_ids
+
+        for attempt in range(retries):
+            try:
+                with db_readonly() as conn:
+                    agent = AgentsRepository(conn).get_by_id(agent_id)
+                    if agent is None:
+                        return ([], True)
+                    return (editor_ids(conn, agent), True)
+            except Exception:  # noqa: BLE001 - lookup failure must not abort the sweep or other notifications
+                if attempt + 1 < retries:
+                    logger.debug(
+                        "Analytics: retrying Insights recipient lookup for agent %s (%d/%d)",
+                        agent_id,
+                        attempt + 1,
+                        retries,
+                        exc_info=True,
+                    )
+                else:
+                    logger.warning(
+                        "Analytics: failed to resolve Insights recipients for agent %s after %d attempts",
+                        agent_id,
+                        retries,
+                        exc_info=True,
+                    )
+        return ([], False)
+
+    def _publish_insights_updated(self) -> None:
+        """Emit ``insights.updated`` once per touched ``(user_id, agent_id)`` and authorized agent reader."""
+        pending_before = self._load_pending_agents()
+        agents_to_notify = set(self._touched_agents) | pending_before
+        if not self._touched and not agents_to_notify:
+            return
+        try:
+            from docsgpt.events.publisher import publish_user_event
+        except Exception:  # noqa: BLE001
+            logger.debug("Analytics: could not import event publisher", exc_info=True)
+            return
+        targets: set[tuple[str, Optional[str]]] = set(self._touched)
+        for agent_id in sorted(agents_to_notify):
+            recipients, ok = self._resolve_agent_recipients(agent_id)
+            if ok:
+                for recipient in recipients:
+                    targets.add((str(recipient), agent_id))
+                if agent_id in pending_before:
+                    self._update_pending_agent(agent_id, failed=False)
+            else:
+                self._update_pending_agent(agent_id, failed=True)
+        for user_id, agent_id in sorted(targets, key=lambda pair: (pair[0], pair[1] or "")):
+            try:
+                payload = {"agent_id": agent_id} if agent_id else {}
+                scope = {"kind": "agent", "id": agent_id} if agent_id else {}
+                publish_user_event(user_id, INSIGHTS_UPDATED, payload, scope=scope)
+            except Exception:  # noqa: BLE001
+                logger.debug("Analytics: failed to publish %s for user=%s agent=%s", INSIGHTS_UPDATED, user_id, agent_id, exc_info=True)
 
     # ---- derived rows ---------------------------------------------------------------------------------------------
 

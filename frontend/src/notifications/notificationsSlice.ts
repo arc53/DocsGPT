@@ -39,6 +39,12 @@ interface NotificationsState {
   /** Bounded ring of recent events for the in-app notifications surface. */
   recentEvents: SSEEvent[];
   /**
+   * Monotonic counters for ``insights.updated`` events, kept outside the
+   * bounded ``recentEvents`` ring so large bursts cannot drop an invalidation.
+   */
+  insightsVersion: number;
+  insightsVersionsByAgent: Record<string, number>;
+  /**
    * Event ids of team-sharing notifications (``team.member_added`` /
    * ``resource.shared``) the user dismissed or that auto-dismissed,
    * persisted so SSE backlog replay doesn't re-pop them. Entries are
@@ -55,6 +61,8 @@ const initialState: NotificationsState = {
   health: 'connecting',
   lastEventId: null,
   recentEvents: [],
+  insightsVersion: 0,
+  insightsVersionsByAgent: {},
   // Hydrate from localStorage: SSE backlog replay re-delivers the
   // originating envelopes on reload.
   dismissedShareNotifications: loadDismissed(
@@ -83,6 +91,15 @@ export const notificationsSlice = createSlice({
         state.recentEvents.length = RECENT_EVENTS_CAP;
       }
       if (e.id) state.lastEventId = e.id;
+      if (e.type === 'insights.updated') {
+        state.insightsVersion += 1;
+        const agentId = (e.payload as { agent_id?: unknown } | undefined)
+          ?.agent_id;
+        if (typeof agentId === 'string' && agentId) {
+          state.insightsVersionsByAgent[agentId] =
+            (state.insightsVersionsByAgent[agentId] ?? 0) + 1;
+        }
+      }
     },
     sseHealthChanged: (state, action: PayloadAction<PushHealth>) => {
       state.health = action.payload;
@@ -153,6 +170,19 @@ export const selectLastEventId = (state: RootState): string | null =>
 
 export const selectRecentEvents = (state: RootState): SSEEvent[] =>
   state.notifications.recentEvents;
+
+export const selectInsightsVersion = (
+  state: {
+    notifications?: {
+      insightsVersion?: number;
+      insightsVersionsByAgent?: Record<string, number>;
+    };
+  },
+  agentId?: string,
+): number =>
+  agentId
+    ? (state.notifications?.insightsVersionsByAgent?.[agentId] ?? 0)
+    : (state.notifications?.insightsVersion ?? 0);
 
 // Memoised so ``useSelector`` consumers don't re-render on every
 // unrelated ``notifications`` state change: the projected ``.map`` would
