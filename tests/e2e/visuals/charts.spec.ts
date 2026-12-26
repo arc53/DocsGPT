@@ -113,6 +113,35 @@ test('shows its table, and gives a CSV and a light picture', async ({
   });
 });
 
+test('writes the amounts of a single strip in its picture', async ({ app }) => {
+  await app.show(
+    '<table data-chart="share"><tr><th>Status<th>Fees<tr><td>Paid<td>22<tr><td>Open<td>11<tr><td>Disputed<td>7</table>',
+  );
+  const legend = app.frame.locator('.chart-legend button');
+  await expect(legend.first()).toHaveText('Paid55% · 22');
+  await legend.last().click();
+  await app.frame.evaluate(() => {
+    const { prototype } = HTMLImageElement;
+    const source = Object.getOwnPropertyDescriptor(prototype, 'src');
+    Object.defineProperty(prototype, 'src', {
+      set(address: string) {
+        document.title = address;
+        source?.set?.call(this, address);
+      },
+    });
+  });
+  await app.page.evaluate(() => window.visual?.exportChart('png'));
+  const picture = await app.frame.evaluate(() => {
+    const [, svg = ''] = document.title.split(',');
+    const page = new DOMParser().parseFromString(
+      decodeURIComponent(svg),
+      'image/svg+xml',
+    );
+    return [...page.querySelectorAll('text')].map((text) => text.textContent);
+  });
+  expect(picture.join(' ')).toContain('Paid 67% · 22 Open 33% · 11');
+});
+
 test('a new theme or width needs no second chart', async ({ app }) => {
   await app.show(FEES);
   const fill = () =>

@@ -96,19 +96,21 @@ class Chart {
     return trimText(this.figure.querySelector('.title')?.textContent);
   }
 
+  /** What the legend says after the name of a series: a single strip has no room for its numbers. */
+  amount(one) {
+    const { series, rows, kind, writeTick } = this.data;
+    const isShown = ({ name }) => !this.hiddenSeries.has(name);
+    const total = sum(series.filter(isShown).map(({ values }) => values[0]));
+    if (kind !== 'share' || rows.length > 1 || !isShown(one) || !total) return '';
+    return (writeTick(1).includes('%') ? '' : `${percentOf(one.values[0], total)} · `) + one.texts[0];
+  }
+
   drawLegend() {
-    const { series, rows, kind } = this.data;
-    const oneStrip = kind === 'share' && rows.length === 1;
+    const { series, kind } = this.data;
     const isShown = (one) => !this.hiddenSeries.has(one.name);
-    const total = sum(series.filter(isShown).map((one) => one.values[0]));
-    // A single strip has no room for numbers, so its legend names them.
-    const amount = (one) => {
-      if (!oneStrip || !isShown(one) || !total) return '';
-      const percent = this.data.writeTick(1).includes('%') ? '' : `${percentOf(one.values[0], total)} · `;
-      return make('b', {}, percent + one.texts[0]);
-    };
 
     const buttons = series.map((one) => {
+      const amount = this.amount(one);
       const mark = make('i', {
         style: `--color:var(${one.color})`,
         class: kind === 'line' && one.dashed ? 'dashed' : undefined,
@@ -118,7 +120,7 @@ class Chart {
         { type: 'button', 'aria-pressed': String(isShown(one)) },
         mark,
         one.name,
-        amount(one),
+        amount && make('b', {}, amount),
       );
       button.addEventListener('click', () => {
         if (isShown(one)) this.hiddenSeries.add(one.name);
@@ -265,12 +267,15 @@ class Chart {
       let x = margin;
       y += 20;
       for (const one of view.series) {
-        const entryWidth = textWidth(one.name) + 28;
+        const amount = this.amount(one);
+        const nameWidth = textWidth(`${one.name} `);
+        const entryWidth = nameWidth + textWidth(amount) + 28;
         if (x + entryWidth > width - margin && x > margin) {
           x = margin;
           y += 20;
         }
         content.push(drawDot(x + 4, y - 4, one.color), drawText(x + 14, y, one.name));
+        if (amount) content.push(drawText(x + 14 + nameWidth, y, amount, STRONG));
         x += entryWidth;
       }
     }
