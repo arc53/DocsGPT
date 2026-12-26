@@ -6573,6 +6573,8 @@
       "loadError": "No se pudieron cargar tus herramientas.",
       "manageInConnectors": "Gestionar en Conectores",
       "manageTools": "Ir a Herramientas",
+      "maxResultTokens": "Máximo de tokens de resultado",
+      "maxResultTokensDefault": "Usar el límite global",
       "mcp": {
         "aTeammate": "un compañero",
         "addServer": "Añadir servidor MCP",

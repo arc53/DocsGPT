@@ -754,6 +754,26 @@ function APIToolConfig({
                 label={t('settings.tools.descriptionPlaceholder')}
                 labelSurface="background"
               />
+              <Input
+                type="number"
+                min={1}
+                step={1}
+                value={action.max_result_tokens ?? ''}
+                onChange={(event) => {
+                  const { value, valueAsNumber } = event.currentTarget;
+                  if (value === '') {
+                    update({ max_result_tokens: undefined });
+                  } else if (
+                    Number.isSafeInteger(valueAsNumber) &&
+                    valueAsNumber > 0
+                  ) {
+                    update({ max_result_tokens: valueAsNumber });
+                  }
+                }}
+                label={t('settings.tools.maxResultTokens')}
+                placeholder={t('settings.tools.maxResultTokensDefault')}
+                labelSurface="background"
+              />
               {['POST', 'PUT', 'PATCH', 'HEAD', 'OPTIONS'].includes(
                 action.method,
               ) && (

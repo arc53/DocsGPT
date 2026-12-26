@@ -6343,6 +6343,8 @@
       "loadError": "Could not load your tools.",
       "manageInConnectors": "Manage in Connectors",
       "manageTools": "Go to Tools",
+      "maxResultTokens": "Maximum result tokens",
+      "maxResultTokensDefault": "Use global limit",
       "mcp": {
         "aTeammate": "a teammate",
         "addServer": "Add MCP server",

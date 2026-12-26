@@ -6273,6 +6273,8 @@
       "loadError": "無法載入你的工具。",
       "manageInConnectors": "在連接器中管理",
       "manageTools": "前往工具",
+      "maxResultTokens": "最大結果權杖數",
+      "maxResultTokensDefault": "使用全域上限",
       "mcp": {
         "aTeammate": "一位隊友",
         "addServer": "新增 MCP 伺服器",

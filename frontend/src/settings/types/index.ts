@@ -318,6 +318,7 @@ export type UserToolType = {
 };
 
 export type APIActionType = {
+  max_result_tokens?: number;
   name: string;
   url: string;
   description: string;
