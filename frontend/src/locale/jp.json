@@ -1903,7 +1903,8 @@
     "send": "送信",
     "sliderValues": {
       "label": "スライダーの値",
-      "remove": "スライダーの値を削除"
+      "remove": "スライダーの値を削除",
+      "results": "結果"
     },
     "sources": {
       "forAnswer": "この回答のソース{{count}}件",

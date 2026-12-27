@@ -1903,7 +1903,8 @@
     "send": "傳送",
     "sliderValues": {
       "label": "滑桿的值",
-      "remove": "移除滑桿的值"
+      "remove": "移除滑桿的值",
+      "results": "結果"
     },
     "sources": {
       "forAnswer": "此回答的 {{count}} 個來源",

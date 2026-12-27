@@ -1938,7 +1938,8 @@
     "send": "Send",
     "sliderValues": {
       "label": "Slider values",
-      "remove": "Remove slider values"
+      "remove": "Remove slider values",
+      "results": "Results"
     },
     "sources": {
       "forAnswer_one": "{{count}} source for this answer",

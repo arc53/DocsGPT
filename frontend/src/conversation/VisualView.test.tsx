@@ -121,7 +121,12 @@ afterEach(() => {
   vi.useRealTimers();
 });
 
-const sliders = { move: vi.fn(), drop: vi.fn() };
+const sliders = {
+  move: vi.fn(),
+  follow: vi.fn(),
+  show: vi.fn(),
+  drop: vi.fn(),
+};
 const render = async (toolCall = call, isLive = false, shareToken?: string) => {
   await act(async () => {
     root.render(
@@ -229,12 +234,23 @@ describe('VisualView', () => {
   });
 
   it('tells the chat about a moved slider, and to forget it with the visual', async () => {
-    await draw({ type: 'slider', slider: 2, label: 'Days late', value: '12' });
-    expect(sliders.move).toHaveBeenCalledExactlyOnceWith({
+    const days = { slider: 2, label: 'Days late', value: '12' };
+    await draw({ type: 'slider', ...days, moved: true });
+    const moved = {
       visualId: 'v1',
       slider: 2,
       value: { visual: 'Late fee', label: 'Days late', value: '12' },
-    });
+    };
+    expect(sliders.move).toHaveBeenCalledExactlyOnceWith(moved);
+    expect(sliders.follow).not.toHaveBeenCalled();
+    await tell({ type: 'slider', ...days, moved: false });
+    expect(sliders.move).toHaveBeenCalledOnce();
+    expect(sliders.follow).toHaveBeenCalledExactlyOnceWith(moved);
+    const fee = { label: 'Fee', value: '€720' };
+    await tell({ type: 'results', results: [fee] });
+    expect(sliders.show).toHaveBeenCalledExactlyOnceWith('v1', [
+      { visual: 'Late fee', ...fee, result: true },
+    ]);
     for (const event of [
       { type: 'loading' },
       { type: 'stopped', reason: 'flood' },

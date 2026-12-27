@@ -97,12 +97,16 @@ export interface WorkflowProgress {
   total?: number;
 }
 
-/** A slider the reader moved in a visual, as it goes with a question. */
+/**
+ * A slider the reader moved in a visual, or a result the visual then showed, as
+ * it goes with a question.
+ */
 export interface SliderValue {
   /** The visual's title. */
   visual: string;
   label: string;
   value: string;
+  result?: true;
 }
 
 export interface Query {

@@ -2,6 +2,7 @@ import { act, useContext } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 const VALUE = { visual: 'Late fee', label: 'Days late', value: '12' };
+const FEE = { visual: 'Late fee', label: 'Fee', value: '€720', result: true };
 const OLD = { ...VALUE, value: '9' };
 const state = {
   preference: {
@@ -80,6 +81,12 @@ const move = () =>
       chat.sliders as NonNullable<React.ContextType<typeof MovedSlidersContext>>
     ).move({ visualId: 'v1', slider: 0, value: VALUE }),
   );
+const show = () =>
+  act(async () =>
+    (
+      chat.sliders as NonNullable<React.ContextType<typeof MovedSlidersContext>>
+    ).show('v1', [FEE as never]),
+  );
 const send = (text: string) => act(async () => chat.submit(text));
 const shown = () =>
   container.querySelector('[data-slot="slider-values"]')?.textContent;
@@ -103,9 +110,27 @@ it('shows a moved slider before it goes with one question', async () => {
   ]);
 });
 
+it('sends the results the visual showed with its slider, and never alone', async () => {
+  await render();
+  await show();
+  expect(shown()).toBeUndefined();
+  await move();
+  await show();
+  expect(shown()).toContain('Fee €720');
+  await send('Why?');
+  await show(); // the reader changes something else in the visual
+  expect(shown()).toBeUndefined();
+  await send('And now?');
+  expect(sent('conversation/addQuery')).toMatchObject([
+    { prompt: 'Why?', sliderValues: [VALUE, FEE] },
+    { prompt: 'And now?', sliderValues: undefined },
+  ]);
+});
+
 it('sends nothing once the reader removed it', async () => {
   await render();
   await move();
+  await show();
   await act(async () =>
     container
       .querySelector<HTMLButtonElement>(

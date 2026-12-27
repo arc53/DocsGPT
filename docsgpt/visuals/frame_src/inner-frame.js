@@ -12,7 +12,8 @@ const LOOP_LIMIT_MS = 1000; // how long a visual's code may stay in loops
 const FONT_WAIT_MS = 400; // how long a finished visual waits for its font
 const LOAD_WAIT_MS = 2000; // Chrome's load event never comes when the policy blocks the file of an SVG <use>
 const EMPTY_WAIT_MS = 2000; // how long a visual may stay empty before it counts as not drawn
-const SLIDER_WAIT_MS = 100; // how long the visual has to write a slider's new value next to it
+const SLIDER_WAIT_MS = 100; // how long the visual has to write a slider's new value and its results
+const MAX_RESULTS = 6; // of a visual, for the next question
 const MAX_UNASKED_MOVES = 3; // how often a visual may go to a #part of its page without a press of the reader
 
 const root = document.documentElement;
@@ -643,16 +644,13 @@ addEventListener(
 );
 addEventListener('pointerdown', (event) => event.isTrusted && send('pressed'), true);
 
-// ---------- Sliders the reader moved: the app puts their values above the message box, for the next question. A script
-// that moves a slider makes no trusted event. But the visual can send this message by itself, so nothing here is a
-// guard: the reader sees what goes with the question.
+// ---------- Sliders the reader moved, and the results the visual then shows: the app puts them above the message box,
+// for the next question. A script that moves a slider makes no trusted event. But the visual can send these messages by
+// itself, so nothing here is a guard: the reader sees what goes with the question.
 
-const sliderNumbers = new WeakMap();
-let movedSliders = 0;
-const justMoved = new Set();
-let sliderTimer;
 const digitsOf = (text) => text.replace(/\D/g, '');
-const sendSlider = (slider) => {
+/** A slider's name, null when it has none, and its number as the visual shows it. */
+const readSlider = (slider) => {
   const label = labelOf(slider)?.cloneNode(true);
   // The number a label shows is the value, not a part of the name.
   const allWords = label?.textContent.trim();
@@ -660,31 +658,88 @@ const sendSlider = (slider) => {
     digitsOf(textContent) === digitsOf(slider.value) && textContent.trim() !== allWords;
   // The innermost one: around it can stand the name too.
   const number = label && [...label.querySelectorAll('*')].filter(isNumber).at(-1);
-  let shown = number?.textContent;
+  const shown = number?.textContent;
   number?.remove();
-  let name = label ? labelWords(label) : slider.getAttribute('aria-label');
-  if (!name) return;
+  const name = label ? labelWords(label) : slider.getAttribute('aria-label');
   // "Term: 26 months": what is left behind the colon is the unit.
   const [, words, unit] = (number && name.match(/^(.*[^\s:=–—])\s*[:=–—]\s*(\S{1,7})$/)) || [];
-  if (unit) [name, shown] = [words, /^\p{Sc}$/u.test(unit) ? unit + shown.trim() : `${shown.trim()} ${unit}`];
-  if (!sliderNumbers.has(slider)) sliderNumbers.set(slider, movedSliders++);
-  // A finger moves a slider without giving the frame the focus.
-  if (!hasFocus(document) && activationIsActive(activation)) focusFrame(window);
-  send('slider', { slider: sliderNumbers.get(slider), label: name, value: slider.valueAsNumber, shown });
+  if (!unit) return { name, shown };
+  return { name: words, shown: /^\p{Sc}$/u.test(unit) ? unit + shown.trim() : `${shown.trim()} ${unit}` };
 };
-addEventListener(
-  'change',
-  (event) => {
-    if (!event.isTrusted || !event.target.matches('input[type=range]')) return;
-    clearTimeout(sliderTimer);
-    justMoved.add(event.target);
-    sliderTimer = later(() => {
-      justMoved.forEach(sendSlider);
-      justMoved.clear();
-    }, SLIDER_WAIT_MS);
-  },
-  true,
-);
+
+// As in visualMessages.ts, which checks it again: a number with a short unit before or after it.
+const SHORT_NUMBER = /^[^\d:]{0,4}\d[\d.,'’ ]{0,20}[^\d:]{0,8}$/;
+const NO_RESULT = 'label, button, select, table, figure, svg, .steps';
+/**
+ * The results the visual shows: "<span>Fee</span><b>€420</b>", in any elements. So a result is an element that holds
+ * a number and nothing else, right behind one with its name.
+ */
+const readResults = () => {
+  const sliders = [...document.querySelectorAll('input[type=range]')];
+  const sliderNames = new Set(sliders.map((slider) => readSlider(slider).name));
+  const isShown = (element) => element.getClientRects().length > 0;
+  // "<div><span>Fee</span><b>420</b></div>" around one, not a number after "EUR".
+  const hasName = (element) => {
+    const first = trimText(element.firstElementChild?.textContent);
+    return /^\D*\p{L}\D*$/u.test(first) && trimText(element.textContent).startsWith(first);
+  };
+  const found = [];
+  for (const element of document.body.querySelectorAll('*')) {
+    let before = element.previousSibling;
+    while (before && isGap(before)) before = before.previousSibling;
+    if (before?.nodeType !== Node.ELEMENT_NODE || before.contains(found.at(-1)?.element ?? null)) continue;
+    const value = trimText(element.textContent);
+    if (!SHORT_NUMBER.test(value) || hasName(element) || element.closest(NO_RESULT)) continue;
+    if (!isShown(element) || !isShown(before)) continue;
+    const label = labelWords(before);
+    if (!/\p{L}/u.test(label) || label.length > LONGEST_NAME || sliderNames.has(label)) continue;
+    if (found.length > MAX_RESULTS) break;
+    found.push({ element, label, value });
+  }
+  // Two with one name, each in a card of its own: nobody could tell which is which.
+  const isOnly = ({ label }) => found.filter((other) => other.label === label).length === 1;
+  return found
+    .slice(0, MAX_RESULTS)
+    .filter(isOnly)
+    .map(({ label, value }) => ({ label, value }));
+};
+
+const movedSliders = new Map(); // each with a number, for the app to tell them apart
+const justMoved = new Set();
+let sentResults;
+let sliderTimer;
+const sendValues = () => {
+  // A finger moves a slider without giving the frame the focus.
+  if (justMoved.size && !hasFocus(document) && activationIsActive(activation)) focusFrame(window);
+  // All of them: a button can also set a slider that the reader moved before.
+  for (const [slider, number] of movedSliders) {
+    const { name, shown } = readSlider(slider);
+    const moved = justMoved.has(slider);
+    if (name) send('slider', { slider: number, label: name, value: slider.valueAsNumber, shown, moved });
+  }
+  // Code that failed may have left the results of other values on the page.
+  const results = hadError ? [] : readResults();
+  const areNew = JSON.stringify(results) !== sentResults;
+  // Once the reader has left, the app takes any results as "no longer true": a number field changes when it is left.
+  if (areNew || justMoved.size || hasFocus(document)) send('results', { results });
+  sentResults = JSON.stringify(results);
+  justMoved.clear();
+};
+for (const type of ['input', 'change', 'click'])
+  addEventListener(
+    type,
+    ({ isTrusted, target }) => {
+      if (!isTrusted) return;
+      const isSlider = target.matches('input[type=range]');
+      if (isSlider && type === 'change') {
+        if (!movedSliders.has(target)) movedSliders.set(target, movedSliders.size);
+        justMoved.add(target);
+      } else if (isSlider || !movedSliders.size) return; // the results of a slider alone, and none without one
+      clearTimeout(sliderTimer);
+      sliderTimer = later(sendValues, SLIDER_WAIT_MS);
+    },
+    true,
+  );
 
 // ---------- What only served a removed field goes with it: its label and, on a page without scripts, a wrapper with
 // nothing left in it. This is for the looks and no guard. So it runs after the fields are gone, and what may be more
@@ -699,10 +754,7 @@ const VALUE_OR_SENTENCE = /\p{N}|[:：]\s*\S|\p{L}[.!](\s|$)|[。！]/u;
 const isOnlyName = (label) => {
   const words = trimText(label.textContent);
   return (
-    !label.id &&
-    !label.querySelector(MORE_THAN_WORDS) &&
-    words.length <= LONGEST_NAME &&
-    !VALUE_OR_SENTENCE.test(words)
+    !label.id && !label.querySelector(MORE_THAN_WORDS) && words.length <= LONGEST_NAME && !VALUE_OR_SENTENCE.test(words)
   );
 };
 const WRAPPER = ':is(div, p, span, li, section, fieldset):not([id])';

@@ -1969,7 +1969,8 @@
     "send": "Envoyer",
     "sliderValues": {
       "label": "Valeurs des curseurs",
-      "remove": "Retirer les valeurs des curseurs"
+      "remove": "Retirer les valeurs des curseurs",
+      "results": "Résultats"
     },
     "sources": {
       "forAnswer_many": "{{count}} sources pour cette réponse",

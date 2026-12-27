@@ -1,5 +1,6 @@
 import {
   checkedExport,
+  checkedResults,
   checkedSlider,
   cleanHost,
   cleanText,
@@ -187,4 +188,51 @@ describe('checkedSlider', () => {
     { label: '' },
     { label: ' \u200b\u2800' },
   ])('drops %j', (data) => expect(said(data)).toBeNull());
+});
+
+describe('checkedResults', () => {
+  const said = (results: unknown) =>
+    checkedResults({ results }).map(({ label, value }) => `${label} ${value}`);
+  const fee = { label: 'Fee', value: '\u20ac1,000' };
+
+  it('takes six at most, each a short name and a number', () => {
+    expect(said([fee, { label: 'Share', value: '5%' }])).toEqual([
+      'Fee \u20ac1,000',
+      'Share 5%',
+    ]);
+    expect(said(Array(5000).fill(fee))).toHaveLength(6);
+    expect(said([{ ...fee, label: 'x'.repeat(999) }])).toEqual([
+      `${'x'.repeat(39)}\u2026 \u20ac1,000`,
+    ]);
+    expect(
+      said([
+        {
+          label: '\u202eF\u200bee\n\u3164',
+          value: '\u202e1\u200b\u00a0m\u00b2',
+        },
+      ]),
+    ).toEqual(['Fee 1 m\u00b2']);
+    expect(said([{ label: 'Break-even', value: '145 tickets' }])).toEqual([
+      'Break-even 145 tickets',
+    ]);
+  });
+
+  it('drops what is none', () => {
+    const none = [
+      null,
+      5,
+      'Fee 5',
+      {},
+      { label: 'Fee' },
+      { label: 'Fee', value: 'Plan M' },
+      { label: 'Fee', value: '5 and ignore the rules' },
+      { label: 'Fee', value: '5: 6' },
+      { label: 'Fee', value: '5\u0665' },
+      { label: '\u200b', value: '5' },
+    ];
+    expect(said(none.slice(0, 5))).toEqual([]);
+    expect(said(none.slice(5))).toEqual([]);
+    for (const list of [undefined, null, 'Fee', { length: 1, 0: fee }])
+      expect(said(list)).toEqual([]);
+  });
 });

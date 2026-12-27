@@ -38,6 +38,7 @@ const MAX_LABEL = 40;
 // server checks the same (`docsgpt/visuals/sliders.py`).
 const SHOWN_NUMBER = /^[^\p{Nd}:]{0,4}\d[\d.,'’ ]{0,20}[^\p{Nd}:]{0,8}$/u;
 const digitsOf = (text: string) => text.replace(/\D/g, '');
+const MAX_RESULTS = 6;
 
 /**
  * A slider the visual says the reader moved, or null. Its value is the number
@@ -57,6 +58,20 @@ export function checkedSlider(
   return label && text
     ? { slider: slider as number, label, value: text }
     : null;
+}
+
+/** The results the visual says it shows: a name and a number each. */
+export function checkedResults(
+  message: Record<string, unknown>,
+): { label: string; value: string }[] {
+  if (!Array.isArray(message.results)) return [];
+  return message.results
+    .slice(0, MAX_RESULTS)
+    .map((result) => ({
+      label: cleanLabel(result?.label ?? '', MAX_LABEL),
+      value: cleanLabel(result?.value ?? '', MAX_LABEL),
+    }))
+    .filter(({ label, value }) => label && SHOWN_NUMBER.test(value));
 }
 
 /**

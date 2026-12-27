@@ -1917,7 +1917,8 @@
     "send": "Senden",
     "sliderValues": {
       "label": "Reglerwerte",
-      "remove": "Reglerwerte entfernen"
+      "remove": "Reglerwerte entfernen",
+      "results": "Ergebnisse"
     },
     "sources": {
       "forAnswer_one": "{{count}} Quelle für diese Antwort",

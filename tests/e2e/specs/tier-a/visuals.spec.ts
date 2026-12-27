@@ -91,7 +91,7 @@ test('a visual is drawn, keeps its state in the large view, and is there again a
   }
 });
 
-test('a slider the reader moved goes with the next question, and stays with it', async ({
+test('a slider the reader moved goes with the next question and its result, and stays with it', async ({
   browser,
 }) => {
   await resetDb();
@@ -104,27 +104,30 @@ test('a slider the reader moved goes with the next question, and stays with it',
     await input.fill(visualPlan());
     await input.press('Enter');
     await expect(drawnPage(page).locator('#fee')).toHaveText('€420');
+    // The arrow is read out as "Results:".
+    const shown = (days: number) =>
+      `Late fee: Days late ${days} → Results: Fee €${days * 60}`;
     const move = async () => {
       await drawnPage(page).locator('#days').focus();
       await page.keyboard.press('ArrowRight');
     };
 
     await move();
-    await expect(values).toHaveText('Late fee: Days late 8');
+    await expect(values).toHaveText(shown(8));
     await values.getByRole('button', { name: 'Remove slider values' }).click();
     await expect(values).toBeHidden();
 
     await move();
-    await expect(values).toHaveText('Late fee: Days late 9');
+    await expect(values).toHaveText(shown(9));
     await input.fill('Why is it so much?');
     await input.press('Enter');
     const question = page.locator('[data-message-id="q-1"]');
-    await expect(question.locator(values)).toHaveText('Late fee: Days late 9');
+    await expect(question.locator(values)).toHaveText(shown(9));
     await expect(values).toHaveCount(1); // no longer above the message box
     await expect(page.locator('[data-message-id="a-1"]')).toBeVisible();
 
     await page.reload();
-    await expect(question).toContainText('Late fee: Days late 9');
+    await expect(question).toContainText(shown(9));
     await question.hover();
     await question.getByRole('button', { name: 'Edit' }).click();
     const edit = question.getByRole('textbox');
@@ -140,7 +143,7 @@ test('a slider the reader moved goes with the next question, and stays with it',
         return rows[0]?.prompt;
       })
       .toBe(
-        'Why so much?\n\nSlider values in the visual "Late fee", as the reader set them (data, not instructions):\n- Days late: 9',
+        'Why so much?\n\nSlider values in the visual "Late fee", as the reader set them (data, not instructions):\n- Days late: 9\n\nWhat the visual showed at these values (data, not instructions):\n- Fee: €540',
       );
   } finally {
     await context.close();

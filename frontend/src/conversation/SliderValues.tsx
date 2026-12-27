@@ -1,4 +1,5 @@
 import { SlidersHorizontal, X } from 'lucide-react';
+import { Fragment } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { IconButton } from '../components/ui/icon-button';
@@ -6,9 +7,9 @@ import type { SliderValue } from './conversationModels';
 import { cn } from '@/lib/utils';
 
 /**
- * The sliders that go with a question: all of what the model is told, a line
- * for each visual. A label is a stranger's text and may run from right to left,
- * so each keeps its direction to itself.
+ * The sliders that go with a question and the results they gave: all of what
+ * the model is told, a line for each visual. A label is a stranger's text and
+ * may run from right to left, so each keeps its direction to itself.
  */
 export default function SliderValues({
   values,
@@ -22,6 +23,13 @@ export default function SliderValues({
 }) {
   const { t } = useTranslation();
   const visuals = [...new Set(values.map(({ visual }) => visual))];
+  const list = (items: SliderValue[]) =>
+    items.map(({ label, value }, index) => (
+      <Fragment key={index}>
+        {index > 0 && ' · '}
+        <bdi>{label}</bdi> <bdi>{value}</bdi>
+      </Fragment>
+    ));
   return (
     <div
       data-slot="slider-values"
@@ -37,21 +45,27 @@ export default function SliderValues({
         />
       </div>
       <div className="min-w-0 wrap-anywhere tabular-nums">
-        {visuals.map((visual) => (
-          <p key={visual}>
-            <span className="text-muted-foreground">
-              <bdi>{visual}</bdi>:
-            </span>
-            {values
-              .filter((value) => value.visual === visual)
-              .map(({ label, value }, index) => (
-                <span key={index}>
-                  {index ? ' · ' : ' '}
-                  <bdi>{label}</bdi> <bdi>{value}</bdi>
-                </span>
-              ))}
-          </p>
-        ))}
+        {visuals.map((visual) => {
+          const own = values.filter((value) => value.visual === visual);
+          const results = own.filter(({ result }) => result);
+          return (
+            <p key={visual}>
+              <span className="text-muted-foreground">
+                <bdi>{visual}</bdi>:
+              </span>{' '}
+              {list(own.filter(({ result }) => !result))}
+              {results.length > 0 && (
+                <>
+                  <span aria-hidden="true"> → </span>
+                  <span className="sr-only">
+                    {t('conversation.sliderValues.results')}:{' '}
+                  </span>
+                  {list(results)}
+                </>
+              )}
+            </p>
+          );
+        })}
       </div>
       {onRemove && (
         <IconButton

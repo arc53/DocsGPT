@@ -1903,7 +1903,8 @@
     "send": "发送",
     "sliderValues": {
       "label": "滑块的值",
-      "remove": "移除滑块的值"
+      "remove": "移除滑块的值",
+      "results": "结果"
     },
     "sources": {
       "forAnswer": "此回答的{{count}}个来源",

@@ -264,7 +264,13 @@ it('takes an export only as the answer to its question', async () => {
 });
 
 it('passes on a moved slider while the frame has the focus, also a moment later', async () => {
-  const days = { slider: 1, label: 'Days late', value: 12, shown: '12' };
+  const days = {
+    slider: 1,
+    label: 'Days late',
+    value: 12,
+    shown: '12',
+    moved: true,
+  };
   await started();
   tell('slider', days);
   await vi.advanceTimersByTimeAsync(100);
@@ -275,7 +281,31 @@ it('passes on a moved slider while the frame has the focus, also a moment later'
   focused.mockReturnValue(frame());
   await vi.advanceTimersByTimeAsync(100);
   tell('slider', { ...days, label: '' });
+  tell('slider', { ...days, moved: 'yes' });
+  const said = { type: 'slider', slider: 1, label: 'Days late', value: '12' };
   expect(events.slice(1)).toEqual([
-    { type: 'slider', slider: 1, label: 'Days late', value: '12' },
+    { ...said, moved: true },
+    { ...said, moved: false },
   ]);
+});
+
+it('passes on the results while the frame has the focus, and later only that they changed', async () => {
+  const results = [{ label: 'Fee', value: '420' }];
+  await started();
+  const focused = vi.spyOn(document, 'activeElement', 'get');
+  focused.mockReturnValue(frame());
+  tell('results', { results: [...results, 'more'] });
+  tell('results', { results: 'none' });
+  focused.mockReturnValue(document.body);
+  tell('results', { results });
+  await vi.advanceTimersByTimeAsync(100);
+  expect(events.slice(1)).toEqual([
+    { type: 'results', results },
+    { type: 'results', results: [] },
+    { type: 'results', results: [] },
+  ]);
+  tell('results', { results });
+  visual.destroy();
+  await vi.advanceTimersByTimeAsync(100);
+  expect(events).toHaveLength(4);
 });

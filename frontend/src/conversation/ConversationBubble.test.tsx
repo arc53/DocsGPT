@@ -1383,7 +1383,9 @@ describe('ConversationBubble', () => {
         message="Why?"
         sliderValues={[
           { visual: 'Late fee', label: 'Load (EUR)', value: '20,000' },
+          { visual: 'Late fee', label: 'Fee', value: '€600', result: true },
           { visual: 'Late fee', label: 'Days late', value: '12' },
+          { visual: 'Late fee', label: 'רווח', value: '5%', result: true },
           { visual: 'Rates', label: 'Rate', value: '5 %' },
         ]}
       />,
@@ -1392,9 +1394,18 @@ describe('ConversationBubble', () => {
     expect(
       [...values.querySelectorAll('p')].map((line) => line.textContent),
     ).toEqual([
-      'Late fee: Load (EUR) 20,000 · Days late 12',
+      'Late fee: Load (EUR) 20,000 · Days late 12 → Results: Fee €600 · רווח 5%',
       'Rates: Rate 5 %',
     ]);
+    // The arrow is for the eyes, its words are for a screen reader.
+    expect(values.querySelector('[aria-hidden]:not(svg)')?.textContent).toBe(
+      ' → ',
+    );
+    expect(values.querySelector('.sr-only')?.textContent).toBe('Results: ');
+    // A name from right to left turns nothing around it.
+    expect(
+      [...values.querySelectorAll('bdi')].map((part) => part.textContent),
+    ).toContain('רווח');
     expect(values.querySelector('button')).toBeNull();
     await act(async () =>
       container

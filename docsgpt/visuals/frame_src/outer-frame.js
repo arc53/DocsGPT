@@ -24,10 +24,16 @@
     key: ({ key }) => (key === 'Escape' || key === 'Search' ? { key } : undefined),
     pressed: () => ({}),
     charts: (data) => ({ count: count(data.count, 100) }),
-    slider: ({ slider, label, value, shown }) =>
+    slider: ({ slider, label, value, shown, moved }) =>
       Number.isInteger(slider) && Number.isFinite(value)
-        ? { slider, label: text(label, 300), value, shown: text(shown, 300) }
+        ? { slider, label: text(label, 300), value, shown: text(shown, 300), moved: moved === true }
         : undefined,
+    results: ({ results }) => ({
+      results: (Array.isArray(results) ? results.slice(0, 6) : []).map((result) => ({
+        label: text(result?.label, 300),
+        value: text(result?.value, 300),
+      })),
+    }),
     export: ({ format, data }) => {
       if (format === 'csv') return { format, data: Array.isArray(data) ? data : null }; // the app checks each cell
       return format === 'png' ? { format, data: text(data, 8e6) } : undefined;

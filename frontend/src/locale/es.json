@@ -1969,7 +1969,8 @@
     "send": "Enviar",
     "sliderValues": {
       "label": "Valores de los controles deslizantes",
-      "remove": "Quitar los valores de los controles deslizantes"
+      "remove": "Quitar los valores de los controles deslizantes",
+      "results": "Resultados"
     },
     "sources": {
       "forAnswer_many": "{{count}} fuentes para esta respuesta",

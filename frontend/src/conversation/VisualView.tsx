@@ -150,6 +150,7 @@ const Visual = memo(function Visual({
   const sliders = useContext(MovedSlidersContext);
   const collapse = useCallback(() => cardRef.current?.close(), []);
 
+  const sentTitle = cleanLabel(title, MAX_SENT_TITLE);
   const onEvent = useCallback(
     (event: VisualEvent) => {
       const note = (trouble: Troubles) =>
@@ -186,16 +187,25 @@ const Visual = memo(function Visual({
           setCharts(event.count);
           break;
         case 'slider': {
-          const { slider, label, value } = event;
-          const visual = cleanLabel(title, MAX_SENT_TITLE);
-          if (visual)
-            sliders?.move({
+          const { slider, label, value, moved } = event;
+          if (sentTitle)
+            sliders?.[moved ? 'move' : 'follow']({
               visualId: id,
               slider,
-              value: { visual, label, value },
+              value: { visual: sentTitle, label, value },
             });
           break;
         }
+        case 'results':
+          sliders?.show(
+            id,
+            event.results.map((result) => ({
+              visual: sentTitle,
+              ...result,
+              result: true,
+            })),
+          );
+          break;
         case 'key': {
           // The key never reached this page; the app's own listeners get it.
           const wasOpen = cardRef.current?.open;
@@ -220,7 +230,7 @@ const Visual = memo(function Visual({
           break;
       }
     },
-    [collapse, sliders, id, title],
+    [collapse, sliders, id, sentTitle],
   );
 
   // Keeps the place of a visual seen before while its page is being read.

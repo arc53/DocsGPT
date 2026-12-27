@@ -15,6 +15,7 @@ import {
 } from './visualMemory';
 import {
   checkedExport,
+  checkedResults,
   checkedSlider,
   cleanHost,
   cleanText,
@@ -67,8 +68,19 @@ export type VisualEvent =
   | { type: 'pressed' }
   /** How many charts it has that can be shown as a table and exported. */
   | { type: 'charts'; count: number }
-  /** The reader moved a slider; `slider` tells it from the others. */
-  | { type: 'slider'; slider: number; label: string; value: string };
+  /**
+   * A slider and its number; `slider` tells it from the others. Not `moved`: a
+   * change elsewhere in the visual may have set one that the reader moved.
+   */
+  | {
+      type: 'slider';
+      slider: number;
+      label: string;
+      value: string;
+      moved: boolean;
+    }
+  /** All results the visual shows now, after a move or another change. */
+  | { type: 'results'; results: { label: string; value: string }[] };
 
 export type VisualOptions = {
   id: string;
@@ -534,8 +546,21 @@ export class Visual {
         break;
       case 'slider': {
         const slider = checkedSlider(message);
+        const moved = message.moved === true;
         if (slider)
-          this.whenFocused(run, () => onEvent({ type: 'slider', ...slider }));
+          this.whenFocused(run, () =>
+            onEvent({ type: 'slider', ...slider, moved }),
+          );
+        break;
+      }
+      case 'results': {
+        const results = checkedResults(message);
+        // Afterwards it can only say that they changed: those are then gone.
+        this.whenFocused(
+          run,
+          () => onEvent({ type: 'results', results }),
+          () => onEvent({ type: 'results', results: [] }),
+        );
         break;
       }
     }
@@ -547,13 +572,14 @@ export class Visual {
   }
 
   /** The focus moves into the frame a moment after the reader's press. */
-  private whenFocused(run: Run, act: () => void) {
-    const tryNow = () => {
-      if (this.run !== run || !this.hasFocus(run)) return false;
-      act();
-      return true;
-    };
-    if (!tryNow()) setTimeout(tryNow, 60);
+  private whenFocused(run: Run, act: () => void, otherwise = () => {}) {
+    if (this.hasFocus(run)) act();
+    else
+      setTimeout(() => {
+        if (this.run !== run) return;
+        if (this.hasFocus(run)) act();
+        else otherwise();
+      }, 60);
   }
 
   private async send(run: Run) {
