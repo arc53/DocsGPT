@@ -81,8 +81,9 @@ may still show the numbers of other values.
 
 `inner-frame.js` reports a slider only after a real move by the reader: a script that sets a slider, or sends its
 events, makes no trusted event. After that, each real change or click in the visual sends the moved sliders and the
-results again, because a list, a checkbox or a button can change them too. The app takes results only for a visual with a
-moved slider, and always all of them at once.
+results again, because a list, a checkbox or a button can change them too. It reads the results at once and twice more in
+the next second and a half, for one that comes a moment later or counts up to its number, and sends them again when they
+differ. The app takes results only for a visual with a moved slider, and always all of them at once.
 
 **But a visual can send these messages by itself,** with any label and any number, and the app can't tell the
 difference. So we assume that all of it is a lie, and this limits what a lie can do:

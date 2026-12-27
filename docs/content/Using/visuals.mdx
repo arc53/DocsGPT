@@ -123,6 +123,7 @@ When one of these is wrong, visuals read "Couldn't draw this visual." with their
 
 - At most 10 slider values go with one question. A slider without a label isn't sent, and a label is cut to 40 characters. The value is always the slider's number: one that shows "July" sends 7.
 - The results go along only after you moved a slider: up to 6 of one visual and 10 with one question. A result is a number with a name in front of it. One in words, such as "Plan M", isn't sent, and neither is one in a chart, a table or a sentence, nor two results with the same name.
+- A result that the visual shows more than about a second after your change isn't noticed: the line keeps the one before. If the results still change after you left the visual, they are taken out of the line.
 - No results are sent when a visual's code failed; the line under it then reads "Part of this visual didn't work."
 - Slider values and results are forgotten when the visual is reloaded, and they aren't available in **Without scripts**.
 

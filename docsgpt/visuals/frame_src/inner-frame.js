@@ -13,6 +13,7 @@ const FONT_WAIT_MS = 400; // how long a finished visual waits for its font
 const LOAD_WAIT_MS = 2000; // Chrome's load event never comes when the policy blocks the file of an SVG <use>
 const EMPTY_WAIT_MS = 2000; // how long a visual may stay empty before it counts as not drawn
 const SLIDER_WAIT_MS = 100; // how long the visual has to write a slider's new value and its results
+const LATER_WAITS_MS = [400, 1000]; // then they are read again: a result can come later, or count up to its number
 const SEARCH_LIMIT_MS = 100; // how long the search for results may take
 const MAX_RESULTS = 6; // of a visual, for the next question
 const MAX_UNASKED_MOVES = 3; // how often a visual may go to a #part of its page without a press of the reader
@@ -726,30 +727,47 @@ const readResults = (sliderNames, until) => {
 
 const movedSliders = new Map(); // each with a number, for the app to tell them apart
 const justMoved = new Set();
+let sliderCount = 0;
 let sentResults;
 let sliderTimer;
-const sendValues = () => {
+/** A calculator that draws itself again has a new slider for the old one, with the same name. */
+const followRedrawn = (names) => {
+  for (const [slider, number] of [...movedSliders]) {
+    if (slider.isConnected) continue;
+    const { name } = readSlider(slider);
+    const same = [...names.keys()].filter((other) => names.get(other) === name);
+    if (same.length !== 1) continue;
+    movedSliders.delete(slider);
+    movedSliders.set(same[0], number);
+    if (justMoved.delete(slider)) justMoved.add(same[0]);
+  }
+};
+const sendValues = (reading = 0) => {
   // A finger moves a slider without giving the frame the focus.
   if (justMoved.size && !hasFocus(document) && activationIsActive(activation)) focusFrame(window);
-  // All of them: a button can also set a slider that the reader moved before.
-  for (const [slider, number] of movedSliders) {
-    const { name, shown } = readSlider(slider);
-    const moved = justMoved.has(slider);
-    if (name) send('slider', { slider: number, label: name, value: slider.valueAsNumber, shown, moved });
-  }
   const until = now() + SEARCH_LIMIT_MS;
-  const names = [];
+  const names = new Map();
   for (const slider of document.querySelectorAll('input[type=range]')) {
     if (now() > until) break;
-    names.push(readSlider(slider).name);
+    names.set(slider, readSlider(slider).name);
   }
+  followRedrawn(names);
   // Code that failed may have left the results of other values on the page.
-  const results = hadError ? [] : readResults(names, until);
+  const results = hadError ? [] : readResults([...names.values()], until);
   const areNew = JSON.stringify(results) !== sentResults;
   // Once the reader has left, the app takes any results as "no longer true": a number field changes when it is left.
-  if (areNew || justMoved.size || hasFocus(document)) send('results', { results });
+  if (areNew || (!reading && (justMoved.size || hasFocus(document)))) {
+    // All of them: a button can also set a slider that the reader moved before.
+    for (const [slider, number] of movedSliders) {
+      const { name, shown } = readSlider(slider);
+      const moved = justMoved.has(slider);
+      if (name) send('slider', { slider: number, label: name, value: slider.valueAsNumber, shown, moved });
+    }
+    send('results', { results });
+  }
   sentResults = JSON.stringify(results);
   justMoved.clear();
+  if (reading < LATER_WAITS_MS.length) sliderTimer = later(() => sendValues(reading + 1), LATER_WAITS_MS[reading]);
 };
 for (const type of ['input', 'change', 'click'])
   addEventListener(
@@ -758,11 +776,11 @@ for (const type of ['input', 'change', 'click'])
       if (!isTrusted) return;
       const isSlider = target.matches('input[type=range]');
       if (isSlider && type === 'change') {
-        if (!movedSliders.has(target)) movedSliders.set(target, movedSliders.size);
+        if (!movedSliders.has(target)) movedSliders.set(target, sliderCount++);
         justMoved.add(target);
       } else if (isSlider || !movedSliders.size) return; // the results of a slider alone, and none without one
       clearTimeout(sliderTimer);
-      sliderTimer = later(sendValues, SLIDER_WAIT_MS);
+      sliderTimer = later(() => sendValues(), SLIDER_WAIT_MS);
     },
     true,
   );

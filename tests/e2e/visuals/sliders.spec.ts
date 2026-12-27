@@ -326,6 +326,69 @@ test.describe('the results go with a moved slider', () => {
     ).toEqual(['slider', expect.any(Number), 'Days late', '7', false]);
   });
 
+  for (const [name, write] of [
+    ['a moment later', 'setTimeout(() => (fee.textContent = to), 300)'],
+    [
+      'counting up',
+      `const start = performance.now();
+      const step = () => {
+        const part = Math.min(1, (performance.now() - start) / 700);
+        fee.textContent = Math.round(part * to);
+        if (part < 1) requestAnimationFrame(step);
+      };
+      step()`,
+    ],
+  ])
+    test(`also when the visual writes them ${name}`, async ({ app }) => {
+      await app.show(
+        `${DAYS}<div class=stat><span>Fee</span><b id=fee>420</b></div>${script(
+          `days.oninput = () => { const to = days.value * 60; ${write} }`,
+        )}`,
+      );
+      await move(app);
+      await expectResults(app, ['Fee 480']);
+      // Nothing new, nothing sent.
+      const count = (await app.events()).length;
+      await app.page.waitForTimeout(1200);
+      expect((await app.events()).length).toBe(count);
+    });
+
+  test('and are gone when a new one comes after the reader left', async ({
+    app,
+  }) => {
+    await app.show(
+      `${DAYS}<div class=stat><span>Fee</span><b id=fee>420</b></div>${script(
+        "days.oninput = () => setTimeout(() => (fee.textContent = '480'), 1000)",
+      )}`,
+    );
+    await move(app);
+    await expectResults(app, ['Fee 420']);
+    await app.page.click('#message');
+    await expectResults(app, []);
+  });
+
+  test('also of a calculator that draws itself again', async ({ app }) => {
+    await app.show(
+      `<div id=all></div>${script(
+        `const draw = (n) => {
+          all.innerHTML = '<label>Days late <output>' + n + '</output><input id=days type=range max=30 value=' + n + '></label><div class=stat><span>Fee</span><b>' + n * 60 + '</b></div>';
+          days.onchange = () => draw(days.value);
+        };
+        draw(7)`,
+      )}`,
+    );
+    for (const days of [8, 9]) {
+      await move(app);
+      await expectResults(app, [`Fee ${days * 60}`]);
+    }
+    await app.frame.click('b');
+    await app.page.waitForTimeout(LONGER_THAN_THE_WAIT);
+    // One slider for the app, however often its element is another one.
+    expect(await sliders(app)).toEqual(
+      ['8', '9', '9'].map((days) => ['slider', 0, 'Days late', days]),
+    );
+  });
+
   for (const [name, field, left] of [
     ['stay when the reader leaves', 'note', ['Fee 10']],
     ['are gone when they change as the reader leaves', 'loads', []],
