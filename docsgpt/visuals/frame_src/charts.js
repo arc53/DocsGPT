@@ -367,10 +367,15 @@ function markOverflow() {
   });
 }
 
-// The label a reader sees at a field. Often a slider's is just in front, without a `for`.
+// The label a reader sees at a field. Often a slider's is just in front, without a `for`, or the small line of its .stat.
 function labelOf(field) {
   const own = field.closest('label') || field.labels[0];
   if (own || field.type !== 'range') return own;
+  const stat = field.closest('.stat');
+  if (stat?.querySelectorAll('input, select, textarea').length === 1) {
+    const line = stat.querySelector(':scope > span');
+    if (line) return line;
+  }
   const fields = [...document.querySelectorAll('label, input, select, textarea')];
   const before = fields[fields.indexOf(field) - 1];
   return before?.localName === 'label' && !before.htmlFor ? before : null;
@@ -393,9 +398,14 @@ function nameField(field) {
 }
 
 // "<b>Accepted</b>Payment in 14 days": the name of a card or a step gets a line of its own.
+// So does a small line between them: "<b>Payment</b><small>14 days later</small>Funds arrive".
 function breakAfterName(name) {
   const isFirst = !name.previousElementSibling && !trimText(name.previousSibling?.nodeValue);
-  if (isFirst && /^[^\p{Ll}\p{P}\s]/u.test(name.nextSibling?.nodeValue || '')) name.style.display = 'block';
+  const small = name.nextSibling?.localName === 'small' ? name.nextSibling : null;
+  const text = (small || name).nextSibling?.nodeValue || '';
+  if (!isFirst || !/^[^\p{Ll}\p{P}\s]/u.test(text)) return;
+  name.style.display = 'block';
+  if (small) small.style.display = 'block';
 }
 
 /**

@@ -33,6 +33,8 @@ test('a field that shares its label with a number has a name', async ({
     `${DAYS}<label>Orders <output>3</output> <input type=number></label>
     <label>Load</label><input id=load type=range>
     <label>Share <b>5</b> <input id=share type=range></label>
+    <div class=stat><span>Trips</span><input type=range></div>
+    <div class=stat><span>Two</span><input type=range><input type=range></div>
     <input id=own type=range aria-label="Own"><label for=later>Later</label> <input id=later type=range>
     <p id=p></p>${script(
       "p.innerHTML = '<label>Made <output>1</output><input type=range></label>'",
@@ -42,6 +44,9 @@ test('a field that shares its label with a number has a name', async ({
     await expect(
       app.frame.getByRole('slider', { name, exact: true }),
     ).toHaveCount(1);
+  await expect(app.frame.getByRole('slider', { name: 'Trips' })).toHaveCount(1);
+  // Nobody can tell which of two sliders the words are for.
+  await expect(app.frame.getByRole('slider', { name: 'Two' })).toHaveCount(0);
   await expect(
     app.frame.getByRole('spinbutton', { name: 'Orders', exact: true }),
   ).toHaveCount(1);
@@ -64,6 +69,12 @@ test.describe('a slider the reader moved', () => {
     [
       'with its number in another element',
       `<label for=days>Load <b id=out></b></label><div>${input}</div>${script('days.oninput = () => (out.textContent = days.value)')}`,
+      'Load',
+      '12000',
+    ],
+    [
+      'with its name as the small line of a .stat',
+      `<div class=stat><span>Load</span>${input}<b id=out></b></div>${script('days.oninput = () => (out.textContent = days.value)')}`,
       'Load',
       '12000',
     ],

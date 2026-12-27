@@ -448,7 +448,7 @@ test('gives the name of a card or a step a line of its own', async ({
   app,
 }) => {
   await app.show(
-    '<div class="card"><b>Accepted</b>Payment in <b>14</b> days</div><div class="card"><b>S</b>pecific</div><div class="card"><b>Plan S</b>€9 a month</div><div class="card"><b>5</b>% off</div><ol class="steps"><li><strong>Filed</strong>By day 30</li></ol>',
+    '<div class="card"><b>Accepted</b>Payment in <b>14</b> days</div><div class="card"><b>S</b>pecific</div><div class="card"><b>Plan S</b>€9 a month</div><div class="card"><b>5</b>% off</div><div class="card"><b>Payment</b><small>14 days later</small>Funds arrive</div><div class="card"><b>9</b><small>kg</small></div><ol class="steps"><li><strong>Filed</strong>By day 30</li></ol>',
   );
   expect(
     await app.frame.evaluate(() => document.body.innerText.split(/\n+/)),
@@ -459,6 +459,10 @@ test('gives the name of a card or a step a line of its own', async ({
     'Plan S',
     '€9 a month',
     '5% off',
+    'Payment',
+    '14 days later',
+    'Funds arrive',
+    '9kg',
     'Filed',
     'By day 30',
   ]);
