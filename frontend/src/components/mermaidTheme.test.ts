@@ -68,6 +68,26 @@ describe('mermaidTheme', () => {
     expect(JSON.stringify(mermaidTheme(false))).toBe(full);
   });
 
+  it.each([5, 6, 11, 12, 22, 23, 44, 45, 80])(
+    'leaves room between the dates under a plan with %i of them',
+    (ticks) => {
+      const style = document.createElement('style');
+      style.textContent = mermaidTheme(false).themeCSS ?? '';
+      document.head.append(style);
+      document.body.innerHTML = `<div class="grid"><i></i>${'<p class="tick"><text>2027-01-17</text></p>'.repeat(ticks)}</div>`;
+      const written = [...document.querySelectorAll('.tick')].flatMap(
+        (tick, i) =>
+          tick.matches(':first-child') ||
+          getComputedStyle(tick.firstElementChild!).display === 'none'
+            ? []
+            : [i],
+      );
+      // The dates share about 415px, and "2027-01-17" is 66px wide.
+      expect(written.length).toBeGreaterThan(1);
+      expect(((written[1] - written[0]) * 415) / ticks).toBeGreaterThan(74);
+    },
+  );
+
   it('keeps a space between a name and its number in a sankey', () => {
     // Mermaid puts a line break there, and Safari drops it.
     expect(mermaidTheme(false).sankey?.prefix).toBe(' ');

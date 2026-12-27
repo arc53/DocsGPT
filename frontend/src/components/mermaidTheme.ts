@@ -212,16 +212,18 @@ export function mermaidTheme(dark: boolean): MermaidConfig {
     .grid .tick text { fill: ${line}; font-size: 12px; } .grid .tick line { stroke: ${border}; }
     ${[
       // The more dates under a plan, the fewer are written: every second, fourth, …
-      [8, 2],
-      [14, 4],
-      [28, 8],
-      [56, 16],
+      [6, 2],
+      [12, 4],
+      [23, 8],
+      [45, 16],
     ]
       .map(
         ([many, step]) =>
           `.grid:has(.tick:nth-child(${many})) .tick:not(:nth-child(${step}n + 2)) text { display: none; }`,
       )
       .join('')}
+    /* Mermaid draws this line outside the plan too, through the names, and nothing says what it is. */
+    line.today:not([style]) { display: none; }
     .eventWrapper { filter: none; }
     circle[class^="actor-"] { stroke: none; } circle[fill="#666"] { fill: ${line}; stroke: ${line}; }
     .milestoneText { font-style: normal; } .task { stroke-width: 1px; }
