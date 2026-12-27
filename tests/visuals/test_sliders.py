@@ -1,4 +1,4 @@
-"""Slider values that go with a question, and the results they gave: what is refused, and that they come out of the text as they went in."""
+"""Slider values and results that go with a question: what is refused, and that they are read back as sent."""
 
 from __future__ import annotations
 
