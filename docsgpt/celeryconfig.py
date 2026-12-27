@@ -45,6 +45,7 @@ task_routes = {
     # ``-Q analytics -c 1`` worker isolates it.
     "docsgpt.analytics.tasks.analytics_sweep": {"queue": settings.ANALYTICS_QUEUE},
     "docsgpt.analytics.tasks.analytics_gap_digest": {"queue": settings.ANALYTICS_QUEUE},
+    "docsgpt.analytics.tasks.analytics_discover_topics": {"queue": settings.ANALYTICS_QUEUE},
 }
 
 # Whole-source jobs can hold a worker slot for hours. On a shared worker two of

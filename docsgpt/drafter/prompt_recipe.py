@@ -198,11 +198,14 @@ def context_data(req: DraftRequest, ws: Workspace) -> dict:
 
 VARIABLES = """\
   - {{ system.date }}, {{ system.time }}, {{ system.timestamp }}, {{ system.request_id }}, {{ system.user_id }}
+  - {{ system.local_date }}, {{ system.local_time }}, {{ system.timezone }}: the date and time in the run's time \
+zone (a schedule's, the browser's in a web-app chat, or the one an API call names; UTC otherwise) and its \
+name. {{ system.date }} and {{ system.time }} are UTC
   - {{ source.content }} (the retrieved documents as text; {{ source.summaries }} and {{ source.docs_together }} \
 are the same), {{ source.documents }} (a list to loop over), {{ source.count }}, {{ source.attached }}
   - {{ source.citation_rules }}: the [n] citation rules, empty when no knowledge is attached
   - {{ passthrough.<field> }}: values the embedding website or API call sends with each message
-  - {{ tools.<tool>.<action> }}: a tool action's result, run before every message
+  - {{ tools.<tool>.<action> }}: the result of a tool action that only reads, run before every message
   - {{ system.platform }}: the platform notes the built-in prompts include
   - {summaries} (single braces): an older marker DocsGPT still supports: DocsGPT fills it with the retrieved \
 documents, like {{ source.summaries }}. It is not a placeholder or an invalid variable: keep it where it is.

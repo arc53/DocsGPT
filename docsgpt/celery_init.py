@@ -56,6 +56,14 @@ def _dispose_db_engine_on_fork(*args, **kwargs):
     dispose_engine()
 
 
+@worker_init.connect
+def _write_log_rows_inline(*args, **kwargs):
+    """Write deferred log rows at once in a worker, whose recycled children don't wait for a pool."""
+    from docsgpt.storage.db import deferred
+
+    deferred.write_inline()
+
+
 @worker_process_init.connect
 def _reset_decisions_on_fork(*args, **kwargs):
     """Start each forked worker child with fresh decision-model state.

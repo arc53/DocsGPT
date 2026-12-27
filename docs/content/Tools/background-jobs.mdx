@@ -2,7 +2,7 @@
 title: Background Jobs and Auto-Resume
 sidebarTitle: ⏳ Background Jobs
 description: How DocsGPT hands slow tool calls off to background jobs, resumes the conversation with their results, notifies the user (toasts, unread marks, Web Push), and how check_job and watch work.
-lastUpdated: 2026-12-01
+lastUpdated: 2026-12-09
 ---
 
 # Background Jobs and Auto-Resume
@@ -77,8 +77,11 @@ tells open tabs once it is done.
 
 - **One delivery.** A result reaches the model once. If the model already read it with `check_job`, or the user
   wrote before it was delivered, the continuation does not repeat it.
-- **Defer while busy.** If a reply is streaming in the conversation, or a tool call is waiting for approval, the
-  continuation waits and retries.
+- **Defer while busy.** A follow-up waits while a reply streams or the chat waits for a tool approval or
+  [clarifying questions](/Using/web-app#clarifying-questions). You can read the finished result under
+  [Activity → History](/Using/activity#history) by choosing **Background** and opening the job. Reading it
+  leaves the approval or question in **Needs you** with the same deadline. The follow-up stays queued
+  until the turn resumes or ends, including when the deadline passes.
 - **Folded into the user's message.** If the user writes first, the result is put in front of their message for
   the model (their message itself is stored unchanged).
 - **Batched.** Results that land together, up to eight, are answered in one turn.
@@ -99,7 +102,7 @@ tells open tabs once it is done.
   it is queued. A block replaces the text with a "withheld by a content policy" note; a redaction masks what it
   matched. Every later reader (the continuation, the user's next message, `check_job`, the job card) gets the
   scanned text. If the agent's guardrails cannot be set up, the job still finishes, and its result and last
-  output are stored as that note rather than unscanned.
+  output are stored as that note rather than unscanned. An event's data is queued as that note the same way.
 - **Bounded.** At most `AUTO_RESUME_MAX_CONSECUTIVE` continuations follow one another without a user message.
 
 [Monitors, trigger links and approval links](/Tools/monitors) resume the conversation the same way, with
@@ -318,6 +321,7 @@ failing is dropped.
 | `AUTO_RESUME_ENABLED` | `true` | Resume conversations with finished results |
 | `AUTO_RESUME_MAX_RESULT_CHARS` | `16000` | Result length a continuation sees (head and tail kept) |
 | `AUTO_RESUME_MAX_CONSECUTIVE` | `5` | Continuations in a row without a user message |
+| `CONTINUATION_RUN_TIMEOUT` | `1200` | Seconds one continuation turn may run |
 | `WEBPUSH_VAPID_PRIVATE_KEY` | unset | VAPID private key; unset, Web Push is off |
 | `WEBPUSH_VAPID_PUBLIC_KEY` | unset | VAPID public key; derived from the private key when unset |
 | `WEBPUSH_VAPID_SUBJECT` | unset | Contact for the push services (`mailto:` or `https:`) |
@@ -326,11 +330,57 @@ failing is dropped.
 Keep `BACKGROUND_JOB_MAX_SECONDS` below `SANDBOX_MAX_TTL`, so an idle sandbox session is not closed under a
 running job. See the [Settings Reference](/Deploying/Settings-Reference) for every setting.
 
-### Limits
+## Limits
 
-- The tool-result guardrail stage runs on results inside a turn; a background result reaches the model in a
-  continuation turn, as event data, without that stage.
-- Images a tool shows the model (charts) are shown only in the turn the call ran in; a job's charts are saved as
-  artifacts instead.
-- MCP Tasks (an MCP server running a tool as an upstream task) are not used yet; such calls hand off like any
-  other.
+**Background jobs**
+
+- Background jobs start only in chat turns and in continuation turns. Calls in workflow nodes, scheduled
+  and webhook runs, and client-side tools never become jobs (see
+  [How a call becomes a job](#how-a-call-becomes-a-job)).
+- Some built-in tools are never handed off to a background job, however long they take: `check_job`,
+  `view_image`, `attachments`, `monitor`, `ask_user`, `report_cannot_complete`, `query_tool_result`,
+  `search_tools` and `run_tool_script`.
+- A conversation may have 2 running background jobs (`BACKGROUND_MAX_JOBS_PER_CONVERSATION`) and a user 5
+  (`BACKGROUND_MAX_JOBS_PER_USER`). Over either cap a slow call, `background=true` included, runs in the
+  foreground with the foreground limits instead of failing. A process whose `BACKGROUND_POOL_SIZE` (16) threads
+  are all busy also runs the call inline.
+- A background job lives at most `BACKGROUND_JOB_MAX_SECONDS` (1000 seconds), or `DEVICE_JOB_MAX_SECONDS`
+  (3600 seconds) for a command on a paired device. Past its lifetime the job is ended as failed or lost.
+- An in-process background job doesn't survive a restart of the process that runs it: it is marked lost (see
+  [Where a job runs](#where-a-job-runs)). Cancelling an in-process job can't interrupt the call; the job ends
+  cancelled when the call returns.
+- On the Jupyter runner, a `code_executor` run started with `background=true` is a separate Python process that
+  doesn't share the kernel's variables, only the workspace files.
+- MCP Tasks (an MCP server running a tool as an upstream task) are not used. An MCP tool call is handed off like
+  any other call.
+- `check_job` waits at most 30 seconds for a job to finish, and finished jobs and their results are deleted
+  after `BACKGROUND_RESULT_RETENTION_DAYS` (7 days).
+
+**Auto-resume**
+
+- Auto-resume works only in a person's own chats in the app. Conversations through the `/v1` API, an agent API
+  key, the widget, a shared agent's public link, and team chats without an agent get poll-only jobs, whose
+  results wait for `check_job` or the next message (see [Auto-resume](#auto-resume)).
+- At most `AUTO_RESUME_MAX_CONSECUTIVE` (5) continuation turns follow one another without a user message. Past
+  that, results wait for `check_job` or the user's next message.
+- A continuation turn answers at most eight job results at once and sees at most `AUTO_RESUME_MAX_RESULT_CHARS`
+  (16,000) characters of each result, keeping its head and tail. A longer result that was stored whole reaches it
+  as a preview and a reference that `query_tool_result` reads (see
+  [Large tool results](/Tools/large-toolsets#large-tool-results)).
+- A continuation turn runs for at most `CONTINUATION_RUN_TIMEOUT` (1200 seconds). Past that it ends with a time
+  limit error, and the job results it was given wait for `check_job` or the user's next message. On a worker that
+  uses Celery's solo pool, the default of `docsgpt worker` on macOS and Windows, the limit can stop only a model's
+  answer, not a running tool call or a workflow agent's turn.
+- In a chat that auto-resume applies to, a chat or continuation turn that has run for about nine minutes stops at its
+  next step, saves its progress and carries on in a new continuation turn, which counts toward
+  `AUTO_RESUME_MAX_CONSECUTIVE`. Workflow agents are not split this way.
+- In a chat without an agent, a continuation turn doesn't search the sources picked for the chat.
+- A continuation turn can't use tools that need approval: such calls are denied.
+- Images a tool shows the model (charts) are shown only in the turn the call ran in. A background job's charts
+  are saved as artifacts instead.
+
+**Web Push**
+
+- Web Push needs a VAPID key pair, an HTTPS origin and the web UI at the origin's root. It is sent in English, and
+  on iOS and iPadOS it works only once DocsGPT is added to the Home Screen (see
+  [Setting up Web Push](#setting-up-web-push)).

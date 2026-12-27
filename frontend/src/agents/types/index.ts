@@ -271,6 +271,21 @@ export type AgentConfig = {
    * null or absent summarizes only near the window.
    */
   history_token_limit?: number | null;
+  /**
+   * Tool-call rounds one turn may run before it answers without tools
+   * (1–200); null or absent keeps the instance's MAX_TOOL_ITERATIONS.
+   */
+  max_tool_rounds?: number | null;
+  /**
+   * Seconds one turn's tool loop may run before it answers without tools
+   * (0–86,400, 0 none); null or absent keeps AGENT_TURN_DEADLINE_SECONDS.
+   */
+  turn_deadline_seconds?: number | null;
+  /**
+   * Knowledge searches one turn may run (0–1,000, 0 no limit); null or
+   * absent keeps the instance's INTERNAL_SEARCH_MAX_CALLS.
+   */
+  max_search_calls?: number | null;
 };
 
 export type GuardrailCheckInfo = {
@@ -282,8 +297,8 @@ export type GuardrailCheckInfo = {
   latency_hint_ms: number;
   remote: boolean;
   /**
-   * Scores each retrieved document or attached file on its own, so `block`
-   * at those stages withholds only the flagged item.
+   * Scores each retrieved document on its own, so `block` at `retrieval`
+   * withholds only the flagged one. Every check does so with attached files.
    */
   item_level?: boolean;
   available: boolean;

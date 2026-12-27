@@ -51,7 +51,8 @@ class ReconciliationRepository:
         across ticks. Liveness exemption covers both ``pending`` (paused
         waiting for resume) and ``resuming`` (actively executing)
         ``pending_tool_state`` rows so a paused message survives until
-        the PT row's own TTL retires it. The PT row must name this message
+        the pause sweep commits its partial answer, including after expiry
+        or a stalled claim. The PT row must name this message
         as its ``agent_config.reserved_message_id``: the row is keyed per
         conversation, so a later turn sent while an earlier one waits on
         approval would otherwise borrow that pause.
@@ -101,14 +102,7 @@ class ReconciliationRepository:
                       WHERE pts.conversation_id = cm.conversation_id
                         AND pts.user_id = cm.user_id
                         AND pts.agent_config->>'reserved_message_id' = cm.id::text
-                        AND (
-                            (pts.status = 'pending'
-                             AND pts.expires_at > now())
-                            OR
-                            (pts.status = 'resuming'
-                             AND pts.resumed_at
-                                 > now() - interval '10 minutes')
-                        )
+                        AND pts.status IN ('pending', 'resuming')
                   )
                   AND NOT EXISTS (
                       SELECT 1
@@ -193,8 +187,8 @@ class ReconciliationRepository:
         A call whose turn is paused on ``pending_tool_state`` is left alone:
         the row is confirmed when the turn finalizes, and a paused turn only
         finalizes after the user answers the approval (or the pause expires and
-        ``cleanup_pending_tool_state`` fails the message, which confirms it
-        too). The pause outlives this window — its TTL is 30 minutes — so
+        ``cleanup_pending_tool_state`` retires the message, which confirms it
+        too). The pause can outlive this window by days, so
         without the exemption a call that ran before the pause, or was approved
         on one resume before the turn paused again, was failed while the side
         effect it reports had committed. The predicate matches
@@ -232,14 +226,7 @@ class ReconciliationRepository:
                        AND pts.agent_config->>'reserved_message_id' = cm.id::text
                       WHERE cm.id = tca.message_id
                         AND cm.status IN ('pending', 'streaming')
-                        AND (
-                            (pts.status = 'pending'
-                             AND pts.expires_at > now())
-                            OR
-                            (pts.status = 'resuming'
-                             AND pts.resumed_at
-                                 > now() - interval '10 minutes')
-                        )
+                        AND pts.status IN ('pending', 'resuming')
                   )
                 ORDER BY tca.updated_at ASC
                 LIMIT :limit

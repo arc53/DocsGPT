@@ -14,3 +14,12 @@ class Document(str):
         instance.metadata = metadata
         instance.doc_id = doc_id
         return instance
+
+
+class LeanDocument(Document):
+    """A search hit read without its text (and without ``parent_text``), read in full only once it is kept.
+
+    Its ``metadata`` holds what ranking needs: the document key, and for a
+    keyword hit its document's names. A store that returns such hits reads
+    the full chunks with ``chunks_by_ids``.
+    """

@@ -6,7 +6,10 @@
  */
 import isEqual from 'lodash/isEqual';
 
+import { selectedSourceIdsFromAgent } from '../utils/sourceUtils';
+import { isWorkflowAgent } from './paths';
 import type {
+  Agent,
   AgentConfig,
   AnalyticsConfig,
   AnalyticsTopic,
@@ -35,7 +38,7 @@ export const DEFAULT_ANALYTICS: AnalyticsConfig = {
   enabled: true,
   topics: [],
   hidden_folders: [],
-  digest: false,
+  digest: true,
 };
 
 /**
@@ -65,7 +68,8 @@ export function analyticsOf(value?: AnalyticsConfig | null): AnalyticsConfig {
  * Whether two agents are the same as the form saves them: a missing insights
  * block reads as the defaults, as `analyticsOf` reads it, so switching
  * insights off and on again on an agent saved before them leaves nothing to
- * save. A missing context or history limit reads as `null`, so does a cleared one.
+ * save. A missing context, history or per-turn limit reads as `null`, so does a
+ * cleared one.
  */
 export function sameAgent<T extends { config?: AgentConfig }>(
   a: T,
@@ -78,6 +82,9 @@ export function sameAgent<T extends { config?: AgentConfig }>(
       analytics: analyticsOf(agent.config?.analytics),
       context_window_limit: agent.config?.context_window_limit ?? null,
       history_token_limit: agent.config?.history_token_limit ?? null,
+      max_tool_rounds: agent.config?.max_tool_rounds ?? null,
+      turn_deadline_seconds: agent.config?.turn_deadline_seconds ?? null,
+      max_search_calls: agent.config?.max_search_calls ?? null,
     },
   });
   return isEqual(read(a), read(b));
@@ -107,14 +114,14 @@ export function configToSave(
   return { ...config, analytics: analyticsOf(config.analytics) };
 }
 
-/** True when nothing differs from the defaults (no topics, nothing hidden, no digest, and on). */
+/** True when nothing differs from the defaults (no topics, nothing hidden, the weekly summary and insights on). */
 export function isDefaultAnalytics(value?: AnalyticsConfig | null): boolean {
   const config = analyticsOf(value);
   return (
     config.enabled &&
     config.topics.length === 0 &&
     config.hidden_folders.length === 0 &&
-    !config.digest
+    config.digest
   );
 }
 
@@ -162,6 +169,15 @@ const sameName = (a: string, b: string) =>
 /** Whether `name` matches one of `others`, ignoring case and outer spaces. */
 export function nameTaken(name: string, others: string[]): boolean {
   return others.some((other) => sameName(other, name));
+}
+
+/** A workflow can have sources on the agent itself in addition to its steps. */
+export function usesTopicFolders(agent: Agent): boolean {
+  return (
+    !isWorkflowAgent(agent) ||
+    selectedSourceIdsFromAgent(agent).length > 0 ||
+    Boolean(agent.folders?.length)
+  );
 }
 
 /** Sorted by name, ignoring case: how the settings list each kind. */
@@ -212,4 +228,29 @@ export function topicsOfKind(
   overlap: boolean,
 ): AnalyticsTopic[] {
   return config.topics.filter((topic) => topic.overlap === overlap);
+}
+
+/**
+ * The names and room available to suggested and discovered topics. A folder
+ * past the limit still reserves its name. A hidden one gives its name back.
+ * As additions can't take an offered name, they push out the smallest
+ * folders only once the empty slots have filled.
+ */
+export function topicCapacity(
+  folders: TopicFolder[],
+  config: AnalyticsConfig,
+  maxTopics: number,
+) {
+  const { shown, cut } = visibleFolders(folders, config, maxTopics);
+  const own = topicsOfKind(config, false).length;
+  const onePickRoom = Math.max(0, maxTopics - own);
+  return {
+    takenNames: [...config.topics, ...shown, ...cut].map((item) => item.name),
+    onePickRoom,
+    onePickCount: own + shown.length,
+    pushesOut: (added: number) =>
+      shown
+        .slice(Math.max(0, onePickRoom - added))
+        .map((folder) => folder.name),
+  };
 }

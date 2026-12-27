@@ -1,6 +1,9 @@
+import os
+import pkgutil
 from unittest.mock import Mock, patch
 
 import pytest
+from docsgpt.agents.tools import tool_manager as tool_manager_module
 from docsgpt.agents.tools.base import Tool
 from docsgpt.agents.tools.tool_manager import ToolManager
 
@@ -17,6 +20,23 @@ class MockTool(Tool):
 
     def get_config_requirements(self):
         return {"required": ["api_key"]}
+
+
+class UserTool(MockTool):
+    def __init__(self, config, user_id="default"):
+        super().__init__(config)
+        self.user_id = user_id
+
+
+class KwargsTool(MockTool):
+    def __init__(self, config, **kwargs):
+        super().__init__(config)
+        self.kwargs = kwargs
+
+
+def _empty_manager() -> ToolManager:
+    with patch("docsgpt.agents.tools.tool_manager.pkgutil.iter_modules", return_value=[]):
+        return ToolManager({})
 
 
 @pytest.mark.unit
@@ -97,65 +117,62 @@ class TestToolManager:
         assert manager.config["test_tool"] == new_config
         assert "test_tool" in manager.config
 
-    @patch("docsgpt.agents.tools.tool_manager.pkgutil.iter_modules")
-    @patch("docsgpt.agents.tools.tool_manager.importlib.import_module")
-    def test_execute_action_on_loaded_tool(self, mock_import, mock_iter):
-        mock_iter.return_value = [(None, "mock_tool", False)]
+    def test_load_tool_passes_user_id_to_a_custom_tool_that_takes_it(self):
+        """A tool outside the built-ins gets the user id when its constructor names ``user_id``."""
+        manager = _empty_manager()
+        with patch("docsgpt.agents.tools.tool_manager.tool_class", return_value=UserTool):
+            tool = manager.load_tool("my_custom_tool", {"key": "value"}, user_id="user123")
+        assert tool.config == {"key": "value"}
+        assert tool.user_id == "user123"
 
-        mock_tool_instance = MockTool({})
+    def test_load_tool_passes_user_id_to_a_kwargs_constructor(self):
+        """A constructor that takes ``**kwargs`` accepts ``user_id`` too, so it gets it."""
+        manager = _empty_manager()
+        with patch("docsgpt.agents.tools.tool_manager.tool_class", return_value=KwargsTool):
+            tool = manager.load_tool("my_custom_tool", {}, user_id="user123")
+        assert tool.kwargs == {"user_id": "user123"}
 
-        with patch("inspect.getmembers", return_value=[("MockTool", MockTool)]):
-            with patch("inspect.isclass", return_value=True):
-                with patch.object(MockTool, "__init__", return_value=None):
-                    manager = ToolManager({})
-                    manager.tools["mock_tool"] = mock_tool_instance
+    def test_load_tool_leaves_out_user_id_a_constructor_does_not_take(self):
+        """A config-only constructor is built with the config alone, even when a user id is known."""
+        manager = _empty_manager()
+        with patch("docsgpt.agents.tools.tool_manager.tool_class", return_value=MockTool):
+            tool = manager.load_tool("my_custom_tool", {"key": "value"}, user_id="user123")
+        assert tool.config == {"key": "value"}
 
-                    result = manager.execute_action(
-                        "mock_tool", "test_action", param="value"
-                    )
+    def test_load_tool_without_a_user_id_passes_none(self):
+        """With no user id, even a tool that takes one is built from the config alone."""
+        manager = _empty_manager()
+        with patch("docsgpt.agents.tools.tool_manager.tool_class", return_value=UserTool):
+            tool = manager.load_tool("my_custom_tool", {}, user_id=None)
+        assert tool.user_id == "default"
 
-                    assert "Executed test_action" in result
+    def test_built_in_tools_that_take_a_user_id(self):
+        """Exactly the built-ins that took the user id by module name take it by signature."""
+        # The app imports the API package before any tool module; importing
+        # mcp_tool first runs into the import cycle through docsgpt.api.user.
+        import docsgpt.api.user.routes  # noqa: F401
 
-    def test_execute_action_tool_not_loaded(self):
-        with patch(
-            "docsgpt.agents.tools.tool_manager.pkgutil.iter_modules",
-            return_value=[],
-        ):
-            manager = ToolManager({})
-        with pytest.raises(ValueError, match="Tool 'nonexistent' not loaded"):
-            manager.execute_action("nonexistent", "action")
-
-    @patch("docsgpt.agents.tools.tool_manager.importlib.import_module")
-    def test_execute_action_with_user_id_for_mcp_tool(self, mock_import):
-        mock_tool = MockTool({})
-
-        with patch("inspect.getmembers", return_value=[("MockTool", MockTool)]):
-            with patch("inspect.isclass", return_value=True):
-                manager = ToolManager({"mcp_tool": {}})
-                manager.tools["mcp_tool"] = mock_tool
-
-                with patch.object(
-                    manager, "load_tool", return_value=mock_tool
-                ) as mock_load:
-                    manager.execute_action("mcp_tool", "action", user_id="user123")
-
-                    mock_load.assert_called_once_with("mcp_tool", {}, "user123")
-
-    @patch("docsgpt.agents.tools.tool_manager.importlib.import_module")
-    def test_execute_action_with_user_id_for_memory_tool(self, mock_import):
-        mock_tool = MockTool({})
-
-        with patch("inspect.getmembers", return_value=[("MockTool", MockTool)]):
-            with patch("inspect.isclass", return_value=True):
-                manager = ToolManager({"memory": {}})
-                manager.tools["memory"] = mock_tool
-
-                with patch.object(
-                    manager, "load_tool", return_value=mock_tool
-                ) as mock_load:
-                    manager.execute_action("memory", "view", user_id="user456")
-
-                    mock_load.assert_called_once_with("memory", {}, "user456")
+        tools_dir = os.path.dirname(tool_manager_module.__file__)
+        takers = set()
+        for _finder, name, _ispkg in pkgutil.iter_modules([tools_dir]):
+            if name == "base" or name.startswith("__"):
+                continue
+            cls = tool_manager_module.tool_class(name)
+            if cls is not None and tool_manager_module.accepts_user_id(cls):
+                takers.add(name)
+        assert takers == {
+            "mcp_tool",
+            "notes",
+            "memory",
+            "todo_list",
+            "scheduler",
+            "remote_device",
+            "code_executor",
+            "artifact_generator",
+            "read_document",
+            "check_job",
+            "monitor",
+        }
 
     @patch("docsgpt.agents.tools.tool_manager.pkgutil.iter_modules")
     @patch("docsgpt.agents.tools.tool_manager.importlib.import_module")

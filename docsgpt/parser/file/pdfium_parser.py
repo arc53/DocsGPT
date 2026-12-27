@@ -254,6 +254,17 @@ class PdfiumTextParser(BaseParser):
                 f"{self.min_median_chars}",
             )
 
+        # A median can hide isolated scans. With OCR enabled, leave
+        # those to the configured parser, including Docling's bitmap regions.
+        if getattr(self.fallback_parser, "ocr_enabled", False) is True:
+            from docsgpt.parser.file.docling_parser import DoclingPDFParser, _pdf_needs_ocr
+            from docsgpt.parser.file.ocr_parser import scanned_page_indices
+
+            hybrid = isinstance(self.fallback_parser, DoclingPDFParser)
+            needs_ocr = _pdf_needs_ocr(file) if hybrid else bool(scanned_page_indices(file))
+            if needs_ocr:
+                return self._delegate(file, errors, "some pages need OCR")
+
         try:
             pages = self._extract_pages(file)
         except Exception as exc:  # noqa: BLE001 - as above

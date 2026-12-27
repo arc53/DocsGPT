@@ -5,10 +5,11 @@ import re
 from dataclasses import dataclass
 from typing import Any, Dict, List, Optional, Set, Tuple
 
-from flask import current_app, jsonify, make_response, request
+from flask import Response, current_app, jsonify, make_response, request
 from flask_restx import Namespace, Resource
 from sqlalchemy import text as sql_text
 
+from docsgpt.agents.workflows.limits import overlong_path, same_path_inputs
 from docsgpt.agents.workflows.schemas import (
     AI_DECISION_MAX_BRANCHES,
     AI_DECISION_NO_MATCH,
@@ -68,6 +69,7 @@ from docsgpt.core.json_schema_utils import (
     normalize_json_schema_payload,
 )
 from docsgpt.core.model_utils import get_model_capabilities
+from docsgpt.core.settings import settings
 from docsgpt.api.user.utils import (
     error_response,
     get_user_id,
@@ -544,6 +546,8 @@ def workflow_graph_errors(
     editor_id: Optional[str] = None,
     ask_scope: bool = True,
     stored_nodes: Optional[List[Dict]] = None,
+    stored_edges: Optional[List[Dict]] = None,
+    path_limit: bool = True,
 ) -> List[str]:
     """Why a graph can't be saved: the shape for a draft, the full validation to publish.
 
@@ -558,6 +562,9 @@ def workflow_graph_errors(
         ask_scope: False when ``user_id`` is not yet the owner: the caller then runs
             :func:`ask_person_scope_errors` once it knows the owner.
         stored_nodes: The graph's nodes as stored before this save, when it replaces one.
+        stored_edges: The stored edges, only when something already runs the stored graph
+            (:func:`validate_workflow_structure`).
+        path_limit: False to leave out the visit limit (:func:`validate_workflow_structure`).
 
     Returns:
         list[str]: The errors, empty when the graph may be saved.
@@ -566,7 +573,7 @@ def workflow_graph_errors(
     if not errors and not draft:
         errors = validate_workflow_structure(
             graph["nodes"], graph["edges"], user_id=user_id, editor_id=editor_id, ask_scope=ask_scope,
-            stored_nodes=stored_nodes,
+            stored_nodes=stored_nodes, stored_edges=stored_edges, path_limit=path_limit,
         )
     elif not errors and ask_scope:
         errors = ask_person_scope_errors(graph["nodes"], user_id, stored=stored_nodes, named_only=True)
@@ -576,6 +583,19 @@ def workflow_graph_errors(
     if not errors:
         _warm_decision_model(graph.get("nodes"))
     return errors
+
+
+def path_warnings(graph: Dict) -> List[str]:
+    """What to tell the caller of a save that passed validation but kept a path over the visit limit.
+
+    Args:
+        graph: The saved graph.
+
+    Returns:
+        list[str]: The path to shorten, or nothing when every path fits.
+    """
+    path = overlong_path(graph["nodes"], graph["edges"])
+    return [path.message()] if path else []
 
 
 def _warm_decision_model(nodes: Any) -> None:
@@ -673,16 +693,17 @@ def plan_graph_save(
         # Lazy: graph_checks imports this module.
         from docsgpt.api.user.agents.graph_checks import node_team_connection_tools, workflow_team_refs
 
+        # An import locks the agent before the graph. Even a private draft save
+        # touches them in the opposite order, so serialize both with moves first.
+        lock_owner_items(conn, owner_id)
+        workflow = WorkflowsRepository(conn).get_for_update(str(workflow["id"]))
+        if workflow is None or workflow["user_id"] != owner_id:
+            return AccessDenied(404, "Workflow not found")
         # Another team's item on a node is checked below against who the workflow's agents are shared with;
         # a share made at the same time takes the same lock.
         team_items = bool(workflow_team_refs(conn, workflow, owner_id, graph["nodes"]))
         # A tool on a team's account is checked below against who the workflow's agents reach.
         connection_tools = bool(node_team_connection_tools(conn, graph["nodes"]))
-        if team_items or connection_tools or holder_has_outside_access(conn, "workflow", workflow):
-            # The borrowed-item check below runs wholly before or after a move of the owner's items. Taken
-            # before the row lock, which a move waits on too.
-            lock_owner_items(conn, owner_id)
-        workflow = WorkflowsRepository(conn).get_for_update(str(workflow["id"])) or workflow
     nodes = normalize_agent_node_json_schemas(graph["nodes"])
     previous_nodes = stored_graph(conn, workflow)[0] if workflow is not None else []
     # A team's workflow holds only the team's own items.
@@ -875,8 +896,6 @@ def normalize_agent_node_json_schemas(nodes: List[Dict]) -> List[Dict]:
 
 def retry_config_error(raw: Any) -> Optional[str]:
     """Why a node's ``retry`` or a workflow's ``retry_defaults`` is invalid, or None."""
-    from docsgpt.core.settings import settings
-
     return validate_retry_config(
         raw,
         max_attempts=int(settings.WORKFLOW_RETRY_MAX_ATTEMPTS),
@@ -1081,7 +1100,9 @@ def _model_refusal_response(refusal: CustomModelRefusal):
 
 #: What a team editor's node model picker reads of the owner's custom models: what
 #: it shows (name, provider) and checks (structured output for a node with a schema).
-_OWNER_MODEL_FIELDS = ("id", "display_name", "provider", "source", "supports_structured_output", "context_window")
+_OWNER_MODEL_FIELDS = (
+    "id", "display_name", "provider", "source", "supports_structured_output", "context_window", "hosted_docsgpt",
+)
 
 
 def _owner_models(owner_id: str) -> List[Dict]:
@@ -1117,6 +1138,8 @@ def validate_workflow_structure(
     *,
     ask_scope: bool = True,
     stored_nodes: Optional[List[Dict]] = None,
+    stored_edges: Optional[List[Dict]] = None,
+    path_limit: bool = True,
 ) -> List[str]:
     """Validate workflow graph structure.
 
@@ -1135,6 +1158,11 @@ def validate_workflow_structure(
             doesn't know the owner yet passes False and runs that check itself.
         stored_nodes: The graph as stored before this save, if any: the people
             its Ask a Person steps already name are not checked again.
+        stored_edges: The stored graph's edges, passed only by a save of a graph
+            that something already runs. A path over the visit limit may then
+            stay as it was stored; every run still stops at the limit.
+        path_limit: False to leave out the visit limit, for a graph nothing
+            runs. It is checked before anything can run the graph.
 
     Returns:
         The errors found; empty when the graph is valid.
@@ -1154,8 +1182,7 @@ def validate_workflow_structure(
         errors.append("Workflow must have at least one end node")
 
     node_ids = {n.get("id") for n in nodes}
-    node_map = {n.get("id"): n for n in nodes}
-    end_ids = {n.get("id") for n in end_nodes}
+    incoming: dict[str, list[str]] = {}
 
     for edge in edges:
         source_id = edge.get("source")
@@ -1164,6 +1191,18 @@ def validate_workflow_structure(
             errors.append(f"Edge references non-existent source: {source_id}")
         if target_id not in node_ids:
             errors.append(f"Edge references non-existent target: {target_id}")
+        if source_id in node_ids and target_id in node_ids:
+            incoming.setdefault(target_id, []).append(source_id)
+
+    # One reverse walk for every decision and Ask a Person exit. A long
+    # branch must give a visit-limit error without exhausting the call stack.
+    reaches_end = {n.get("id") for n in end_nodes}
+    pending = list(reaches_end)
+    while pending:
+        for source in incoming.get(pending.pop(), []):
+            if source not in reaches_end:
+                reaches_end.add(source)
+                pending.append(source)
 
     if start_nodes:
         start_id = start_nodes[0].get("id")
@@ -1281,7 +1320,7 @@ def validate_workflow_structure(
                 continue
             for out_edge in handle_edges:
                 target = out_edge.get("target")
-                if target and not _can_reach_end(target, edges, node_map, end_ids):
+                if target and target not in reaches_end:
                     errors.append(
                         f"Branch '{handle}' of condition '{cnode_title}' "
                         f"must eventually reach an end node"
@@ -1385,7 +1424,7 @@ def validate_workflow_structure(
         if retry_error:
             errors.append(f"Code node '{code_title}' retry {retry_error}")
 
-    errors.extend(_ask_person_errors(nodes, edges, node_map, end_ids))
+    errors.extend(_ask_person_errors(nodes, edges, reaches_end))
     if ask_scope:
         errors.extend(ask_person_scope_errors(nodes, user_id, stored=stored_nodes))
 
@@ -1405,6 +1444,9 @@ def validate_workflow_structure(
                 f"use one of: {', '.join(STREAM_OUTPUT_VALUES)}"
             )
 
+    if not errors and path_limit and (path := overlong_path(nodes, edges)):
+        if stored_edges is None or not same_path_inputs(stored_nodes or [], stored_edges, nodes, edges):
+            errors.append(path.message())
     return errors
 
 
@@ -1421,7 +1463,7 @@ def _handle(value: Any) -> str:
     return value.strip() if isinstance(value, str) else ""
 
 
-def _ask_person_errors(nodes: List[Dict], edges: List[Dict], node_map: Dict, end_ids: Set) -> List[str]:
+def _ask_person_errors(nodes: List[Dict], edges: List[Dict], reaches_end: Set[str]) -> List[str]:
     """Problems with the graph's Ask a Person steps, apart from who they ask (:func:`ask_person_scope_errors`).
 
     A step needs a message and 1 to 4 answers with a label and a unique handle (``no_answer`` is the reserved
@@ -1433,8 +1475,7 @@ def _ask_person_errors(nodes: List[Dict], edges: List[Dict], node_map: Dict, end
     Args:
         nodes: Nodes in builder shape.
         edges: The graph's edges.
-        node_map: Nodes by id.
-        end_ids: The end nodes' ids.
+        reaches_end: The ids of nodes with a path to an End, including End itself.
 
     Returns:
         list: One message per problem.
@@ -1534,7 +1575,7 @@ def _ask_person_errors(nodes: List[Dict], edges: List[Dict], node_map: Dict, end
                 continue
             for out_edge in handle_edges:
                 target = out_edge.get("target")
-                if target and not _can_reach_end(target, edges, node_map, end_ids):
+                if target and target not in reaches_end:
                     errors.append(f"Way out '{handle}' of '{title}' must eventually reach an end node")
     return errors
 
@@ -1721,20 +1762,6 @@ def _loop_errors(nodes: List[Dict], edges: List[Dict]) -> List[str]:
     return errors
 
 
-def _can_reach_end(
-    node_id: str, edges: List[Dict], node_map: Dict, end_ids: set, visited: set = None
-) -> bool:
-    if visited is None:
-        visited = set()
-    if node_id in end_ids:
-        return True
-    if node_id in visited or node_id not in node_map:
-        return False
-    visited.add(node_id)
-    outgoing = [e.get("target") for e in edges if e.get("source") == node_id]
-    return any(_can_reach_end(t, edges, node_map, end_ids, visited) for t in outgoing if t)
-
-
 @workflows_ns.route("/workflows")
 class WorkflowList(Resource):
 
@@ -1786,9 +1813,17 @@ class WorkflowList(Resource):
 @workflows_ns.route("/workflows/<string:workflow_id>")
 class WorkflowDetail(Resource):
 
+    @workflows_ns.param("node_count_only", "Return only the current graph's node count", type="boolean")
     @require_auth
-    def get(self, workflow_id: str):
-        """Get workflow details with nodes and edges."""
+    def get(self, workflow_id: str) -> Response:
+        """Get workflow details, or only its current node count before export.
+
+        Args:
+            workflow_id: The workflow to read with the caller's view access.
+
+        Returns:
+            Workflow details or, with ``node_count_only=true``, the count across all branches and current file limit.
+        """
         user_id = get_user_id()
         try:
             with db_readonly() as conn:
@@ -1798,6 +1833,10 @@ class WorkflowDetail(Resource):
                     return _denied(denied)
                 pg_workflow_id = str(workflow["id"])
                 graph_version = get_workflow_graph_version(workflow)
+                if request.args.get("node_count_only") == "true":
+                    count = WorkflowNodesRepository(conn).count_by_version(pg_workflow_id, graph_version)
+                    data = {"node_count": count, "file_node_limit": settings.AGENT_IMPORT_MAX_WORKFLOW_NODES}
+                    return make_response(jsonify({"success": True, "data": data}), 200)
                 nodes = WorkflowNodesRepository(conn).find_by_version(
                     pg_workflow_id, graph_version,
                 )
@@ -1878,9 +1917,20 @@ class WorkflowDetail(Resource):
                 model_refusal = custom_model_refusal(conn, acting, graph_model_ids(nodes_data))
                 if model_refusal is not None:
                     return _model_refusal_response(model_refusal)
+                # Lazy: graph_checks imports this module.
+                from docsgpt.api.user.agents.graph_checks import workflow_runs_elsewhere
+
+                # Read the stored graph holding the lock every graph save takes: an overlong
+                # path may only stay as it is, not come back over a save that shortened it.
+                lock_owner_items(conn, acting)
+                workflow = WorkflowsRepository(conn).get_for_update(str(workflow["id"]))
+                if workflow is None or workflow["user_id"] != acting:
+                    return _denied(AccessDenied(404, "Workflow not found"))
+                live = workflow_runs_elsewhere(conn, workflow["id"])
+                old_nodes, old_edges = stored_graph(conn, workflow)
                 validation_errors = workflow_graph_errors(
                     graph, draft=False, user_id=acting, editor_id=user_id,
-                    stored_nodes=stored_nodes(conn, workflow),
+                    stored_nodes=old_nodes, stored_edges=old_edges, path_limit=live,
                 )
                 if validation_errors:
                     return error_response(
@@ -1906,7 +1956,8 @@ class WorkflowDetail(Resource):
         except Exception as err:
             return _workflow_error_response("Failed to update workflow", err)
 
-        return success_response()
+        warnings = path_warnings(graph)
+        return success_response({"warnings": warnings} if warnings else None)
 
     @require_auth
     def delete(self, workflow_id: str):

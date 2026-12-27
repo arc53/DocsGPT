@@ -346,6 +346,154 @@ class TestExecuteConditionNode:
         assert engine._condition_result == "b"
 
 
+class TestConditionCaseErrors:
+    """A case whose expression errors is still skipped, and the step's output says so."""
+
+    @staticmethod
+    def _condition(cases):
+        return _make_node("n1", NodeType.CONDITION, title="Route by plan", config={"config": {"cases": cases}})
+
+    @pytest.mark.unit
+    def test_failed_case_and_else_are_named_in_the_output(self, caplog):
+        node = self._condition([
+            {"name": "Enterprise", "expression": 'plan == "enterprise"', "source_handle": "a"},
+            {"name": "Expiring soon", "expression": "days_left < 30", "source_handle": "b"},
+        ])
+        engine = WorkflowEngine(_make_graph([node], []), _make_agent())
+        engine.state = {"days_left": 45}
+        with caplog.at_level("WARNING", logger="docsgpt.agents.workflows.workflow_engine"):
+            list(engine._execute_condition_node(node))
+        assert engine._condition_result == "else"
+        assert engine.state["node_n1_output"] == {
+            "branch": "else",
+            "failed_cases": [
+                {"case": "Enterprise", "error": "CEL evaluation error: undeclared reference to 'plan'"},
+            ],
+        }
+        assert any("Enterprise" in r.getMessage() and "plan" in r.getMessage() for r in caplog.records)
+
+    @pytest.mark.unit
+    def test_unnamed_cases_take_the_builders_row_label(self):
+        node = self._condition([
+            {"expression": "bad!!!", "source_handle": "a"},
+            {"expression": "  ", "source_handle": "skip"},
+            {"expression": "true", "source_handle": "b"},
+        ])
+        engine = WorkflowEngine(_make_graph([node], []), _make_agent())
+        engine.state = {}
+        list(engine._execute_condition_node(node))
+        assert engine._condition_result == "b"
+        output = engine.state["node_n1_output"]
+        assert output["branch"] == "Condition 3"
+        assert [case["case"] for case in output["failed_cases"]] == ["Condition 1"]
+        assert output["failed_cases"][0]["error"].startswith("CEL error:")
+
+    @pytest.mark.unit
+    def test_no_output_when_no_case_failed(self):
+        node = self._condition([{"expression": "x > 1", "source_handle": "a"}])
+        engine = WorkflowEngine(_make_graph([node], []), _make_agent())
+        engine.state = {"x": 2}
+        list(engine._execute_condition_node(node))
+        assert engine._condition_result == "a"
+        assert "node_n1_output" not in engine.state
+
+    @pytest.mark.unit
+    def test_a_later_pass_without_errors_clears_the_earlier_output(self):
+        node = self._condition([{"name": "Big", "expression": "x > 1", "source_handle": "a"}])
+        engine = WorkflowEngine(_make_graph([node], []), _make_agent())
+        engine.state = {}
+        list(engine._execute_condition_node(node))
+        assert engine.state["node_n1_output"]["failed_cases"][0]["case"] == "Big"
+        engine.state["x"] = 2
+        list(engine._execute_condition_node(node))
+        assert engine._condition_result == "a"
+        assert "node_n1_output" not in engine.state
+
+    @pytest.mark.unit
+    def test_a_later_step_reads_no_output_after_a_clean_pass(self):
+        """A template's ``default`` applies after a clean revisit, as after a first clean pass."""
+        start = _make_node("s", NodeType.START)
+        cond = self._condition([{"name": "Big", "expression": "x > 1", "source_handle": "a"}])
+        set_x = _make_node(
+            "set", NodeType.STATE, config={"config": {"operations": [{"expression": "2", "target_variable": "x"}]}}
+        )
+        end = _make_node(
+            "e",
+            NodeType.END,
+            config={"config": {"output_template": "[{{ agent.node_n1_output | default('no output') }}]"}},
+        )
+        graph = _make_graph(
+            [start, cond, set_x, end],
+            [
+                _make_edge("e1", "s", "n1"),
+                _make_edge("e2", "n1", "e", source_handle="a"),
+                _make_edge("e3", "n1", "set", source_handle="else"),
+                _make_edge("e4", "set", "n1"),
+            ],
+        )
+        engine = WorkflowEngine(graph, _make_agent())
+        answer = "".join(event.get("answer", "") for event in engine.execute({}, "q"))
+        assert answer == "[no output]"
+
+    @pytest.mark.unit
+    def test_the_saved_steps_record_the_clear_of_an_earlier_output(self):
+        """The clean pass's delta records the removed output as None, so merged deltas leave no failed cases."""
+        start = _make_node("s", NodeType.START)
+        cond = self._condition([{"name": "Big", "expression": "x > 1", "source_handle": "a"}])
+        set_x = _make_node(
+            "set", NodeType.STATE, config={"config": {"operations": [{"expression": "2", "target_variable": "x"}]}}
+        )
+        end = _make_node("e", NodeType.END, config={"config": {"output_template": "done"}})
+        graph = _make_graph(
+            [start, cond, set_x, end],
+            [
+                _make_edge("e1", "s", "n1"),
+                _make_edge("e2", "n1", "e", source_handle="a"),
+                _make_edge("e3", "n1", "set", source_handle="else"),
+                _make_edge("e4", "set", "n1"),
+            ],
+        )
+        engine = WorkflowEngine(graph, _make_agent())
+        list(engine.execute({}, "q"))
+        condition_steps = [log for log in engine.execution_log if log["node_id"] == "n1"]
+        assert len(condition_steps) == 2
+        assert condition_steps[0]["state_delta"]["node_n1_output"]["failed_cases"][0]["case"] == "Big"
+        assert condition_steps[1]["state_delta"]["node_n1_output"] is None
+        merged = {}
+        for log in engine.execution_log:
+            merged.update(log["state_delta"])
+        assert merged["node_n1_output"] is None
+        assert "node_n1_output" not in engine.state
+
+    @pytest.mark.unit
+    def test_the_step_completes_and_its_event_carries_the_output(self):
+        start = _make_node("s", NodeType.START)
+        cond = self._condition([{"name": "Enterprise", "expression": 'plan == "enterprise"', "source_handle": "a"}])
+        end_a = _make_node("ea", NodeType.END, config={"config": {"output_template": "enterprise"}})
+        end_else = _make_node("ee", NodeType.END, config={"config": {"output_template": "standard"}})
+        graph = _make_graph(
+            [start, cond, end_a, end_else],
+            [
+                _make_edge("e1", "s", "n1"),
+                _make_edge("e2", "n1", "ea", source_handle="a"),
+                _make_edge("e3", "n1", "ee", source_handle="else"),
+            ],
+        )
+        engine = WorkflowEngine(graph, _make_agent())
+        events = list(engine.execute({}, "q"))
+        answers = [e["answer"] for e in events if "answer" in e]
+        assert answers == ["standard"]
+        finished = [
+            e for e in events
+            if e.get("type") == "workflow_step" and e.get("node_id") == "n1" and e.get("status") == "completed"
+        ]
+        assert finished and finished[0]["output"]["branch"] == "else"
+        assert finished[0]["output"]["failed_cases"][0]["case"] == "Enterprise"
+        step = next(log for log in engine.execution_log if log["node_id"] == "n1")
+        assert step["status"] == ExecutionStatus.COMPLETED.value
+        assert step["error"] is None
+
+
 class TestExecuteEndNode:
 
     @pytest.mark.unit
@@ -524,6 +672,21 @@ class TestBuildTemplateContext:
         engine.state = {"tools": {"tool1": "result"}}
         context = engine._build_template_context()
         assert "agent" in context
+
+    @pytest.mark.unit
+    def test_steps_read_local_time_in_the_runs_zone(self):
+        agent = _make_agent()
+        agent.local_timezone = "Asia/Kolkata"
+        engine = WorkflowEngine(_make_graph([], []), agent)
+        engine.state = {}
+        assert engine._build_template_context()["system"]["timezone"] == "Asia/Kolkata"
+
+    @pytest.mark.unit
+    def test_a_run_with_no_zone_reads_utc(self):
+        # A bare mock agent has no real zone: its attribute is a mock, not a name.
+        engine = WorkflowEngine(_make_graph([], []), _make_agent())
+        engine.state = {}
+        assert engine._build_template_context()["system"]["timezone"] == "UTC"
 
 
 class TestGetSourceTemplateData:
@@ -909,7 +1072,7 @@ class TestWorkflowMaxStepsReached:
         errors = [e for e in events if e.get("type") == "error"]
         assert len(errors) == 1
         assert errors[0]["user_facing"] is True
-        assert "4 steps" in errors[0]["error"]
+        assert "4 node visits" in errors[0]["error"]
         assert events[-1] is errors[0]
 
     def test_cap_hit_with_work_pending_flags_the_engine(self):

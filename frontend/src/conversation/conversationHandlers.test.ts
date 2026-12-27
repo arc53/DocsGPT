@@ -1,10 +1,12 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
 
-const service = vi.hoisted(() => ({ answerStream: vi.fn() }));
+const service = vi.hoisted(() => ({ answerStream: vi.fn(), answer: vi.fn() }));
 vi.mock('../api/services/conversationService', () => ({ default: service }));
 
 import {
   handleFetchAnswerSteaming,
+  handleFetchSharedAnswer,
+  handleFetchSharedAnswerStreaming,
   handleSubmitToolActions,
 } from './conversationHandlers';
 
@@ -35,6 +37,27 @@ describe('stream requests say the app renders question forms', () => {
     });
   });
 
+  it('recognizes an untyped SSE conflict from a competing resume', async () => {
+    service.answerStream.mockResolvedValue(
+      new Response(
+        'data: {"type":"error","error":"Resume already in progress for this conversation."}\n\n',
+        { status: 409, headers: { 'Content-Type': 'text/event-stream' } },
+      ),
+    );
+    const events: unknown[] = [];
+    await handleSubmitToolActions(
+      'conv-1',
+      [{ call_id: 'ask-1', skipped: true }],
+      'tok',
+      new AbortController().signal,
+      (event) => events.push(JSON.parse(event.data)),
+    );
+    expect(events).toMatchObject([
+      { type: 'error', code: 'resume_in_progress' },
+    ]);
+    expect(service.answerStream).toHaveBeenCalledTimes(1);
+  });
+
   it('on a resume, answers included', async () => {
     await handleSubmitToolActions(
       'conv-1',
@@ -48,5 +71,53 @@ describe('stream requests say the app renders question forms', () => {
       tool_actions: [{ call_id: 'ask-1', answer: 'Which quarter? → Q3' }],
       capabilities: ['forms'],
     });
+  });
+});
+
+describe('questions on a shared page', () => {
+  const signal = new AbortController().signal;
+  const ids = { share_link_id: 'link-1', conversation_id: 'visit-1' };
+
+  beforeEach(() => {
+    service.answerStream.mockReset().mockImplementation(async () => ended());
+    service.answer
+      .mockReset()
+      .mockResolvedValue(
+        new Response(
+          JSON.stringify({ answer: 'hi', sources: [], conversation_id: 'new' }),
+        ),
+      );
+  });
+
+  it('streams with the link and the visit, and no history of its own', async () => {
+    const events: unknown[] = [];
+    await handleFetchSharedAnswerStreaming(
+      'q',
+      signal,
+      'key',
+      'link-1',
+      'visit-1',
+      [],
+      (event) => events.push(event.data),
+    );
+    expect(events).toHaveLength(1);
+    const payload = service.answerStream.mock.calls[0][0];
+    expect(payload).toMatchObject({ question: 'q', api_key: 'key', ...ids });
+    expect(payload).not.toHaveProperty('history');
+    expect(payload).not.toHaveProperty('save_conversation');
+  });
+
+  it('asks without streaming the same way, and returns the conversation', async () => {
+    const answer = await handleFetchSharedAnswer(
+      'q',
+      signal,
+      'key',
+      'link-1',
+      'visit-1',
+    );
+    const payload = service.answer.mock.calls[0][0];
+    expect(payload).toMatchObject({ question: 'q', api_key: 'key', ...ids });
+    expect(payload).not.toHaveProperty('history');
+    expect(answer.conversationId).toBe('new');
   });
 });

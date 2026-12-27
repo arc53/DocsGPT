@@ -2,6 +2,11 @@ import { createAsyncThunk, createSlice, PayloadAction } from '@reduxjs/toolkit';
 
 import conversationService from '../../api/services/conversationService';
 import { Query, Status } from '../../conversation/conversationModels';
+import {
+  readStreamError,
+  setErrorDetail,
+  type StreamError,
+} from '../../conversation/curatedError';
 import { readChatRequest } from '../../personRequests/chatRequest';
 import {
   Attachment,
@@ -147,6 +152,7 @@ export const fetchWorkflowPreviewAnswer = createAsyncThunk<
   void,
   {
     question: string;
+    modelId?: string;
     workflowData: WorkflowData;
     indx?: number;
     workflowId?: string | null;
@@ -155,7 +161,7 @@ export const fetchWorkflowPreviewAnswer = createAsyncThunk<
 >(
   'workflowPreview/fetchAnswer',
   async (
-    { question, workflowData, indx, workflowId },
+    { question, modelId, workflowData, indx, workflowId },
     { dispatch, getState },
   ) => {
     if (abortController) abortController.abort();
@@ -181,6 +187,7 @@ export const fetchWorkflowPreviewAnswer = createAsyncThunk<
       const payload = {
         question,
         workflow: workflowData,
+        ...(modelId ? { model_id: modelId } : {}),
         ...(workflowId ? { workflow_id: workflowId } : {}),
         ...(attachmentIds.length > 0 ? { attachments: attachmentIds } : {}),
         save_conversation: false,
@@ -311,7 +318,7 @@ export const fetchWorkflowPreviewAnswer = createAsyncThunk<
                       dispatch(
                         workflowPreviewSlice.actions.raiseError({
                           index: targetIndex,
-                          message: data.error,
+                          ...readStreamError(data),
                         }),
                       );
                     } else if (data.type === 'structured_answer') {
@@ -564,15 +571,10 @@ export const workflowPreviewSlice = createSlice({
     setStatus(state, action: PayloadAction<Status>) {
       state.status = action.payload;
     },
-    raiseError(
-      state,
-      action: PayloadAction<{
-        index: number;
-        message: string;
-      }>,
-    ) {
-      const { index, message } = action.payload;
+    raiseError(state, action: PayloadAction<StreamError & { index: number }>) {
+      const { index, message, code, params } = action.payload;
       state.queries[index].error = message;
+      setErrorDetail(state.queries[index], code, params);
     },
     resetWorkflowPreview: (state) => {
       state.queries = initialState.queries;
@@ -589,14 +591,13 @@ export const workflowPreviewSlice = createSlice({
       const view = readChatRequest(action.payload.request);
       if (query && view) query.personRequest = view;
     },
-    // A retry reruns a query in place: its earlier run's steps (and a
-    // loop's item counts) start over, and the request it stopped at goes.
+    // Only the prompt belongs to both attempts. Streaming appends to the
+    // current answer, so even a partial response from the old run must go.
     clearQueryRun(state, action: PayloadAction<{ index: number }>) {
-      const query = state.queries[action.payload.index];
-      if (query) {
-        query.executionSteps = [];
-        delete query.personRequest;
-      }
+      const { index } = action.payload;
+      const query = state.queries[index];
+      if (query)
+        state.queries[index] = { prompt: query.prompt, executionSteps: [] };
       state.executionSteps = [];
       state.activeNodeId = null;
     },

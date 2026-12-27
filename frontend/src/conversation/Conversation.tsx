@@ -19,11 +19,14 @@ import ErrorBoundary from '../components/ErrorBoundary';
 import MessageInput from '../components/MessageInput';
 import { SidePanel } from '../components/ui/side-panel';
 import { agentChatPath, agentEditPathFor } from '../agents/paths';
+import { HeroModelSelect } from '../Hero';
 import { useMediaQuery } from '../hooks';
 import {
   selectAgents,
   selectConversationId,
+  selectModelFallback,
   selectSelectedAgent,
+  selectSelectedModel,
   selectToken,
   setSelectedAgent,
 } from '../preferences/preferenceSlice';
@@ -33,6 +36,8 @@ import { handleSendFeedback } from './conversationHandlers';
 import { followItemWorkspace } from './followWorkspace';
 import type { WorkspaceItemFields } from '../workspace/itemOrigin';
 import { AgentCardSkeleton } from './ChatLoadingSkeleton';
+import { useConfirmSkip } from './useConfirmSkip';
+import { useToolPauseExpiry } from './useToolPauseExpiry';
 import ConversationMessages from './ConversationMessages';
 import SourcesPanel from './SourcesPanel';
 import { FEEDBACK, Query } from './conversationModels';
@@ -42,6 +47,7 @@ import { composerSubmitTarget, resendPlan } from './turnSubmission';
 import { ToolCallsType } from './types';
 import {
   addQuery,
+  expireToolPause,
   fetchAnswer,
   loadConversation,
   resendQuery,
@@ -103,8 +109,16 @@ export default function Conversation() {
   const token = useSelector(selectToken);
   const queries = useSelector(selectQueries);
   const status = useSelector(selectStatus);
+  useToolPauseExpiry(queries, status, expireToolPause);
   const conversationId = useSelector(selectConversationId);
   const selectedAgent = useSelector(selectSelectedAgent);
+  const selectedModel = useSelector(selectSelectedModel);
+  // While the model list can't be loaded, a send can still name the saved
+  // choice or leave the instance default to the server, which checks either.
+  const modelFallback = useSelector(selectModelFallback);
+  const needsModel = !selectedAgent && !selectedModel && !modelFallback;
+  const modelRefused =
+    queries[lastShownIndex(queries)]?.errorCode === 'model_unavailable';
   const agents = useSelector(selectAgents);
   const draftKey = composerDraftKey({
     token,
@@ -122,8 +136,8 @@ export default function Conversation() {
     () => toSendableAttachments(attachments),
     [attachments],
   );
-  // A direct send (hero card) that must wait for pending attachments is
-  // parked here; MessageInput consumes it into an armed composer send.
+  // MessageInput treats a suggestion as a draft while model selection
+  // blocks sending. With a model it can queue the send behind an upload.
   const [queuedQuestion, setQueuedQuestion] = useState<string | null>(null);
 
   const [lastQueryReturnedErr, setLastQueryReturnedErr] =
@@ -273,6 +287,16 @@ export default function Conversation() {
   );
   // The latest turn waits on clarifying questions: the composer answers them.
   const waitingQuestion = pendingQuestionCall(queries);
+  // An answer continues the original turn on its saved model. A new turn,
+  // including a message with files, needs a current selection.
+  const answeringQuestion = !!waitingQuestion && !sendableAttachments.length;
+  const { confirmSkip, dialog, editConfirmation, skipPauseExpiresAt } =
+    useConfirmSkip(
+      queries,
+      status === 'loading' || isLoadingUrlChat || needsModel,
+    );
+  // Text by itself answers a waiting question. Files start a new turn.
+  const confirmSend = answeringQuestion ? undefined : confirmSkip;
 
   const lastAutoOpenedArtifactId = useRef<string | null>(null);
   // The mount key the auto-open below last saw; a new one is a chat
@@ -340,9 +364,16 @@ export default function Conversation() {
       index?: number;
       attachmentIds?: string[];
     }) => {
-      dispatch(fetchAnswer({ question, indx: index, attachmentIds }));
+      dispatch(
+        fetchAnswer({
+          question,
+          indx: index,
+          attachmentIds,
+          skipPauseExpiresAt,
+        }),
+      );
     },
-    [dispatch, selectedAgent],
+    [dispatch, skipPauseExpiresAt],
   );
 
   const handleQuestion = useCallback(
@@ -357,6 +388,10 @@ export default function Conversation() {
     }) => {
       const trimmedQuestion = question.trim();
       if (trimmedQuestion === '') return;
+      if (needsModel) {
+        if (index === undefined) setQueuedQuestion(trimmedQuestion);
+        return;
+      }
 
       if (index !== undefined) {
         // Retry/edit of an existing turn: re-send the ids bound to that
@@ -411,7 +446,14 @@ export default function Conversation() {
         if (attachments.length > 0) dispatch(clearAttachments());
       }
     },
-    [dispatch, handleFetchAnswer, sendableAttachments, attachments, queries],
+    [
+      dispatch,
+      handleFetchAnswer,
+      sendableAttachments,
+      attachments,
+      queries,
+      needsModel,
+    ],
   );
 
   const handleFeedback = (query: Query, feedback: FEEDBACK, index: number) => {
@@ -626,6 +668,7 @@ export default function Conversation() {
 
   return (
     <ChatCompanionContext.Provider value={companionContext}>
+      {dialog}
       <div className="relative flex h-full overflow-hidden">
         <div
           className={cn(
@@ -638,8 +681,12 @@ export default function Conversation() {
               usable; the boundary resets on conversation switch. */}
             <ErrorBoundary key={conversationMountKey}>
               <ConversationMessages
-                handleQuestion={handleQuestion}
+                handleQuestion={(args) =>
+                  confirmSkip(() => handleQuestion(args))
+                }
                 handleQuestionSubmission={handleQuestionSubmission}
+                editConfirmation={editConfirmation}
+                needsModel={needsModel}
                 handleFeedback={handleFeedback}
                 // Not the last chat's turns under the URL of the one loading.
                 queries={isLoadingUrlChat ? [] : queries}
@@ -698,8 +745,18 @@ export default function Conversation() {
                 : 'max-w-290 md:w-10/12 lg:w-9/12 xl:w-8/12 2xl:w-7/12',
             )}
           >
+            {queries.length > 0 &&
+              !isLoadingUrlChat &&
+              !selectedAgent &&
+              !answeringQuestion &&
+              (!selectedModel || modelRefused) && (
+                <div className="mb-2 w-72 max-w-full self-center">
+                  <HeroModelSelect requireChoice={modelRefused} />
+                </div>
+              )}
             <div className="flex w-full items-center rounded-full px-2">
               <MessageInput
+                confirmSend={confirmSend}
                 key={conversationMountKey}
                 draftKey={draftKey}
                 onSubmit={(text) => {
@@ -712,7 +769,9 @@ export default function Conversation() {
                   waitingQuestion ? t('questions.typeAnswer') : undefined
                 }
                 // A send now would go to the chat still applied, not the URL's.
-                sendBlocked={isLoadingUrlChat}
+                sendBlocked={
+                  isLoadingUrlChat || (needsModel && !answeringQuestion)
+                }
                 usageNotice
                 showSourceButton={selectedAgent ? false : true}
                 showToolButton={selectedAgent ? false : true}

@@ -102,6 +102,18 @@ describe('payerService', () => {
     expect(calls[0].url).toMatch(/\/api\/teams\/t9\/usage\?period=previous$/);
   });
 
+  it('preserves the full Usage cutoff including its UTC offset on the wire', async () => {
+    const asOf = '2026-11-03T09:15:22.123456+00:00';
+    answer = () => json({ success: true, as_of: asOf });
+    await payerService.getTeamUsage('t9', 'current', 'tok', {
+      by_agent_offset: 200,
+      as_of: asOf,
+    });
+    const params = new URL(calls[0].url, 'https://example.com').searchParams;
+    expect(params.get('by_agent_offset')).toBe('200');
+    expect(params.get('as_of')).toBe(asOf);
+  });
+
   it('exports chats as a file named by the server', async () => {
     answer = () =>
       new Response('{"type":"export"}\n', {

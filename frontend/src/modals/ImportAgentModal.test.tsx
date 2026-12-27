@@ -7,8 +7,16 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({
     t: (
       key: string,
-      options?: { name?: string; interpolation?: { escapeValue?: boolean } },
+      options?: {
+        name?: string;
+        interpolation?: { escapeValue?: boolean };
+        nodes?: number;
+        visits?: number;
+        limit?: number;
+      },
     ) => {
+      if (options?.limit)
+        return `${key} ${options.nodes ?? options.visits ?? ''}/${options.limit}`;
       if (options?.name === undefined) return key;
       const name =
         options.interpolation?.escapeValue === false
@@ -32,7 +40,13 @@ vi.mock('react-redux', () => ({
     selector({
       preference: {
         token: 'token',
-        sourceDocs: [{ id: 'd-1', name: 'Rate sheets' }],
+        workflowLimits: service.limits,
+        sourceDocs: [
+          { id: 'd-1', name: 'Rate sheets' },
+          { id: 'd-2', name: 'Handbook' },
+          { id: 'd-3', name: 'Handbook', folder_path: [{ name: 'Europe' }] },
+          { id: 'd-4', name: 'Shared only', ownership: 'team' },
+        ],
       },
       folders: {
         tree: folderList([
@@ -68,6 +82,7 @@ vi.mock('react-dropzone', () => ({
 const service = vi.hoisted(() => ({
   planImportAgent: vi.fn(),
   importAgent: vi.fn(),
+  limits: { visits: 50, fileNodes: 50 },
 }));
 vi.mock('../api/services/userService', () => ({ default: service }));
 
@@ -126,7 +141,151 @@ describe('ImportAgentModal', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    service.limits.fileNodes = 50;
     vi.clearAllMocks();
+  });
+
+  const reviewWorkflow = async (workflow: unknown) => {
+    service.planImportAgent.mockResolvedValue(
+      jsonResponse({
+        success: true,
+        plan: {
+          target: { action: 'update', agent_id: 'existing', matched_by: 'id' },
+          sources: [],
+          tools: [],
+          prompt: { status: 'default' },
+          models: [],
+          workflow,
+        },
+      }),
+    );
+    act(() =>
+      root.render(
+        <ImportAgentModal
+          modalState="ACTIVE"
+          setModalState={() => undefined}
+        />,
+      ),
+    );
+    const file = new File(['name: Agent\n'], 'workflow.agent.yaml');
+    await act(async () => dropzone.onDrop!([file], []));
+    await flush();
+    await clickButton('modals.importAgent.review');
+  };
+
+  it.each([
+    [50, 50],
+    [51, 50],
+    [125, 124],
+    [200, 200],
+  ])(
+    'checks the reviewed %i nodes against the file limit of %i before applying an import',
+    async (nodes, limit) => {
+      service.limits.fileNodes = limit;
+      await reviewWorkflow({ action: 'create', nodes, edges: nodes - 1 });
+      if (nodes > limit) {
+        expect(document.body.textContent).toContain(
+          `agents.workflow.limits.fileOver ${nodes}/${limit}`,
+        );
+        expect(document.body.textContent).not.toContain(
+          'modals.importAgent.import',
+        );
+        expect(service.importAgent).not.toHaveBeenCalled();
+      } else {
+        await clickButton('modals.importAgent.import');
+        expect(service.importAgent).toHaveBeenCalledTimes(1);
+      }
+    },
+  );
+
+  it.each([
+    [undefined, 'pathOver'],
+    ['Invoices', 'loopOver'],
+  ])(
+    'shows the visit refusal from a runnable workflow update for %s',
+    async (loop, key) => {
+      service.limits.fileNodes = 200;
+      await reviewWorkflow({
+        action: 'update',
+        nodes: 75,
+        edges: 74,
+        overlong_path: { visits: 51, limit: 50, loop },
+      });
+      expect(document.body.textContent).toContain(
+        `agents.workflow.limits.${key} 51/50`,
+      );
+      expect(document.body.textContent).not.toContain(
+        'modals.importAgent.import',
+      );
+      expect(service.importAgent).not.toHaveBeenCalled();
+    },
+  );
+
+  it('translates an oversized file refused by the server during review', async () => {
+    service.planImportAgent.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({
+        success: false,
+        code: 'workflow_file_node_limit',
+        nodes: 140,
+        limit: 100,
+      }),
+    });
+    await reviewWorkflow(null);
+    expect(document.body.textContent).toContain(
+      'agents.workflow.limits.fileOver 140/100',
+    );
+    expect(service.importAgent).not.toHaveBeenCalled();
+  });
+
+  it('accepts a file after the operator raises the limit in an open tab', async () => {
+    await reviewWorkflow({
+      action: 'create',
+      nodes: 51,
+      edges: 50,
+      file_node_limit: 200,
+    });
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('checks the latest limit if config finishes loading during review', async () => {
+    await reviewWorkflow({ action: 'update', nodes: 50, edges: 50 });
+    expect(document.body.textContent).toContain('modals.importAgent.import');
+    service.limits.fileNodes = 45;
+    act(() =>
+      root.render(
+        <ImportAgentModal
+          modalState="ACTIVE"
+          setModalState={() => undefined}
+        />,
+      ),
+    );
+    expect(document.body.textContent).toContain(
+      'agents.workflow.limits.fileOver 50/45',
+    );
+    expect(document.body.textContent).not.toContain(
+      'modals.importAgent.import',
+    );
+    expect(service.importAgent).not.toHaveBeenCalled();
+  });
+
+  it('shows the new server limit if it changed since review', async () => {
+    service.limits.fileNodes = 200;
+    service.importAgent.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({
+        success: false,
+        code: 'workflow_file_node_limit',
+        nodes: 96,
+        limit: 50,
+      }),
+    });
+    await reviewWorkflow({ action: 'update', nodes: 96, edges: 96 });
+    await clickButton('modals.importAgent.import');
+    expect(document.body.textContent).toContain(
+      'agents.workflow.limits.fileOver 96/50',
+    );
   });
 
   it('shows post-import warnings as a polite warning alert', async () => {
@@ -172,7 +331,8 @@ describe('ImportAgentModal', () => {
         success: true,
         plan: {
           target: { action: 'update', agent_id: 'a1', matched_by: 'name' },
-          workflow: { action: 'delete', nodes: 3 },
+          // This counts the previous graph, not nodes in the file.
+          workflow: { action: 'delete', nodes: 125 },
           sources: [],
           tools: [{ key: 't1', type: 'brave', status: 'unavailable' }],
           prompt: { status: 'default' },
@@ -342,13 +502,491 @@ describe('ImportAgentModal', () => {
         }),
       );
     });
-    const item = Array.from(
+    const items = Array.from(
       document.body.querySelectorAll<HTMLElement>('[role="option"]'),
-    ).find((o) => o.textContent === option);
+    );
+    const item = items.find((o) => o.textContent === option);
+    const labels = items.map((o) => o.textContent);
     expect(item).toBeDefined();
     await act(async () => item!.click());
     await flush();
+    return labels;
   };
+
+  const review = {
+    token: 'reviewed',
+    target_name: 'Ops & "Rates"',
+    slug_collision: true,
+    removals: [
+      { kind: 'source', count: 2 },
+      {
+        kind: 'approver',
+        count: 1,
+        step_id: 'ask-1',
+        step_title: 'Review & act',
+      },
+    ],
+  };
+
+  const updatePlan = {
+    target: {
+      action: 'update',
+      agent_id: 'bot',
+      matched_by: 'slug',
+      status: 'published',
+    },
+    sources: [],
+    tools: [],
+    prompt: { status: 'default' },
+    models: [],
+    review,
+  };
+
+  const reviewUpdate = async (overrides: Record<string, unknown> = {}) => {
+    service.planImportAgent.mockResolvedValue(
+      jsonResponse({ success: true, plan: { ...updatePlan, ...overrides } }),
+    );
+    act(() => {
+      root.render(
+        <ImportAgentModal
+          modalState="ACTIVE"
+          setModalState={() => undefined}
+        />,
+      );
+    });
+    const file = new File(['name: Agent\n'], 'agent.yaml', {
+      type: 'application/x-yaml',
+    });
+    await act(async () => dropzone.onDrop!([file], []));
+    await flush();
+    await clickButton('modals.importAgent.review');
+  };
+
+  const confirmChanges = async () => {
+    const box = document.querySelector<HTMLButtonElement>('[role="checkbox"]');
+    expect(box?.getAttribute('aria-checked')).toBe('false');
+    await act(async () => box!.click());
+  };
+
+  it('warns about omitted approvers on a new draft without needing removal consent', async () => {
+    await reviewUpdate({
+      target: { action: 'create', agent_id: null, matched_by: null },
+      review: {
+        ...review,
+        target_name: null,
+        slug_collision: false,
+        removals: [],
+      },
+      approvers_omitted: true,
+    });
+    expect(document.body.textContent).toContain(
+      'modals.importAgent.approversOmitted',
+    );
+    expect(document.querySelector('[role="checkbox"]')).toBeNull();
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent).toHaveBeenCalledTimes(1);
+  });
+
+  it('requires confirmation to delete a workflow even with no other losses', async () => {
+    await reviewUpdate({
+      target: { ...updatePlan.target, matched_by: 'id', status: 'draft' },
+      workflow: { action: 'delete', nodes: 12, edges: 11 },
+      review: {
+        ...review,
+        slug_collision: false,
+        deletes_workflow: true,
+        removals: [],
+      },
+    });
+    expect(document.body.textContent).toContain(
+      'modals.importAgent.workflowDelete',
+    );
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent).not.toHaveBeenCalled();
+    await confirmChanges();
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent.mock.calls[0][0].resolution).toMatchObject({
+      confirm_removals: 'reviewed',
+    });
+  });
+
+  it('requires explicit confirmation of the matched live agent and per-step losses', async () => {
+    await reviewUpdate();
+    const body = document.body.textContent ?? '';
+    expect(body).toContain('modals.importAgent.slugCollision:Ops & "Rates"');
+    expect(body).toContain('modals.importAgent.liveUpdate');
+    expect(body).toContain('modals.importAgent.removalKinds.source');
+    expect(body).toContain('modals.importAgent.removalKinds.approver');
+    expect(body).toContain('Review & act');
+    expect(body).not.toContain('&amp;');
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent).not.toHaveBeenCalled();
+    await confirmChanges();
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent.mock.calls[0][0].resolution).toMatchObject({
+      confirm_removals: 'reviewed',
+      review_token: 'reviewed',
+    });
+  });
+
+  it('confirms a slug collision even with no removals', async () => {
+    await reviewUpdate({ review: { ...review, removals: [] } });
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent).not.toHaveBeenCalled();
+    await confirmChanges();
+    await clickButton('modals.importAgent.import');
+    expect(
+      service.importAgent.mock.calls[0][0].resolution.confirm_removals,
+    ).toBe('reviewed');
+  });
+
+  it('reviews hand-picked mappings again and no longer asks for a resolved removal', async () => {
+    await reviewUpdate({
+      sources: [
+        { name: 'Rates', key: 'source-0', type: 'file', status: 'missing' },
+      ],
+    });
+    await confirmChanges();
+    await pickOption(
+      'modals.importAgent.sourceFor:Rates · source-0',
+      'Rate sheets',
+    );
+    service.planImportAgent.mockResolvedValue(
+      jsonResponse({
+        success: true,
+        plan: {
+          ...updatePlan,
+          sources: [
+            {
+              name: 'Rates',
+              key: 'source-0',
+              type: 'file',
+              status: 'matched',
+              target_id: 'd-1',
+            },
+          ],
+          review: {
+            ...review,
+            slug_collision: false,
+            token: 'after-map',
+            removals: [],
+          },
+        },
+      }),
+    );
+    await clickButton('modals.importAgent.review');
+    expect(service.planImportAgent).toHaveBeenLastCalledWith(
+      'name: Agent\n',
+      'token',
+      { sources: { 'source-0': 'd-1' }, folders: {} },
+    );
+    expect(document.querySelector('[role="checkbox"]')).toBeNull();
+    expect(document.body.textContent).not.toContain(
+      'modals.importAgent.sourceMissing:Rates',
+    );
+    await clickButton('modals.importAgent.import');
+    const { resolution } = service.importAgent.mock.calls[0][0];
+    expect(resolution.sources).toEqual({ 'source-0': 'd-1' });
+    expect(resolution.review_token).toBe('after-map');
+    expect(resolution.confirm_removals).toBeUndefined();
+  });
+
+  it('distinguishes both file entries and destination sources with the same name', async () => {
+    const warnings = ['Omitted source-0', 'Omitted source-1'];
+    await reviewUpdate({
+      target: { action: 'create', agent_id: null, matched_by: null },
+      review: { ...review, removals: [], slug_collision: false },
+      warnings: [...warnings, 'Unrelated warning'],
+      sources: ['source-0', 'source-1'].map((key, index) => ({
+        name: 'Handbook',
+        key,
+        type: 'file',
+        status: 'missing',
+        reason: 'ambiguous',
+        warning: warnings[index],
+        target_id: null,
+      })),
+    });
+    expect(document.body.textContent).toContain(
+      'modals.importAgent.sourceAmbiguous:Handbook · source-0',
+    );
+    expect(document.body.textContent).not.toContain(
+      'modals.importAgent.sourceMissing',
+    );
+    const labels = await pickOption(
+      'modals.importAgent.sourceFor:Handbook · source-0',
+      'Handbook · Europe · d-3',
+    );
+    expect(labels).not.toContain('Shared only');
+    expect(document.body.textContent).toContain(
+      'modals.importAgent.sourceAmbiguous:Handbook · source-1',
+    );
+    await pickOption(
+      'modals.importAgent.sourceFor:Handbook · source-1',
+      'Handbook · d-2',
+    );
+    expect(document.body.textContent).not.toContain('Omitted source-');
+    expect(document.body.textContent).not.toContain(
+      'modals.importAgent.sourceAmbiguous',
+    );
+    expect(document.body.textContent).toContain('Unrelated warning');
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent.mock.calls[0][0].resolution.sources).toEqual({
+      'source-0': 'd-3',
+      'source-1': 'd-2',
+    });
+  });
+
+  it.each([
+    ['modals.importAgent.inheritModel', { decision: 'inherit' }],
+    ['Team model', { decision: 'replace', model_id: 'team-1' }],
+  ])(
+    'requires a per-step decision and sends %s explicitly',
+    async (label, decision) => {
+      await reviewUpdate({
+        review: { ...review, slug_collision: false, removals: [] },
+        model_choices: [{ step_id: 'step-1', step_title: 'Answer & check' }],
+        replacement_models: [{ id: 'team-1', name: 'Team model' }],
+      });
+      await clickButton('modals.importAgent.import');
+      expect(service.importAgent).not.toHaveBeenCalled();
+      await pickOption(
+        'modals.importAgent.stepModel:Answer & check',
+        label as string,
+      );
+      await clickButton('modals.importAgent.import');
+      const { resolution } = service.importAgent.mock.calls[0][0];
+      expect(resolution.workflow_models).toEqual({ 'step-1': decision });
+      expect(resolution.confirm_removals).toBeUndefined();
+    },
+  );
+
+  it.each([
+    ['modals.importAgent.useInstanceDefault', { decision: 'inherit' }],
+    ['Team model', { decision: 'replace', model_id: 'team-1' }],
+  ])(
+    'resolves the workflow default with %s independently of a step with a similar id',
+    async (label, decision) => {
+      await reviewUpdate({
+        review: { ...review, slug_collision: false, removals: [] },
+        model_choices: [
+          { workflow_default: true },
+          { step_id: 'workflow_default', step_title: 'Answer' },
+        ],
+        replacement_models: [{ id: 'team-1', name: 'Team model' }],
+      });
+      await pickOption(
+        'modals.importAgent.stepModel:Answer',
+        'modals.importAgent.inheritModel',
+      );
+      await clickButton('modals.importAgent.import');
+      expect(service.importAgent).not.toHaveBeenCalled();
+      await pickOption(
+        'modals.importAgent.workflowDefaultModel',
+        label as string,
+      );
+      await clickButton('modals.importAgent.import');
+      const { resolution } = service.importAgent.mock.calls[0][0];
+      expect(resolution.workflow_default).toEqual(decision);
+      expect(resolution.workflow_models).toEqual({
+        workflow_default: { decision: 'inherit' },
+      });
+    },
+  );
+
+  it('keeps the key for a workflow default when the step switches to inheritance', async () => {
+    await reviewUpdate({
+      review: { ...review, slug_collision: false, removals: [] },
+      models: [{ display_name: 'Portable', status: 'create' }],
+      model_choices: [
+        { workflow_default: true, create_model: 'Portable' },
+        { step_id: 's', step_title: 'Answer', create_model: 'Portable' },
+      ],
+    });
+    const input = document.querySelector<HTMLInputElement>(
+      'input[type="password"]',
+    );
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'sk-needed');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await pickOption(
+      'modals.importAgent.stepModel:Answer',
+      'modals.importAgent.inheritModel',
+    );
+    await clickButton('modals.importAgent.import');
+    const { resolution } = service.importAgent.mock.calls[0][0];
+    expect(resolution.models).toEqual({ Portable: { api_key: 'sk-needed' } });
+    expect(resolution.workflow_default).toBeUndefined();
+    expect(resolution.workflow_models).toEqual({ s: { decision: 'inherit' } });
+  });
+
+  it('labels hosted aliases in the model picker and key fields', async () => {
+    await reviewUpdate({
+      review: { ...review, slug_collision: false, removals: [] },
+      models: [
+        { display_name: 'A & B', status: 'create', hosted_docsgpt: true },
+      ],
+      model_choices: [{ step_id: 'step', step_title: 'Answer' }],
+      replacement_models: [
+        { id: 'alias', name: 'Spare', hosted_docsgpt: true },
+      ],
+    });
+    expect(document.body.textContent).toContain(
+      'modals.importAgent.modelCustom:conversation.models.hostedAlias:A & B',
+    );
+    await pickOption(
+      'modals.importAgent.stepModel:Answer',
+      'conversation.models.hostedAlias:Spare',
+    );
+    await clickButton('modals.importAgent.import');
+    expect(
+      service.importAgent.mock.calls[0][0].resolution.workflow_models,
+    ).toEqual({
+      step: { decision: 'replace', model_id: 'alias' },
+    });
+  });
+
+  it('distinguishes steps, model choices and key fields with identical names', async () => {
+    await reviewUpdate({
+      review: { ...review, slug_collision: false, removals: [] },
+      models: [
+        { key: 'custom-model-0', display_name: 'Local', status: 'create' },
+        { key: 'custom-model-1', display_name: 'Local', status: 'create' },
+      ],
+      model_choices: [
+        { step_id: 'a', step_title: 'Answer', create_model: 'custom-model-0' },
+        { step_id: 'b', step_title: 'Answer', create_model: 'custom-model-1' },
+      ],
+      replacement_models: [
+        { id: 'team-1', name: 'Team model' },
+        { id: 'team-2', name: 'Team model' },
+      ],
+    });
+    const labels = Array.from(
+      document.querySelectorAll<HTMLInputElement>('input[type="password"]'),
+      (input) => input.labels?.[0]?.textContent,
+    );
+    expect(labels).toEqual([
+      'modals.importAgent.modelCustom:Local · custom-model-0',
+      'modals.importAgent.modelCustom:Local · custom-model-1',
+    ]);
+    expect(document.body.textContent).toContain(
+      'modals.importAgent.modelKeyAlternative:custom-model-0',
+    );
+    await pickOption(
+      'modals.importAgent.stepModel:Answer · a',
+      'Team model · team-2',
+    );
+    await pickOption(
+      'modals.importAgent.stepModel:Answer · b',
+      'Team model · team-1',
+    );
+    await clickButton('modals.importAgent.import');
+    expect(
+      service.importAgent.mock.calls[0][0].resolution.workflow_models,
+    ).toEqual({
+      a: { decision: 'replace', model_id: 'team-2' },
+      b: { decision: 'replace', model_id: 'team-1' },
+    });
+  });
+
+  it.each([
+    'import_review_stale',
+    'import_confirmation_required',
+    'import_model_resolution_required',
+  ])('drops consent and requests a fresh review after %s', async (error) => {
+    await reviewUpdate();
+    await confirmChanges();
+    service.importAgent.mockResolvedValueOnce({
+      ok: false,
+      json: async () => ({ error, message: 'Server text' }),
+    });
+    await clickButton('modals.importAgent.import');
+    expect(document.body.textContent).toContain(
+      error === 'import_model_resolution_required'
+        ? 'modals.importAgent.modelReviewRequired'
+        : 'modals.importAgent.reviewChanged',
+    );
+    expect(document.body.textContent).not.toContain('Server text');
+    await clickButton('modals.importAgent.review');
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent).toHaveBeenCalledTimes(1);
+    expect(
+      document.querySelector('[role="checkbox"]')?.getAttribute('aria-checked'),
+    ).toBe('false');
+  });
+
+  it('can resolve a missing model with its own key, including file keys named like object properties', async () => {
+    await reviewUpdate({
+      review: { ...review, slug_collision: false, removals: [] },
+      models: [
+        { key: 'constructor', display_name: 'Imported', status: 'create' },
+      ],
+      model_choices: [
+        {
+          step_id: '__proto__',
+          step_title: 'Answer',
+          create_model: 'constructor',
+        },
+      ],
+    });
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent).not.toHaveBeenCalled();
+    const input = document.querySelector<HTMLInputElement>(
+      'input[type="password"]',
+    );
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'sk-test');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await clickButton('modals.importAgent.import');
+    expect(service.importAgent.mock.calls[0][0].resolution).toMatchObject({
+      models: { constructor: { api_key: 'sk-test' } },
+      workflow_models: {},
+    });
+  });
+
+  it('does not send a spare key after switching a step to inheritance', async () => {
+    await reviewUpdate({
+      review: { ...review, slug_collision: false, removals: [] },
+      models: [{ display_name: 'Portable', status: 'create' }],
+      model_choices: [
+        {
+          step_id: '__proto__',
+          step_title: 'Answer',
+          create_model: 'Portable',
+        },
+      ],
+    });
+    const input = document.querySelector<HTMLInputElement>(
+      'input[type="password"]',
+    );
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )!.set!.call(input, 'sk-unneeded');
+      input!.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    await pickOption(
+      'modals.importAgent.stepModel:Answer',
+      'modals.importAgent.inheritModel',
+    );
+    await clickButton('modals.importAgent.import');
+    const { resolution } = service.importAgent.mock.calls[0][0];
+    expect(resolution.models).toEqual({});
+    expect(Object.entries(resolution.workflow_models)).toEqual([
+      ['__proto__', { decision: 'inherit' }],
+    ]);
+    expect(JSON.stringify(resolution)).not.toContain('sk-unneeded');
+  });
 
   const reviewMissing = async () => {
     service.planImportAgent.mockResolvedValue(

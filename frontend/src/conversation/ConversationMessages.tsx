@@ -37,10 +37,11 @@ import {
   TERMINATED_RESPONSE_PLACEHOLDER,
 } from './conversationModels';
 import { lastShownIndex } from './shownQueries';
-import { curatedErrorText } from './curatedError';
+import { CONNECTION_LOST, curatedErrorText } from './curatedError';
 import WorkspaceMismatchAction from './WorkspaceMismatchAction';
 import StreamingStatusLine from './StreamingStatusLine';
 import { pendingQuestionCall, type QuestionAction } from './questionCall';
+import type { EditConfirmation } from './useConfirmSkip';
 import { cn } from '@/lib/utils';
 
 type ConversationMessagesProps = {
@@ -54,6 +55,9 @@ type ConversationMessagesProps = {
     updated?: boolean,
     index?: number,
   ) => void;
+  editConfirmation?: EditConfirmation;
+  /** Retrying or editing starts a new run and needs a model of its own. */
+  needsModel?: boolean;
   handleFeedback?: (query: Query, feedback: FEEDBACK, index: number) => void;
   queries: Query[];
   status: Status;
@@ -90,6 +94,11 @@ type ConversationMessagesProps = {
    * the agent preview), where nothing would pick the rest up.
    */
   personRequestMode?: 'chat' | 'outside';
+  /**
+   * Keep the text a failed answer had above its error, whatever the error (a
+   * shared page, which can't read the rest back from the server).
+   */
+  keepsPartialAnswer?: boolean;
 };
 
 // The backend's code for a turn that did not fit the model's window.
@@ -134,6 +143,8 @@ const QUESTION_BUBBLE_MARGIN_BOTTOM = 'mb-3';
 export default function ConversationMessages({
   handleQuestion,
   handleQuestionSubmission,
+  editConfirmation,
+  needsModel = false,
   queries,
   status,
   handleFeedback,
@@ -149,6 +160,7 @@ export default function ConversationMessages({
   canAddToKnowledge = false,
   onKnowledgeAdded,
   personRequestMode = 'chat',
+  keepsPartialAnswer = false,
 }: ConversationMessagesProps) {
   const { t } = useTranslation();
 
@@ -415,7 +427,7 @@ export default function ConversationMessages({
             place="row"
             label={t('conversation.retry')}
             variant="ghost-muted"
-            disabled={status === 'loading'}
+            disabled={status === 'loading' || needsModel}
             onClick={() => {
               const questionToRetry = queries[index].prompt;
               handleQuestion({
@@ -434,7 +446,9 @@ export default function ConversationMessages({
         canAddToKnowledge &&
         query.errorCode === CONTEXT_LENGTH_EXCEEDED &&
         query.attachments?.length
-          ? query.attachments
+          ? query.attachments.flatMap(({ id, fileName }) =>
+              id ? { id, fileName } : [],
+            )
           : null;
       const partialResponse =
         query.response === TERMINATED_RESPONSE_PLACEHOLDER
@@ -450,6 +464,10 @@ export default function ConversationMessages({
       // and why.
       const showPartial =
         (query.errorCode === 'time_limit' && hasPartialProgress) ||
+        Boolean(query.workflow_run_id && partialResponse) ||
+        // Text a guardrail took back is already gone from the query.
+        ((keepsPartialAnswer || query.errorCode === CONNECTION_LOST) &&
+          Boolean(partialResponse)) ||
         Boolean(query.workflow?.steps.length) ||
         waitingQuestions ||
         waitingApprovals;
@@ -656,6 +674,8 @@ export default function ConversationMessages({
                         handleUpdatedQuestionSubmission={
                           handleQuestionSubmission
                         }
+                        editConfirmation={editConfirmation}
+                        needsModel={needsModel}
                         // A turn whose run waits for a person is not edited,
                         // nor any question before it: a new run would start
                         // while the request stays open in Activity, and its

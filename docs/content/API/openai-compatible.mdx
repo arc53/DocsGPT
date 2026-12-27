@@ -2,6 +2,7 @@
 title: OpenAI-Compatible API
 sidebarTitle: 🔄 OpenAI-Compatible API
 description: Connect any OpenAI-compatible client to DocsGPT Agents via /v1/chat/completions — streaming, structured output, files and images, tool calling, reasoning, and idempotent retries.
+website: /product/integrations
 lastUpdated: 2026-12-01
 ---
 
@@ -52,7 +53,7 @@ Authenticate with `Authorization: Bearer <agent_api_key>`. Every `/v1` request i
 <Callout type="warning">
 Nobody can approve a tool action through `/v1`. A tool that needs approval comes back to you as an ordinary entry in `tool_calls`, as if it were one of your own client-side tools, but a `role: "tool"` message you post back for it is not its result: the server-side tool never runs, the call is recorded as denied, and the model reads that it was not run because it needs approval. To approve server-side tools, use the native [`/api/answer` or `/stream` with `tool_actions`](/API/agent-api#tools-that-need-approval). With a **team** agent's key, a tool that needs approval is refused instead, or, when the agent asks in Activity, the turn ends waiting for someone there to answer: you get `docsgpt.waiting` (a `docsgpt` extension chunk of `"type": "waiting"` when streaming), not a `tool_calls` entry. See [Tools that need approval](/API/agent-api#tools-that-need-approval).
 
-Write actions that use the agent owner's connected accounts or saved credentials are refused unless the owner allows them in the agent's **Access Details > Changes others can make as you**. See [Letting API callers make changes](/API/agent-api#letting-api-callers-make-changes).
+Write actions that use the agent owner's connected accounts or saved credentials are refused unless the owner allows them in the agent's **Access details > Changes others can make as you**. See [Letting API callers make changes](/API/agent-api#letting-api-callers-make-changes).
 </Callout>
 
 ## Endpoints
@@ -76,13 +77,13 @@ for chunk in stream:
     print(chunk.choices[0].delta.content or "", end="", flush=True)
 ```
 
-Set `"stream_options": {"include_usage": true}` to get a chunk with `usage` (prompt, completion and total tokens, summed over every model call of the turn). It arrives just **before** the chunk that carries `finish_reason`, not after it as in OpenAI's API, so read it wherever it appears rather than only from the last chunk. Non-streaming responses always include `usage`. When the model provider reports its prompt cache, `usage` also has `prompt_tokens_details` with `cached_tokens` (prompt tokens read from the cache) and, where the provider reports it, `cache_write_tokens` (prompt tokens written to it), summed the same way.
+Set `"stream_options": {"include_usage": true}` to get a chunk with `usage` (prompt, completion and total tokens, summed over every model call of the turn, a workflow agent's nodes included). As in OpenAI's API, it comes after the chunk that carries `finish_reason`, as the last chunk before `data: [DONE]`, with an empty `choices`. Non-streaming responses always include `usage`. When the model provider reports its prompt cache, `usage` also has `prompt_tokens_details` with `cached_tokens` (prompt tokens read from the cache) and, where the provider reports it, `cache_write_tokens` (prompt tokens written to it), summed the same way.
 
 ## Sampling Parameters
 
 Standard OpenAI sampling parameters are forwarded to the model. When omitted, the agent's configured defaults apply. Supported: `temperature`, `max_tokens` (or `max_completion_tokens`), `top_p`, `frequency_penalty`, `presence_penalty`, `stop`, `seed`. When the request has `tools`, `tool_choice` and `parallel_tool_calls` are forwarded too.
 
-Options DocsGPT can't honor are rejected with HTTP `400` (`invalid_request_error`) rather than ignored: `n` other than `1`, `logprobs` set to anything but `false`, and a `stream_options` that is not an object.
+Options DocsGPT can't honor are rejected with HTTP `400` (`invalid_request_error`) rather than ignored: `n` other than `1`, `logprobs` set to anything but `false`, and a `stream_options` that is not an object. `null` is accepted for all three.
 
 ```json
 {
@@ -178,7 +179,7 @@ Each file becomes an attachment of the agent's owner, parsed like a file uploade
 - **Only what fits goes into the prompt.** Up to half of the model's context window (`ATTACHMENT_BUDGET_SHARE`) goes to the turn's files, in the order you sent them. A file that does not fit whole is shown from the start with a note saying how much is included; the rest are left out of the prompt. Images and PDFs go to models that read them natively (at most `ATTACHMENT_MAX_NATIVE_PARTS` per turn); other models get the extracted text.
 - **The model gets a list of the files.** A short manifest is added to the user message on the server: one line per file with a reference (`F1`, `F2`, ...), its size and whether it is in the prompt. Files from earlier turns of a stored conversation stay listed there.
 - **The model can read the rest itself.** When the model takes tools, the turn gets server-side tools to list, read (by token offset, by PDF page, or by the page markers of a text file such as `--- page 12 ---` lines or form feeds) and search the conversation's files, and to look at images and scanned pages on vision models. A file's text is stored for the prompt up to 100,000 tokens; beyond that, the whole extracted text (up to `ATTACHMENT_FULL_TEXT_MAX_BYTES`) is kept next to the file, so search and reads reach its last page too. They run on the server and never appear in `tool_calls` or pause your tool loop, even when you send your own tools with similar names. Their activity shows up only in `docsgpt` frames. A model without tool support is told which files were left out.
-- **Limits.** A file can be up to `UPLOAD_MAX_FILE_BYTES` (100 MB by default). A file that is larger, is a damaged image, or is a type no parser reads is removed from the request, and the manifest tells the model why it could not be read. A file that could not be stored or parsed in time stays in the request as you sent it. Remote image URLs (`https://...`) and `file_id` parts are passed through unchanged.
+- **Limits.** A file can be up to `UPLOAD_MAX_FILE_BYTES` (100 MB by default). A file that is larger, unpacks to too much data (a zip or an Office document), is a damaged image, or is a type no parser reads is removed from the request, and the manifest tells the model why it could not be read. Any other file that could not be stored or parsed, such as a damaged zip or one that takes too long, stays in the request as you sent it. Remote image URLs (`https://...`) and `file_id` parts are passed through unchanged.
 
 ### Reference mode
 
@@ -350,8 +351,8 @@ curl -X POST http://localhost:7091/v1/chat/completions \
 
 - **Opt-in** — no header means today's behavior (every request runs).
 - **Non-streaming only** — streaming replay is not supported.
-- A completed key **replays the cached body** (and status) for **24 hours**.
-- A request with a key whose first attempt is **still in flight** returns **HTTP 409**.
+- A key whose request succeeded **replays the cached body** (and status) for **24 hours**. An error is not kept: the retry runs the agent again.
+- A request with a key whose first attempt is **still in flight** returns **HTTP 409**. After 5 minutes the first attempt counts as dead, even if it is still running: the retry then runs the agent again.
 - Keys are scoped per agent and capped at **256 characters** (oversized keys are rejected).
 
 ## System Prompt Override
@@ -403,6 +404,7 @@ DocsGPT adds an optional `docsgpt` object to both requests and responses for fea
 | `conversation_id` | Continue a stored conversation (see [Continuing a conversation](#continuing-a-conversation)). A top-level `conversation_id` works too. |
 | `session_id` | Link requests into one conversation (see [Session headers](#session-headers)). |
 | `passthrough` | Values for the agent's `{{ passthrough.* }}` prompt variables, such as `{"user_id": "emp-42"}`. Kept with the conversation and shown on each turn in [Logs](/Using/analytics-and-logs). See [`passthrough`](/Agents/prompts#3-passthrough---request-parameters). |
+| `timezone` | IANA time zone, such as `"Europe/Berlin"`, for the prompt's `{{ system.local_date }}`, `{{ system.local_time }}` and `{{ system.timezone }}`. Left out, or not a known zone: UTC. Tool results that resume a stored turn don't change it: the turn goes on with the system prompt it already rendered. See [`system`](/Agents/prompts#1-system---system-metadata). |
 
 The standard OpenAI `user` field (your end user's id) arrives as `passthrough.user`, unless `docsgpt.passthrough` sets `user` itself.
 
@@ -439,3 +441,19 @@ A fallback that takes over in the middle of a stream starts its answer over, so 
 ## When to Use Native Endpoints Instead
 
 Use [`/api/answer` or `/stream`](/API/agent-api) if you need sidebar visibility control via `visibility`. To upload a file once and refer to it by id instead of sending its bytes, use the native `/api/store_attachment`; the resulting id then works in `docsgpt.attachments`.
+
+## Limits
+
+- The OpenAI-compatible API serves only `POST /v1/chat/completions` and `GET /v1/models`. It has no embeddings, legacy completions, Responses API, images, audio, files or moderation endpoints.
+- `/v1` takes only an agent API key, and one key reaches one agent: `GET /v1/models` lists that agent alone. A session token or a [personal access token](/API/personal-access-tokens) can't call `/v1`.
+- The `model` field of a `/v1` request doesn't pick a model: the agent's own model answers, and the response's `model` is the agent's name.
+- `/v1` rejects `n` other than `1`, `logprobs` set to anything but `false`, and a `stream_options` that is not an object with `400`; `null` is accepted for all three. It ignores OpenAI request fields this page doesn't list, such as `logit_bias`, `reasoning_effort` or `service_tier`. See [Sampling Parameters](#sampling-parameters).
+- `/v1` drops `system` and `developer` messages unless the agent has **Allow prompt override** on. See [System Prompt Override](#system-prompt-override).
+- On a `/v1` request that ends with a user message and doesn't continue a stored conversation, earlier messages become history as pairs of a user message and the assistant message right after it, as text: tool calls, tool results and any message outside such a pair are left out.
+- Nobody can approve a tool action through `/v1`: a `role: "tool"` message a client posts for a call that needs approval is not taken as its result, and the call is recorded as denied. See [Base URL & Auth](#base-url--auth).
+- `/v1` never asks clarifying questions: the assistant answers without asking.
+- When a client disconnects from a streamed `/v1` answer, the agent stops and saves what it wrote so far; a `/v1` stream can't be reconnected.
+- `/v1` replays a successful response for an `Idempotency-Key` only on non-streaming requests, for 24 hours, with keys of up to 256 characters. A retry sent more than 5 minutes after a first request that is still running runs the agent again. See [Idempotent Retries](#idempotent-retries).
+- `/v1` session headers link requests to a conversation only while Redis is reachable, for `V1_SESSION_TTL_SECONDS` (24 hours by default) after the last request. See [Session headers](#session-headers).
+- Conversations made through `/v1` never appear in the agent owner's sidebar.
+- A file sent inline to `/v1` can be up to `UPLOAD_MAX_FILE_BYTES` (100 MB by default); a file that is larger or unpacks to too much data, a damaged image or a type no parser reads is removed from the request, and any other file that can't be stored or parsed stays in it as sent. `file_id` parts and remote image URLs are passed on unchanged. See [Files and Images](#files-and-images).

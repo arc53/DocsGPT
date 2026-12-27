@@ -5,7 +5,6 @@ import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
-import userService from '../api/services/userService';
 import FilterSelect from '../components/FilterSelect';
 import PageToolbar from '../components/PageToolbar';
 import RoleMeta, { showsRole } from '../components/RoleMeta';
@@ -44,6 +43,10 @@ import { shownFilters, useUrlFilter } from '../hooks/useUrlFilter';
 import type { Prompt } from '../models/misc';
 import { showActionToast } from '../notifications/actionToastSlice';
 import { chatPromptDeleted, chooseChatPrompt } from '../preferences/chatPrompt';
+import {
+  fetchPromptList,
+  latestPromptList,
+} from '../preferences/preferenceApi';
 import {
   selectPrompt,
   selectToken,
@@ -171,19 +174,16 @@ export default function Prompts() {
   };
 
   // `quiet`: a reload after a change keeps the cards on screen. A list that
-  // answers after a workspace switch is the old workspace's: dropped.
+  // answers after a workspace switch is the old workspace's: dropped. One
+  // overtaken by a later load gets that load's list (`fetchPromptList`,
+  // `latestPromptList`).
   const loadPrompts = (quiet = false) => {
     if (!quiet) setLoading(true);
     const workspace = captureWorkspace();
-    return userService
-      .getPrompts(token)
-      .then((response: Response) => {
-        if (!response.ok)
-          throw new Error(`Failed to load prompts (${response.status})`);
-        return response.json();
-      })
-      .then((data: ListedPrompt[]) => {
+    return fetchPromptList<ListedPrompt>(token)
+      .then((fetched) => {
         if (!workspace.isCurrent()) return;
+        const data = latestPromptList(fetched);
         showList(Array.isArray(data) ? data : []);
         setHeldUsage({ key: '', inUse: {} });
         setLoadFailed(false);

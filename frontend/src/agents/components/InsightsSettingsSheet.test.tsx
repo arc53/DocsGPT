@@ -28,6 +28,9 @@ const service = vi.hoisted(() => ({
   getConfig: vi.fn(),
 }));
 vi.mock('../../api/services/userService', () => ({ default: service }));
+vi.mock('../../drafter/drafterApi', () => ({
+  getDrafterConfig: async () => ({ enabled: false }),
+}));
 
 import InsightsSettingsSheet from './InsightsSettingsSheet';
 
@@ -340,7 +343,17 @@ describe('InsightsSettingsSheet', () => {
     expect(save().disabled).toBe(true);
   });
 
-  it('gives a workflow its own topic list only', async () => {
+  it('shows source folders on a workflow with attached sources', async () => {
+    await render({
+      ...classic(),
+      agent_type: 'workflow',
+      sources: ['docs'],
+    });
+    expect(service.getTopicFolders).toHaveBeenCalledWith('a1', 'token');
+    expect(panel().textContent).toContain('billing');
+  });
+
+  it('gives a workflow without sources its own topic list only', async () => {
     await render({
       ...classic({ ...DEFAULT_ANALYTICS }),
       agent_type: 'workflow',

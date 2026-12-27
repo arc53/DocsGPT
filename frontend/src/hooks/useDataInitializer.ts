@@ -20,9 +20,13 @@ import {
   setAuthRequired,
   setSourceDocs,
   setSpeechAvailability,
+  setTurnLimitDefaults,
+  setWorkflowLimits,
   setVectorStore,
   vectorStoreInfo,
 } from '../preferences/preferenceSlice';
+import { turnLimitDefaults } from '../agents/turnLimits';
+import { workflowLimits } from '../agents/workflow/limits';
 import { analyticsAvailability } from '../settings/insights/useAnalyticsAvailability';
 import type { AppDispatch } from '../store';
 import {
@@ -42,7 +46,8 @@ import { loadWorkspaces, selectWorkspaceId } from '../workspace/workspaceSlice';
  * - Loading the caller's workspaces (Personal and their teams)
  * - Reading which speech features the server has switched on, and whether
  *   conversation insights are, with the insights editor's limits, and the
- *   vector store with what it can do
+ *   vector store with what it can do, and the instance's per-turn agent
+ *   limits
  *
  * The lists load again when the workspace switches; an answer from before a
  * switch is dropped.
@@ -82,6 +87,8 @@ export default function useDataInitializer(
         dispatch(setConnectorsEnabled(config?.connectors_enabled === true));
         dispatch(setAnalyticsAvailability(analyticsAvailability(config)));
         dispatch(setVectorStore(vectorStoreInfo(config)));
+        dispatch(setTurnLimitDefaults(turnLimitDefaults(config)));
+        dispatch(setWorkflowLimits(workflowLimits(config)));
         const share = Number(config?.attachment_budget_share);
         dispatch(
           setAttachmentBudgetShare(

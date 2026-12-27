@@ -105,7 +105,10 @@ export function omitService(name: string, service?: string | null): boolean {
 /** A name for an item the reader may not see: its kind and a short id. */
 export function unnamedResourceLabel(
   t: TFunction,
-  item: Pick<NamedResource, 'type' | 'id'>,
+  item: {
+    type: NamedResource['type'] | 'folder' | 'model' | 'workflow';
+    id: string;
+  },
 ): string {
   return t(`agents.form.resourceStates.unnamed.${item.type}`, {
     id: item.id.slice(0, 8),

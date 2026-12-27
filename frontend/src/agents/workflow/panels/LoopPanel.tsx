@@ -80,35 +80,40 @@ export default function LoopPanel({ node, onUpdate }: NodePanelBodyProps) {
           onChange={(e) => update({ item_variable: e.target.value })}
         />
       </FormField>
-      <div className="flex gap-3">
-        <FormField
-          labelSurface="background"
-          label={t('agents.workflow.builder.loopConcurrency')}
-          className="flex-1"
-        >
-          <Input
-            type="number"
-            min={1}
-            value={config.concurrency ?? ''}
-            onChange={(e) =>
-              update({ concurrency: parsePositive(e.target.value) })
-            }
-          />
-        </FormField>
-        <FormField
-          labelSurface="background"
-          label={t('agents.workflow.builder.loopMaxItems')}
-          className="flex-1"
-        >
-          <Input
-            type="number"
-            min={1}
-            value={config.max_items ?? ''}
-            onChange={(e) =>
-              update({ max_items: parsePositive(e.target.value) })
-            }
-          />
-        </FormField>
+      <div className="flex flex-col gap-1.5">
+        <div className="flex gap-3">
+          <FormField
+            labelSurface="background"
+            label={t('agents.workflow.builder.loopConcurrency')}
+            className="flex-1"
+          >
+            <Input
+              type="number"
+              min={1}
+              value={config.concurrency ?? ''}
+              onChange={(e) =>
+                update({ concurrency: parsePositive(e.target.value) })
+              }
+            />
+          </FormField>
+          <FormField
+            labelSurface="background"
+            label={t('agents.workflow.builder.loopMaxItems')}
+            className="flex-1"
+          >
+            <Input
+              type="number"
+              min={1}
+              value={config.max_items ?? ''}
+              onChange={(e) =>
+                update({ max_items: parsePositive(e.target.value) })
+              }
+            />
+          </FormField>
+        </div>
+        <p className="text-muted-foreground text-xs">
+          {t('agents.workflow.builder.loopConcurrencyHint')}
+        </p>
       </div>
       <FormField
         labelSurface="background"

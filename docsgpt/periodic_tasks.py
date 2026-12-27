@@ -73,6 +73,8 @@ def beat_schedule() -> dict[str, dict[str, Any]]:
         "cleanup-decision-usage": _entry(_TASKS + "cleanup_decision_usage", timedelta(hours=24)),
         "cleanup-content-scores": _entry(_TASKS + "cleanup_content_scores", timedelta(hours=24)),
         "cleanup-traces": _entry(_TASKS + "cleanup_traces", timedelta(hours=24)),
+        # Request logs (user_logs, stack_logs) past REQUEST_LOGS_RETENTION_DAYS; does nothing at 0, the default.
+        "cleanup-request-logs": _entry(_TASKS + "cleanup_request_logs", timedelta(hours=24)),
         "cleanup-orphan-memories": _entry(_TASKS + "cleanup_orphan_memories", timedelta(hours=24)),
         # Scheduler dispatcher and run-log trim.
         "dispatch-scheduled-runs": _entry(
@@ -145,5 +147,13 @@ def beat_schedule() -> dict[str, dict[str, Any]]:
     if analytics_on:
         schedule["analytics-gap-digest"] = _entry(
             _ANALYTICS_TASKS + "analytics_gap_digest", timedelta(weeks=1), expires=6 * 3600
+        )
+    # Topic discovery: embeds what the sweep labelled and regroups the agents due. It needs pgvector in the
+    # DocsGPT database, which the run checks itself (no tables, nothing to do).
+    if analytics_on and settings.ANALYTICS_DISCOVERY_ENABLED:
+        discover_every = max(300, settings.ANALYTICS_DISCOVERY_SECONDS)
+        schedule["analytics-discover-topics"] = _entry(
+            _ANALYTICS_TASKS + "analytics_discover_topics", timedelta(seconds=discover_every),
+            expires=discover_every,
         )
     return schedule

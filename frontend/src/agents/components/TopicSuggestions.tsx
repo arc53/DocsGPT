@@ -26,7 +26,7 @@ import { useDrafterConfigFor } from '../../drafter/useDrafterConfig';
 import { useDrafterSession } from '../../drafter/useDrafterSession';
 import { formatShare, joinList } from '../../settings/insights/format';
 import { formatCount } from '../../utils/dateTimeUtils';
-import { nameTaken, topicsOfKind, visibleFolders } from '../analyticsConfig';
+import { nameTaken, topicCapacity, topicsOfKind } from '../analyticsConfig';
 import type { AnalyticsConfig, TopicFolder } from '../types';
 import type { TopicDraft } from './TopicModal';
 
@@ -370,14 +370,12 @@ function Suggestions({
 
   // A name taken since the suggestions came (a topic added by hand) can't be
   // added. A hidden folder's name is free: its subject can come back as a topic.
-  const view = visibleFolders(folders ?? [], config, maxTopics);
-  const taken = [
-    ...config.topics.map((topic) => topic.name),
-    ...(folders ?? [])
-      .map((folder) => folder.name)
-      .filter((name) => !nameTaken(name, config.hidden_folders)),
-  ];
-  const isTaken = (topic: TopicSuggestion) => nameTaken(topic.name, taken);
+  const { takenNames, onePickRoom, pushesOut } = topicCapacity(
+    folders ?? [],
+    config,
+    maxTopics,
+  );
+  const isTaken = (topic: TopicSuggestion) => nameTaken(topic.name, takenNames);
   // A measured share that comes to less than one of the questions it was
   // tried on: it starts unticked and says why. An estimate, or a sample with
   // no count, starts ticked.
@@ -402,10 +400,6 @@ function Suggestions({
   const overlapping = chosen.filter((topic) => topic.overlap);
   // A limit lowered below the topics the agent has leaves no room (the
   // server keeps those it has), not less than none.
-  const onePickRoom = Math.max(
-    0,
-    maxTopics - topicsOfKind(config, false).length,
-  );
   const overlapRoom = Math.max(
     0,
     maxOverlapping - topicsOfKind(config, true).length,
@@ -415,20 +409,7 @@ function Suggestions({
   // the folders when they are loaded, else from the server's list.
   let pushed: string[];
   if (folders) {
-    const after = visibleFolders(
-      folders,
-      {
-        ...config,
-        topics: [
-          ...config.topics,
-          ...onePick.map((topic) => ({ ...topic, overlap: false })),
-        ],
-      },
-      maxTopics,
-    ).shown.map((folder) => folder.name);
-    pushed = view.shown
-      .map((folder) => folder.name)
-      .filter((name) => !after.includes(name));
+    pushed = pushesOut(onePick.length);
   } else {
     const over = Math.max(
       0,

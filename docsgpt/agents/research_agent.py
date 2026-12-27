@@ -7,8 +7,11 @@ from typing import Any, Dict, Generator, List, Optional
 
 from docsgpt import tracing
 from docsgpt.core.run_budget import is_budget_exhausted
+from docsgpt.agents.attachment_budget import _attachment_id, assign_refs
+from docsgpt.agents.attachment_context import sanitize_filename
 from docsgpt.agents.base import BaseAgent
 from docsgpt.agents.cannot_complete import cannot_complete_reason, drop_cannot_complete_marker
+from docsgpt.agents.citations import document_key
 from docsgpt.agents.tool_executor import ToolExecutor, record_refused_call, refusal_texts
 from docsgpt.agents.tools.graph_search import add_graph_search_tool
 from docsgpt.agents.tools.internal_search import add_internal_search_tool
@@ -22,14 +25,14 @@ from docsgpt.retriever.labels import UNTITLED, prompt_fields, title_withheld
 
 logger = logging.getLogger(__name__)
 
-# Defaults (can be overridden via constructor)
+# Defaults of the RESEARCH_* settings (a constructor argument overrides the setting)
 DEFAULT_MAX_STEPS = 6
 DEFAULT_MAX_SUB_ITERATIONS = 5
 DEFAULT_TIMEOUT_SECONDS = 300  # 5 minutes
 DEFAULT_TOKEN_BUDGET = 100_000
 DEFAULT_PARALLEL_WORKERS = 3
 
-# Adaptive depth caps per complexity level
+# Adaptive depth caps per complexity level at DEFAULT_MAX_STEPS; they scale with the agent's max_steps
 COMPLEXITY_CAPS = {
     "simple": 2,
     "moderate": 4,
@@ -52,6 +55,14 @@ CLARIFICATION_PROMPT = _load_prompt("clarification.txt")
 PLANNING_PROMPT = _load_prompt("planning.txt")
 STEP_PROMPT = _load_prompt("step.txt")
 SYNTHESIS_PROMPT = _load_prompt("synthesis.txt")
+
+# The step ranges planning.txt gives per complexity at DEFAULT_MAX_STEPS; _planning_prompt rewrites them to the
+# agent's scaled caps, so the default sends the file unchanged
+_PLANNING_RANGES = {
+    "simple": ("with 1-2 focused searches", "1-2"),
+    "moderate": ("Needs 3-4 searches", "3-4"),
+    "complex": ("Requires 5-6 searches", "5-6"),
+}
 
 
 def _phase_span(phase: str, **attributes: Any) -> Any:
@@ -76,11 +87,17 @@ class CitationManager:
         self._counter = 0
 
     def add(self, doc: Dict) -> int:
-        """Register a source, return its citation number. Deduplicates by source."""
-        source = doc.get("source", "")
-        title = doc.get("title", "")
+        """Give each document one reference across research steps.
+
+        Args:
+            doc: A retrieved passage with its source and document identity.
+
+        Returns:
+            The number of the first passage from this document, preserving its link state.
+        """
+        key = document_key(doc)
         for num, existing in self.citations.items():
-            if existing.get("source") == source and existing.get("title") == title:
+            if key.matches(document_key(existing)):
                 return num
         self._counter += 1
         self.citations[self._counter] = doc
@@ -140,26 +157,45 @@ class ResearchAgent(BaseAgent):
         self,
         retriever_config: Optional[Dict] = None,
         wiki_config: Optional[Dict] = None,
-        max_steps: int = DEFAULT_MAX_STEPS,
-        max_sub_iterations: int = DEFAULT_MAX_SUB_ITERATIONS,
-        timeout_seconds: int = DEFAULT_TIMEOUT_SECONDS,
-        token_budget: int = DEFAULT_TOKEN_BUDGET,
+        max_steps: Optional[int] = None,
+        max_sub_iterations: Optional[int] = None,
+        timeout_seconds: Optional[int] = None,
+        token_budget: Optional[int] = None,
         parallel_workers: int = DEFAULT_PARALLEL_WORKERS,
         *args,
         **kwargs,
     ):
+        """Build the agent; a budget left as None takes its instance setting.
+
+        Args:
+            retriever_config: The agent's retrieval settings.
+            wiki_config: The agent's wiki settings.
+            max_steps: Research steps for a complex question (``RESEARCH_MAX_STEPS``).
+            max_sub_iterations: Tool-call rounds per step (``RESEARCH_MAX_STEP_ROUNDS``).
+            timeout_seconds: Wall-clock seconds for the research (``RESEARCH_TIMEOUT_SECONDS``).
+            token_budget: Tokens for the research (``RESEARCH_TOKEN_BUDGET``).
+            parallel_workers: Steps researched at once.
+            *args: Passed to :class:`BaseAgent`.
+            **kwargs: Passed to :class:`BaseAgent`.
+        """
+        from docsgpt.core.settings import settings
+
         super().__init__(*args, **kwargs)
         self.retriever_config = retriever_config or {}
         self.wiki_config = wiki_config or {}
-        self.max_steps = max_steps
-        self.max_sub_iterations = max_sub_iterations
-        self.timeout_seconds = timeout_seconds
-        self.token_budget = token_budget
+        self.max_steps = int(settings.RESEARCH_MAX_STEPS if max_steps is None else max_steps)
+        self.max_sub_iterations = int(
+            settings.RESEARCH_MAX_STEP_ROUNDS if max_sub_iterations is None else max_sub_iterations
+        )
+        self.timeout_seconds = int(settings.RESEARCH_TIMEOUT_SECONDS if timeout_seconds is None else timeout_seconds)
+        self.token_budget = int(settings.RESEARCH_TOKEN_BUDGET if token_budget is None else token_budget)
         self.parallel_workers = parallel_workers
         self.citations = CitationManager()
         self._start_time: float = 0
         self._tokens_used: int = 0
         self._last_token_snapshot: int = 0
+        # Names of this turn's files an attachment control withheld, for the report to mention.
+        self._withheld_names: List[str] = []
 
     # ------------------------------------------------------------------
     # Budget & timeout helpers
@@ -172,6 +208,46 @@ class ResearchAgent(BaseAgent):
         step and in the final report, so a shared registry would only make
         the tools' labels disagree with it.
         """
+
+    def _complexity_cap(self, complexity: str) -> int:
+        """Return how many planned steps a question of ``complexity`` may run.
+
+        ``COMPLEXITY_CAPS`` holds the caps at ``DEFAULT_MAX_STEPS``; they scale in proportion to ``max_steps``, so
+        the default gives 2, 4 and 6 and a higher setting gives a complex question more steps. An unknown
+        complexity gets ``max_steps``.
+
+        Args:
+            complexity: The planner's assessment: simple, moderate or complex.
+
+        Returns:
+            The cap, from 1 to ``max_steps``.
+        """
+        base = COMPLEXITY_CAPS.get(complexity)
+        if base is None:
+            return self.max_steps
+        scaled = round(base * self.max_steps / DEFAULT_MAX_STEPS)
+        return max(1, min(scaled, self.max_steps))
+
+    def _planning_prompt(self) -> str:
+        """Return the planning prompt with each complexity's step range taken from the scaled caps.
+
+        A level's range runs from one above the previous level's cap to its own cap (simple starts at 1), so the
+        default ``max_steps`` sends ``planning.txt`` unchanged (1-2, 3-4, 5-6) and a higher setting asks the
+        planner for the steps it may now run. A range that collapses to one number is written as that number.
+
+        Returns:
+            The planning system prompt.
+        """
+        prompt = PLANNING_PROMPT
+        low = 1
+        for level in ("simple", "moderate", "complex"):
+            cap = self._complexity_cap(level)
+            low = min(low, cap)
+            span = f"{low}-{cap}" if low < cap else str(cap)
+            default_text, default_span = _PLANNING_RANGES[level]
+            prompt = prompt.replace(default_text, default_text.replace(default_span, span), 1)
+            low = cap + 1
+        return prompt
 
     def _is_timed_out(self) -> bool:
         return (time.monotonic() - self._start_time) >= self.timeout_seconds
@@ -332,7 +408,28 @@ class ResearchAgent(BaseAgent):
 
         self._add_attachments_tool(tools_dict)
         self._prepare_tools(tools_dict)
+        # Not in a workflow's step: the run checked its files, which come here without their text.
+        if self.attachment_planning:
+            self._withhold_attachments()
         return tools_dict
+
+    def _withhold_attachments(self) -> None:
+        """Keep a file an attachment control blocks from the research steps and from the report.
+
+        No plan is made of the files here: the steps open them with the attachments tool, and the report's
+        request carries ``self.attachments``.
+        """
+        self._screen_attachments()
+        withheld = self.withheld_attachments
+        if self._attachments_tool_config:
+            self._attachments_tool_config["withheld_refs"] = [
+                file.ref for file in assign_refs(self.attachments, self.earlier_attachments)
+                if withheld.intersection(file.attachment_ids)
+            ]
+        self._withheld_names = [
+            sanitize_filename(a.get("filename")) for a in self.attachments if _attachment_id(a) in withheld
+        ]
+        self.attachments = [a for a in self.attachments if _attachment_id(a) not in withheld]
 
     # ------------------------------------------------------------------
     # Phase 0: Clarification
@@ -441,7 +538,7 @@ class ResearchAgent(BaseAgent):
         Returns (steps, complexity) where complexity is simple/moderate/complex.
         """
         messages = [
-            {"role": "system", "content": PLANNING_PROMPT},
+            {"role": "system", "content": self._planning_prompt()},
             {"role": "user", "content": question},
         ]
 
@@ -468,8 +565,7 @@ class ResearchAgent(BaseAgent):
                 steps = plan_data
 
             # Adaptive depth: cap steps based on assessed complexity
-            cap = COMPLEXITY_CAPS.get(complexity, self.max_steps)
-            cap = min(cap, self.max_steps)
+            cap = self._complexity_cap(complexity)
             steps = steps[:cap]
 
             logger.info(
@@ -860,9 +956,15 @@ class ResearchAgent(BaseAgent):
         synthesis_prompt = synthesis_prompt.replace("{findings}", findings)
         synthesis_prompt = synthesis_prompt.replace("{references}", references)
 
+        request = f"Please write the research report for: {question}"
+        if self._withheld_names:
+            request += (
+                "\n\nThese attached files were withheld by a content policy; tell the user they could not be used: "
+                f"{', '.join(self._withheld_names)}."
+            )
         messages = [
             {"role": "system", "content": synthesis_prompt},
-            {"role": "user", "content": f"Please write the research report for: {question}"},
+            {"role": "user", "content": request},
         ]
 
         from docsgpt.activity.flags import check_stream

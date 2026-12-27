@@ -143,6 +143,32 @@ def user_can_access_conversation(
     return _shared_row_for(conn, conversation_id, share_token) is not None
 
 
+def agent_key_reads_conversation(conn, conversation_id: str, principal: Principal) -> bool:
+    """Whether an agent-scoped principal's key may read what a conversation produced.
+
+    The same rule as continuing the conversation with the key: a promptable
+    share link hands its key to everyone who opens it, so that key reads only
+    hidden conversations.
+
+    Args:
+        conn: Open connection.
+        conversation_id: The conversation's UUID.
+        principal: The agent-scoped caller.
+
+    Returns:
+        False also for a conversation that doesn't exist.
+    """
+    # Lazy: the sharing package registers its routes on import.
+    from docsgpt.api.user.sharing.snapshot import key_may_use_conversation
+
+    agent = AgentsRepository(conn).get_by_id(str(principal.agent_id))
+    row = conn.execute(
+        text("SELECT agent_id, api_key, visibility FROM conversations WHERE id = CAST(:id AS uuid)"),
+        {"id": str(conversation_id)},
+    ).mappings().first()
+    return bool(agent and row) and key_may_use_conversation(conn, dict(row), agent.get("key"), agent["id"])
+
+
 def authorize_artifact(
     conn,
     artifact: dict,
@@ -174,6 +200,8 @@ def authorize_artifact(
         req_conv = args.get("conversation_id")
         parent = artifact.get("conversation_id")
         if not req_conv or parent is None or str(parent) != str(req_conv):
+            return False
+        if not agent_key_reads_conversation(conn, str(parent), principal):
             return False
         return ArtifactsRepository(conn).artifact_in_agent_scope(
             str(artifact.get("id")), str(principal.agent_id)

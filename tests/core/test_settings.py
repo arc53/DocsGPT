@@ -7,6 +7,7 @@ tracks the definitions.
 """
 
 import logging
+import os
 import types
 import typing
 import warnings
@@ -363,12 +364,53 @@ class TestCrossFieldRules:
             Settings.model_validate({**values, "ANALYTICS_BACKFILL_DAYS": 31})
         assert len(caplog.records) == 2, "a different mismatch is news"
 
+    def test_trend_weeks_fit_in_retention(self, caplog, monkeypatch):
+        """The week and its baseline must be kept to compare: a set value is cut with a warning, the default quietly."""
+        monkeypatch.setattr("docsgpt.core.settings.analytics._WARNED_BACKFILL_CUTS", set())
+        with caplog.at_level(logging.WARNING, logger="docsgpt.core.settings.analytics"):
+            quiet = Settings.model_validate({"ANALYTICS_RETENTION_DAYS": 42})
+        assert quiet.ANALYTICS_TREND_WEEKS == 5 and caplog.text == ""
+        with caplog.at_level(logging.WARNING, logger="docsgpt.core.settings.analytics"):
+            cut = Settings.model_validate({"ANALYTICS_RETENTION_DAYS": 42, "ANALYTICS_TREND_WEEKS": 8})
+        assert cut.ANALYTICS_TREND_WEEKS == 5
+        assert "ANALYTICS_TREND_WEEKS (8) does not fit in ANALYTICS_RETENTION_DAYS (42)" in caplog.text
+        assert Settings.model_validate({"ANALYTICS_RETENTION_DAYS": 7}).ANALYTICS_TREND_WEEKS == 2
+        assert Settings.model_validate({}).ANALYTICS_TREND_WEEKS == 8
+
+    def test_discovery_defaults_to_the_registrys_granite(self):
+        from docsgpt.vectorstore.model_registry import GRANITE_311M
+
+        assert Settings.model_validate({}).ANALYTICS_DISCOVERY_MODEL == GRANITE_311M.name
+
     def test_validation_errors_do_not_echo_the_value(self):
         """A secret in the environment must not land in a startup traceback or a log."""
         with pytest.raises(ValidationError) as exc:
             Settings.model_validate({"ANALYTICS_RETENTION_DAYS": "sk-secret-value-123"})
         assert "ANALYTICS_RETENTION_DAYS" in str(exc.value)
         assert "sk-secret-value-123" not in str(exc.value)
+
+
+@pytest.mark.unit
+class TestLinearSyncCaps:
+    def test_linear_sync_caps_keep_their_defaults(self, monkeypatch):
+        caps = {"LINEAR_MAX_ISSUES", "LINEAR_MAX_DOCUMENTS", "LINEAR_MAX_COMMENTS", "LINEAR_MAX_PAGES"}
+        # Settings match environment names case-insensitively, so clear every spelling.
+        for key in [key for key in os.environ if key.upper() in caps]:
+            monkeypatch.delenv(key)
+        defaults = Settings.model_validate({})
+        assert (defaults.LINEAR_MAX_ISSUES, defaults.LINEAR_MAX_DOCUMENTS, defaults.LINEAR_MAX_COMMENTS) == (
+            500, 100, 100,
+        )
+        assert defaults.LINEAR_MAX_PAGES == 250
+
+    @pytest.mark.parametrize(
+        "name", ["LINEAR_MAX_ISSUES", "LINEAR_MAX_DOCUMENTS", "LINEAR_MAX_COMMENTS", "LINEAR_MAX_PAGES"],
+    )
+    def test_linear_sync_caps_stay_bounded(self, name):
+        """A sync is a full read, so a Linear cap cannot be switched off with 0."""
+        with pytest.raises(ValidationError, match=name):
+            Settings.model_validate({name: 0})
+        assert getattr(Settings.model_validate({name: 7}), name) == 7
 
 
 @pytest.mark.unit

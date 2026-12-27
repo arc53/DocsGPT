@@ -2,7 +2,8 @@
 title: The Decision Model
 sidebarTitle: 🧭 Decision Model
 description: The small model some DocsGPT features ask typed questions about a message or a chunk, where it runs (the API process, the opt-in decider, a Mac's GPU, vLLM), and why it downloads nothing until a feature is turned on.
-lastUpdated: 2026-10-21
+website: /product/models
+lastUpdated: 2026-12-15
 ---
 
 # The Decision Model
@@ -41,7 +42,7 @@ Where it runs:
 | A Mac, fast | A native `decide-server` on the Mac's GPU: see [On a Mac's GPU](#on-a-macs-gpu). |
 | An NVIDIA GPU | vLLM: see [On an NVIDIA GPU](#on-an-nvidia-gpu). |
 
-If a call cannot be answered (the model is off, loading, busy or unreachable), the feature falls back to what it does without it, so a missing model never fails a request. A workflow's [AI decision](#workflow-ai-decisions) is the exception: it has nothing to fall back to, so its node fails.
+If a call cannot be answered (the model is off, loading, busy or unreachable), the feature falls back to what it does without it, so a missing model doesn't fail a request. There are two exceptions. A workflow's [AI decision](#workflow-ai-decisions) has nothing to fall back to, so its node fails. And on an agent with **Continue if a check fails** turned off, a [prompt-injection control](/Agents/guardrails#when-a-check-cannot-run) set to block or redact stops the turn when the model can't score the message, and withholds a tool result, document or file it can't score.
 
 ### Celery workers
 
@@ -288,3 +289,31 @@ A running server reports what its API process sees at `GET /api/admin/decisions`
 - `features` has, per feature, its configured `mode`, what it does now as `effective` (`off` or `on`), `predicted_s`, `budget_s` and `reason`. `rag_rerank` is `on` while `DECISION_RELEVANCE_ENABLED` is set, predicted for one call over 20 chunks (best-window passages where the model runs on a CPU, whole chunks elsewhere), and its `budget_s` is the call's deadline: `DECISION_RELEVANCE_CPU_TIMEOUT` where the model runs on a CPU, else `DECISION_RELEVANCE_TIMEOUT`. `injection_input` is `on` while `DECISION_INJECTION_ENABLED` is set, predicted for one check on a user message, and its `budget_s` is the default guardrail stage deadline (2 s). `analytics_turn` is `on` while `DECISION_ANALYTICS_ENABLED` is set, predicted for one analytics turn, and its `budget_s` is `DECISION_ANALYTICS_TIMEOUT` (300 s).
 
 The public `/api/config` carries four booleans and nothing about timings: `decision_available`, `decision_relevance_enabled` (`DECISION_RELEVANCE_ENABLED` and the model available), `decision_injection_enabled` (`DECISION_INJECTION_ENABLED` and the model available) and `decision_analytics_enabled` (`DECISION_ANALYTICS_ENABLED` and the model available), with `analytics_max_topics` and `analytics_max_overlapping_topics`, the limits the agent editor shows. The source settings show the relevance controls only while the second is true, and the agent editor and Logs show the analytics controls only while the fourth is; reading them never loads or times the model. Admin → Guardrails and Admin → Defaults show the prompt-injection model's measured cost on this server (`predicted_input_s`), read the same way.
+
+## Limits
+
+- The decision model is used only by prompt-injection scoring, Relevance, conversation analytics (Insights labels, and the measured share of suggested topics) and the workflow AI decision. It is not a chat model: it never writes text, and it can't answer a chat or be an agent's model.
+- Prompt-injection scoring, Relevance and conversation analytics each stay off until the operator turns on its switch in `.env`; an agent or a source can't turn the model on by itself. A workflow AI decision has no switch: a workflow with one uses the model whenever it runs. See [Turning features on](#turning-features-on).
+- When the decision model can't answer (off, loading, busy or unreachable), Relevance and analytics carry on without it. A prompt-injection control then reports the text as not evaluated, which has an effect only for a control that blocks or redacts on an agent whose guardrails fail closed: a message it can't score ends the turn, and a tool result, document or file it can't score is withheld.
+- A workflow AI decision has no fallback, to a chat model or otherwise: it waits up to 30 seconds for the decision model, the first load included, and the step fails when no answer comes or the model is off. See [Workflow AI decisions](#workflow-ai-decisions).
+- The decision model reads at most 2,048 tokens of input at a time and cuts the rest, so a workflow AI decision sees only the start of a longer text. The prompt-injection check reads a longer text in several windows instead; see [Long text](/Agents/guardrails#long-text).
+- By default the decision model runs on the CPU inside the API process, and each API replica loads its own copy. Celery workers never load it: they call the API process, and a worker without `INTERNAL_KEY` gets no answers. See [Celery workers](#celery-workers).
+- Docker on a Mac runs the decision model on the CPU only. A Mac's GPU is used only by a native `docsgpt decide-server --device mps`, which needs the `decisions-torch` extra that no pre-built image has; see [On a Mac's GPU](#on-a-macs-gpu).
+- The bundled NVIDIA GPU runtime is vLLM, which needs an amd64 host with the NVIDIA Container Toolkit; see [On an NVIDIA GPU](#on-an-nvidia-gpu).
+- Relevance on a CPU scores 256 tokens of each chunk (its start and the window that shares the most words with the query, `DECISION_RELEVANCE_CPU_PASSAGE_TOKENS`), not the whole chunk, and waits at most `DECISION_RELEVANCE_CPU_TIMEOUT` (30 seconds). Past the deadline the answer keeps the retriever's order. One relevance call scores at most `DECISION_RELEVANCE_MAX_PASSAGES` (100) chunks.
+- On a CPU, the prompt-injection check scores no retrieved document or attached file during the turn (`GUARDRAILS_INJECTION_LIVE_ITEMS=auto` resolves to 0 there at the default 2-second check timeout): one without a cached score is scored in the background for the next turn that retrieves it. See [Prompt injection on a CPU](#prompt-injection-on-a-cpu).
+- Conversation analytics runs only in the background, on the worker's `analytics` queue every 5 minutes by default (`ANALYTICS_SWEEP_SECONDS`), and under steady chat load on a CPU its labels fall behind. See [Conversation analytics](#conversation-analytics).
+- The decision model doesn't load when the process has less free memory than `DECISION_MIN_FREE_MB` (1,200 MB for v0.3 and v0.2, 3,200 MB for v0.1).
+- In Kubernetes, the API keeps the decision model in an `emptyDir` and downloads it again whenever its pod is recreated, unless the decider is turned on or `DECISION_MODEL_PATH` points at a mounted copy.
+- Decision-model calls never count toward users' token or cost limits.
+- An answer's metadata keeps at most 64 decision entries and counts the rest in `dropped`.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `DECISION_MODE` | unset (`api` with `DECISION_BASE_URL`, else `local`) | `none` turns the model off everywhere. |
+| `DECISION_RELEVANCE_TIMEOUT` | `2` | Seconds a relevance call may take where the model runs on a GPU; past it the retriever's order is kept. |
+| `DECISION_RELEVANCE_CPU_TIMEOUT` | `30` | The same deadline where the model runs on a CPU. |
+| `DECISION_RELEVANCE_MAX_PASSAGES` | `100` | Most chunks one relevance call scores; later candidates are not considered. |
+| `DECISION_ANALYTICS_TIMEOUT` | `300` | Seconds one analytics call may take; the states answered by then are kept. |
+| `DECISION_BACKGROUND_SHARE` | `0.25` | Largest share of the time background work (analytics, scans) may keep the CPU busy; interactive calls are never throttled. |
+| `DECISION_MIN_FREE_MB` | unset (the model's own figure) | Free memory below which the model is not loaded. |

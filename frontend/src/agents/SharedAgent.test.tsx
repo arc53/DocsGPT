@@ -22,6 +22,7 @@ vi.mock('react-router-dom', () => ({
 // The composer as the page drives it: what it was handed, and its submit.
 type ComposerProps = {
   placeholder?: string;
+  confirmSend?: (send: () => void) => void;
   onSubmit: (text: string) => void;
   queuedQuestion?: string | null;
   onQueuedQuestionConsumed?: () => void;
@@ -109,7 +110,9 @@ vi.mock('../components/ArtifactPanel', () => ({
 }));
 vi.mock('./SharedAgentCard', () => ({ default: () => null }));
 vi.mock('../conversation/conversationSlice', () => ({
+  NOT_PENDING_CODE: 'tool_call_not_pending',
   addQuery: vi.fn(),
+  expireToolPause: vi.fn(),
   decideToolCall: vi.fn((args: unknown) => ({ type: 'decideToolCall', args })),
   fetchAnswer: vi.fn(),
   resendQuery: vi.fn(),
@@ -230,18 +233,19 @@ describe('SharedAgent', () => {
     expect(panel?.closest('[role="dialog"]')).not.toBeNull();
   });
 
+  const file = (status: Attachment['status']): Attachment => ({
+    id: 'a1',
+    fileName: 'rates.pdf',
+    progress: status === 'completed' ? 100 : 40,
+    status,
+    taskId: 't1',
+    attachmentId: 'att-1',
+  });
+
   // Sending now would go without the file still uploading; the composer's
   // armed send waits for it instead.
   it('queues a starter into the composer while a file uploads, then sends it', async () => {
     const question = 'Which carriers renew this month?';
-    const file = (status: Attachment['status']): Attachment => ({
-      id: 'a1',
-      fileName: 'rates.pdf',
-      progress: status === 'completed' ? 100 : 40,
-      status,
-      taskId: 't1',
-      attachmentId: 'att-1',
-    });
     const props = () => composer.props as ComposerProps;
     redux.values.set(selectAttachments, [file('uploading')]);
     getSharedAgent.mockResolvedValue({
@@ -343,6 +347,7 @@ describe('SharedAgent', () => {
             action_name: 'ask_user',
             arguments: {},
             status: 'awaiting_answer',
+            expires_at: '2099-06-01T10:11:12.123456+00:00',
             questions: [{ id: 'q1', text: 'Size?', options: [] }],
           },
         ],
@@ -383,6 +388,32 @@ describe('SharedAgent', () => {
       });
       expect(addQuery).not.toHaveBeenCalled();
       expect(fetchAnswer).not.toHaveBeenCalled();
+    });
+
+    it('guards a new message with files while a question is pending', async () => {
+      redux.values.set(selectQueries, waiting);
+      redux.values.set(selectAttachments, [file('completed')]);
+      await load();
+      const props = composer.props as ComposerProps;
+      expect(props.confirmSend).toBeDefined();
+      await act(async () =>
+        props.confirmSend!(() => props.onSubmit('New task')),
+      );
+      expect(fetchAnswer).not.toHaveBeenCalled();
+      expect(document.body.textContent).toContain(
+        'conversation.toolApproval.skipWarning',
+      );
+      const confirm = Array.from(document.querySelectorAll('button')).find(
+        (button) =>
+          button.textContent === 'conversation.toolApproval.sendAnyway',
+      );
+      await act(async () => confirm!.click());
+      expect(fetchAnswer).toHaveBeenCalledWith(
+        expect.objectContaining({
+          question: 'New task',
+          skipPauseExpiresAt: waiting[0].tool_calls[0].expires_at,
+        }),
+      );
     });
 
     it('starts a new turn when nothing waits', async () => {

@@ -5,6 +5,7 @@ import uuid
 from unittest.mock import MagicMock, patch
 
 import pytest
+from flask.testing import FlaskClient
 
 # Static IDs
 _CONV_ID = "507f1f77bcf86cd799439011"
@@ -23,7 +24,6 @@ def mock_stream_processor():
         processor.agent_config = {}
         processor.agent_id = _AGENT_ID
         processor.is_shared_usage = False
-        processor.shared_token = None
         processor.model_id = "gpt-4"
         processor.build_agent.return_value = MagicMock()
         MockProcessor.return_value = processor
@@ -184,19 +184,47 @@ class TestAnswerResourcePost:
         # about retryability.
         assert body["error"] != "An error occurred processing your request"
 
-    def test_mixed_up_tool_actions_return_400_with_the_problem(
-        self, answer_client, mock_stream_processor, caplog,
-    ):
-        """A resume whose actions don't fit its calls is the client's mistake, not a 500."""
+    def test_an_unavailable_agent_returns_403_with_its_code(self, answer_client, mock_stream_processor):
+        from docsgpt.api.answer.services.stream_processor import (
+            AGENT_UNAVAILABLE_CODE,
+            AGENT_UNAVAILABLE_MESSAGE,
+            AgentUnavailableError,
+        )
+
+        mock_stream_processor.build_agent.side_effect = AgentUnavailableError()
+        with patch("docsgpt.api.answer.routes.answer.AnswerResource.validate_request", return_value=None):
+            response = answer_client.post("/api/answer", json={"question": "Hello", "agent_id": "a1"})
+        assert response.status_code == 403
+        assert response.get_json() == {"error": AGENT_UNAVAILABLE_MESSAGE, "code": AGENT_UNAVAILABLE_CODE}
+
+    def test_missing_chat_model_offers_a_remedy(self, answer_client, mock_stream_processor):
+        from docsgpt.llm.llm_creator import ModelNotAvailableError
+
+        mock_stream_processor.build_agent.side_effect = ModelNotAvailableError("private-model-id")
+        with patch("docsgpt.api.answer.routes.answer.AnswerResource.validate_request", return_value=None):
+            response = answer_client.post("/api/answer", json={"question": "Hello"})
+        assert response.status_code == 400
+        payload = response.get_json()
+        assert payload["code"] == "model_unavailable"
+        assert "Choose" in payload["error"] and "administrator" in payload["error"]
+        assert "private-model-id" not in payload["error"]
+
+    @pytest.mark.parametrize("code", ["invalid_tool_actions", "resume_model_unavailable"])
+    def test_resume_refusal_returns_the_problem(
+        self, answer_client: FlaskClient, mock_stream_processor: MagicMock, caplog: pytest.LogCaptureFixture, code: str,
+    ) -> None:
+        """The client gets a safe reason to retry a pause that still waits."""
         from docsgpt.api.answer.services.continuation_service import (
             InvalidToolActionsError,
+            ResumeModelUnavailableError,
         )
 
-        problem = "A question call takes an answer or skipped, not a decision or a result."
-        mock_stream_processor.resume_from_tool_actions.side_effect = (
-            InvalidToolActionsError(problem)
+        refusal = (
+            ResumeModelUnavailableError()
+            if code == "resume_model_unavailable"
+            else InvalidToolActionsError("A question call takes an answer or skipped.")
         )
-
+        mock_stream_processor.resume_from_tool_actions.side_effect = refusal
         with patch(
             "docsgpt.api.answer.routes.answer.AnswerResource.validate_request",
             return_value=None,
@@ -212,7 +240,7 @@ class TestAnswerResourcePost:
             )
 
         assert resp.status_code == 400
-        assert resp.get_json() == {"error": problem, "code": "invalid_tool_actions"}
+        assert resp.get_json() == {"error": refusal.message, "code": code}
         # No traceback on the ERROR channel for a bad request.
         assert not caplog.records
 

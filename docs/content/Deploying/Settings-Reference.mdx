@@ -2,7 +2,7 @@
 title: Settings Reference
 sidebarTitle: 📖 Settings Reference
 description: Every DocsGPT setting, grouped by domain, with its type, default and purpose.
-lastUpdated: 2026-12-09
+lastUpdated: 2026-12-16
 ---
 
 {/* GENERATED FILE. Do not edit by hand: run `python -m docsgpt.core.settings.reference --write`. */}
@@ -525,7 +525,7 @@ Bearer key sent to `DECISION_BASE_URL`, and only there. Unset sends no key; `INT
 
 Type `str`, default unset.
 
-Decision model repository. Unset follows the runtime: arc53/arc-decide-0.4b-v0.2 on ONNX, arc53/arc-decide-0.6b-v0.1 on vLLM; a `decide` server answers with the model it reports.
+Decision model repository: arc53/arc-decide-0.4b-v0.3 when unset, on every runtime; arc53/arc-decide-0.4b-v0.2 and arc53/arc-decide-0.6b-v0.1 can still be chosen. A `decide` server answers with the model it reports.
 
 ### `DECISION_MODEL_REVISION`
 
@@ -591,7 +591,7 @@ Seconds before a failed download or load of the decision model is retried.
 
 Type `int`, default unset, must be `>= 0`.
 
-Refuse to load the decision model with less free memory than this, in MB. Unset uses the model's own figure: 1200 for v0.2 (it peaks under 1 GB).
+Refuse to load the decision model with less free memory than this, in MB. Unset uses the model's own figure: 1200 for v0.3 and v0.2 (they peak under 1 GB), 3200 for v0.1.
 
 ### `DECISION_HOT_TIMEOUT`
 
@@ -603,7 +603,7 @@ Default deadline, in seconds, of a decision someone is waiting for.
 
 Type `float`, default `120.0`, must be `> 0`.
 
-Default deadline, in seconds, of a background decision.
+Default deadline, in seconds, of a background decision; the analytics sweep has its own (`DECISION_ANALYTICS_TIMEOUT`).
 
 ### `DECISION_MAX_BATCH_STATES`
 
@@ -689,6 +689,12 @@ Type `bool`, default `false`.
 
 Let the decision model label stored conversations in the background (answer status, docs gaps, reactions, frustration, requests for a person, goal met, topics and custom tags) for the Analytics and Logs pages. While false the sweep does nothing and the UI says how to turn it on. While true, the worker labels conversations without an agent and those of every agent whose analytics setting is on, calling the model at background priority, and the API process (or the decide server) loads the model at start.
 
+### `DECISION_ANALYTICS_TIMEOUT`
+
+Type `float`, default `300.0`, must be `> 0`.
+
+Deadline, in seconds, of one analytics call (up to `ANALYTICS_BATCH_STATES` states, about four turns); the states answered by then are kept. Background work runs at most `DECISION_BACKGROUND_SHARE` of the time, so on a CPU a call takes about four times its compute: with arc53/arc-decide-0.4b-v0.3 a turn is about 15 s of compute on 4 vCPU of a Xeon 8280, so four turns take about 240 s.
+
 ### `DECISION_RELEVANCE_ENABLED`
 
 Type `bool`, default `false`.
@@ -723,13 +729,19 @@ Most chunks one relevance call scores; later candidates are not considered.
 
 Type `float`, default `2.0`, must be `> 0`.
 
-Deadline, in seconds, of one relevance call; past it the retrieval returns what it would without the model.
+Deadline, in seconds, of one relevance call where the model runs on a GPU (vLLM, a decide server on `mps` or `cuda`); past it the retrieval returns what it would without the model. On a CPU the deadline is `DECISION_RELEVANCE_CPU_TIMEOUT`.
+
+### `DECISION_RELEVANCE_CPU_TIMEOUT`
+
+Type `float`, default `30.0`, must be `> 0`.
+
+Deadline, in seconds, of one relevance call where the model runs on a CPU (in the API process, the decider or another ONNX decide server); past it the retrieval returns what it would without the model. It covers the default 20 candidates in best-window passages on 4 dedicated vCPU (about 14 s on AMD Zen 4; 41 s on 4 shared vCPU); lower it to keep answers fast and let slower calls fall back.
 
 ### `DECISION_RELEVANCE_CPU_PASSAGE_TOKENS`
 
 Type `int`, default `256`, must be `>= 128` and `<= 2048`.
 
-Where the decision model runs on a CPU, each chunk is scored on its first 64 tokens plus the window sharing the most words with the query, this many tokens in all; GPU and API-mode servers score whole chunks.
+Where the decision model runs on a CPU, each chunk is scored on its first 64 tokens plus the window sharing the most words with the query, this many tokens in all; GPU servers score whole chunks. 2048 scores whole chunks on a CPU too, about four times slower.
 
 
 ## Conversation analytics
@@ -758,7 +770,7 @@ Seconds one sweep may spend starting decision-model calls; shorter than the inte
 
 Type `int`, default `16`, must be `>= 1` and `<= 64`.
 
-States per decision-model call, about four turns: around 25 s of compute on 4 vCPU, within the background deadline at the default share. Never more than DECISION_MAX_BATCH_STATES; below a message's states (up to four), a message is split across calls.
+States per decision-model call, about four turns: around 60 s of compute on 4 vCPU with arc53/arc-decide-0.4b-v0.3, within `DECISION_ANALYTICS_TIMEOUT` at the default share. Never more than DECISION_MAX_BATCH_STATES; below a message's states (up to four), a message is split across calls.
 
 ### `ANALYTICS_TURN_SETTLE_SECONDS`
 
@@ -807,6 +819,84 @@ Most topics that can overlap per agent; each is one more question per conversati
 Type `float`, default `0.5`, must be `> 0.0` and `< 1.0`.
 
 Probability a label needs for the Logs label filter, its chips and the docs-gap examples. Rates never use it: they are sums of probabilities.
+
+### `ANALYTICS_DISCOVERY_ENABLED`
+
+Type `bool`, default `true`.
+
+Group each agent's questions into discovered topics in Insights. Requires DECISION_ANALYTICS_ENABLED and pgvector in the DocsGPT database (migration 0077_discovered_topics). Discovery sends questions to the embedding model and examples to the agent owner's task model for naming.
+
+### `ANALYTICS_DISCOVERY_MODEL`
+
+Type `str`, default `ibm-granite/granite-embedding-311m-multilingual-r2`.
+
+Embedding model discovery groups questions with, whatever EMBEDDINGS_NAME is: granite is multilingual, so a question asked in Spanish joins the same topic as one asked in English. The thresholds below are tuned for it. Loaded on the analytics worker, about 800 MB, only while a run is in progress; with EMBEDDINGS_BASE_URL set, the remote server must serve this model. Changing it starts every agent's discovered topics over.
+
+### `ANALYTICS_DISCOVERY_SECONDS`
+
+Type `int`, default `3600`, must be `>= 300`.
+
+Seconds between two discovery runs. Each run embeds the questions labelled since the last one, puts them in the agent's existing topics, and regroups the agents due (ANALYTICS_DISCOVERY_REGROUP_DAYS).
+
+### `ANALYTICS_DISCOVERY_BATCH`
+
+Type `int`, default `2000`, must be `>= 10`.
+
+Most questions one discovery run embeds; a backlog is worked off over the next runs.
+
+### `ANALYTICS_DISCOVERY_REGROUP_DAYS`
+
+Type `int`, default `7`, must be `>= 1`.
+
+Days between two groupings of an agent's questions. Between them, new questions join the closest existing topic; a grouping finds the new ones.
+
+### `ANALYTICS_DISCOVERY_WINDOW_DAYS`
+
+Type `int`, default `28`, must be `>= 7`.
+
+Days of questions a grouping reads, newest first, up to ANALYTICS_DISCOVERY_MAX_QUESTIONS.
+
+### `ANALYTICS_DISCOVERY_MAX_QUESTIONS`
+
+Type `int`, default `4000`, must be `>= 100` and `<= 20000`.
+
+Most questions one grouping reads per agent. Memory grows with the square: 4000 questions take about 64 MB for the moment the grouping runs.
+
+### `ANALYTICS_DISCOVERY_MIN_CONVERSATIONS`
+
+Type `int`, default `10`, must be `>= 2`.
+
+Distinct conversations a group of questions needs before it is a discovered topic, is named and is shown. Keeps rare questions, which could point at one person, out of the topic list.
+
+### `ANALYTICS_DISCOVERY_SIMILARITY`
+
+Type `float`, default `0.38`, must be `> 0.0` and `< 1.0`.
+
+Cosine similarity two questions need to start a group, after the model's common direction is removed. Higher makes smaller, tighter topics. Tuned for granite on mixed-language support traffic: questions about the same thing score about 0.4 to 0.6, unrelated ones about 0.0; at 0.3, neighbouring topics (API limits and webhooks) merge.
+
+### `ANALYTICS_DISCOVERY_ASSIGN_SIMILARITY`
+
+Type `float`, default `0.4`, must be `> 0.0` and `< 1.0`.
+
+Cosine similarity a question needs to its topic's centre to join it; below, it counts as no topic until a grouping finds it one.
+
+### `ANALYTICS_DISCOVERY_MATCH_SIMILARITY`
+
+Type `float`, default `0.5`, must be `> 0.0` and `< 1.0`.
+
+Cosine similarity a new grouping's topic needs to an earlier one to keep its id, name and history; below, it is a new topic.
+
+### `ANALYTICS_TREND_WEEKS`
+
+Type `int`, default `8`, must be `>= 2` and `<= 12`.
+
+Weeks before the last one that a topic's trend compares it with (rising or falling). Must fit in ANALYTICS_RETENTION_DAYS with the week itself; a longer value is cut to fit, with a warning.
+
+### `ANALYTICS_TREND_MIN_QUESTIONS`
+
+Type `int`, default `10`, must be `>= 1`.
+
+Questions a topic needs in the week to be rising; to be falling, half as many on average in the weeks before.
 
 
 ## Retrieval
@@ -1812,6 +1902,18 @@ Public base URL for user-facing endpoint references in prompts, and the prefix o
 Type `list[str]`, default `[]`.
 
 Private-network hosts that user-supplied URLs (API and MCP tools, read_webpage, monitors, custom model base URLs, the API tool a personal access token makes) may reach, as a comma list or JSON list. An entry is an exact hostname (`wiki.corp.example`, not its subdomains), which passes for any private address it resolves to, or an IP or CIDR range (`10.16.0.0/16`), which passes the addresses inside it. Loopback passes only through an IP entry (`127.0.0.1`), never a name. Link-local and cloud metadata addresses (`169.254.0.0/16`, `fd00:ec2::254`, `fd20:ce::254`, `metadata.google.internal`) and `0.0.0.0` are refused whatever is listed. Empty, every private address is refused.
+
+### `POSTGRES_TOOL_ALLOWED_HOSTS`
+
+Type `list[str]`, default `[]`.
+
+Private hosts the PostgreSQL connector may reach. Accepts exact hostnames, IP addresses and CIDR ranges in the same format as SAFE_URL_ALLOWED_HOSTS. The two lists are independent.
+
+### `POSTGRES_TOOL_REQUIRE_TLS`
+
+Type `bool`, default `true`.
+
+Require TLS for PostgreSQL tool connections. Turn off only for deployments that permit unencrypted database connections. This setting does not affect the DocsGPT application database.
 
 ### `TRUSTED_PROXIES`
 
@@ -2848,9 +2950,9 @@ ElevenLabs API key.
 
 ### `ELEVENLABS_VOICE_ID`
 
-Type `str`, default `nPczCjzI2devNBz1zQrb`.
+Type `str`, default `8dEUmyPMdDdK91vboYih`.
 
-ElevenLabs voice to speak with; an ID from your ElevenLabs voice library.
+ElevenLabs voice to speak with; an ID from your ElevenLabs voice library. Defaults to Sawyer (an Infinity Voice Library voice), which requires a paid ElevenLabs plan for API use.
 
 ### `STT_PROVIDER`
 

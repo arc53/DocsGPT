@@ -483,6 +483,54 @@ class TestMergeSecretsOnUpdate:
             result[API_TOOL_SECRETS_KEY], "user1"
         ) == {"get_users": {"headers": {"X-Key": "sk-new"}}}
 
+    @pytest.mark.parametrize("value", ["", "   ", "\t\u00a0 ", " \ufeff "])
+    @pytest.mark.parametrize("section", ["query_params", "headers"])
+    def test_a_blank_required_credential_stays_blank_through_save_and_mask(self, section: str, value: str) -> None:
+        """The saved marker still signals a missing key after switching back to Fixed."""
+        from docsgpt.api.user.tools.routes import API_TOOL_SECRETS_KEY, _seal_api_tool_secrets, mask_api_tool_config
+
+        key = {"type": "string", "value": value, "filled_by_llm": False, "required": False, "spec_required": True}
+        actions = {
+            "get_users": {
+                "url": "https://api.example.com/users",
+                section: {"type": "object", "properties": {"api_key": key}},
+            }
+        }
+
+        stored = _seal_api_tool_secrets({"actions": actions}, {}, "user1")
+        shown = mask_api_tool_config(stored)["actions"]["get_users"][section]["properties"]["api_key"]
+
+        assert API_TOOL_SECRETS_KEY not in stored
+        assert shown["spec_required"] is True
+        assert shown["has_value"] is False
+        assert shown["value"] == ""
+
+    def test_a_blank_required_credential_keeps_a_masked_value_and_leaves_other_values_intact(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Only empty imported keys count as absent. Valid secrets and ordinary values keep their spaces."""
+        from docsgpt.api.user.tools.routes import API_TOOL_SECRETS_KEY, _seal_api_tool_secrets, mask_api_tool_config
+        from docsgpt.security import encryption
+
+        monkeypatch.setattr(encryption.settings, "ENCRYPTION_SECRET_KEY", "test-secret")
+        params = {
+            "api_key": {"value": "  a key  ", "spec_required": True},
+            "ordinary": {"value": "   "},
+        }
+        action = {"url": "https://api.example.com/users", "query_params": {"properties": params}}
+        stored = _seal_api_tool_secrets({"actions": {"get_users": action}}, {}, "user1")
+        masked = mask_api_tool_config(stored)
+        shown = masked["actions"]["get_users"]["query_params"]["properties"]["api_key"]
+        assert shown["has_value"] is True and shown["value"] == ""
+
+        shown["value"] = "   "
+        updated = _seal_api_tool_secrets(masked, stored, "user1")
+
+        values = encryption.decrypt_tool_credentials(updated[API_TOOL_SECRETS_KEY], "user1")
+        assert values == {
+            "get_users": {"query_params": {"api_key": "  a key  ", "ordinary": "   "}}
+        }
+
 
 # ---------------------------------------------------------------------------
 # Helper: check_token_tool_untouched
@@ -1216,6 +1264,36 @@ class TestParseSpec:
         assert response.json["success"] is True
         assert response.json["metadata"] == metadata
         assert response.json["actions"] == actions
+
+    def test_returns_the_parser_warnings_in_the_metadata(self, app):
+        import json
+
+        from docsgpt.api.user.tools.routes import ParseSpec
+
+        spec = {
+            "openapi": "3.0.0", "info": {"title": "Pets", "version": "1"},
+            "servers": [{"url": "https://api.example.com"}],
+            "paths": {"/pets/{id}": {"get": {
+                "operationId": "getPet",
+                "parameters": [{"name": "id", "in": "path", "required": True, "schema": {"type": "string"}}],
+                "responses": {"200": {"description": "OK"}},
+            }}},
+            "components": {"securitySchemes": {"key": {"type": "apiKey", "in": "query", "name": "id"}}},
+            "security": [{"key": []}],
+        }
+        with app.test_request_context(
+            "/api/parse_spec",
+            method="POST",
+            json={"spec_content": json.dumps(spec)},
+        ):
+            from flask import request
+
+            request.decoded_token = {"sub": "user1"}
+            response = ParseSpec().post()
+
+        assert response.status_code == 200
+        assert response.json["metadata"]["warnings"] == [{"action": "getPet", "action_index": 0, "parameter": "id"}]
+        assert response.json["actions"][0]["query_params"]["properties"]["id"]["filled_by_llm"] is True
 
     def test_returns_401_unauthenticated(self, app):
         from docsgpt.api.user.tools.routes import ParseSpec

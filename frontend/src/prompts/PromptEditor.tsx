@@ -90,6 +90,18 @@ const systemVariableOptionDefinitions = [
     value: 'system.time',
   },
   {
+    labelKey: 'modals.prompts.systemVariableOptions.systemLocalDate',
+    value: 'system.local_date',
+  },
+  {
+    labelKey: 'modals.prompts.systemVariableOptions.systemLocalTime',
+    value: 'system.local_time',
+  },
+  {
+    labelKey: 'modals.prompts.systemVariableOptions.systemTimezone',
+    value: 'system.timezone',
+  },
+  {
     labelKey: 'modals.prompts.systemVariableOptions.systemTimestamp',
     value: 'system.timestamp',
   },
@@ -298,23 +310,33 @@ const useToolVariables = () => {
           const filteredActions: { label: string; value: string }[] = [];
 
           data.tools.forEach((tool: UserToolType) => {
-            if (tool.actions && tool.status) {
-              // Only include active tools
+            // What a prompt can run by itself: an active tool without a
+            // connected account, and its actions that read and don't ask first.
+            // It never runs an MCP server, not even one with no connection.
+            if (
+              tool.actions &&
+              tool.status &&
+              !tool.connection_id &&
+              tool.name !== 'mcp_tool'
+            ) {
               tool.actions.forEach((action: any) => {
-                if (action.active) {
+                if (
+                  action.active &&
+                  action.access === 'read' &&
+                  !action.require_approval
+                ) {
+                  // No model fills an argument here, so each required one needs
+                  // a value (memory_view lists the whole memory without one).
                   const canUseAction =
-                    !action.parameters?.properties ||
-                    Object.entries(action.parameters.properties).every(
-                      ([paramName, param]: [string, any]) => {
-                        // Parameter is usable if:
-                        // 1. It's filled by LLM (true) OR
-                        // 2. It has a value in the tool config
-                        return (
-                          param.filled_by_llm === true ||
-                          (tool.config &&
-                            tool.config[paramName] &&
-                            tool.config[paramName] !== '')
-                        );
+                    action.name === 'memory_view' ||
+                    (action.parameters?.required ?? []).every(
+                      (name: string) => {
+                        const param = action.parameters.properties?.[name];
+                        return [
+                          param?.value,
+                          tool.config?.[name],
+                          param?.default,
+                        ].some((value) => value != null && value !== '');
                       },
                     );
 
@@ -534,14 +556,17 @@ export function PromptEditor({
               disabled={locked}
             />
 
-            <VariableMenu
-              options={toolVariables}
-              label={t('modals.prompts.toolVariables')}
-              textareaId={textareaId}
-              content={content}
-              setContent={setContent}
-              disabled={locked}
-            />
+            {/* A workflow step's prompt runs no tools: they'd render empty. */}
+            {withName && (
+              <VariableMenu
+                options={toolVariables}
+                label={t('modals.prompts.toolVariables')}
+                textareaId={textareaId}
+                content={content}
+                setContent={setContent}
+                disabled={locked}
+              />
+            )}
           </div>
         </div>
       )}

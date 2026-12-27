@@ -5,7 +5,7 @@ import logging
 import uuid
 from abc import ABC, abstractmethod
 from datetime import datetime, timezone
-from typing import Any, Dict, Generator, List, Optional, Tuple
+from typing import Any, Callable, Dict, Generator, Iterable, List, NamedTuple, Optional, Tuple
 
 from docsgpt.activity.flags import check_stream
 from docsgpt.core.run_budget import RoundDeferred, StreamCancelled, is_budget_exhausted
@@ -13,6 +13,7 @@ from docsgpt.agents.attachment_budget import (
     AttachmentPlan,
     FileStatus,
     _attachment_id,
+    _metadata,
     assign_refs,
     compute_attachment_budget,
     plan_attachments,
@@ -28,6 +29,7 @@ from docsgpt.agents.tools.view_image import add_view_image_tool
 from docsgpt.agents import tool_result_refs, tool_scripts, tool_search
 from docsgpt.agents.tools.query_tool_result import add_query_tool_result_tool
 from docsgpt.agents.approval_recheck import approved_call_refusal
+from docsgpt.agents.chat_pause import ChatResume
 from docsgpt.agents.tool_decisions import APPROVED, DENIED, record_tool_decision
 from docsgpt.agents.tool_executor import (
     ToolExecutor,
@@ -52,6 +54,7 @@ from docsgpt.llm.handlers.base import (
 from docsgpt.llm.tool_images import IMAGES_KEY, reads_images, replayed_result, split_content
 from docsgpt.guardrails.config import DEFAULT_BLOCK_MESSAGE as GUARDRAIL_DEFAULT_MESSAGE
 from docsgpt.guardrails.config import (
+    GuardrailControl,
     ToolScriptConfig,
     context_window_limit_of,
     max_search_calls_of,
@@ -61,6 +64,7 @@ from docsgpt.guardrails.config import (
     turn_deadline_seconds_of,
 )
 from docsgpt.guardrails.hits import RETRIEVAL_WITHHELD_TEXT, chunk_ref as _chunk_ref, guarded_copy
+from docsgpt.guardrails.hits import record_each_item as _record_each_item
 from docsgpt.guardrails.hits import retrieval_hints as _retrieval_hints
 from docsgpt.guardrails.runtime import (
     build_engine as build_guardrail_engine,
@@ -72,6 +76,9 @@ from docsgpt.llm.handlers.handler_creator import LLMHandlerCreator
 from docsgpt.llm.llm_creator import LLMCreator
 from docsgpt.retriever.base import SearchOutcome
 from docsgpt.sandbox import sandbox_configured
+from docsgpt.storage.db.repositories.attachments import AttachmentsRepository
+from docsgpt.storage.db.serialization import wire_safe
+from docsgpt.storage.db.session import db_readonly
 from docsgpt.logging import (
     agent_log_context,
     build_stack_data,
@@ -92,6 +99,14 @@ APPROVAL_NOT_GIVEN_ON_V1 = (
 
 #: What the model reads for a paused call whose action carried neither a known decision nor a result.
 NO_DECISION_GIVEN = "Not run: no decision was given for this call."
+
+
+class _ClientResult(NamedTuple):
+    """Screened output for the model and the bounded fields the tool card keeps."""
+
+    text: str
+    images: List[Dict[str, Any]]
+    card: Dict[str, str]
 
 
 def _parse_epoch(value: Any) -> Optional[datetime]:
@@ -127,6 +142,24 @@ def _cache_key_for_user(user_id: Any) -> Optional[str]:
     if not user_id:
         return None
     return hashlib.sha256(str(user_id).encode("utf-8")).hexdigest()[:32]
+
+
+def _responses_store_on(llm: Any) -> bool:
+    """Whether ``llm``'s Responses calls are stored and chained across turns.
+
+    Mirrors ``OpenAILLM.responses_store_enabled``: ``OPENAI_RESPONSES_STORE``
+    turns store mode on, and a model whose catalog entry sets
+    ``responses_store: false`` opts out of it.
+
+    Args:
+        llm: The agent's LLM.
+
+    Returns:
+        True when a turn may chain onto the previous turn's response id.
+    """
+    if not settings.OPENAI_RESPONSES_STORE:
+        return False
+    return getattr(getattr(llm, "capabilities", None), "responses_store", True) is not False
 
 
 def _int_or_none(value: Any) -> Optional[int]:
@@ -238,6 +271,8 @@ class BaseAgent(ABC):
     _guardrail_engine_built = False
     guardrails_config = None
     request_id = None
+    # The IANA zone of ``{{ system.local_date }}`` in a workflow's steps; None reads UTC.
+    local_timezone: Optional[str] = None
     is_v1 = False
     turn_capabilities: Optional[TurnCapabilities] = None
     attachment_planning = False
@@ -376,6 +411,8 @@ class BaseAgent(ABC):
                 decoded_token=decoded_token,
                 agent_id=agent_id,
             )
+        # A task set from this turn needs its registry id, including for a custom model.
+        self.tool_executor.model_id = self.model_id
 
         self.attachments = attachments or []
         self.json_schema = None
@@ -611,12 +648,18 @@ class BaseAgent(ABC):
         chain_key = chain_key_factory() if callable(chain_key_factory) else None
         exporter = getattr(self.llm, "export_responses_state", None)
         state = exporter() if callable(exporter) else None
+        # The transcript behind the id lacks the failed turns this turn's history
+        # left out: a later turn that replays one can't chain onto it.
+        excluded_failed = [str(turn) for turn in getattr(self, "excluded_failed", None) or []]
         stored_metadata = (
             {
                 "response_id": response_id,
                 "response_chain_key": chain_key,
+                "excluded_failed": excluded_failed if response_id and excluded_failed else None,
+                # Nor can one whose history starts with another link's snapshot, or with none.
+                "history_start": getattr(self, "history_start", None) if response_id else None,
             }
-            if settings.OPENAI_RESPONSES_STORE
+            if _responses_store_on(self.llm)
             else {}
         )
         metadata = {
@@ -653,7 +696,8 @@ class BaseAgent(ABC):
             turn stored no response: it failed, or came from another API),
             ``fallback_answered`` (a fallback model answered the last turn),
             ``chain_key_mismatch`` (another model, endpoint or credential),
-            ``native_parts_cap``, ``compression`` or ``chain_budget``.
+            ``native_parts_cap``, ``withheld_attachment`` (a guardrail withholds
+            a file of an earlier turn), ``compression`` or ``chain_budget``.
         """
         if not settings.OPENAI_RESPONSES_CHAIN_ACROSS_TURNS:
             return None, "disabled"
@@ -685,6 +729,11 @@ class BaseAgent(ABC):
         # earlier files instead.
         if self._replayed_native_parts() > int(settings.ATTACHMENT_MAX_NATIVE_PARTS):
             return None, "native_parts_cap"
+
+        # It may also hold the text of a file withheld only now; the local history lists the file as withheld.
+        earlier = getattr(self, "earlier_attachments", None) or []
+        if any(_attachment_id(a) in self.withheld_attachments for a in earlier):
+            return None, "withheld_attachment"
 
         current_epoch = _parse_epoch(getattr(self, "last_compression_at", None))
         if current_epoch is not None:
@@ -780,6 +829,10 @@ class BaseAgent(ABC):
         self, query: str, log_context: LogContext
     ) -> Generator[Dict, None, None]:
         pass
+
+    # Set only for a durable, interactive chat claim. Headless runs have their own decision lifecycle.
+    accept_pause: Optional[Callable[[Dict[str, str], List[str], Dict[str, Dict[str, str]]], Tuple[str, str]]] = None
+    accepted_pause: Optional[Tuple[str, str]] = None
 
     def gen_continuation(
         self,
@@ -878,6 +931,16 @@ class BaseAgent(ABC):
             resumed_assistant["reasoning_content"] = reasoning_content
         messages.append(resumed_assistant)
 
+        # A client call is already done, even if an earlier approval interrupts
+        # the loop. Checkpoint its screened card before the first side effect.
+        answers = {key: self._guard_tool_result_text(value) if value else "" for key, value in answers.items()}
+        client_results = self._screen_client_results(pending_tool_calls, actions_by_id)
+        if self.accept_pause is not None:
+            approved_ids = [key for key, action in actions_by_id.items() if action.get("decision") == "approved"]
+            self.accepted_pause = self.accept_pause(
+                answers, approved_ids, {key: result.card for key, result in client_results.items()}
+            )
+
         # Now process each pending call and append tool result messages
         for pending in pending_tool_calls:
             call_id = pending["call_id"]
@@ -944,7 +1007,14 @@ class BaseAgent(ABC):
                 finally:
                     # After the run, which journals the call: the decision
                     # is stamped on that row, however the run ended.
-                    record_tool_decision(self.tool_executor, pending, APPROVED)
+                    resume = getattr(self.tool_executor, "chat_resume", None)
+                    if isinstance(resume, ChatResume):
+                        approved.discard(call_id)
+                    reason = resume.refused.get(call_id) if isinstance(resume, ChatResume) else None
+                    if reason:
+                        record_tool_decision(self.tool_executor, pending, APPROVED, not_run=reason)
+                    else:
+                        record_tool_decision(self.tool_executor, pending, APPROVED)
                 # Same per-result cap as the in-loop path
                 # (handle_tool_calls); the journal keeps the full result.
                 tool_response = bound_tool_result_for_llm(
@@ -976,20 +1046,8 @@ class BaseAgent(ABC):
                 denial = APPROVAL_NOT_GIVEN_ON_V1 if self.is_v1 else APPROVAL_NOT_GIVEN_BY_RESULT
                 yield from self._deny_paused_call(pending, denial, messages)
 
-            elif "result" in action:
-                # Images in a client's result are shown to the model, not
-                # sent as base64 text.
-                result, images = split_content(action["result"], pending.get("llm_name", pending["name"]))
-                result_str = (
-                    json.dumps(result)
-                    if not isinstance(result, str)
-                    else result
-                )
-                # Client-supplied results are as untrusted as server-executed
-                # ones; the executor scans those, so scan these on the same
-                # footing rather than letting a crafted resume payload inject
-                # unscanned text straight into the context.
-                result_str = self._guard_tool_result_text(result_str)
+            elif call_id in client_results:
+                result = client_results[call_id]
                 tc = ToolCall(
                     id=call_id, name=pending["name"], arguments=args
                 )
@@ -998,19 +1056,18 @@ class BaseAgent(ABC):
                     "call_id": call_id,
                     "action_name": pending.get("llm_name", pending["name"]),
                     "arguments": args,
-                    "result": truncate_tool_result(result_str),
-                    "status": result_status(result),
+                    **result.card,
                 }
                 tool_message = self.llm_handler.create_tool_message(
                     # Client-supplied results get the same per-result
                     # cap as server-side tool executions.
                     tc,
                     bound_tool_result_for_llm(
-                        self, tools_dict, call_id, result_str, tool=client_data["action_name"], record=client_data
+                        self, tools_dict, call_id, result.text, tool=client_data["action_name"], record=client_data
                     ),
                 )
-                if images:
-                    tool_message[IMAGES_KEY] = images
+                if result.images:
+                    tool_message[IMAGES_KEY] = result.images
                 messages.append(tool_message)
                 trace_unexecuted_tool_call(tc, client_data, **{"docsgpt.client_executed": True})
                 self.tool_calls.append(client_data)
@@ -1033,6 +1090,37 @@ class BaseAgent(ABC):
         yield {"sources": self.retrieved_docs}
         yield {"tool_calls": self._get_truncated_tool_calls()}
         yield from self._emit_responses_metadata()
+
+    def _screen_client_results(
+        self, pending_tool_calls: List[Dict[str, Any]], actions_by_id: Dict[str, Dict[str, Any]]
+    ) -> Dict[str, _ClientResult]:
+        """Screen client output once, keeping inline images only for the live model request.
+
+        Args:
+            pending_tool_calls: The saved calls or a stateless client's resent calls.
+            actions_by_id: The client's actions, keyed by call ID.
+
+        Returns:
+            Results for calls resolved by client output. Decisions take precedence,
+            and a result can never stand in for an approval or question answer.
+        """
+        results = {}
+        for pending in pending_tool_calls:
+            call_id = pending["call_id"]
+            action = actions_by_id.get(call_id, {})
+            if (
+                "result" not in action
+                or action.get("decision") in (APPROVED, DENIED)
+                or ask_user.is_awaiting_answer(pending)
+                or pending.get("pause_type") == "awaiting_approval"
+            ):
+                continue
+            result, images = split_content(action["result"], pending.get("llm_name", pending["name"]))
+            text = wire_safe(result) if isinstance(result, str) else json.dumps(result)
+            screened = self._guard_tool_result_text(text)
+            card = {"result": truncate_tool_result(screened), "status": result_status(result)}
+            results[call_id] = _ClientResult(screened, images, card)
+        return results
 
     def _deny_paused_call(
         self,
@@ -1164,7 +1252,7 @@ class BaseAgent(ABC):
 
         call_id = pending["call_id"]
         if answer:
-            result, status = self._guard_tool_result_text(answer), "success"
+            result, status = answer, "success"
         else:
             result, status = SKIPPED_TEXT, "skipped"
         tc = ToolCall(id=call_id, name=pending["name"], arguments=pending["arguments"])
@@ -1445,12 +1533,14 @@ class BaseAgent(ABC):
         # tools can lazily bridge a referenced chat attachment (by ref F#, id
         # or name) to a conversation artifact. Earlier turns' files come first,
         # matching the manifest's refs; only the caller's own (user-scoped)
-        # attachments are passed and the bridge re-checks the owner.
+        # attachments are passed and the bridge re-checks the owner. A withheld
+        # file keeps its place, so the refs after it stay right; the bridge
+        # opens no row marked so.
         earlier = [a for a in (getattr(self, "earlier_attachments", None) or []) if isinstance(a, dict)]
         withheld = self.withheld_attachments
         self.tool_executor.attachments = [
-            a for a in earlier + list(self.attachments or [])
-            if not (isinstance(a, dict) and _attachment_id(a) in withheld)
+            {**a, "withheld": True} if isinstance(a, dict) and _attachment_id(a) in withheld else a
+            for a in earlier + list(self.attachments or [])
         ]
         return self.tool_executor.execute(
             tools_dict, call, self.llm.__class__.__name__
@@ -2271,6 +2361,14 @@ class BaseAgent(ABC):
             + self._source_name_items(names)
             + list(fields.values())
         )
+        # Twins (one source, one text) share the first one's verdict; each still gets its own journal rows.
+        _record_each_item(engine, cache, [
+            (key(item), _chunk_ref(item))
+            for doc in docs
+            if isinstance(doc, dict)
+            for item in (doc if not doc.get("withheld") else {}, {**doc, "text": doc.get("matched_text")})
+            if isinstance(item.get("text"), str) and item["text"]
+        ])
         screened = []
         for doc in docs:
             text = doc.get("text") if isinstance(doc, dict) else None
@@ -2379,7 +2477,7 @@ class BaseAgent(ABC):
         self.retrieved_docs = screened
         return sum(1 for before, after in zip(docs, screened) if after is not before)
 
-    def _screen_tool_hits(self, docs: List[Dict]) -> List[Dict]:
+    def _screen_tool_hits(self, docs: List[Dict], *, whole_labels: bool = False) -> List[Dict]:
         """Screen a search tool's hits as this turn's documents are screened; the tools' ``retrieval_screen``.
 
         Each hit is withheld or stripped of a blocked name or field by the
@@ -2393,10 +2491,13 @@ class BaseAgent(ABC):
         screened here, before the tool formats it, records it for the sources
         and numbers it. The rest of a tool's result (the graph's entities and
         relationships, the notes) is screened by the executor
-        (``ToolExecutor._guardrail_tool_result``).
+        (``ToolExecutor._guardrail_tool_result``). A workflow's engine screens the
+        documents a step finds with it too, before any template prints them.
 
         Args:
             docs: The hits.
+            whole_labels: Read each label as stored, for a reader that gets it
+                so (``hits.screen_hits``).
 
         Returns:
             The hits as they may reach the model, the client and the stored turn.
@@ -2407,7 +2508,7 @@ class BaseAgent(ABC):
         engine = self.guardrails
         if engine is None:
             return screened
-        screened = hits.screen_hits(engine, self._guardrail_cache, screened)
+        screened = hits.screen_hits(engine, self._guardrail_cache, screened, whole_labels=whole_labels)
         executor = getattr(self, "tool_executor", None)
         if executor is not None:
             executor.screened_hit_texts.update(
@@ -2448,25 +2549,79 @@ class BaseAgent(ABC):
     def _screen_attachments(self) -> None:
         """Withhold, one by one, the attached files an attachment control blocks.
 
-        This turn's files are scored by their stored text; a file from an
-        earlier turn (loaded without its text) only by the score stored with
-        it. A score stored with the file (``metadata.injection``) is used
-        first, then the cache, the model and background scoring, as for
-        retrieved documents. Withheld ids land in ``withheld_attachments``.
+        This turn's files are checked by their stored text, earlier ones as
+        ``_earlier_withheld_ids`` describes. For ``injection_model`` a score
+        stored with the file (``metadata.injection``) is used first, then the
+        cache, the model and background scoring, as for retrieved documents.
+        Withheld ids land in ``withheld_attachments``.
         """
-        # This turn's rows first: a file sent again carries its text there.
-        rows = [a for a in (self.attachments or []) if isinstance(a, dict)]
-        rows += [a for a in (getattr(self, "earlier_attachments", None) or []) if isinstance(a, dict)]
-        withheld = self._withheld_attachment_ids(rows)
-        if withheld is not None:
-            self.withheld_attachments = withheld
+        current = [a for a in (self.attachments or []) if isinstance(a, dict)]
+        earlier = [a for a in (getattr(self, "earlier_attachments", None) or []) if isinstance(a, dict)]
+        withheld = self._withheld_attachment_ids(current)
+        if withheld is None:
+            return
+        # A file sent again was just checked, with its text.
+        sent = {_attachment_id(a) for a in current}
+        withheld |= self._earlier_withheld_ids([a for a in earlier if _attachment_id(a) not in sent])
+        self.withheld_attachments = self._withheld_family(withheld, current, earlier)
 
-    def _withheld_attachment_ids(self, rows: List[Dict]) -> Optional[frozenset]:
+    def _earlier_withheld_ids(self, rows: List[Dict]) -> frozenset:
+        """The ids of earlier turns' files an attachment control blocks again.
+
+        A flag was recorded on the turn the file came with, so only the checks
+        that block run again, and ``injection_model``, which goes by the score
+        stored with a file. The rows come without their text; it is loaded when
+        another check needs it.
+
+        Args:
+            rows: Earlier turns' rows.
+
+        Returns:
+            The blocked ids.
+        """
+        controls = [c for c in self.guardrails.config.controls_for(Stage.ATTACHMENT)
+                    if c.action is Action.BLOCK or c.check == "injection_model"]
+        if all(c.check == "injection_model" for c in controls):
+            rows = [r for r in rows if isinstance(_metadata(r).get("injection"), dict)]
+        elif rows:
+            with db_readonly() as conn:
+                repo = AttachmentsRepository(conn)
+                rows = [repo.get_any(_attachment_id(r), r.get("user_id")) or r for r in rows]
+        return self._withheld_attachment_ids(rows, controls) or frozenset()
+
+    @staticmethod
+    def _withheld_family(blocked: Iterable[str], current: List[Dict], earlier: List[Dict]) -> frozenset:
+        """The ids withheld with ``blocked``: every copy of a blocked file, and the zips they came in.
+
+        A copy shares the blocked file's ref, even when it has no text of its
+        own to score, and a tool could read the file out of its zip.
+
+        Args:
+            blocked: The attachment ids a control blocks.
+            current: This turn's rows.
+            earlier: Earlier turns' rows.
+
+        Returns:
+            ``blocked`` and the ids withheld with it.
+        """
+        withheld = set(blocked)
+        for planned in assign_refs(current, earlier):
+            if withheld.intersection(planned.attachment_ids):
+                withheld.update(planned.attachment_ids)
+        for row in [*earlier, *current]:
+            parent = _metadata(row).get("parent_attachment_id")
+            if parent and _attachment_id(row) in withheld:
+                withheld.add(str(parent))
+        return frozenset(withheld)
+
+    def _withheld_attachment_ids(
+        self, rows: List[Dict], controls: Optional[List[GuardrailControl]] = None
+    ) -> Optional[frozenset]:
         """The ids of ``rows`` an attachment control blocks (see ``_screen_attachments``).
 
         Args:
-            rows: Attachment rows; one with neither text nor a stored score
-                is not scored.
+            rows: Attachment rows, with their text or a stored score.
+            controls: The attachment controls to run; all of them by default.
 
         Returns:
             The blocked ids, or None when no attachment control applies.
@@ -2477,16 +2632,13 @@ class BaseAgent(ABC):
         cache = self._guardrail_cache
         items: Dict[str, tuple] = {}
         for row in rows:
-            metadata = row.get("metadata") if isinstance(row.get("metadata"), dict) else {}
             text = row.get("content") if isinstance(row.get("content"), str) else ""
-            if not text.strip() and not isinstance(metadata.get("injection"), dict):
-                continue
-            items.setdefault(_attachment_id(row), (text, {"injection": metadata.get("injection")}))
+            items.setdefault(_attachment_id(row), (text, {"injection": _metadata(row).get("injection")}))
         todo = [i for i in items if (Stage.ATTACHMENT, "item", i, items[i][0]) not in cache]
         if todo:
             decisions = engine.evaluate_items(
                 [items[i][0] for i in todo], Stage.ATTACHMENT, [f"attachment:{i}" for i in todo],
-                [items[i][1] for i in todo],
+                [items[i][1] for i in todo], controls,
             )
             for attachment_id, decision in zip(todo, decisions):
                 cache[(Stage.ATTACHMENT, "item", attachment_id, items[attachment_id][0])] = decision
@@ -3020,7 +3172,8 @@ class BaseAgent(ABC):
             lists the ids an attachment control withheld, which the resume
             keeps out of every tool), ``last_compression_at``,
             ``backup_models``, ``decisions`` (None when nothing was
-            recorded), ``context_window_limit``, ``questions`` (whether the
+            recorded), ``context_window_limit``, ``history_bound``,
+            ``excluded_failed``, ``history_start``, ``history_snapshot``, ``questions`` (whether the
             turn offers questions), ``questions_asked``, ``script_calls``,
             ``search_calls``, ``tool_script`` and ``loop_limits`` (the agent's
             own ``max_tool_rounds``, ``turn_deadline_seconds`` and
@@ -3061,6 +3214,12 @@ class BaseAgent(ABC):
             # What the turn's history held when it began, so a compression
             # after the resume covers no row answered during the pause.
             "history_bound": _int_or_none(getattr(self, "history_bound", None)),
+            # The failed turns that history left out, recorded with such a compression.
+            "excluded_failed": [str(turn) for turn in getattr(self, "excluded_failed", None) or []],
+            # What it started with, recorded with the response the resume ends on.
+            "history_start": getattr(self, "history_start", None),
+            # The share link's snapshot in it, recorded with a compression after the resume.
+            "history_snapshot": getattr(self, "history_snapshot", None),
             # Whether the turn offers questions, and whether it asked already:
             # one question round per user message, resumes included.
             "questions": getattr(executor, "offers_questions", False) is True,
@@ -3125,13 +3284,8 @@ class BaseAgent(ABC):
             return
         self._refs_before_resume = len(assign_refs(current, earlier))
         self.attachments = [*current, *new]
-        blocked = set(self.withheld_attachments) | set(self._withheld_attachment_ids(new) or ())
-        # A copy of a withheld file shares its ref, so it is withheld with it
-        # even when it has no text of its own to score.
-        for planned in assign_refs(self.attachments, earlier):
-            if blocked.intersection(planned.attachment_ids):
-                blocked.update(planned.attachment_ids)
-        self.withheld_attachments = frozenset(blocked)
+        blocked = self.withheld_attachments | (self._withheld_attachment_ids(new) or frozenset())
+        self.withheld_attachments = self._withheld_family(blocked, self.attachments, earlier)
 
     def _add_resumed_attachments_tool(self, tools_dict: Dict) -> None:
         """Point the paused turn's attachments tool at the files its resume added.
@@ -3356,7 +3510,7 @@ class BaseAgent(ABC):
         uses_responses = getattr(self.llm, "_uses_responses_api", None)
         if callable(uses_responses) and uses_responses():
             previous_response_id, chain_reset = None, "disabled"
-            if settings.OPENAI_RESPONSES_STORE:
+            if _responses_store_on(self.llm):
                 previous_response_id, chain_reset = self._previous_response_choice()
             # The LLM logs the reason when this turn's first call goes out
             # unchained (it alone knows whether the request really chained).

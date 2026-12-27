@@ -816,8 +816,13 @@ describe('Tools', () => {
     expect(toolConfigMounts.count).toBe(mounts);
   });
 
-  it('passes the tool owner and role to the Reconnect modal', async () => {
-    await render([editorTool]);
+  it('passes the saved transport, owner and role to the Reconnect modal', async () => {
+    await render([
+      {
+        ...editorTool,
+        config: { ...editorTool.config, transport_type: 'sse' },
+      },
+    ]);
     const reconnect = Array.from(
       card('ed').querySelectorAll<HTMLButtonElement>(
         '[data-testid="menu"] button',
@@ -830,6 +835,7 @@ describe('Tools', () => {
     expect(last.server).toMatchObject({
       id: 'ed',
       displayName: 'ed',
+      transport_type: 'sse',
       access: 'editor',
       owner_label: 'lena@example.com',
     });

@@ -128,6 +128,28 @@ class TestBuildToolParameters:
         assert "required" not in params["properties"]["id"]
         assert "required" not in params["properties"]["page"]
 
+    def test_a_credential_switched_to_the_model_hides_the_import_marker(self):
+        """``spec_required`` is for the settings page; the model never sees it."""
+        params = self._build(
+            {
+                "query_params": {
+                    "type": "object",
+                    "properties": {
+                        "api_key": {
+                            "type": "string",
+                            "description": "API key (queryKey).",
+                            "required": True,
+                            "spec_required": True,
+                            "filled_by_llm": True,
+                            "value": "",
+                        },
+                    },
+                }
+            }
+        )
+        assert params["properties"]["api_key"] == {"type": "string", "description": "API key (queryKey)."}
+        assert params["required"] == ["api_key"]
+
     def test_a_listed_parameter_the_model_does_not_fill_is_left_out(self):
         action = {
             "parameters": {

@@ -219,6 +219,23 @@ describe('PromptTextArea mention menu', () => {
     expect(options.length).toBeGreaterThan(0);
     expect(options.every((o) => o?.startsWith('system.'))).toBe(true);
   });
+
+  it('offers the local date and time after the UTC ones', () => {
+    openMenu('{{ system');
+    const options = Array.from(
+      menu().querySelectorAll<HTMLElement>('[role="option"]'),
+    ).map((o) => o.textContent);
+    expect(options).toEqual([
+      'system.date',
+      'system.time',
+      'system.local_date',
+      'system.local_time',
+      'system.timezone',
+      'system.timestamp',
+      'system.request_id',
+      'system.user_id',
+    ]);
+  });
 });
 
 describe('extractUpstreamVariables', () => {

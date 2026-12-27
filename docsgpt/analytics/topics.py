@@ -13,11 +13,15 @@ import hashlib
 import json
 import random
 import re
+from dataclasses import dataclass, field
 from pathlib import PurePosixPath
-from typing import Any, Iterator, Optional
+from typing import Any, Iterator, Optional, Self
+
+from pydantic import ValidationError
+from sqlalchemy import Connection
 
 from docsgpt.analytics import schema
-from docsgpt.analytics.config import TOPIC_DESCRIPTION_UNITS, TOPIC_NAME_CHARS, AnalyticsConfig
+from docsgpt.analytics.config import STORED_CONTEXT, TOPIC_DESCRIPTION_UNITS, TOPIC_NAME_CHARS, AnalyticsConfig
 
 #: Path parts that name no section of their own.
 SKIPPED_DIRS = ("docs", "content", "src", "en")
@@ -201,11 +205,104 @@ def folders_of(conn, agent: dict) -> list[dict[str, str]]:
     return folders(agent_sources(conn, agent))
 
 
+@dataclass
+class TopicRules:
+    """The names and space available to suggested, discovered and promoted topics.
+
+    Attributes:
+        own: The owner's topics ``{name, description, overlap}``.
+        folders: Every source folder ``{name, description}``, largest first.
+        hidden_folders: Folder names the owner hid.
+        max_topics: ``ANALYTICS_MAX_TOPICS`` (one per question, folders included).
+        max_overlapping: ``ANALYTICS_MAX_OVERLAPPING_TOPICS``.
+    """
+
+    own: list[dict] = field(default_factory=list)
+    folders: list[dict] = field(default_factory=list)
+    hidden_folders: list[str] = field(default_factory=list)
+    max_topics: int = 15
+    max_overlapping: int = 20
+
+    @classmethod
+    def for_agent(cls, conn: Connection, agent: dict) -> Self:
+        """Read the agent's saved topics and current source folders, including knowledge folders.
+
+        A lower limit cuts the list the classifier sees, but names of topics still saved are still taken.
+        """
+        from docsgpt.core.settings import settings
+
+        stored = (agent.get("config") or {}).get("analytics") or {}
+        try:
+            config = AnalyticsConfig.model_validate(stored, context={STORED_CONTEXT: stored})
+        except ValidationError:
+            config = AnalyticsConfig.parse(stored)
+        return cls(
+            own=[{"name": t.name, "description": t.description, "overlap": t.overlap} for t in config.topics],
+            folders=folders_of(conn, agent),
+            hidden_folders=list(config.hidden_folders),
+            max_topics=settings.ANALYTICS_MAX_TOPICS,
+            max_overlapping=settings.ANALYTICS_MAX_OVERLAPPING_TOPICS,
+        )
+
+    def one_pick(self) -> list[dict]:
+        """The owner's topics that sort questions (one per question)."""
+        return [t for t in self.own if not t["overlap"]]
+
+    def overlapping(self) -> list[dict]:
+        """The owner's topics that can overlap."""
+        return [t for t in self.own if t["overlap"]]
+
+    def offered_folders(self, added: int = 0) -> list[dict]:
+        """The folders the topic question offers once ``added`` more one-per-question topics are added.
+
+        The server's rule (``topics.merge``): the owner's topics first, then folders largest first, skipping
+        hidden ones and any an own topic is named after, while room is left.
+        """
+        own_names = {t["name"].lower() for t in self.one_pick()}
+        hidden = {name.lower() for name in self.hidden_folders}
+        room = max(0, self.max_topics - len(self.one_pick()) - added)
+        out = []
+        for folder in self.folders:
+            name = folder["name"].lower()
+            if name in own_names or name in hidden:
+                continue
+            if len(out) >= room:
+                break
+            out.append(folder)
+        return out
+
+    def capacity(self) -> dict[str, int]:
+        """Room left: one-per-question topics that push no folder out, the most that can be added at all
+        (each past the first number pushes the smallest offered folder out), and overlapping topics."""
+        one_pick = len(self.one_pick())
+        return {
+            "one_per_question_free": max(0, self.max_topics - one_pick - len(self.offered_folders())),
+            "one_per_question_max": max(0, self.max_topics - one_pick),
+            "overlapping_free": max(0, self.max_overlapping - len(self.overlapping())),
+        }
+
+    def pushes_out(self, added: int) -> list[str]:
+        """The folders that ``added`` one-per-question topics push out of the topic question."""
+        after = {folder["name"] for folder in self.offered_folders(added)}
+        return [folder["name"] for folder in self.offered_folders() if folder["name"] not in after]
+
+    def taken_names(self) -> dict[str, str]:
+        """Every name a suggestion may not take or may be similar to, lowercased -> as shown.
+
+        A hidden folder's name is free: the owner can bring that subject back as a topic of their own.
+        """
+        hidden = {name.lower() for name in self.hidden_folders}
+        names = {folder["name"].lower(): folder["name"] for folder in self.folders
+                 if folder["name"].lower() not in hidden}
+        names.update({t["name"].lower(): t["name"] for t in self.own})
+        return names
+
+
 def options(conn, agent: Optional[dict], config: AnalyticsConfig) -> dict[str, Optional[str]]:
     """The options of an agent's topic question, without "none of these"; empty when none is asked.
 
     Conversations without an agent get none. The owner's topics that don't overlap come first, then the agent's
-    source folders (a workflow has none).
+    source folders. For workflows, only sources attached to the agent contribute folders.
     """
     from docsgpt.core.settings import settings
 

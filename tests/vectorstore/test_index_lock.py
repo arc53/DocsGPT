@@ -446,3 +446,24 @@ class TestOwnTtl:
         fake_redis.set(key, "task-1|x", nx=True, ex=600)
         fake_redis.get = fake_redis.pttl = None  # only the script may read it
         assert 0 < _own_ttl(fake_redis, key, "task-1") <= 600_000
+
+
+@pytest.mark.unit
+class TestLexicalSweepLock:
+    """One ``index-lexical`` sweep at a time: a tick that finds another running gives way at once."""
+
+    def test_a_second_sweep_raises_at_once_and_the_lock_is_released_after(self, fake_redis):
+        from docsgpt.vectorstore.index_lock import LEXICAL_SWEEP_LOCK_KEY, SourceBusy, lexical_sweep_lock
+
+        with lexical_sweep_lock():
+            assert fake_redis.get(LEXICAL_SWEEP_LOCK_KEY) is not None
+            # Expires if its worker dies, renewed while the sweep runs.
+            assert 590_000 < fake_redis.pttl(LEXICAL_SWEEP_LOCK_KEY) <= 600_000
+            started = time.monotonic()
+            with pytest.raises(SourceBusy, match="index-lexical sweep"):
+                with lexical_sweep_lock():
+                    pass
+            assert time.monotonic() - started < 0.5
+        assert fake_redis.get(LEXICAL_SWEEP_LOCK_KEY) is None
+        with lexical_sweep_lock():
+            pass

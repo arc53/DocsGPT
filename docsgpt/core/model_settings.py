@@ -78,6 +78,12 @@ class ModelCapabilities:
     # breakpoints, so a turn that resends its history unchained reads the
     # cache back only through them; earlier models reject the field with a 400.
     prompt_cache_breakpoints: bool = False
+    # Responses API only: false sends this model's requests unchained even
+    # when OPENAI_RESPONSES_STORE is on (``store`` false, no
+    # ``previous_response_id``, the full input with encrypted reasoning items
+    # every time), for models that do not reuse the prompt cache across
+    # chained requests. True follows the setting; it cannot turn store on.
+    responses_store: bool = True
     # Chat Completions only: send a stored thought back as ``reasoning_content``
     # on its assistant message. DeepSeek thinking mode requires it on a
     # tool-call turn and most endpoints ignore it, but some (Mistral) refuse
@@ -93,6 +99,9 @@ class AvailableModel:
     description: str = ""
     capabilities: ModelCapabilities = field(default_factory=ModelCapabilities)
     enabled: bool = True
+    # Left out of listings and automatic picks, but runs for whatever names
+    # it: a saved agent or workflow, a request, an operator setting.
+    hidden: bool = False
     base_url: Optional[str] = None
     # User-facing label distinct from dispatch provider (e.g. mistral
     # routed through openai_compatible).
@@ -110,6 +119,16 @@ class AvailableModel:
     # Decrypted/resolved at registry-merge time. Never serialized.
     api_key: Optional[str] = field(default=None, repr=False, compare=False)
 
+    # True only for a compatible server deliberately configured without a key.
+    keyless: bool = False
+
+    @property
+    def hosted_docsgpt(self) -> bool:
+        """Whether this model sends requests to hosted DocsGPT, regardless of its display label."""
+        from docsgpt.llm.credential_scope import hosted_docsgpt_endpoint
+
+        return self.provider == ModelProvider.DOCSGPT or hosted_docsgpt_endpoint(self.base_url)
+
     def to_dict(self) -> Dict:
         result = {
             "id": self.id,
@@ -126,6 +145,8 @@ class AvailableModel:
             "enabled": self.enabled,
             "source": self.source,
         }
+        if self.hosted_docsgpt:
+            result["hosted_docsgpt"] = True
         if self.base_url:
             result["base_url"] = self.base_url
         return result

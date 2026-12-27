@@ -1,9 +1,9 @@
+import { Moon, Sun } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
 import { Button } from '../components/ui/button';
-import { Card } from '../components/ui/card';
 import {
   Select,
   SelectContent,
@@ -11,12 +11,13 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../components/ui/select';
-import { SectionHeader } from '../components/ui/section-header';
 import { SettingRow, SettingRows } from '../components/ui/setting-row';
+import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group';
 import PageToolbar from '../components/PageToolbar';
 import { useDarkTheme } from '../hooks';
 import { setModalStateDeleteConv } from '../preferences/preferenceSlice';
 import { selectCurrentWorkspace } from '../workspace/workspaceSlice';
+import GeneralSection from './GeneralSection';
 import TaskModelSection from './TaskModelSection';
 
 export default function General() {
@@ -24,11 +25,6 @@ export default function General() {
     t,
     i18n: { changeLanguage },
   } = useTranslation();
-  const themes = [
-    { value: 'Light', label: t('settings.general.light') },
-    { value: 'Dark', label: t('settings.general.dark') },
-  ];
-
   const languageOptions = [
     { label: 'English', value: 'en' },
     { label: 'Deutsch', value: 'de' },
@@ -40,9 +36,8 @@ export default function General() {
     { label: 'Русский', value: 'ru' },
   ];
   const [isDarkTheme, toggleTheme] = useDarkTheme();
-  const [selectedTheme, setSelectedTheme] = React.useState(
-    isDarkTheme ? 'Dark' : 'Light',
-  );
+  const selectedTheme = isDarkTheme ? 'Dark' : 'Light';
+  const themeLabel = t('settings.general.theme');
   const dispatch = useDispatch();
   // Delete all clears the chats of the workspace the app is in.
   const workspace = useSelector(selectCurrentWorkspace);
@@ -50,8 +45,8 @@ export default function General() {
     workspace.kind === 'team'
       ? workspace.name || t('workspace.chat.thisTeam')
       : t('workspace.switcher.personal');
-  const themeId = React.useId();
-  const languageId = React.useId();
+  const themeDescriptionId = React.useId();
+  const deleteWarningId = React.useId();
   const locale = localStorage.getItem('docsgpt-locale');
   // Fall back to English when the stored locale is not one we offer. Without
   // the fallback `find` returns undefined, the effect below writes the string
@@ -70,44 +65,43 @@ export default function General() {
   return (
     <div>
       <PageToolbar intro={t('settings.general.subtitle')} divider />
-      <div className="flex max-w-3xl flex-col gap-10">
-        <section className="flex flex-col gap-4">
-          <SectionHeader title={t('settings.general.sections.appearance')} />
+      <div className="flex flex-col gap-8">
+        <GeneralSection title={t('settings.general.sections.appearance')}>
           <SettingRows>
             <SettingRow
-              label={t('settings.general.theme')}
-              description={t('settings.general.themeDescription')}
-              htmlFor={themeId}
+              as="h3"
+              label={themeLabel}
+              description={
+                <span id={themeDescriptionId}>
+                  {t('settings.general.themeDescription')}
+                </span>
+              }
               stack
             >
-              <Select
+              <ToggleGroup
+                type="single"
+                fill
+                className="sm:w-56"
+                aria-label={themeLabel}
+                aria-describedby={themeDescriptionId}
                 value={selectedTheme}
                 onValueChange={(value) => {
-                  setSelectedTheme(value);
-                  if (value !== selectedTheme) toggleTheme();
+                  if (value && value !== selectedTheme) toggleTheme();
                 }}
               >
-                <SelectTrigger
-                  id={themeId}
-                  className="w-full sm:w-56"
-                  size="field"
-                  shape="pill"
-                >
-                  <SelectValue />
-                </SelectTrigger>
-                <SelectContent>
-                  {themes.map((theme) => (
-                    <SelectItem key={theme.value} value={theme.value}>
-                      {theme.label}
-                    </SelectItem>
-                  ))}
-                </SelectContent>
-              </Select>
+                <ToggleGroupItem value="Light">
+                  <Sun aria-hidden />
+                  {t('settings.general.light')}
+                </ToggleGroupItem>
+                <ToggleGroupItem value="Dark">
+                  <Moon aria-hidden />
+                  {t('settings.general.dark')}
+                </ToggleGroupItem>
+              </ToggleGroup>
             </SettingRow>
             <SettingRow
               label={t('settings.general.language')}
               description={t('settings.general.languageDescription')}
-              htmlFor={languageId}
               stack
             >
               <Select
@@ -118,7 +112,6 @@ export default function General() {
                 }}
               >
                 <SelectTrigger
-                  id={languageId}
                   className="w-full sm:w-56"
                   size="field"
                   shape="pill"
@@ -135,32 +128,37 @@ export default function General() {
               </Select>
             </SettingRow>
           </SettingRows>
-        </section>
+        </GeneralSection>
         <TaskModelSection />
-        <Card
-          tone="destructive"
-          padding="lg"
-          className="flex-row flex-wrap items-center justify-between"
-        >
-          <SectionHeader
-            tone="destructive"
-            title={t('settings.general.sections.dangerZone')}
-            description={t('settings.general.deleteAllInWorkspace', {
-              name: workspaceName,
-              interpolation: { escapeValue: false },
-            })}
-            className="min-w-0 flex-1"
-          />
-          <Button
-            place="chrome"
-            type="button"
-            variant="destructive-outline"
-            className="shrink-0"
-            onClick={() => dispatch(setModalStateDeleteConv('ACTIVE'))}
+        <GeneralSection title={t('settings.general.sections.dangerZone')}>
+          <SettingRow
+            as="h3"
+            label={t('settings.general.conversations')}
+            description={
+              <span id={deleteWarningId} className="wrap-anywhere">
+                {t('settings.general.deleteAllInWorkspace', {
+                  name: workspaceName,
+                  interpolation: { escapeValue: false },
+                })}
+              </span>
+            }
+            stack
           >
-            {t('settings.general.deleteAllLabel')}
-          </Button>
-        </Card>
+            <Button
+              place="chrome"
+              type="button"
+              variant="destructive-outline"
+              aria-describedby={deleteWarningId}
+              aria-haspopup="dialog"
+              className="mt-1 h-auto min-h-9.5 w-full sm:mt-0 sm:w-auto sm:min-w-56"
+              onClick={() => dispatch(setModalStateDeleteConv('ACTIVE'))}
+            >
+              <span className="py-2 text-balance whitespace-normal">
+                {t('settings.general.deleteAllLabel')}
+              </span>
+            </Button>
+          </SettingRow>
+        </GeneralSection>
       </div>
     </div>
   );

@@ -1,6 +1,7 @@
 import i18n from 'i18next';
 
 import { baseURL } from '../api/client';
+import { ApiError, readRefusal } from '../api/services/apiError';
 import {
   reportWorkspaceRefusal,
   requestWorkspace,
@@ -24,7 +25,7 @@ import {
   quotaErrorParams,
 } from './quotaError';
 import { ToolCallsType } from './types';
-import { CONNECTION_LOST } from './curatedError';
+import { CONNECTION_LOST, readStreamError } from './curatedError';
 
 /**
  * Mirrors the backend's ``_SEQUENCE_NO_RE`` (application/api/answer/
@@ -39,6 +40,13 @@ const _SEQUENCE_NO_RE = /^\d+$/;
 const WORKSPACE_ERROR_CODES: ReadonlySet<string> = new Set([
   'workspace_mismatch',
   'workspace_not_found',
+]);
+
+/** Refusals sent as JSON whose ``code`` the chat words in the user's language. */
+const WORDED_REFUSAL_CODES: ReadonlySet<string> = new Set([
+  'model_unavailable',
+  'conversation_not_found',
+  'share_link_not_found',
 ]);
 
 /**
@@ -112,9 +120,9 @@ async function _handlePreStreamHttpError(
           );
           code = 'agent-limit-exceeded';
         } else if (parsed && typeof parsed === 'object') {
-          // A workspace refusal keeps its code, so the chat can word it and
-          // offer the fix.
-          if (
+          // Keep the codes for refusals the chat can word and fix.
+          if (WORDED_REFUSAL_CODES.has(parsed.code)) code = parsed.code;
+          else if (
             typeof parsed.error === 'string' &&
             WORKSPACE_ERROR_CODES.has(parsed.error)
           )
@@ -476,6 +484,7 @@ export function handleFetchAnswer(
   modelId?: string,
   idempotencyKey?: string,
   activeFolders: string[] = [],
+  skipPauseExpiresAt?: string,
 ): Promise<
   | {
       result: any;
@@ -510,6 +519,9 @@ export function handleFetchAnswer(
     visibility: save_conversation ? 'listed' : 'hidden',
   };
 
+  if (skipPauseExpiresAt !== undefined)
+    payload.skip_pause_expires_at = skipPauseExpiresAt;
+
   if (modelId) {
     payload.model_id = modelId;
   }
@@ -524,12 +536,22 @@ export function handleFetchAnswer(
   if (idempotencyKey) headers['Idempotency-Key'] = idempotencyKey;
   return conversationService
     .answer(payload, token, signal, headers)
-    .then((response) => {
-      if (response.ok) {
-        return response.json();
-      } else {
-        return Promise.reject(new Error(response.statusText));
+    .then(async (response) => {
+      if (response.ok) return response.json();
+      const skipConflict =
+        skipPauseExpiresAt !== undefined && response.status === 409;
+      if (response.status === 400 || skipConflict) {
+        // /api/answer uses the same {error, code} as an SSE error frame.
+        const { body } = await readRefusal(response);
+        const { message, code } = readStreamError(body ?? {});
+        if (skipConflict || code === 'model_unavailable')
+          throw new ApiError(
+            response.status,
+            message || response.statusText,
+            code,
+          );
       }
+      throw new Error(response.statusText);
     })
     .then((data) => {
       const result = data.answer;
@@ -561,6 +583,7 @@ export function handleFetchAnswerSteaming(
   modelId?: string,
   idempotencyKey?: string,
   activeFolders: string[] = [],
+  skipPauseExpiresAt?: string,
 ): Promise<Answer> {
   const payload: RetrievalPayload = {
     question: question,
@@ -576,6 +599,9 @@ export function handleFetchAnswerSteaming(
     visibility: save_conversation ? 'listed' : 'hidden',
     capabilities: CLIENT_CAPABILITIES,
   };
+
+  if (skipPauseExpiresAt !== undefined)
+    payload.skip_pause_expires_at = skipPauseExpiresAt;
 
   if (modelId) {
     payload.model_id = modelId;
@@ -741,6 +767,7 @@ export function handleFetchAnswerSteaming(
  */
 export type ToolAction = {
   call_id: string;
+  expires_at?: string;
   decision?: 'approved' | 'denied';
   comment?: string;
   result?: Record<string, any>;
@@ -779,6 +806,7 @@ export function handleSubmitToolActions(
   // termination flag — cheaper and stricter than substring matching
   // the wire bytes.
   let endReceived = false;
+  let conflict = false;
 
   const dispatch = (data: string) => {
     try {
@@ -793,6 +821,10 @@ export function handleSubmitToolActions(
           // ``end``, so treating only ``end`` as terminal would
           // trigger a reconnect against an already-finished stream
           // and hang on keepalives.
+          // The stream route gives a duplicate resume an untyped 409 SSE
+          // error. Preserve typed refusals (e.g. a workspace mismatch).
+          if (conflict && parsed.type === 'error' && !parsed.code)
+            data = JSON.stringify({ ...parsed, code: 'resume_in_progress' });
           if (!endReceived) _noteUsage(parsed);
           endReceived = true;
         }
@@ -818,6 +850,7 @@ export function handleSubmitToolActions(
       // HTTP failures (e.g. ``check_usage`` 429 JSON) need to be lifted
       // into a typed ``error`` frame before they reach the drainer.
       if (await _handlePreStreamHttpError(response, dispatch)) return;
+      conflict = response.status === 409;
       if (!response.body) throw new Error('No response body');
       await _drainSseBody(
         response.body,
@@ -1126,107 +1159,107 @@ export function handleSendFeedback(
     });
 }
 
-export function handleFetchSharedAnswerStreaming(
+/**
+ * A question on a promptable share page. The server puts the link's shared
+ * chat and the visit's earlier turns in front of it, so only their ids go out.
+ */
+export async function handleFetchSharedAnswerStreaming(
   question: string,
   signal: AbortSignal,
   apiKey: string,
-  history: Array<any> = [],
+  shareLinkId: string,
+  conversationId: string | null,
   attachments: string[] = [],
   onEvent: (event: MessageEvent) => void,
-): Promise<Answer> {
-  history = history.map((item) => {
-    return {
-      prompt: item.prompt,
-      response: item.response,
-      tool_calls: item.tool_calls,
-    };
-  });
+): Promise<void> {
+  const payload = {
+    question: question,
+    api_key: apiKey,
+    share_link_id: shareLinkId,
+    conversation_id: conversationId,
+    visibility: 'hidden',
+    attachments: attachments.length > 0 ? attachments : undefined,
+  };
 
-  return new Promise<Answer>((resolve, reject) => {
-    const payload = {
-      question: question,
-      history: JSON.stringify(history),
-      api_key: apiKey,
-      save_conversation: false,
-      visibility: 'hidden',
-      attachments: attachments.length > 0 ? attachments : undefined,
-    };
-    conversationService
-      .answerStream(payload, null, signal)
-      .then((response) => {
-        if (!response.body) throw Error('No response body');
+  let ended = false;
+  const dispatch = (data: string) => {
+    try {
+      const type = JSON.parse(data)?.type;
+      if (type === 'end' || type === 'error') ended = true;
+    } catch {
+      // Not JSON: the caller decides what to do with it.
+    }
+    onEvent(new MessageEvent('message', { data }));
+  };
 
-        const reader = response.body.getReader();
-        const decoder = new TextDecoder('utf-8');
-        let counterrr = 0;
-        let buffer = '';
-        const processStream = ({
-          done,
-          value,
-        }: ReadableStreamReadResult<Uint8Array>) => {
-          if (done) {
-            console.log(counterrr);
-            return;
-          }
+  // Cuts a stream gone silent: a dead socket never errors on its own.
+  const watchdog = _idleWatchdog(signal, STREAM_IDLE_TIMEOUT_MS);
+  try {
+    const response: Response = await conversationService.answerStream(
+      payload,
+      null,
+      watchdog.signal,
+    );
+    watchdog.heard();
+    if (await _handlePreStreamHttpError(response, dispatch)) return;
+    if (!response.body) throw new Error('No response body');
+    try {
+      await _drainSseBody(
+        response.body,
+        watchdog.signal,
+        dispatch,
+        () => undefined,
+        undefined,
+        watchdog.heard,
+      );
+    } catch (error) {
+      // What ``dispatch`` threw is no network failure, but the turn has no
+      // terminal frame either: both end as a lost connection below.
+      console.warn('Shared answer stream failed mid-flight:', error);
+    }
+  } catch (error) {
+    if (signal.aborted) return;
+    console.error('Connection failed:', error);
+    throw error;
+  } finally {
+    watchdog.stop();
+  }
 
-          counterrr += 1;
-
-          buffer += decoder.decode(value, { stream: true });
-
-          // A read can end mid-line; keep that tail for the next one.
-          const lines = buffer.split('\n');
-          buffer = lines.pop() ?? '';
-
-          for (let line of lines) {
-            if (line.trim() == '') {
-              continue;
-            }
-            if (line.startsWith('data:')) {
-              line = line.substring(5);
-            }
-
-            const messageEvent: MessageEvent = new MessageEvent('message', {
-              data: line,
-            });
-
-            onEvent(messageEvent); // handle each message
-          }
-
-          reader.read().then(processStream).catch(reject);
-        };
-
-        reader.read().then(processStream).catch(reject);
-      })
-      .catch((error) => {
-        console.error('Connection failed:', error);
-        reject(error);
-      });
-  });
+  // No terminal frame. The journal replay needs the chat owner's login, which
+  // a visitor doesn't have, so the turn fails here, without the message id
+  // the main chat would follow it by.
+  if (!ended && !signal.aborted) {
+    dispatch(
+      JSON.stringify({
+        type: 'error',
+        error:
+          'Connection lost. The response could not be resumed; please try again.',
+        code: CONNECTION_LOST,
+      }),
+    );
+  }
 }
 
 export function handleFetchSharedAnswer(
   question: string,
   signal: AbortSignal,
   apiKey: string,
+  shareLinkId: string,
+  conversationId: string | null,
   attachments?: string[],
-): Promise<
-  | {
-      result: any;
-      answer: any;
-      sources: any;
-      query: string;
-    }
-  | {
-      result: any;
-      answer: any;
-      sources: any;
-      query: string;
-      title: any;
-    }
-> {
+): Promise<{
+  result: any;
+  answer: any;
+  sources: any;
+  query: string;
+  toolCalls: any;
+  conversationId: string | null;
+}> {
   const payload = {
     question: question,
     api_key: apiKey,
+    share_link_id: shareLinkId,
+    conversation_id: conversationId,
     visibility: 'hidden',
     attachments:
       attachments && attachments.length > 0 ? attachments : undefined,
@@ -1234,12 +1267,14 @@ export function handleFetchSharedAnswer(
 
   return conversationService
     .answer(payload, null, signal)
-    .then((response) => {
-      if (response.ok) {
-        return response.json();
-      } else {
-        return Promise.reject(new Error(response.statusText));
-      }
+    .then(async (response) => {
+      // A refusal is read as the stream's is; the frame goes along as `body`.
+      await _handlePreStreamHttpError(response, (data) => {
+        const frame = JSON.parse(data);
+        throw new ApiError(response.status, frame.error, frame.code, frame);
+      });
+      if (!response.ok) throw new Error(response.statusText);
+      return response.json();
     })
     .then((data) => {
       const result = data.answer;
@@ -1249,6 +1284,7 @@ export function handleFetchSharedAnswer(
         result,
         sources: data.sources,
         toolCalls: data.tool_calls,
+        conversationId: data.conversation_id ?? null,
       };
     });
 }

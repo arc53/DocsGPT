@@ -46,6 +46,7 @@ describe('useAgent', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    vi.unstubAllGlobals();
   });
 
   const render = async (guarded: boolean) => {
@@ -142,4 +143,36 @@ describe('useAgent', () => {
     expect(getAgent).toHaveBeenCalledTimes(2);
     expect(seen.agent?.name).toBe('Renamed');
   });
+
+  it.each(['refresh', 'reload'] as const)(
+    'gets the latest save on %s while an earlier refresh is still in flight',
+    async (read) => {
+      // Exercise the client's in-flight GET sharing, even if the old fetch
+      // completes after a newer save has already been read.
+      const { default: service } = await vi.importActual<
+        typeof import('../../api/services/userService')
+      >('../../api/services/userService');
+      getAgent.mockImplementation(service.getAgent);
+      let finishFirst!: (response: Response) => void;
+      const first = new Promise<Response>((resolve) => {
+        finishFirst = resolve;
+      });
+      const latest = { ...RECORD, name: 'Second save' };
+      const fetchAgent = vi
+        .fn()
+        .mockResolvedValueOnce(Response.json(RECORD))
+        .mockReturnValueOnce(first)
+        .mockResolvedValueOnce(Response.json(latest));
+      vi.stubGlobal('fetch', fetchAgent);
+
+      await render(false);
+      await act(async () => seen.refresh());
+      await act(async () => seen[read]());
+      await act(async () =>
+        finishFirst(Response.json({ ...RECORD, name: 'First save' })),
+      );
+      expect(seen.agent).toEqual(latest);
+      expect(fetchAgent).toHaveBeenCalledTimes(3);
+    },
+  );
 });

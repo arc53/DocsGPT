@@ -618,9 +618,8 @@ class TestModelResolution:
         assert response.status_code == 200
         assert dispatcher.call_args.kwargs["model_id"] == "gpt-4o"
 
-    def test_no_configured_models_leaves_the_retriever_default(self, app, pg_conn):
-        """get_default_model_id() is None on an instance with no models; passing
-        that through would override the retriever's own default with None."""
+    def test_no_configured_default_is_passed_through_to_the_retriever(self, app, pg_conn):
+        """A model-free search must not inherit a hardcoded provider from the retriever."""
         src = _seed_source(pg_conn, user="u-nomodel")
 
         fake = MagicMock()
@@ -636,7 +635,7 @@ class TestModelResolution:
             response = _post(app, str(src["id"]), {"query": "q"}, user="u-nomodel")
 
         assert response.status_code == 200
-        assert "model_id" not in dispatcher.call_args.kwargs
+        assert dispatcher.call_args.kwargs["model_id"] is None
 
 
 # ── The decision model's relevance stages ────────────────────────────────────

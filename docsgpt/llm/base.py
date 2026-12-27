@@ -297,7 +297,7 @@ class BaseLLM(ABC):
         # ``model_user_id`` here too: deployments can configure
         # ``FALLBACK_LLM_NAME`` to a BYOM UUID, and that UUID is owned
         # by the same user the primary model was resolved under.
-        if settings.FALLBACK_LLM_PROVIDER:
+        if settings.FALLBACK_LLM_PROVIDER and settings.FALLBACK_LLM_NAME:
             try:
                 # Unset FALLBACK_LLM_API_KEY means the fallback provider's own
                 # key (API_KEY only when it is LLM_PROVIDER), never the
@@ -309,6 +309,7 @@ class BaseLLM(ABC):
                     user_api_key=getattr(self, "user_api_key", None),
                     decoded_token=self.decoded_token,
                     model_id=settings.FALLBACK_LLM_NAME,
+                    global_fallback=True,
                     agent_id=self.agent_id,
                     model_user_id=self.model_user_id,
                     stateless=self.stateless,
@@ -980,6 +981,9 @@ class BaseLLM(ABC):
         # taken for a trailing-frame failure: no fallback, and an empty answer
         # kept as complete.
         _clear_finish(self)
+        # A cached fallback may have completed a previous invocation.
+        if self._fallback_llm is not None:
+            _clear_finish(self._fallback_llm)
         chunks_yielded = 0
         # Reasoning alone is not the answer: a fallback after it repeats nothing.
         answer_yielded = reasoned = False

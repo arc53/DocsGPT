@@ -2,7 +2,7 @@ import importlib
 import inspect
 import os
 import pkgutil
-from typing import Optional, Type
+from typing import Any, Dict, Optional, Type
 
 from docsgpt.agents.tools.base import Tool
 
@@ -15,6 +15,28 @@ def tool_class(tool_name: str) -> Optional[Type[Tool]]:
     ]
     own = [obj for obj in found if obj.__module__ == getattr(module, "__name__", None)]
     return (own or found or [None])[0]
+
+
+def accepts_user_id(tool_cls: Type[Tool]) -> bool:
+    """Whether ``tool_cls``'s constructor takes a ``user_id`` keyword argument.
+
+    True for a ``user_id`` parameter that can be passed by keyword, or for
+    ``**kwargs``. A class whose signature can't be read gets no user id.
+
+    Args:
+        tool_cls: The tool class ``ToolManager`` is about to build.
+
+    Returns:
+        True when ``tool_cls(config, user_id=...)`` is a valid call.
+    """
+    try:
+        params = inspect.signature(tool_cls).parameters
+    except (TypeError, ValueError):
+        return False
+    named = params.get("user_id")
+    if named is not None and named.kind in (inspect.Parameter.POSITIONAL_OR_KEYWORD, inspect.Parameter.KEYWORD_ONLY):
+        return True
+    return any(param.kind is inspect.Parameter.VAR_KEYWORD for param in params.values())
 
 
 class ToolManager:
@@ -32,53 +54,25 @@ class ToolManager:
             if obj is not None and not obj.internal:
                 self.tools[name] = obj(self.config.get(name, {}))
 
-    def load_tool(self, tool_name, tool_config, user_id=None):
+    def load_tool(self, tool_name: str, tool_config: Dict[str, Any], user_id: Optional[str] = None) -> Optional[Tool]:
+        """Build the tool ``tool_name`` from ``tool_config``.
+
+        Args:
+            tool_name: The tool's module name under ``docsgpt/agents/tools``.
+            tool_config: The tool's configuration, also stored on the manager.
+            user_id: The caller's user id. Passed as ``user_id`` when the tool's
+                constructor accepts it (see ``accepts_user_id``); left out otherwise.
+
+        Returns:
+            The tool instance, or None when the module defines no tool class.
+        """
         self.config[tool_name] = tool_config
         obj = tool_class(tool_name)
         if obj is None:
             return None
-        if (
-            tool_name
-            in {
-                "mcp_tool",
-                "notes",
-                "memory",
-                "todo_list",
-                "scheduler",
-                "remote_device",
-                "code_executor",
-                "artifact_generator",
-                "read_document",
-                "check_job",
-                "monitor",
-            }
-            and user_id
-        ):
-            return obj(tool_config, user_id)
+        if user_id and accepts_user_id(obj):
+            return obj(tool_config, user_id=user_id)
         return obj(tool_config)
-
-    def execute_action(self, tool_name, action_name, user_id=None, **kwargs):
-        if tool_name not in self.tools:
-            raise ValueError(f"Tool '{tool_name}' not loaded")
-        if (
-            tool_name
-            in {
-                "mcp_tool",
-                "memory",
-                "todo_list",
-                "notes",
-                "scheduler",
-                "remote_device",
-                "code_executor",
-                "artifact_generator",
-                "read_document",
-            }
-            and user_id
-        ):
-            tool_config = self.config.get(tool_name, {})
-            tool = self.load_tool(tool_name, tool_config, user_id)
-            return tool.execute_action(action_name, **kwargs)
-        return self.tools[tool_name].execute_action(action_name, **kwargs)
 
     def get_all_actions_metadata(self):
         metadata = []

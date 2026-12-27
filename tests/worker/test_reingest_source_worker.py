@@ -11,6 +11,8 @@ from __future__ import annotations
 
 import os
 from io import BytesIO
+from pathlib import Path
+from typing import Any
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -1247,3 +1249,37 @@ class TestReingestCatalogWriteMark:
             worker.reingest_source_worker(task_self, changed_reingest, "alice")
 
         assert _writing(pg_conn, changed_reingest)
+
+
+def test_reingest_checks_partial_ocr_again_and_clears_the_warning_after_repair(
+    pg_conn: Any, patch_worker_db: Any, task_self: Any, stored_files: dict, chunk_store: list,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A partial file needs no edit to be reprocessed, and a successful retry restores its hash."""
+    src = _hashed_source(pg_conn, {"mixed.md": b"previous"})
+    source_id = str(src["id"])
+    stored_files.update({"mixed.md": b"same bytes"})
+    chunk_store.append({"doc_id": "old", "text": "old", "metadata": {"source": "mixed.md"}})
+    calls = []
+    warning = {"unavailable": ["chi_sim"]}
+
+    def read(self: worker.SimpleDirectoryReader, path: Path, **kwargs: Any) -> tuple[str, dict]:
+        calls.append(path.name)
+        if len(calls) == 1:
+            return "partly read text", {"ocr_language_warning": warning}
+        return "all text after repair", {}
+
+    monkeypatch.setattr(worker.SimpleDirectoryReader, "_read_file", read)
+    first = worker.reingest_source_worker(task_self, source_id, "alice")
+    assert first["status"] == "completed"
+    row = SourcesRepository(pg_conn).get(source_id, "alice")
+    assert row["metadata"]["ocr_language_warning"] == {**warning, "files": ["mixed.md"]}
+    assert "sha256" not in row["directory_structure"]["mixed.md"]
+    assert any("partly read text" in chunk["text"] for chunk in chunk_store)
+    assert worker.reingest_source_worker(task_self, source_id, "alice")["status"] == "completed"
+    row = SourcesRepository(pg_conn).get(source_id, "alice")
+    assert "ocr_language_warning" not in row["metadata"]
+    assert row["directory_structure"]["mixed.md"]["sha256"] == _sha(b"same bytes")
+    assert any("after repair" in chunk["text"] for chunk in chunk_store)
+    assert worker.reingest_source_worker(task_self, source_id, "alice")["status"] == "no_changes"
+    assert calls == ["mixed.md", "mixed.md"]

@@ -2,8 +2,8 @@ provider: docsgpt
 
 models:
   - id: docsgpt-local
-    display_name: DocsGPT Model
-    description: Local model
+    display_name: DocsGPT (hosted)
+    description: Sends prompts, chat history and retrieved text to the hosted DocsGPT API at https://oai.arc53.com.
     supports_tools: true
     supports_structured_output: true
     attachments: [image]

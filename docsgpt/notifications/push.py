@@ -219,6 +219,7 @@ def build_payload(
     conversation_id: Optional[str],
     schedule_id: Optional[str] = None,
     request_id: Optional[str] = None,
+    subject: Optional[str] = None,
 ) -> Dict[str, Any]:
     """The JSON the service worker turns into a notification, bounded to fit Web Push.
 
@@ -232,6 +233,7 @@ def build_payload(
         conversation_id: The conversation it is about, if any.
         schedule_id: The schedule it is about, if any.
         request_id: The person request it is about, if any.
+        subject: What else it is about (an agent's id), when none of the ids above is set.
 
     Returns:
         The payload, with the ``tag`` that decides which earlier notification a device replaces.
@@ -245,6 +247,8 @@ def build_payload(
         tag = f"docsgpt:schedule:{schedule_id}"
     elif request_id:
         tag = f"docsgpt:request:{request_id}"
+    elif subject:
+        tag = f"docsgpt:{kind}:{subject}"
     else:
         tag = f"docsgpt:{kind}"
     return {

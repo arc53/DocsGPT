@@ -332,6 +332,34 @@ describe('source.ingest.completed', () => {
     expect(state.tasks[0].dismissed).toBe(false);
   });
 
+  it('keeps file-specific OCR warnings on success and clears them on repair', () => {
+    const warning = { unavailable: ['chi_sim'], files: ['reports/混合.pdf'] };
+    let state = stateWithTask(makeTask({ status: 'training' }));
+    state = reducer(
+      state,
+      ingest('source.ingest.completed', { ocr_language_warning: warning }),
+    );
+    expect(state.tasks[0].ocrLanguageWarning).toEqual(warning);
+    state = reducer(state, ingest('source.ingest.completed', {}));
+    expect(state.tasks[0].ocrLanguageWarning).toBeUndefined();
+  });
+
+  it('names the file and repair when no OCR text is available', () => {
+    const state = reducer(
+      stateWithTask(makeTask()),
+      ingest('source.ingest.failed', {
+        reason: 'ocr_language_packs',
+        error: 'private backend error',
+        ocr_language_warning: { unverified: ['deu'], files: ['Q&A.pdf'] },
+      }),
+    );
+    const message = state.tasks[0].errorMessage;
+    expect(message).toContain('Q&A.pdf');
+    expect(message).toContain('deu');
+    expect(message).toContain('TESSERACT_LANGS');
+    expect(message).not.toContain('private');
+  });
+
   it('keeps how many items a partial download lost', () => {
     let state = stateWithTask(makeTask({ status: 'training' }));
     state = reducer(
@@ -347,6 +375,33 @@ describe('source.ingest.completed', () => {
 
     state = reducer(state, ingest('source.ingest.completed', { tokens: 4 }));
     expect(state.tasks[0].itemsNotDownloaded).toBeUndefined();
+  });
+
+  it('distinguishes a Linear cap from a partial read and clears warnings on a clean run', () => {
+    let state = stateWithTask(makeTask({ status: 'training' }));
+    state = reducer(
+      state,
+      ingest('source.ingest.completed', {
+        loader: 'linear',
+        limited: true,
+        partial: true,
+        files_failed: 1,
+      }),
+    );
+    expect(state.tasks[0].warningKeys).toEqual([
+      'settings.connectors.linear.partial',
+      'settings.connectors.linear.limited',
+    ]);
+    state = reducer(
+      state,
+      ingest('source.ingest.completed', { loader: 'linear' }),
+    );
+    expect(state.tasks[0].warningKeys).toBeUndefined();
+    state = reducer(
+      state,
+      ingest('source.ingest.completed', { loader: 's3', limited: true }),
+    );
+    expect(state.tasks[0].warningKeys).toBeUndefined();
   });
 
   it('keeps how many files a sync could not read, partial or not', () => {
@@ -450,6 +505,46 @@ describe('source.ingest.failed', () => {
     );
   });
 
+  it.each([
+    ['linear_incomplete', 'settings.connectors.linear.incomplete'],
+    ['linear_page_limit', 'settings.connectors.linear.pageLimit'],
+  ])('explains a Linear failure (%s) in the active language', (reason, key) => {
+    const state = reducer(
+      stateWithTask(makeTask({ status: 'training' })),
+      ingest('source.ingest.failed', {
+        reason,
+        error: 'English from the worker',
+      }),
+    );
+    expect(state.tasks[0].errorMessage).toBe(i18n.t(key));
+  });
+
+  it('names the Linear picks a sync could not confirm access to', () => {
+    const state = reducer(
+      stateWithTask(makeTask({ status: 'training' })),
+      ingest('source.ingest.failed', {
+        reason: 'linear_unconfirmed',
+        picks: ['R&D', 'Acme'],
+        error: 'English from the worker',
+      }),
+    );
+    expect(state.tasks[0].errorMessage).toContain('R&D, Acme');
+    expect(state.tasks[0].errorMessage).not.toContain('{{');
+  });
+
+  it('explains a rebuild refused over an unchecked store in the active language', () => {
+    const state = reducer(
+      stateWithTask(makeTask({ status: 'training' })),
+      ingest('source.ingest.failed', {
+        reason: 'vector_store_unchecked',
+        error: 'English from the worker',
+      }),
+    );
+    expect(state.tasks[0].errorMessage).toBe(
+      i18n.t('settings.connectors.detail.syncRefusedVectorStoreUnchecked'),
+    );
+  });
+
   it('does not re-un-dismiss when a duplicate failed event arrives', () => {
     let state = stateWithTask(makeTask({ status: 'training' }));
     state = reducer(state, ingest('source.ingest.failed', { error: 'oops' }));
@@ -502,6 +597,26 @@ describe('attachment race recovery', () => {
     expect(state.attachments[0].status).toBe('completed');
     expect(state.attachments[0].mimeType).toBe('application/pdf');
     expect(state.attachments[0].extractionStatus).toBe('no_text');
+  });
+
+  it('keeps language codes from a partial read and ignores invalid values', () => {
+    const state = reducer(
+      reducer(undefined, addAttachment(makeAttachment())),
+      sseEventReceived(
+        attEvent('attachment.completed', {
+          token_count: 12,
+          ocr_language_warning: {
+            unavailable: ['chi_sim', 5, ''],
+            unverified: ['deu'],
+            stderr: 'private',
+          },
+        }),
+      ),
+    );
+    expect(state.attachments[0].ocrLanguageWarning).toEqual({
+      unavailable: ['chi_sim'],
+      unverified: ['deu'],
+    });
   });
 
   it('drops attachment.completed silently when no row matches attachmentId', () => {

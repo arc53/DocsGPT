@@ -11,7 +11,7 @@ import { SectionHeader } from '@/components/ui/section-header';
 import { cn } from '@/lib/utils';
 
 import { canAgent } from '../../agents/agentAccess';
-import type { Agent } from '../../agents/types';
+import type { Agent, AnalyticsTopic } from '../../agents/types';
 import StatCard from '../../components/StatCard';
 import {
   EMPTY_VALUE,
@@ -21,7 +21,10 @@ import {
 } from '../../utils/dateTimeUtils';
 import DocsGaps from '../DocsGaps';
 import { timeFilterKey } from '../TimeFilterSelect';
-import type { ConversationInsights as Insights } from '../types';
+import type {
+  ConversationInsights as Insights,
+  OwnerTopicTrend,
+} from '../types';
 import {
   capitalize,
   formatEstimate,
@@ -39,8 +42,10 @@ import {
 } from './format';
 import AnswerStatusPanel from './AnswerStatusPanel';
 import ChartPanel from './ChartPanel';
+import DiscoveredTopics from './DiscoveredTopics';
 import RepliesPanel from './RepliesPanel';
 import ShareBars from './ShareBars';
+import { useDiscoveredTopics } from './useDiscoveredTopics';
 
 const DOCS_URL =
   'https://docs.docsgpt.cloud/Using/analytics-and-logs#conversation-insights';
@@ -72,6 +77,10 @@ type ConversationInsightsProps = {
   onTurnOn?: () => void;
   /** Opens the page's insights settings (an agent without topics). */
   onSetUpTopics?: () => void;
+  /** A discovered topic became one of the agent's own: reload the agent. */
+  onTopicPromoted?: (topic: AnalyticsTopic) => void;
+  /** Recheck the agent's topic settings after a promotion conflict. */
+  onTopicConflict?: () => void;
   filterOption: string;
   onRetry: () => void;
   /**
@@ -163,9 +172,12 @@ export default function ConversationInsights({
   intro = true,
   onTurnOn,
   onSetUpTopics,
+  onTopicPromoted,
+  onTopicConflict,
 }: ConversationInsightsProps) {
   const { t } = useTranslation();
   const canEditAgent = Boolean(agent) && canAgent(agent, 'edit');
+  const discovered = useDiscoveredTopics(agentId, agent?.updated_at);
 
   // Off on the server: nothing to show, and nothing the page can change.
   if (state === 'serverOff') return null;
@@ -240,6 +252,7 @@ export default function ConversationInsights({
         <InsightPanels
           data={data}
           onSetUpTopics={canEditAgent ? onSetUpTopics : undefined}
+          trends={discovered.data?.owner_topics}
         />
       </>
     );
@@ -250,8 +263,17 @@ export default function ConversationInsights({
         {header}
         {body}
       </section>
-      {/* Its own section, the page rhythm's 32px below; only with figures,
-          since the section above already says why there are none. */}
+      {/* Sections of their own, the page rhythm's 32px below; only with
+          figures, since the section above already says why there are none. */}
+      {showsFigures(state) && data && agentId && (
+        <DiscoveredTopics
+          agentId={agentId}
+          agent={agent}
+          topics={discovered}
+          onTopicPromoted={onTopicPromoted}
+          onTopicConflict={onTopicConflict}
+        />
+      )}
       {showsFigures(state) && data && (
         <DocsGaps
           agentId={agentId}
@@ -534,9 +556,12 @@ function InsightTiles({ data }: { data: Insights }) {
 function InsightPanels({
   data,
   onSetUpTopics,
+  trends,
 }: {
   data: Insights;
   onSetUpTopics?: () => void;
+  /** Each of the agent's own topics' trend, by name. */
+  trends?: Record<string, OwnerTopicTrend>;
 }) {
   const { t } = useTranslation();
   const { totals } = data;
@@ -583,7 +608,7 @@ function InsightPanels({
           wide={odd && index === bars.length - 1}
         />
       ))}
-      <TopicsPanel data={data} onSetUp={onSetUpTopics} />
+      <TopicsPanel data={data} onSetUp={onSetUpTopics} trends={trends} />
     </div>
   );
 }
@@ -599,9 +624,11 @@ function InsightPanels({
 function TopicsPanel({
   data,
   onSetUp,
+  trends,
 }: {
   data: Insights;
   onSetUp?: () => void;
+  trends?: Record<string, OwnerTopicTrend>;
 }) {
   const { t } = useTranslation();
   const { totals } = data;
@@ -616,7 +643,11 @@ function TopicsPanel({
         ? t('settings.analytics.insights.panels.noneOfThese')
         : option,
     { last: [NONE_OF_THESE] },
-  );
+  ).map((row) => {
+    // A topic rising or falling this week against the weeks before says so.
+    const trend = trends?.[row.key]?.trend;
+    return trend === 'rising' || trend === 'falling' ? { ...row, trend } : row;
+  });
   const overlapping = data.overlapping ?? [];
   const overlapN = Math.max(
     0,

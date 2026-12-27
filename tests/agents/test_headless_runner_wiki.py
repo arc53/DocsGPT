@@ -3,7 +3,8 @@
 A headless run acts as the agent's owner. A webhook, a schedule set through
 the API and one a public-link user set are outside callers: they read the
 wiki and edit it only when its owner allows outside edits. A schedule the
-owner set in the app edits it like the owner. Nobody can approve a headless
+owner set in the app edits it like the owner. A continuation carries on a
+person's chat, so it edits as that person. Nobody can approve a headless
 write, so no action is ever put behind an approval.
 """
 
@@ -139,3 +140,35 @@ class TestWikiOwnership:
         _share(pg_conn, sid, "bob", "viewer")
         assert _actions(_run(monkeypatch, pg_conn, sid, agent_owner="bob", endpoint="schedule")) is None
         assert _actions(_run(monkeypatch, pg_conn, sid, agent_owner="bob", endpoint="webhook")) is None
+
+
+@pytest.mark.unit
+class TestContinuationWiki:
+    """The turn that follows a background job edits the wiki as the person whose chat it carries on."""
+
+    def test_a_viewer_of_the_wiki_gets_no_tool(self, monkeypatch, pg_conn):
+        sid = _wiki(pg_conn)
+        _share(pg_conn, sid, "bob", "viewer")
+        assert _actions(_run(monkeypatch, pg_conn, sid, endpoint="continuation", trace_user_id="bob")) is None
+
+    def test_an_editor_of_the_wiki_edits_as_themselves(self, monkeypatch, pg_conn):
+        sid = _wiki(pg_conn)
+        _share(pg_conn, sid, "bob", "editor")
+        seen = _run(monkeypatch, pg_conn, sid, endpoint="continuation", trace_user_id="bob")
+        assert _actions(seen) == ALL_ACTIONS
+        assert seen["wiki_config"]["user"] == "bob"
+        assert seen["wiki_config"]["decoded_token"] == {"sub": "bob"}
+        assert seen["wiki_config"]["source_owner_id"] == OWNER
+
+    @pytest.mark.parametrize("person", [OWNER, None])
+    def test_the_owners_chat_edits_as_the_owner(self, monkeypatch, pg_conn, person):
+        seen = _run(monkeypatch, pg_conn, _wiki(pg_conn), endpoint="continuation", trace_user_id=person)
+        assert _actions(seen) == ALL_ACTIONS
+        assert seen["wiki_config"]["user"] == OWNER
+
+    def test_a_schedule_a_teammate_set_still_edits_as_the_owner(self, monkeypatch, pg_conn):
+        sid = _wiki(pg_conn)
+        _share(pg_conn, sid, "bob", "viewer")
+        seen = _run(monkeypatch, pg_conn, sid, endpoint="schedule", trace_user_id="bob")
+        assert _actions(seen) == ALL_ACTIONS
+        assert seen["wiki_config"]["user"] == OWNER

@@ -81,16 +81,11 @@ REASON_MAX = 300
 
 
 @dataclass
-class TopicsWorkspace(Workspace):
+class TopicsWorkspace(Workspace, analytics_topics.TopicRules):
     """An agent's topics, folders, room and recent questions, as the topics recipe sees them.
 
     Attributes:
         agent_name: The agent's name.
-        own: The owner's topics ``{name, description, overlap}``.
-        folders: Every source folder ``{name, description}``, largest first.
-        hidden_folders: Folder names the owner hid.
-        max_topics: ``ANALYTICS_MAX_TOPICS`` (one per question, folders included).
-        max_overlapping: ``ANALYTICS_MAX_OVERLAPPING_TOPICS``.
         unmatched: Sampled questions the topic question put under "none of these", capped, for the model.
         other: The other sampled questions, newest first, capped, for the model.
         measure: The newest questions, whole, for measuring shares.
@@ -98,11 +93,6 @@ class TopicsWorkspace(Workspace):
     """
 
     agent_name: str = ""
-    own: list[dict] = field(default_factory=list)
-    folders: list[dict] = field(default_factory=list)
-    hidden_folders: list[str] = field(default_factory=list)
-    max_topics: int = 15
-    max_overlapping: int = 20
     unmatched: list[str] = field(default_factory=list)
     other: list[str] = field(default_factory=list)
     measure: list[str] = field(default_factory=list)
@@ -127,61 +117,6 @@ class TopicsWorkspace(Workspace):
             out["questions_no_current_topic_fits"] = self.unmatched
         out["recent_questions" if not self.unmatched else "other_recent_questions"] = self.other
         return out
-
-    # ---- topics and room ---------------------------------------------------------------------------------------
-
-    def one_pick(self) -> list[dict]:
-        """The owner's topics that sort questions (one per question)."""
-        return [t for t in self.own if not t["overlap"]]
-
-    def overlapping(self) -> list[dict]:
-        """The owner's topics that can overlap."""
-        return [t for t in self.own if t["overlap"]]
-
-    def offered_folders(self, added: int = 0) -> list[dict]:
-        """The folders the topic question offers once ``added`` more one-per-question topics are added.
-
-        The server's rule (``topics.merge``): the owner's topics first, then folders largest first, skipping
-        hidden ones and any an own topic is named after, while room is left.
-        """
-        own_names = {t["name"].lower() for t in self.one_pick()}
-        hidden = {name.lower() for name in self.hidden_folders}
-        room = max(0, self.max_topics - len(self.one_pick()) - added)
-        out = []
-        for folder in self.folders:
-            name = folder["name"].lower()
-            if name in own_names or name in hidden:
-                continue
-            if len(out) >= room:
-                break
-            out.append(folder)
-        return out
-
-    def capacity(self) -> dict[str, int]:
-        """Room left: one-per-question topics that push no folder out, the most that can be added at all
-        (each past the first number pushes the smallest offered folder out), and overlapping topics."""
-        one_pick = len(self.one_pick())
-        return {
-            "one_per_question_free": max(0, self.max_topics - one_pick - len(self.offered_folders())),
-            "one_per_question_max": max(0, self.max_topics - one_pick),
-            "overlapping_free": max(0, self.max_overlapping - len(self.overlapping())),
-        }
-
-    def pushes_out(self, added: int) -> list[str]:
-        """The folders that ``added`` one-per-question topics push out of the topic question."""
-        after = {folder["name"] for folder in self.offered_folders(added)}
-        return [folder["name"] for folder in self.offered_folders() if folder["name"] not in after]
-
-    def taken_names(self) -> dict[str, str]:
-        """Every name a suggestion may not take or may be similar to, lowercased -> as shown.
-
-        A hidden folder's name is free: the owner can bring that subject back as a topic of their own.
-        """
-        hidden = {name.lower() for name in self.hidden_folders}
-        names = {folder["name"].lower(): folder["name"] for folder in self.folders
-                 if folder["name"].lower() not in hidden}
-        names.update({t["name"].lower(): t["name"] for t in self.own})
-        return names
 
 
 # ---------------------------------------------------------------------------
@@ -328,14 +263,9 @@ def load_workspace(user_id: str, context: dict) -> TopicsWorkspace:
             too few recent conversations.
     """
     from docsgpt.api.user.resource_access import AccessDenied
-    from docsgpt.core.settings import settings
     from docsgpt.storage.db.repositories.conversation_labels import ConversationLabelsRepository
     from docsgpt.storage.db.session import db_readonly
 
-    ws = TopicsWorkspace(
-        max_topics=int(settings.ANALYTICS_MAX_TOPICS),
-        max_overlapping=int(settings.ANALYTICS_MAX_OVERLAPPING_TOPICS),
-    )
     with db_readonly() as conn:
         try:
             agent = editable_agent(conn, user_id, context["agent_id"])
@@ -352,13 +282,10 @@ def load_workspace(user_id: str, context: dict) -> TopicsWorkspace:
                 f"Suggestions need {MIN_CONVERSATIONS} conversations from the last {DAYS} days; "
                 f"this agent has {counts['conversations']}."
             )
-        config = AnalyticsConfig.parse((agent.get("config") or {}).get("analytics"))
-        ws.folders = analytics_topics.folders_of(conn, agent)
+        ws = TopicsWorkspace.for_agent(conn, agent)
         rows = repo.agent_questions(agent_id, key, DAYS, FETCH_QUESTIONS, analytics_schema.SCHEMA_HASH)
     ws.agent = {"id": agent_id, "name": clean_text(agent.get("name"), 120)}
     ws.agent_name = ws.agent["name"]
-    ws.own = [{"name": t.name, "description": t.description, "overlap": t.overlap} for t in config.topics]
-    ws.hidden_folders = list(config.hidden_folders)
     _sample(rows, ws)
     return ws
 

@@ -14,11 +14,14 @@ import {
   SelectTrigger,
   SelectValue,
 } from '../components/ui/select';
+import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group';
 import ConfirmationModal from '../modals/ConfirmationModal';
 import { ActiveState } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
 import { fmtNumber } from './AdminUI';
 import {
+  BUCKET_COMBINE_HINT,
+  QUOTA_BUCKETS,
   fmtUsd,
   formToPolicy,
   isEmptyForm,
@@ -26,6 +29,7 @@ import {
   usagePercent,
   type Budget,
   type BudgetMode,
+  type QuotaBucket,
   type QuotaForm,
   type QuotaPolicy,
 } from './quotaUtils';
@@ -75,6 +79,55 @@ export function UsageBar({
       {caption ? (
         <p className="text-muted-foreground mt-1 text-xs">{caption}</p>
       ) : null}
+    </div>
+  );
+}
+
+/**
+ * Picks the quota bucket (All, Direct or Agent traffic) a view shows and
+ * edits, with the line on how the buckets combine under it.
+ *
+ * Args:
+ *   value: The picked bucket.
+ *   onChange: Called with the newly picked bucket.
+ *   fill: Span the row, for a picker that is a form field (the user's modal).
+ *   counts: The number of stored policies per bucket, shown on each item.
+ *   disabled: Hold the picked bucket, while a write to it is pending.
+ */
+export function BucketPicker({
+  value,
+  onChange,
+  fill = false,
+  counts,
+  disabled = false,
+}: {
+  value: QuotaBucket;
+  onChange: (bucket: QuotaBucket) => void;
+  fill?: boolean;
+  counts?: Partial<Record<QuotaBucket, number>>;
+  disabled?: boolean;
+}) {
+  return (
+    <div className="flex flex-col gap-2">
+      <ToggleGroup
+        type="single"
+        fill={fill}
+        value={value}
+        onValueChange={(next) => next && onChange(next as QuotaBucket)}
+        disabled={disabled}
+        aria-label="Quota bucket"
+      >
+        {QUOTA_BUCKETS.map((bucket) => (
+          <ToggleGroupItem
+            key={bucket.value}
+            value={bucket.value}
+            count={counts?.[bucket.value]}
+          >
+            {bucket.label}
+          </ToggleGroupItem>
+        ))}
+      </ToggleGroup>
+      <p className="text-muted-foreground text-xs">{BUCKET_COMBINE_HINT}</p>
     </div>
   );
 }
@@ -131,14 +184,17 @@ function BudgetField({
 }
 
 /**
- * Edits the ``all``-bucket policy of one subject. Saving a form with neither
- * budget set removes the policy, since a policy without an opinion is not stored.
+ * Edits the policy of one subject in one bucket (``all`` unless given).
+ * Saving a form with neither budget set removes the policy, since a policy
+ * without an opinion is not stored. A change of bucket or subject loads its
+ * stored policy. Callers can check `dirty` before switching.
  */
 export default function useQuotaEditor({
   open,
   onCancel,
   scope,
   subjectId,
+  bucket = 'all',
   policy,
   inheritHint,
   onSaved,
@@ -147,6 +203,7 @@ export default function useQuotaEditor({
   onCancel: () => void;
   scope: QuotaScope;
   subjectId: string | null;
+  bucket?: QuotaBucket;
   policy: QuotaPolicy | null;
   inheritHint: string;
   onSaved: () => void;
@@ -161,7 +218,7 @@ export default function useQuotaEditor({
     setForm(policyToForm(policy));
     setError(null);
     setConfirmState('INACTIVE');
-  }, [open, policy, scope, subjectId]);
+  }, [open, policy, scope, subjectId, bucket]);
 
   const patch = (fields: Partial<QuotaForm>) =>
     setForm((prev) => ({ ...prev, ...fields }));
@@ -184,14 +241,14 @@ export default function useQuotaEditor({
   // The confirm waits on this promise. `submit` settles it either way and
   // turns a failure into the inline Alert, so the dialog closes and shows it.
   const remove = () =>
-    submit(() => adminService.deleteQuota(scope, subjectId, 'all', token));
+    submit(() => adminService.deleteQuota(scope, subjectId, bucket, token));
 
   const save = () => {
     if (isEmptyForm(form)) {
       if (policy) setConfirmState('ACTIVE');
       return;
     }
-    const result = formToPolicy(form, policy);
+    const result = formToPolicy(form, policy, bucket);
     if (!result.ok) {
       setError(result.error);
       return;
@@ -278,5 +335,6 @@ export default function useQuotaEditor({
       />
     </div>
   );
-  return { body, footer, busy };
+  const dirty = JSON.stringify(form) !== JSON.stringify(policyToForm(policy));
+  return { body, footer, busy, dirty };
 }

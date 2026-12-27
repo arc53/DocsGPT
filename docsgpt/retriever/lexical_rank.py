@@ -27,10 +27,18 @@ chunk's text and its document's names:
 
 A source whose index is not complete yet ranks as before (the retriever falls
 back); see ``HybridRetriever``.
+
+With a store that has a second, helper pool (``try_sibling``), reads that
+don't depend on each other run side by side: the dense search beside the
+keyword ranking, the second stage's vector ranking beside its keyword
+ranking, and, once the documents are ranked, the excerpt read
+(``retrieval.excerpts``). A read that finds no helper connection free runs
+on the calling thread, after the others.
 """
 
 from __future__ import annotations
 
+import contextvars
 import logging
 import math
 from dataclasses import dataclass, field
@@ -112,6 +120,8 @@ class LexicalReport:
         ranked_documents: The documents of the fused ranking, in order.
         avg_length: The source's mean index row length.
         doc_ids: The document filter the ranking ran under, if any.
+        excerpt_prefetch: The excerpt read started beside the rest of the
+            retrieval (a :class:`Beside`), if any; the excerpts take it.
     """
 
     analysis: QueryAnalysis
@@ -122,6 +132,68 @@ class LexicalReport:
     ranked_documents: List[str] = field(default_factory=list)
     avg_length: float = 0.0
     doc_ids: Optional[List[str]] = None
+    excerpt_prefetch: Any = field(default=None, repr=False, compare=False)
+
+
+class Beside:
+    """One store read running on a helper connection beside the calling thread's own reads.
+
+    Started with :meth:`start` on a store that has ``try_sibling``. The read
+    holds its own connection, taken from the helper pool before it is queued,
+    on a thread pool as large as that pool, so it never waits for a thread or
+    for a connection. :meth:`close` waits for it and hands the connection back.
+    """
+
+    def __init__(self, sibling: Any, future: Any) -> None:
+        """Hold the running read (``future``) and the store whose connection it uses (``sibling``)."""
+        self._sibling = sibling
+        self._future = future
+
+    @classmethod
+    def start(cls, store: Any, read: Callable[[Any], Any]) -> Optional["Beside"]:
+        """Run ``read(sibling)`` beside the caller, or None when no helper connection is free.
+
+        Args:
+            store: The source's store.
+            read: The read, given a store of the same source with a connection of its own.
+
+        Returns:
+            Beside | None: The running read; None when the store has no helper pool or none is free.
+        """
+        try_sibling = getattr(store, "try_sibling", None)
+        if not callable(try_sibling):
+            return None
+        sibling = try_sibling()
+        if sibling is None:
+            return None
+        try:
+            from docsgpt import tracing
+
+            context = contextvars.copy_context()
+            future = sibling.helper_executor().submit(context.run, tracing.wrap(read), sibling)
+        except Exception:
+            logger.debug("could not start a read beside the search", exc_info=True)
+            sibling.close()
+            return None
+        return cls(sibling, future)
+
+    def result_or(self, fallback: Callable[[], Any]) -> Any:
+        """The read's result; when it failed, ``fallback()`` run on the calling thread instead."""
+        try:
+            return self._future.result()
+        except Exception:
+            logger.debug("a read beside the search failed; running it again in line", exc_info=True)
+            return fallback()
+
+    def close(self) -> None:
+        """Wait for the read, then hand its connection back. Safe to call more than once."""
+        sibling, self._sibling = self._sibling, None
+        if sibling is None:
+            return
+        try:
+            self._future.exception()
+        finally:
+            sibling.close()
 
 
 def idf(chunks: int, df: int) -> float:
@@ -254,15 +326,33 @@ def _second_stage(
     vector: Optional[List[float]],
     doc_ids: Optional[Sequence[str]],
     k: int,
+    lean: bool = False,
 ) -> List[Hit]:
-    """The chunks of the stage's documents ranked by topic terms, the vector and their document's rank."""
+    """The chunks of the stage's documents ranked by topic terms, the vector and their document's rank.
+
+    The vector ranking runs beside the topic-term ranking when a helper
+    connection is free. With ``lean`` both return row ids and document keys only.
+    """
     weights = {term: analysis.idf[term] for term in report.topic_terms}
-    topical = (
-        store.lexical_rank(weights, list(weights), STAGE_CHUNKS, report.avg_length, doc_keys=report.documents,
-                           doc_ids=doc_ids)
-        if weights else []
-    )
-    nearest = store.lexical_dense(vector, k, report.documents, doc_ids=doc_ids) if vector is not None else []
+    extra: Dict[str, Any] = {"lean": True} if lean else {}
+
+    def nearest_of(reader: Any) -> List[Hit]:
+        return reader.lexical_dense(vector, k, report.documents, doc_ids=doc_ids, **extra)
+
+    beside = Beside.start(store, nearest_of) if vector is not None and weights else None
+    try:
+        topical = (
+            store.lexical_rank(weights, list(weights), STAGE_CHUNKS, report.avg_length, doc_keys=report.documents,
+                               doc_ids=doc_ids, **({"lean": "key"} if lean else {}))
+            if weights else []
+        )
+        if beside is not None:
+            nearest = beside.result_or(lambda: nearest_of(store))
+        else:
+            nearest = nearest_of(store) if vector is not None else []
+    finally:
+        if beside is not None:
+            beside.close()
     trank = {hit_id(hit): rank for rank, hit in enumerate(topical)}
     drank = {hit_id(hit): rank for rank, hit in enumerate(nearest)}
     docrank = {key: rank for rank, key in enumerate(report.documents)}
@@ -285,6 +375,20 @@ def _second_stage(
     return scored[:k]
 
 
+def _dense_kwargs(
+    k: int, vector: Optional[List[float]], doc_ids: Optional[Sequence[str]], lean: bool,
+) -> Dict[str, Any]:
+    """The keyword arguments of the dense search (``search_with_scores``)."""
+    search_kwargs: Dict[str, Any] = {"k": k}
+    if vector is not None:
+        search_kwargs["query_vector"] = vector
+    if doc_ids is not None:
+        search_kwargs["doc_ids"] = list(doc_ids)
+    if lean:
+        search_kwargs["lean"] = True
+    return search_kwargs
+
+
 def rank_source(
     store: Any,
     question: str,
@@ -292,6 +396,8 @@ def rank_source(
     *,
     doc_ids: Optional[Sequence[str]] = None,
     k: int = CANDIDATES,
+    lean: bool = False,
+    prefetch_excerpts: bool = False,
 ) -> Optional[Tuple[List[Hit], LexicalReport]]:
     """Rank one source's chunks for ``question`` with its word-rarity index (see the module docstring).
 
@@ -301,6 +407,12 @@ def rank_source(
         query_vector: The retrieval's shared query embedding, if any.
         doc_ids: Search only these catalog documents (a document filter the store applies).
         k: How many chunks each list holds (at least :data:`CANDIDATES`).
+        lean: Rank with hits that carry no text (``LeanDocument``), on a store
+            that reads them in full afterwards (``chunks_by_ids``); the caller
+            then reads the hits it keeps. Without it every hit is read in full.
+        prefetch_excerpts: Start the excerpt read (``excerpts.excerpt_candidate_chunks``)
+            once the documents are ranked, beside whatever the caller does next;
+            it is left in ``report.excerpt_prefetch``, which the caller closes.
 
     Returns:
         tuple | None: ``(hits, report)``, hits as ``(doc, fused score)`` best
@@ -310,37 +422,47 @@ def rank_source(
     status = store.lexical_status()
     if not status.ready:
         return None
+    lean = lean and callable(getattr(store, "chunks_by_ids", None))
     k = max(int(k), CANDIDATES)
-    analysis = analyse_query(question, status, store.lexical_df)
-    report = LexicalReport(
-        analysis=analysis, avg_length=status.avg_length, doc_ids=list(doc_ids) if doc_ids is not None else None,
-    )
     vector = _query_vector(store, question, query_vector)
-    keyword: List[Hit] = []
-    if analysis.selective:
-        keyword = store.lexical_rank(analysis.idf, analysis.selective, k, status.avg_length, doc_ids=doc_ids)
 
-    # Stage 1: documents by their best chunk; the names of each decide its entity terms.
-    names: Dict[str, set] = {}
-    for doc, _ in keyword:
-        key = hit_document(doc)
-        if key and key not in names:
-            names[key] = set(name_tokens(*chunk_names(getattr(doc, "metadata", None) or {})))
-            if len(names) == STAGE_DOCUMENTS:
-                break
-    report.documents = list(names)
-    report.entity_terms = _entity_terms(analysis, report.documents, names)
-    report.topic_terms = [term for term in analysis.terms if term not in report.entity_terms]
-    staged = _second_stage(store, analysis, report, vector, doc_ids, k) if report.documents else []
+    def dense_of(reader: Any) -> List[Hit]:
+        return list(reader.search_with_scores(question, **_dense_kwargs(k, vector, doc_ids, lean)))
 
-    search_kwargs: Dict[str, Any] = {"k": k}
-    if vector is not None:
-        search_kwargs["query_vector"] = vector
-    if doc_ids is not None:
-        search_kwargs["doc_ids"] = list(doc_ids)
-    dense = list(store.search_with_scores(question, **search_kwargs))
+    # The dense search needs only the vector: it runs beside the whole keyword side.
+    dense_search = Beside.start(store, dense_of)
+    try:
+        analysis = analyse_query(question, status, store.lexical_df)
+        report = LexicalReport(
+            analysis=analysis, avg_length=status.avg_length, doc_ids=list(doc_ids) if doc_ids is not None else None,
+        )
+        keyword: List[Hit] = []
+        if analysis.selective:
+            keyword = store.lexical_rank(analysis.idf, analysis.selective, k, status.avg_length, doc_ids=doc_ids,
+                                         **({"lean": "meta"} if lean else {}))
+
+        # Stage 1: documents by their best chunk; the names of each decide its entity terms.
+        names: Dict[str, set] = {}
+        for doc, _ in keyword:
+            key = hit_document(doc)
+            if key and key not in names:
+                names[key] = set(name_tokens(*chunk_names(getattr(doc, "metadata", None) or {})))
+                if len(names) == STAGE_DOCUMENTS:
+                    break
+        report.documents = list(names)
+        report.entity_terms = _entity_terms(analysis, report.documents, names)
+        report.topic_terms = [term for term in analysis.terms if term not in report.entity_terms]
+        staged = _second_stage(store, analysis, report, vector, doc_ids, k, lean) if report.documents else []
+        dense = dense_search.result_or(lambda: dense_of(store)) if dense_search is not None else dense_of(store)
+    finally:
+        if dense_search is not None:
+            dense_search.close()
     hits = rrf(staged, rrf(dense, keyword))
     report.ranked_documents = list(dict.fromkeys(key for key in (hit_document(hit) for hit in hits) if key))
+    if prefetch_excerpts and report.ranked_documents:
+        from docsgpt.retriever.excerpts import excerpt_candidate_chunks
+
+        report.excerpt_prefetch = Beside.start(store, lambda reader: excerpt_candidate_chunks(reader, report))
     logger.debug(
         "lexical ranking: %d terms (%d selective), %d keyword, %d staged, %d dense hits",
         len(analysis.terms), len(analysis.selective), len(keyword), len(staged), len(dense),

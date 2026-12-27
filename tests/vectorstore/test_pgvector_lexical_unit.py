@@ -42,6 +42,7 @@ class _Redis:
         if self.fail:
             raise ConnectionError("down")
         self.data[key] = str(int(self.data.get(key, 0)) + 1).encode()
+        return int(self.data[key])  # as Redis gives it
 
 
 @pytest.fixture
@@ -185,7 +186,8 @@ class TestEmptyAnswers:
         rows = store.chunks_of_documents(["a.md"])
         assert rows == [{"doc_id": "7", "text": "text", "metadata": {"source": "a.md"}}]
         sql = cursor.execute.call_args_list[-1].args[0]
-        assert "btrim(metadata->>'doc_id') <> ''" in sql and "documents_lexical" not in sql
+        # Not layout-ready (no side tables here): matched by the key in the metadata, read once per row.
+        assert "btrim(x.m->>'doc_id') <> ''" in sql and "documents_layout_v1" not in sql
 
 
 def test_pending_sources_need_a_database(monkeypatch):
@@ -243,7 +245,10 @@ class TestSecondReview:
         store, _, cursor, _ = _make_store(source_id="s")
         cursor.fetchall.return_value = []
         store.chunks_of_documents(["d"])
-        assert "ORDER BY CASE WHEN jsonb_typeof(metadata->'ordinal') = 'number'" in cursor.execute.call_args.args[0]
+        sql = cursor.execute.call_args.args[0]
+        assert "CASE WHEN jsonb_typeof(x.m->'ordinal') = 'number' THEN (x.m->>'ordinal')::numeric END AS o" in sql
+        assert "ORDER BY o NULLS LAST, d.id LIMIT %s) " in sql
+        assert sql.endswith("ORDER BY c.o NULLS LAST, c.id;")
 
 
 def _md5(key):
@@ -258,8 +263,10 @@ class TestDocumentKeyIndex:
         cursor.fetchall.return_value = []
         store.chunks_of_documents(["b.md", "café.md", "b.md", ""])
         sql, params = cursor.execute.call_args.args
-        key = pgvector_module.document_key_sql("metadata")
-        assert f"WHERE source_id = %s AND md5({key}) = ANY(%s) AND {key} = ANY(%s) " in sql
+        # The md5 on the column (where the index matches it), the exact key on the copy read once per row.
+        column, copy = pgvector_module.document_key_sql("d.metadata"), pgvector_module.document_key_sql("x.m")
+        assert f"WHERE d.source_id = %s AND md5({column}) = ANY(%s) AND {copy} = ANY(%s) " in sql
+        assert "CROSS JOIN LATERAL (SELECT jsonb_path_query_first(d.metadata, '$') AS m OFFSET 0) x" in sql
         assert params == ("s", sorted([_md5("b.md"), _md5("café.md")]), ["b.md", "café.md"], 5000)
 
     def test_the_query_and_the_index_share_one_expression(self):
@@ -273,6 +280,21 @@ class TestDocumentKeyIndex:
         )
         assert pgvector_module.document_key_index_sql("chunks", "meta", concurrently=True).startswith(
             "CREATE INDEX CONCURRENTLY IF NOT EXISTS chunks_source_doc_key_idx "
+        )
+
+    @pytest.mark.parametrize("empty", [True, False])
+    def test_create_schema_builds_the_source_order_index_on_an_empty_table_only(self, empty):
+        from docsgpt.vectorstore.pgvector import PGVectorStore
+
+        conn, cursor = MagicMock(), MagicMock()
+        conn.cursor.return_value = cursor
+        cursor.fetchall.return_value = [("documents_source_order_idx",)]
+        cursor.fetchone.return_value = (empty,)
+        PGVectorStore.create_schema(conn, dimension=8)
+        built = [call.args[0] for call in cursor.execute.call_args_list if call.args[0].startswith("CREATE INDEX")]
+        assert built == ([pgvector_module.source_order_index_sql("documents")] if empty else [])
+        assert pgvector_module.source_order_index_sql("documents", concurrently=True) == (
+            "CREATE INDEX CONCURRENTLY IF NOT EXISTS documents_source_order_idx ON documents (source_id, id);"
         )
 
     @pytest.mark.parametrize("empty", [True, False])
@@ -301,10 +323,10 @@ class TestDocumentKeyIndex:
         statements = [call.args[0] for call in cursor.execute.call_args_list]
         assert not any("CREATE INDEX" in sql for sql in statements)
         assert "SELECT NOT EXISTS (SELECT 1 FROM documents);" not in statements
-        (lookup,) = [call for call in cursor.execute.call_args_list if "to_regclass" in call.args[0]]
+        (lookup, *_) = [call for call in cursor.execute.call_args_list if "unnest" in call.args[0]]
         assert lookup.args[1] == ([
             "documents_source_id_idx", "documents_text_fts_idx", "documents_lexical_terms_idx",
-            "documents_lexical_source_doc_idx", "documents_source_doc_key_idx",
+            "documents_lexical_source_doc_idx", "documents_source_doc_key_idx", "documents_source_order_idx",
         ],)
 
 
