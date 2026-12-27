@@ -308,7 +308,7 @@ class Chart {
 
   /** Its cells, row by row. The app writes the CSV file: a visual could send a file of its own. */
   toRows() {
-    return [...this.table.rows].map((row) => [...row.cells].map((cell) => trimText(cell.textContent)));
+    return plainRows(this.table);
   }
 }
 

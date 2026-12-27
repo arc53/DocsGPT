@@ -3,6 +3,7 @@
 import chartData from '../../../docsgpt/visuals/frame_src/chart-data.js?raw';
 import loopGuard from '../../../docsgpt/visuals/frame_src/loop-guard.js?raw';
 import numbers from '../../../docsgpt/visuals/frame_src/numbers.js?raw';
+import { checkedExport } from './visualMessages';
 
 type Series = {
   name: string;
@@ -23,7 +24,7 @@ const frame = new Function(
   `${loopGuard}
   ${numbers}
   ${chartData}
-  return { guardLoops, numberSeparators, readNumber, chartData };`,
+  return { guardLoops, numberSeparators, readNumber, chartData, plainRows };`,
 )() as {
   guardLoops: (code: string) => string;
   numberSeparators: (cells: string[], lang: string) => Separators;
@@ -32,6 +33,7 @@ const frame = new Function(
     separators: Separators,
   ) => { value: number } | null;
   chartData: (table: Element) => ChartData;
+  plainRows: (table: Element) => string[][];
 };
 
 describe('loop guard', () => {
@@ -284,5 +286,153 @@ describe('chart data', () => {
   it('throws with more numbers than a chart can show', () => {
     const rows = Array.from({ length: 5001 }, (_, i) => [`r${i}`, i]);
     expect(() => read(table('line', ['A', 'B'], ...rows))).toThrow('Too many');
+  });
+});
+
+describe('the rows of a CSV file', () => {
+  const tableOf = (rows: string[][], lang: string) => {
+    const [head, ...body] = rows.map((cells, i) =>
+      cells.map((cell) => (i ? `<td>${cell}</td>` : `<th>${cell}</th>`)),
+    );
+    const page = new DOMParser().parseFromString(
+      `<table data-chart="bars" lang="${lang}"><thead><tr>${head.join('')}</thead><tbody>${body
+        .map((cells) => `<tr>${cells.join('')}</tr>`)
+        .join('')}</table>`,
+      'text/html',
+    );
+    return page.querySelector('table') as Element;
+  };
+  /** A column of a table in `lang`, as the file has it. */
+  const column = (lang: string, name: string, ...cells: string[]) =>
+    frame
+      .plainRows(
+        tableOf([['', name], ...cells.map((cell, i) => [`r${i}`, cell])], lang),
+      )
+      .map((row) => row[1]);
+
+  it.each<[string, string[], string[]]>([
+    ['en', ['4,500', '4,500.50', '900'], ['4500', '4500.50', '900']],
+    ['de', ['18.400', '12.150', '4,5'], ['18400', '12150', '4.5']],
+    ['de', ['18.400', '900'], ['18400', '900']],
+    ['de', ['18,400', '900'], ['18400', '900']],
+    ['fr', ['1 234,5', '1\u202f234'], ['1234.5', '1234']],
+    ['de-CH', ["12'500", '12’500'], ['12500', '12500']],
+    ['en', ['12,34,567', '1,234,567.89'], ['1234567', '1234567.89']],
+    [
+      'en',
+      ['−12.5', '-3', '(1,200)', '+1,100'],
+      ['-12.5', '-3', '-1200', '+1100'],
+    ],
+    ['en', ['.5', '0', '0.125'], ['0.5', '0', '0.125']],
+  ])('writes the numbers of a table in %s plainly: %j', (lang, cells, plain) =>
+    expect(column(lang, 'Fee', ...cells)).toEqual(['Fee', ...plain]),
+  );
+
+  it.each([
+    'Jan',
+    'Q1',
+    '2026',
+    '30 days',
+    '1,200 kg',
+    '4.2k',
+    '12.05.2026',
+    '2026-05-12',
+    '12:30',
+    '0012',
+    '030 123 456',
+    '12345678901234567890',
+    '1,200–1,500',
+    '~4,500',
+    '1)',
+    'INV 1001',
+    '—',
+    '',
+  ])('leaves %j as it is written', (cell) => {
+    expect(column('en', 'Fee', cell, '4,500')).toEqual(['Fee', cell, '4500']);
+    // Also as the name of a row.
+    const rows = frame.plainRows(
+      tableOf(
+        [
+          ['', 'Fee'],
+          [cell, '4,500'],
+        ],
+        'en',
+      ),
+    );
+    expect(rows[1]).toEqual([cell, '4500']);
+  });
+
+  it.each<[string, string, string[], string[]]>([
+    ['en', 'Fee', ['EUR 4,500', 'EUR 900'], ['Fee (EUR)', '4500', '900']],
+    ['de', 'Gebühr', ['4.500 €', '−900 €'], ['Gebühr (€)', '4500', '-900']],
+    ['en', 'Share', ['38%', '+6.5%', '—'], ['Share (%)', '38', '+6.5', '—']],
+    ['en', 'Fee, EUR', ['EUR 4,500', '—'], ['Fee, EUR', '4500', '—']],
+    ['en', '', ['€5', '€6'], ['(€)', '5', '6']],
+    ['sv', 'Skrot', ['4 500 kr'], ['Skrot (kr)', '4500']],
+    // One heading can't name them.
+    ['en', 'Fee', ['€4,500', '$-3,200', '7'], ['Fee', '€4500', '$-3200', '7']],
+  ])(
+    'keeps the currency or percent sign, in %s: %s %j',
+    (lang, name, cells, file) =>
+      expect(column(lang, name, ...cells)).toEqual(file),
+  );
+
+  it('keeps the sign in the cell when no heading stands above it', () => {
+    const page = new DOMParser().parseFromString(
+      `<table><tr><td>Jan<td>€4,500<td>€1,200</table>
+      <table><tr><th>Name<th colspan=2>Fee<th>Share<tr><td>Jan<td>€4,500<td>€1,200<td>38%</table>`,
+      'text/html',
+    );
+    expect(
+      [...page.querySelectorAll('table')].map((table) =>
+        frame.plainRows(table).at(-1),
+      ),
+    ).toEqual([
+      ['Jan', '€4500', '€1200'],
+      ['Jan', '€4500', '€1200', '38%'],
+    ]);
+  });
+
+  it.each<[string, string[][]]>([
+    [
+      'en',
+      [
+        ['Q1', '4,500', '€1,200.5'],
+        ['Q2', '−6,000', '€900'],
+      ],
+    ],
+    [
+      'de',
+      [
+        ['Jan', '18.400', '−3,5 %'],
+        ['Feb', '12.150', '38 %'],
+      ],
+    ],
+    [
+      'de',
+      [
+        ['Jan', '4,200', '1.085'],
+        ['Feb', '900', '1.092'],
+      ],
+    ],
+    [
+      'fr',
+      [
+        ['mai', '1 234,5', '5'],
+        ['juin', '(2 100)', '7'],
+      ],
+    ],
+  ])('gives back the values of the chart, in %s: %j', (lang, rows) => {
+    const table = tableOf([['', 'A', 'B'], ...rows], lang);
+    const file = checkedExport('csv', frame.plainRows(table)) as string;
+    const [, ...lines] = file
+      .split('\n')
+      .map((line) => JSON.parse(`[${line}]`));
+    // One of the two columns can be a percentage, which the chart leaves out.
+    frame
+      .chartData(table)
+      .series.forEach(({ values }, i) =>
+        expect(lines.map((cells) => Number(cells[i + 1]))).toEqual(values),
+      );
   });
 });

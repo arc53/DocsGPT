@@ -81,9 +81,9 @@ test('shows its table, and gives a CSV and a light picture', async ({
   const csv = await app.page.evaluate(() => window.visual?.exportChart('csv'));
   expect(csv?.split('\n')).toEqual([
     '"Quarter","Baltic","Nordline","Kestrel"',
-    '"Q1","4,500","3,600","2,500"',
-    '"Q2","6,000","4,400","3,200"',
-    '"\'=HYPERLINK(1)","7,400","5,100","3,000"',
+    '"Q1","4500","3600","2500"',
+    '"Q2","6000","4400","3200"',
+    '"\'=HYPERLINK(1)","7400","5100","3000"',
   ]);
 
   const png = await app.page.evaluate(() => window.visual?.exportChart('png'));
@@ -111,6 +111,17 @@ test('shows its table, and gives a CSV and a light picture', async ({
     ground: [255, 255, 255, 255],
     purple: true, // the light --chart-1
   });
+});
+
+test('a CSV has plain numbers in any language', async ({ app }) => {
+  await app.show(
+    `<table data-chart="line" lang="de"><tr><th>Monat<th>Gebühr<th>Anteil
+    <tr><td>Jan<td>18.400,50 €<td>38 %<tr><td>Feb<td>−900 €<td>4,5 %</table>`,
+    { scripts: false },
+  );
+  expect(await app.page.evaluate(() => window.visual?.exportChart('csv'))).toBe(
+    '"Monat","Gebühr (€)","Anteil (%)"\n"Jan","18400.50","38"\n"Feb","-900","4.5"',
+  );
 });
 
 test('the first picture of a chart has our letters', async ({ app }) => {

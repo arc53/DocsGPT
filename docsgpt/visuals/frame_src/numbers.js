@@ -75,15 +75,42 @@ function readNumber(cell, separators) {
   const before = flat.slice(0, match.index);
   const after = flat.slice(match.index + match[0].length);
   const unit = UNITS.find(([, pattern]) => pattern.test(after.trimStart()));
-  const minus = /[-−–]\s*[^\p{L}\d]*$|^[-−–]/u.test(before);
+  const isMinus = /[-−–]\s*[^\p{L}\d]*$|^[-−–]/u.test(before);
   // Accountants write (120) for −120. "Fees (120 loads)" is not that.
   const inBrackets =
     /\($/.test(before.replace(/[^\p{L}\d(]/gu, '')) && /^\s*[^\d]{0,4}\)/.test(after) && match.index < 4;
+  const negative = isMinus || inBrackets;
+  digits = digits.replace(separators.decimal, '.');
   return {
-    value: (minus || inBrackets ? -1 : 1) * Number(digits.replace(separators.decimal, '.')) * (unit?.[0] || 1),
+    value: (negative ? -1 : 1) * Number(digits) * (unit?.[0] || 1),
     before: before.replace(/[-−–(]\s*/, ''),
     after: after.replace(unit?.[1] || '', '').replace(/^\s*\)/, ''),
+    negative,
+    digits, // 4500.5
+    written: match[0], // 4,500.5
+    isShort: !!unit, // 4.5k
   };
+}
+
+const CURRENCIES = new Set(Intl.supportedValuesOf?.('currency'));
+const MONEY_OR_PERCENT = /^(?:[A-Z]{0,3}\p{Sc}|[%‰％]|kr|zł|Kč|Ft|руб\.?|元|円)$/u;
+// 4500 or 4,500, but no date (12.05.2026) and no name with a zero in front (0012).
+const WHOLE_NUMBER = /^(?:0|[1-9]\d*|[1-9]\d{0,2}(?:[., '’]\d{2,3})*[., '’]\d{3})?$/;
+
+// The number of a cell that holds nothing else, as a program reads it: "4500.5", "-3". `before` and `after` have its
+// currency or percent sign, and `unit` is that sign alone. Null for any other cell ("30 days", "Q1", "4.2k").
+function plainNumber(cell, separators) {
+  const number = readNumber(cell, separators);
+  if (!number || number.isShort) return null;
+  const { digits, written, after, negative } = number;
+  const whole = digits.includes('.') ? written.slice(0, written.lastIndexOf(separators.decimal)) : written;
+  if (!WHOLE_NUMBER.test(whole)) return null;
+  if (/[()]/.test(cell) && !/^[^()]*\([^()]*\)\s*$/.test(cell)) return null; // "1)"
+  const before = number.before.replace('+', '');
+  const unit = (before + after).trim();
+  if (unit && !MONEY_OR_PERCENT.test(unit) && !CURRENCIES.has(unit)) return null;
+  const sign = negative ? '-' : number.before.includes('+') ? '+' : '';
+  return { text: sign + digits.replace(/^\./, '0.'), before, after, unit };
 }
 
 // A function that writes a number we worked out (an axis, a total) the way the table writes its own.

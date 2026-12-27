@@ -41,8 +41,8 @@ const isAmount = ({ textContent }) =>
 
 const tableLanguage = (table) => table.closest('[lang]')?.lang || navigator.language || 'en';
 
-// The numbers of a table, or null when it has none.
-function readTable(table) {
+// The row that names the columns, the rows under it, and how this table writes its numbers.
+function tableParts(table) {
   const lang = tableLanguage(table);
   const [first] = table.rows;
   // Without a <thead> the first row names the columns, unless it is a row of amounts itself.
@@ -54,6 +54,41 @@ function readTable(table) {
     lines.flatMap((row) => [...row.cells].slice(1).map((cell) => cell.textContent)),
     lang,
   );
+  return { lang, first, head, body, lines, separators };
+}
+
+const hasWord = (text, word) => text.split(/[^\p{L}\p{Sc}%‰％.]+/u).includes(word);
+
+// The cells of a table for a file, row by row. A number is written plainly whatever the language of the table, with the
+// value the chart has. A currency or a percent sign that a column shares goes into its heading, so that the cells stay
+// numbers. Any other cell is as the table writes it.
+function plainRows(table) {
+  const { head, separators } = tableParts(table);
+  const rows = [...table.rows];
+  const texts = rows.map((row) => [...row.cells].map((cell) => trimText(cell.textContent)));
+  const numbers = rows.map((row, i) =>
+    texts[i].map((text) => (row === head || row.closest('thead') ? null : plainNumber(text, separators))),
+  );
+  // Under a heading that spans columns the others don't stand above their cells.
+  const names = head && [...head.cells].every((cell) => cell.colSpan === 1) ? texts[rows.indexOf(head)] : [];
+  const units = names.map((_, column) => {
+    const found = new Set(numbers.map((row) => row[column]?.unit).filter((unit) => unit !== undefined));
+    return found.size === 1 ? [...found][0] : '';
+  });
+  return rows.map((row, i) =>
+    texts[i].map((text, column) => {
+      const unit = units[column];
+      if (row === head) return unit && !hasWord(text, unit) ? `${text} (${unit})`.trim() : text;
+      const number = numbers[i][column];
+      if (!number) return text;
+      return unit ? number.text : (number.before + number.text + number.after).trim();
+    }),
+  );
+}
+
+// The numbers of a table, or null when it has none.
+function readTable(table) {
+  const { lang, first, head, body, lines, separators } = tableParts(table);
   // From "<tr>Sep</td><td>12,600" a browser makes a row without its name. A chart would leave it out unnoticed.
   const isLone = ({ cells: [cell, ...rest] }) => cell && !rest.length && cell.colSpan === 1;
   if (body.some((row) => isLone(row) && readNumber(row.cells[0].textContent, separators)))
