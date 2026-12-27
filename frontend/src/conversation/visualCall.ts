@@ -1,5 +1,8 @@
 import { SHOW_VISUAL } from '../utils/toolUtils';
-import type { Query } from './conversationModels';
+import {
+  type Query,
+  TERMINATED_RESPONSE_PLACEHOLDER,
+} from './conversationModels';
 import type { ToolCallsType } from './types';
 
 /** Whether a call draws a visual in the answer. */
@@ -9,6 +12,14 @@ export const isVisualCall = (call: Pick<ToolCallsType, 'tool_name'>) =>
 /** Whether one of an answer's calls drew a visual. */
 export const hasVisual = (calls: Pick<ToolCallsType, 'visual'>[] | undefined) =>
   !!calls?.some((call) => call.visual);
+
+/** Whether a turn holds a part of its answer: a visual, or more than blanks. */
+export const hasAnswerPart = ({
+  response,
+  tool_calls,
+}: Pick<Query, 'response' | 'tool_calls'>) =>
+  hasVisual(tool_calls) ||
+  (response !== TERMINATED_RESPONSE_PLACEHOLDER && !!response?.trim());
 
 /**
  * Notes on a turn that the model has begun to write a visual, until the

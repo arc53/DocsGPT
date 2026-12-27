@@ -975,6 +975,11 @@ describe('ConversationMessages', () => {
       expect(container.textContent).toContain(text);
     });
 
+    it('takes an answer of blank lines for none', () => {
+      render([cut({ response: '\n\n' })]);
+      expect(bubbles()).toEqual(['ERROR']);
+    });
+
     it('shows no empty bubble when nothing had arrived', () => {
       render([cut({ response: '', errorCode: 'connection_lost' })]);
       expect(container.textContent).toBe('qBroken.');

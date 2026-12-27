@@ -38,6 +38,7 @@ import { ChatCompanionContext } from '../../conversation/chatCompanion';
 import ConversationBubble from '../../conversation/ConversationBubble';
 import { Query } from '../../conversation/conversationModels';
 import { curatedErrorText } from '../../conversation/curatedError';
+import { hasAnswerPart } from '../../conversation/visualCall';
 import AgentStarters from '../../hero/AgentStarters';
 import { ModelSelect } from '../../Hero';
 import type { Model } from '../../models/types';
@@ -878,8 +879,9 @@ export default function WorkflowPreview({
                             (!hasResponse &&
                               isLastQuery &&
                               querySteps.length > 0);
+                          const hasPart = hasAnswerPart(query);
                           const hasAnswerBubble =
-                            !!query.response ||
+                            hasPart ||
                             shouldShowThought ||
                             !!query.tool_calls ||
                             !!query.personRequest;
@@ -895,7 +897,7 @@ export default function WorkflowPreview({
                               query.error,
                               query.errorCode,
                               query.errorParams,
-                              { hasPart: Boolean(query.response) },
+                              { hasPart },
                             );
 
                           return (
@@ -950,9 +952,7 @@ export default function WorkflowPreview({
                                     <ConversationBubble
                                       className="mb-7"
                                       message={query.response}
-                                      error={
-                                        query.response ? errorText : undefined
-                                      }
+                                      error={hasPart ? errorText : undefined}
                                       errorCode={query.errorCode}
                                       type="ANSWER"
                                       thought={
@@ -977,7 +977,7 @@ export default function WorkflowPreview({
 
                                   {/* Error bubble: after a part of the
                                     answer, the answer's own says it. */}
-                                  {errorText && !query.response && (
+                                  {errorText && !hasPart && (
                                     <ConversationBubble
                                       className="mb-7"
                                       message={errorText}

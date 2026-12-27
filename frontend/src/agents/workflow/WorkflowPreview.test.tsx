@@ -330,6 +330,18 @@ describe('WorkflowPreview starters', () => {
     expect(bubbles[1].textContent).toBe('First itemBroken.');
   });
 
+  it('takes an answer of blank lines before an error for none', async () => {
+    redux.values.set(selectWorkflowPreviewQueries, [
+      { prompt: 'Review', response: '\n\n', error: 'Broken.' },
+    ]);
+    await renderPreview();
+    const bubbles = [...container.querySelectorAll('[data-type]')];
+    expect(bubbles.map((bubble) => bubble.getAttribute('data-type'))).toEqual([
+      'QUESTION',
+      'ERROR',
+    ]);
+  });
+
   it.each([
     ['a different prompt', 'New question', false],
     ['a different attachment', 'Review', true],

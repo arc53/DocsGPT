@@ -1607,6 +1607,16 @@ it('keeps the text of an answer that an error stopped half way', () => {
     });
 });
 
+it('keeps no answer of blank lines from a failed turn', () => {
+  const saved = { prompt: 'q', response: '\n\n', status: 'failed' };
+  const polled = reducer(
+    seedSlice(),
+    applyMessageTail({ index: 0, tail: { ...saved, error: 'x' } }),
+  ).queries[0];
+  for (const query of [mapServerQueryToClient(saved), polled])
+    expect(query.response).toBeUndefined();
+});
+
 it('keeps the text and order of a failed answer that shows a visual', () => {
   const saved = {
     prompt: 'q',

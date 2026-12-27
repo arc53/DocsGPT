@@ -88,7 +88,7 @@ import {
 import { lastShownIndex } from './shownQueries';
 import { ToolCallsType } from './types';
 import { readJobArtifacts } from './artifactChips';
-import { hasVisual, noteVisualStart } from './visualCall';
+import { hasAnswerPart, noteVisualStart } from './visualCall';
 import {
   applyLoopItem,
   applyWorkflowStep,
@@ -135,14 +135,12 @@ export function readStoredError(
 // A terminated producer may instead have left its reservation placeholder.
 function keepsFailedAnswer(
   code: string | undefined,
-  response: unknown,
+  response: string | undefined,
   toolCalls: ToolCallsType[] | undefined,
 ): boolean {
   if (response === TERMINATED_RESPONSE_PLACEHOLDER) return false;
   return (
-    code === 'time_limit' ||
-    hasVisual(toolCalls) ||
-    (typeof response === 'string' && response !== '')
+    code === 'time_limit' || hasAnswerPart({ response, tool_calls: toolCalls })
   );
 }
 

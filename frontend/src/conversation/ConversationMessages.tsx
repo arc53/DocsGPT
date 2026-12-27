@@ -42,7 +42,7 @@ import WorkspaceMismatchAction from './WorkspaceMismatchAction';
 import StreamingStatusLine from './StreamingStatusLine';
 import { pendingQuestionCall, type QuestionAction } from './questionCall';
 import type { EditConfirmation } from './useConfirmSkip';
-import { hasVisual, isVisualCall } from './visualCall';
+import { hasAnswerPart, isVisualCall } from './visualCall';
 import { cn } from '@/lib/utils';
 
 type ConversationMessagesProps = {
@@ -524,20 +524,18 @@ export default function ConversationMessages({
         query.tool_calls?.length ||
         query.research ||
         query.workflow_run_id;
+      // With a part of the answer there, its bubble says what stopped it;
+      // steps alone are no answer. Text a guardrail took back is already gone
+      // from the query.
+      const isCutShort = hasAnswerPart(query);
       // A workflow that failed keeps its steps in view: which one failed,
       // and why.
       const showPartial =
-        // Text a guardrail took back is already gone from the query.
-        Boolean(partialResponse) ||
+        isCutShort ||
         (query.errorCode === 'time_limit' && hasPartialProgress) ||
-        hasVisual(query.tool_calls) ||
         Boolean(query.workflow?.steps.length) ||
         waitingQuestions ||
         waitingApprovals;
-      // With a part of the answer there, its bubble says what stopped it;
-      // steps alone are no answer.
-      const isCutShort =
-        Boolean(partialResponse) || hasVisual(query.tool_calls);
       const failure = {
         errorCode: query.errorCode,
         retryBtn: retryButton,
