@@ -44,7 +44,11 @@ OLDER_TOKENS = 200
 
 _STYLES = re.compile(r"""\{[^{}<]*\}|\bstyle\s*=\s*(?:"[^"]*"|'[^']*')""")
 _TEXT_COLOUR_BEHIND = re.compile(r"(\bbackground(?:-color)?\s*:\s*var\(\s*)--muted-foreground\b")
-_WHITE_TEXT = re.compile(r"(?<![-\w])color\s*:\s*(?:white|#fff|var\(\s*--background)", re.IGNORECASE)
+_WHITE_TEXT = re.compile(
+    r"(?<![-\w])color\s*:\s*(?:white|#fff|rgba?\(\s*255[,\s]+255|var\(\s*--(?:background|card|primary-foreground)\b)",
+    re.IGNORECASE,
+)
+_PADDING = re.compile(r"\bpadding[-\w]*\s*:(?!\s*0(?:px)?\s*[;\"'}])")
 
 
 class VisualRefused(Exception):
@@ -74,7 +78,7 @@ def _with_readable_boxes(html: str) -> str:
     if _WHITE_TEXT.search(html):
         return html
     return _STYLES.sub(
-        lambda style: _TEXT_COLOUR_BEHIND.sub(r"\1--muted", style[0]) if "padding" in style[0] else style[0], html
+        lambda style: _TEXT_COLOUR_BEHIND.sub(r"\1--muted", style[0]) if _PADDING.search(style[0]) else style[0], html
     )
 
 

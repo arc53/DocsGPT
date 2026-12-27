@@ -39,7 +39,11 @@ class TestCheckedPage:
 
     @pytest.mark.parametrize("page", [
         '<div style="background: var(--muted-foreground); padding: 9px; color: white">€420</div>',
+        '<div style="background: var(--muted-foreground); padding: 9px; color: var(--primary-foreground)">€420</div>',
+        '<div style="background: var(--muted-foreground); padding: 9px; color: rgb(255, 255, 255)">€420</div>',
         '<div style="background: var(--muted-foreground); height: 1px"></div>',
+        '<i style="padding: 0; background: var(--muted-foreground); width: 10px"></i>',
+        '<i style="padding:0;background: var(--muted-foreground); width: 10px"></i>',
         '<p style="padding: 9px; color: var(--muted-foreground)">background: var(--muted-foreground)</p>',
     ])
     def test_white_text_lines_and_words_keep_it(self, page):

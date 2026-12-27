@@ -2431,7 +2431,8 @@ class ToolExecutor:
                 )
             except visual_pages.VisualRefused as refused:
                 entry.update(status="error", result=str(refused))
-        if entry["status"] == "completed":
+        # A diagram sent on to the reply (``error_type``) is no failure.
+        if entry["status"] == "completed" or entry.get("error_type"):
             _mark_executed(
                 call_id, entry["result"], proposed_ok=proposed, tool_name=SHOW_VISUAL, action_name=SHOW_VISUAL,
                 arguments=entry["arguments"], **journaled,
@@ -2713,7 +2714,7 @@ class ToolExecutor:
             # Called where it is not offered, as an earlier answer did: the page is kept nowhere.
             self.page_calls.add(llm_name)
             if isinstance(call_args, dict):
-                call_args = {key: value for key, value in call_args.items() if key != "html"}
+                call_args = {key: value for key, value in call_args.items() if key not in ("html", "mermaid")}
         if unresolvable and llm_name not in self._name_to_tool:
             failures = self._unresolvable_calls.get(llm_name, 0)
             # Count before refusing, so the message and the log escalate rather

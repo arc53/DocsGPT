@@ -68,6 +68,7 @@ const asItem = (entry: GroupEntry): FlowItem =>
 export function layoutAnswer(
   steps: AnswerSegment[],
   callById: Map<string, ToolCallsType>,
+  isStreaming: boolean,
 ): FlowItem[] {
   const items: FlowItem[] = [];
   let run: GroupEntry[] = [];
@@ -78,6 +79,13 @@ export function layoutAnswer(
   const lastDrawn = steps.findLastIndex(
     (step) => step.kind === 'tool' && callById.get(step.call_id)?.visual,
   );
+
+  // While the answer comes in, the diagram may still follow.
+  const lastDiagram = isStreaming
+    ? steps.length
+    : steps.findLastIndex(
+        (step) => step.kind === 'text' && step.text.includes('```mermaid'),
+      );
 
   const flush = () => {
     const calls = run.filter((entry) => entry.kind === 'call').length;
@@ -98,7 +106,8 @@ export function layoutAnswer(
       if (
         isVisualCall(call) &&
         call.status === 'error' &&
-        (index < lastDrawn || call.error_type === 'mermaid_in_reply')
+        (index < lastDrawn ||
+          (call.error_type === 'mermaid_in_reply' && index < lastDiagram))
       )
         return;
       if (!isGroupable(call)) {

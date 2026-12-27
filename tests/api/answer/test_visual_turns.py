@@ -276,6 +276,9 @@ class TestNotShown:
         assert "```mermaid" in self._refused(chat, *_call(html=html, mermaid=f"flowchart TD\n  a[{MARK}] --> b"))
         queries = chat.client.get(f"/api/get_single_conversation?id={chat.conversation_id}").get_json()["queries"]
         assert queries[-1]["tool_calls"][0]["error_type"] == "mermaid_in_reply"
+        # The way a diagram is meant to go is no failure in the analytics.
+        [tool] = chat.client.post("/api/get_tool_analytics", json={}).get_json()["tools"]
+        assert (tool["tool_name"], tool["calls"], tool["failures"]) == ("show_visual", 1, 0)
 
     def test_a_table_with_text_outside_its_cells(self, chat):
         told = self._refused(chat, *_call(html=f"<table data-chart=columns><tr>{MARK}</td><td>12,600</td></tr>"))
@@ -413,7 +416,7 @@ class TestWhereItIsNotOffered:
         assert self._names(chat) == ["show_visual"]
 
     def test_a_call_from_habit_keeps_no_page(self, chat):
-        chat.rounds = [("", [_call()]), ("In words, then.", [])]
+        chat.rounds = [("", [_call(mermaid=f"flowchart TD\n  a[{MARK}]")]), ("In words, then.", [])]
         events = chat.ask(capabilities=[])
         [event] = _calls(events)
         assert event["status"] == "error" and event["arguments"] == {"title": "Late fees"}

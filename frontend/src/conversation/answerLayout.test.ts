@@ -23,8 +23,12 @@ const thought = (value: string): AnswerSegment => ({
   text: value,
 });
 
-const layout = (steps: AnswerSegment[], calls: ToolCallsType[]) =>
-  layoutAnswer(steps, new Map(calls.map((c) => [c.call_id, c])));
+const layout = (
+  steps: AnswerSegment[],
+  calls: ToolCallsType[],
+  isStreaming = false,
+) =>
+  layoutAnswer(steps, new Map(calls.map((c) => [c.call_id, c])), isStreaming);
 
 // A compact picture of the layout: kinds, with a group's entries inline.
 const shape = (items: FlowItem[]) =>
@@ -66,8 +70,13 @@ describe('layoutAnswer', () => {
       status: 'error',
       error_type: 'mermaid_in_reply',
     });
-    const reply = text('```mermaid\nflowchart TD\n```');
+    const reply = text('Here it is:\n```mermaid\nflowchart TD\n```');
     expect(shape(layout([tool('v'), reply], [moved]))).toEqual(['text']);
+
+    // Until it has written it, and never when it hasn't.
+    expect(layout([tool('v')], [moved], true)).toEqual([]);
+    expect(layout([tool('v')], [moved])).toHaveLength(1);
+    expect(layout([tool('v'), text('Here it is.')], [moved])).toHaveLength(2);
   });
 
   it('keeps a visual out of the group, and a failed one too', () => {

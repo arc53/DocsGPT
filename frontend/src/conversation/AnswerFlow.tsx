@@ -94,7 +94,7 @@ export default function AnswerFlow({
     response: message,
   });
   const callById = new Map((toolCalls ?? []).map((c) => [c.call_id, c]));
-  const items = layoutAnswer(steps, callById);
+  const items = layoutAnswer(steps, callById, Boolean(isStreaming));
   const lastStep = steps.length - 1;
   const lastItem = items.length - 1;
   const last = items.at(-1);
