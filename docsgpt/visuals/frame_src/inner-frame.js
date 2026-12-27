@@ -13,6 +13,7 @@ const FONT_WAIT_MS = 400; // how long a finished visual waits for its font
 const LOAD_WAIT_MS = 2000; // Chrome's load event never comes when the policy blocks the file of an SVG <use>
 const EMPTY_WAIT_MS = 2000; // how long a visual may stay empty before it counts as not drawn
 const SLIDER_WAIT_MS = 100; // how long the visual has to write a slider's new value and its results
+const SEARCH_LIMIT_MS = 100; // how long the search for results may take
 const MAX_RESULTS = 6; // of a visual, for the next question
 const MAX_UNASKED_MOVES = 3; // how often a visual may go to a #part of its page without a press of the reader
 
@@ -674,27 +675,44 @@ const SHORT_NUMBER = /^[^\d:]{0,4}\d[\d.,'’ ]{0,20}[^\d:]{0,8}$/;
 const NO_RESULT = 'label, button, select, table, figure, svg, .steps';
 /**
  * The results the visual shows: "<span>Fee</span><b>€420</b>", in any elements. So a result is an element that holds
- * a number and nothing else, right behind one with its name.
+ * a number and nothing else, right behind one with its name. None when the search takes too long.
  */
-const readResults = () => {
-  const sliders = [...document.querySelectorAll('input[type=range]')];
-  const sliderNames = new Set(sliders.map((slider) => readSlider(slider).name));
-  const isShown = (element) => element.getClientRects().length > 0;
+const readResults = (sliderNames, until) => {
+  const textOf = (node) => trimText(node?.textContent);
+  const isNumber = (node) => SHORT_NUMBER.test(textOf(node));
+  const before = (node) => {
+    let other = node.previousSibling;
+    while (other && isGap(other)) other = other.previousSibling;
+    return other;
+  };
+  const isShown = (element) =>
+    element.checkVisibility?.({ visibilityProperty: true, opacityProperty: true }) ??
+    element.getClientRects().length > 0;
   // "<div><span>Fee</span><b>420</b></div>" around one, not a number after "EUR".
   const hasName = (element) => {
-    const first = trimText(element.firstElementChild?.textContent);
-    return /^\D*\p{L}\D*$/u.test(first) && trimText(element.textContent).startsWith(first);
+    const first = textOf(element.firstElementChild);
+    return /^\D*\p{L}\D*$/u.test(first) && textOf(element).startsWith(first);
+  };
+  // "<b>€420</b><span>Fee</span>": these words are the name of the number in front of them.
+  const named = new Set();
+  const isOfOther = (name) => {
+    const first = name.firstElementChild;
+    if (isNumber(first) && textOf(name).startsWith(textOf(first))) return true;
+    const other = before(name);
+    return isNumber(other) && !named.has(other);
   };
   const found = [];
   for (const element of document.body.querySelectorAll('*')) {
-    let before = element.previousSibling;
-    while (before && isGap(before)) before = before.previousSibling;
-    if (before?.nodeType !== Node.ELEMENT_NODE || before.contains(found.at(-1)?.element ?? null)) continue;
-    const value = trimText(element.textContent);
-    if (!SHORT_NUMBER.test(value) || hasName(element) || element.closest(NO_RESULT)) continue;
-    if (!isShown(element) || !isShown(before)) continue;
-    const label = labelWords(before);
-    if (!/\p{L}/u.test(label) || label.length > LONGEST_NAME || sliderNames.has(label)) continue;
+    if (now() > until) return [];
+    const name = before(element);
+    if (!name || !isNumber(element) || !/\p{L}/u.test(textOf(name)) || isOfOther(name)) continue;
+    named.add(element);
+    if (name.nodeType !== Node.ELEMENT_NODE || name.contains(found.at(-1)?.element ?? null)) continue;
+    if (hasName(element) || element.closest(NO_RESULT) || !isShown(element) || !isShown(name)) continue;
+    const label = labelWords(name);
+    const value = trimText(element.innerText); // without what is hidden in it
+    if (!/\p{L}/u.test(label) || label.length > LONGEST_NAME || sliderNames.includes(label)) continue;
+    if (!SHORT_NUMBER.test(value)) continue;
     if (found.length > MAX_RESULTS) break;
     found.push({ element, label, value });
   }
@@ -719,8 +737,14 @@ const sendValues = () => {
     const moved = justMoved.has(slider);
     if (name) send('slider', { slider: number, label: name, value: slider.valueAsNumber, shown, moved });
   }
+  const until = now() + SEARCH_LIMIT_MS;
+  const names = [];
+  for (const slider of document.querySelectorAll('input[type=range]')) {
+    if (now() > until) break;
+    names.push(readSlider(slider).name);
+  }
   // Code that failed may have left the results of other values on the page.
-  const results = hadError ? [] : readResults();
+  const results = hadError ? [] : readResults(names, until);
   const areNew = JSON.stringify(results) !== sentResults;
   // Once the reader has left, the app takes any results as "no longer true": a number field changes when it is left.
   if (areNew || justMoved.size || hasFocus(document)) send('results', { results });

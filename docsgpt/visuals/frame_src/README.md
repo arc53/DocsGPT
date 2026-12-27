@@ -74,8 +74,10 @@ A shared page has none of this, and with `?scripts=off` a visual's sliders are s
 
 A result is an element that holds one number, with at most a short unit, right behind an element with its name:
 `<span>Fee</span><b>€420</b>`, in a `.stat` or anywhere else. Not in a label, a table, a drawing or `.steps`, not the
-slider's own value once more, and not two with the same name. A result in words ("Plan M") doesn't go along, and none
-does once the visual's code has failed: the page may still show the numbers of other values.
+slider's own value once more, not two with the same name, and nothing that is hidden. Words behind a number without a
+name count as its name, `<b>€420</b><span>Fee</span>`, and such a result doesn't go along. Neither does one in words
+("Plan M"), and none does when the search takes longer than 0.1 seconds or once the visual's code has failed: the page
+may still show the numbers of other values.
 
 `inner-frame.js` reports a slider only after a real move by the reader: a script that sets a slider, or sends its
 events, makes no trusted event. After that, each real change or click in the visual sends the moved sliders and the

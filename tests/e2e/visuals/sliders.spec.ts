@@ -246,6 +246,20 @@ test.describe('the results go with a moved slider', () => {
       ['Trip €3'],
     ],
     [
+      'and no number with the name of the one before it',
+      `<div class=stat><span>Trip</span><b>€3</b></div>
+      <div class=grid><div class=stat><b>€660</b><span>Late fee</span><b>5.5%</b><span>Share</span><b>4</b><span>Days left</span></div></div>
+      <div class=grid><div class=stat><b>€660</b><span>Fee</span></div><div class=stat><b>4</b><span>Days</span></div><div class=stat><b>5.5%</b><span>Share</span></div></div>`,
+      ['Trip €3'],
+    ],
+    [
+      'and nothing that is hidden',
+      `<div class=stat><span>Fee</span><b>4<i style="display:none">9</i>2</b></div>
+      <div class=stat style="visibility:hidden"><span>Old</span><b>5</b></div>
+      <div class=stat style="opacity:0"><span>Older</span><b>6</b></div>`,
+      ['Fee 42'],
+    ],
+    [
       'and six at most',
       Array.from(
         { length: 9 },
@@ -475,6 +489,24 @@ test.describe('a visual that lies', () => {
       app,
       [0, 1, 2, 3, 4, 5].map((n) => `R${n} ${n}`),
     );
+  });
+
+  test('has too much text to search it all: no results go', async ({ app }) => {
+    await app.show(
+      `${DAYS}<div id=x></div>${script(
+        `let into = x;
+        for (let i = 0; i < 400; i++) {
+          into.append(document.createElement('i'));
+          into = into.appendChild(document.createElement('div'));
+          into.append('word '.repeat(4000));
+        }`,
+      )}`,
+    );
+    const start = Date.now();
+    await move(app);
+    await expectResults(app, []);
+    expect(Date.now() - start).toBeLessThan(2000);
+    await expectOne(app, 'Days late', '8');
   });
 
   test('that replaces methods as a slider moves gets no field past the guards', async ({
