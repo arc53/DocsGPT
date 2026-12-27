@@ -68,7 +68,7 @@ describe('mermaidTheme', () => {
     expect(JSON.stringify(mermaidTheme(false))).toBe(full);
   });
 
-  it.each([5, 6, 11, 12, 22, 23, 44, 45, 80])(
+  it.each([5, 6, 11, 12, 22, 23, 44, 45, 88, 89, 176, 177, 365])(
     'leaves room between the dates under a plan with %i of them',
     (ticks) => {
       const style = document.createElement('style');

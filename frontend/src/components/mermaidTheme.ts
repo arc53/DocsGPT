@@ -216,6 +216,9 @@ export function mermaidTheme(dark: boolean): MermaidConfig {
       [12, 4],
       [23, 8],
       [45, 16],
+      [89, 32],
+      [177, 64],
+      [354, 128],
     ]
       .map(
         ([many, step]) =>
