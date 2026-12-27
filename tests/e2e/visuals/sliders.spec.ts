@@ -91,8 +91,14 @@ test.describe('a slider the reader moved', () => {
       '€12000',
     ],
     [
+      'with a dash before its number',
+      `<label>Load — <output id=out></output>${input}</label>${script('days.oninput = () => (out.value = days.value)')}`,
+      'Load',
+      '12000',
+    ],
+    [
       'with the unit behind its number',
-      `<label>Load: <output id=out></output> tons${input}</label>${script('days.oninput = () => (out.value = days.value)')}`,
+      `<label>Load — <output id=out></output> tons${input}</label>${script('days.oninput = () => (out.value = days.value)')}`,
       'Load',
       '12000 tons',
     ],

@@ -657,7 +657,7 @@ const sendSlider = (slider) => {
   let name = label ? labelWords(label) : slider.getAttribute('aria-label');
   if (!name) return;
   // "Term: 26 months": what is left behind the colon is the unit.
-  const [, words, unit] = (number && name.match(/^(.*[^\s:=])\s*[:=]\s*(\S{1,7})$/)) || [];
+  const [, words, unit] = (number && name.match(/^(.*[^\s:=–—])\s*[:=–—]\s*(\S{1,7})$/)) || [];
   if (unit) [name, shown] = [words, /^\p{Sc}$/u.test(unit) ? unit + shown.trim() : `${shown.trim()} ${unit}`];
   if (!sliderNumbers.has(slider)) sliderNumbers.set(slider, movedSliders++);
   // A finger moves a slider without giving the frame the focus.

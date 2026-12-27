@@ -385,7 +385,7 @@ function labelWords(label) {
   const copy = label.cloneNode(true);
   const wordsWithout = (parts) => {
     copy.querySelectorAll(parts).forEach((element) => element.remove());
-    return trimText(copy.textContent).replace(/\s*[:=]$/, '');
+    return trimText(copy.textContent).replace(/\s*[:=–—]$/, '');
   };
   const words = wordsWithout('output, input, select, textarea, button');
   return wordsWithout('small') || words;
