@@ -263,6 +263,12 @@ it('takes an export only as the answer to its question', async () => {
   await expect(late).resolves.toBeNull();
 });
 
+it('hears that a finger moves a slider, which gives no focus before it lifts', async () => {
+  await started();
+  tell('sliding');
+  expect(events.slice(1)).toEqual([{ type: 'sliding' }]);
+});
+
 it('passes on a moved slider while the frame has the focus, also a moment later', async () => {
   const days = {
     slider: 1,

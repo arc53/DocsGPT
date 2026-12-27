@@ -66,6 +66,11 @@ export type VisualEvent =
   | { type: 'key'; key: 'Escape' | 'Search' }
   /** The reader clicked in the visual: open menus should close. */
   | { type: 'pressed' }
+  /**
+   * A slider moves. A finger doesn't give the frame the focus meanwhile, so
+   * nothing proves it: only for what does no harm.
+   */
+  | { type: 'sliding' }
   /** How many charts it has that can be shown as a table and exported. */
   | { type: 'charts'; count: number }
   /**
@@ -543,6 +548,9 @@ export class Visual {
           run.height.pressed();
           onEvent({ type: 'pressed' });
         });
+        break;
+      case 'sliding':
+        onEvent({ type: 'sliding' });
         break;
       case 'slider': {
         const slider = checkedSlider(message);

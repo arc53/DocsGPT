@@ -642,7 +642,9 @@ addEventListener(
   },
   true,
 );
-addEventListener('pointerdown', (event) => event.isTrusted && send('pressed'), true);
+// The app counts a press once the frame has the focus. A finger gives it only as it lifts, just before the click.
+for (const type of ['pointerdown', 'click'])
+  addEventListener(type, (event) => event.isTrusted && send('pressed'), true);
 
 // ---------- Sliders the reader moved, and the results the visual then shows: the app puts them above the message box,
 // for the next question. A script that moves a slider makes no trusted event. But the visual can send these messages by
@@ -740,6 +742,19 @@ for (const type of ['input', 'change', 'click'])
     },
     true,
   );
+
+// While it moves, the app's buttons in the corner make way for its value. Not at every step: the app counts messages.
+let saidSliding = false;
+addEventListener(
+  'input',
+  (event) => {
+    if (saidSliding || !event.isTrusted || !event.target.matches('input[type=range]')) return;
+    saidSliding = true;
+    later(() => (saidSliding = false), SLIDER_WAIT_MS);
+    send('sliding');
+  },
+  true,
+);
 
 // ---------- What only served a removed field goes with it: its label and, on a page without scripts, a wrapper with
 // nothing left in it. This is for the looks and no guard. So it runs after the fields are gone, and what may be more

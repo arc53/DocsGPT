@@ -23,6 +23,7 @@
     stopped: () => ({ reason: 'loop' }),
     key: ({ key }) => (key === 'Escape' || key === 'Search' ? { key } : undefined),
     pressed: () => ({}),
+    sliding: () => ({}),
     charts: (data) => ({ count: count(data.count, 100) }),
     slider: ({ slider, label, value, shown, moved }) =>
       Number.isInteger(slider) && Number.isFinite(value)

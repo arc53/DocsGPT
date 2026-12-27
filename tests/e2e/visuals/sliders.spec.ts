@@ -194,8 +194,16 @@ test.describe('a slider the reader moved', () => {
     await touch('touchStart', 0.3);
     for (let at = 0.3; at < 1; at += 0.05) await touch('touchMove', at);
     await touch('touchMove', 0.999);
+    // The app hears of the drag while it goes on: its buttons lie on the value.
+    await expect.poll(() => app.events()).toContainEqual(['sliding']);
     await touch('touchEnd');
     await expectOne(app, 'Days late', '30');
+    // It gives the focus only as it lifts, also after a slow tap.
+    expect(await app.events()).not.toContainEqual(['pressed']);
+    await touch('touchStart', 0.3);
+    await app.page.waitForTimeout(200);
+    await touch('touchEnd');
+    await expect.poll(() => app.events()).toContainEqual(['pressed']);
   });
 });
 
