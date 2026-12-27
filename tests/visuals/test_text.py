@@ -65,6 +65,8 @@ class TestLimits:
         assert len(table["rows"]) == MAX_ROWS and {len(row) for row in table["rows"]} == {MAX_CELLS}
         [steps] = visual_blocks("<ol class=steps>" + "<li>x" * (MAX_ROWS + 5) + "</ol>", "Title")
         assert steps["text"] == "Title" + "\nx" * (MAX_ROWS - 1)
+        many = visual_blocks("<p>x" * (MAX_BLOCKS - 1) + "<ol class=steps><li>y</ol>", "Title")
+        assert len(many) == MAX_BLOCKS and many[0]["text"] == "Title"
 
     @pytest.mark.parametrize("html", [
         "<div>" * 100_000,

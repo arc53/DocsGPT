@@ -72,6 +72,26 @@
     "markdown": "Fee: 4\n\nWhat to do  \nNote it (Day 0)  \nFile it\n\nGood luck\n\nPlain small"
   },
   {
+    "name": "puts the title first when a line stands above the timeline",
+    "title": "Damage claim",
+    "html": "<p class=\"muted\">Days count from delivery.</p><ol class=\"steps\"><li><b>Claim filed</b><small>By day 30</small></li><li><b>Paid</b></li></ol><ol class=\"steps\"><li>Closed</li></ol>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Damage claim"
+      },
+      {
+        "kind": "text",
+        "text": "Days count from delivery."
+      },
+      {
+        "kind": "text",
+        "text": "Claim filed (By day 30)\nPaid\nClosed"
+      }
+    ],
+    "markdown": "Damage claim\n\nDays count from delivery.\n\nClaim filed (By day 30)  \nPaid  \nClosed"
+  },
+  {
     "name": "gives only a timeline the title of the visual",
     "title": "Fees",
     "html": "<p>4</p>",

@@ -284,16 +284,19 @@ def _blocks(html: str, whole: bool, title: str = "") -> List[Dict[str, Any]]:
     line: List[str] = []
     steps: List[_Step] = []  # the open one, and the cards open in it
     above: List[str] = []  # the lines a step may join: a heading or the steps before it
+    needs_title = bool(title)  # until there is a heading
 
     def add_text(text: str) -> None:
         if text:
             blocks.append({"kind": "text", "lines": [text]})
 
     def add_step(text: str) -> None:
-        nonlocal above
-        if not blocks and title:
-            above = [_one_line(title)]
-            blocks.append({"kind": "text", "lines": above})
+        nonlocal above, needs_title
+        if needs_title:
+            needs_title = False
+            heading = [_one_line(title)]
+            above = above if blocks else heading
+            blocks.insert(0, {"kind": "text", "lines": heading})
         if blocks and blocks[-1].get("lines") is above:
             above.append(text)
         else:
@@ -309,7 +312,7 @@ def _blocks(html: str, whole: bool, title: str = "") -> List[Dict[str, Any]]:
             add_text(text)
 
     def walk(node: Union[str, _Element]) -> None:
-        nonlocal above
+        nonlocal above, needs_title
         if max_blocks and len(blocks) >= max_blocks:
             return
         if isinstance(node, str):
@@ -344,12 +347,13 @@ def _blocks(html: str, whole: bool, title: str = "") -> List[Dict[str, Any]]:
                 (steps[-1].add if steps else add_step)(text)
             if node.tag in _HEADINGS and len(blocks) > count:
                 above = blocks[-1].get("lines", above)
+                needs_title = False
 
     walk(reader.body)
     end_line()
     return [
         {"kind": "text", "text": "\n".join(block["lines"][:max_rows])} if "lines" in block else block
-        for block in blocks
+        for block in blocks[:max_blocks]
     ]
 
 
@@ -358,11 +362,12 @@ def visual_blocks(html: str, title: str = "") -> List[Dict[str, Any]]:
 
     Args:
         html: The page.
-        title: The visual's title, for a timeline (``class="steps"``) the page starts with.
+        title: The visual's title. It comes first when the page has a timeline (``class="steps"``) without a heading
+            above it.
 
     Returns:
         ``{"kind": "text", "text"}`` and ``{"kind": "table", "rows": [[{"text", "head"}]]}``, cut to the ``MAX_``
-        numbers. A timeline is one text: its title or the heading above it, and a line for each step. A table
+        numbers. A timeline is one text: the title or heading right above it, and a line for each step. A table
         without a value cell, which a script would fill, is left out.
 
     Raises:
