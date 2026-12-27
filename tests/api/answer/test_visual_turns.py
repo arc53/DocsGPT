@@ -401,7 +401,11 @@ class TestWhereItIsNotOffered:
         chat.ask()
         for tools in (chat.sent[1]["tools"], chat.sent[2]["tools"]):
             assert tools == [tool for tool in chat.sent[0]["tools"] if tool["function"]["name"] != "show_visual"]
-        assert chat.sent[1] == chat.sent[2] and chat.sent[1]["messages"] == chat.sent[0]["messages"]
+        assert chat.sent[1] == chat.sent[2]
+        # Its rule for Mermaid stands in the tool where the tool is offered.
+        (offered, *turn), (prompt, *same_turn) = chat.sent[0]["messages"], chat.sent[1]["messages"]
+        [rule] = [line for line in prompt["content"].splitlines(keepends=True) if "mermaid" in line]
+        assert offered["content"] == prompt["content"].replace(rule, "") and turn == same_turn
 
     def test_alone_it_brings_no_other_tool(self, chat, monkeypatch):
         """A person who switched every other tool off gets no question tool for it either."""

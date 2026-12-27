@@ -15,7 +15,7 @@ from docsgpt.agents.tools.base import Tool
 SHOW_VISUAL = "show_visual"
 
 DESCRIPTION = """\
-Show a small page inside your answer. Answer data with a trend or comparison with a chart: call this first, unasked, instead of a Markdown table. Also use it to try other numbers, or when a timeline or side-by-side view beats text. Not for a single fact. Terms, lists and exact values to look up stay a Markdown table in your reply. A diagram of boxes and arrows (a flow, a sequence, states, an org chart) goes into `mermaid`, never into `html`.
+Show a small page inside your answer. Answer data with a trend or comparison with a chart: call this first, unasked, instead of a Markdown table. Also use it to try other numbers, or when a timeline or side-by-side view beats text. Not for a single fact. Terms, lists and exact values to look up stay a Markdown table in your reply. A diagram of boxes and arrows (a flow, a sequence, states, an org chart) goes into `mermaid`, never into `html`, and only when the user asks for one or it is clearly the best way to answer. Make sure its syntax is valid.
 
 One idea, under 500px high, in the language of the answer. No links, and no sentences about what the data shows: those go in your reply.
 

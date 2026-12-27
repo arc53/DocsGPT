@@ -45,6 +45,12 @@ class TestTool:
         assert list(action["parameters"]["properties"]) == ["title", "html", "mermaid"]
         assert action["parameters"]["required"] == ["title"]
 
+    def test_it_says_when_to_draw_a_diagram(self):
+        """The prompt leaves its own rule for Mermaid out beside this tool."""
+        [rule] = [line for line in DESCRIPTION.splitlines() if "`mermaid`" in line]
+        assert "only when the user asks for one or it is clearly the best way to answer" in rule
+        assert "valid" in rule
+
     def test_the_example_calculator_names_what_its_script_reads_and_changes(self):
         """Models copy it; without ids they guessed where the value is, and the sliders did nothing."""
         example = DESCRIPTION.split("A calculator", 1)[1].split("Steps in time", 1)[0]
