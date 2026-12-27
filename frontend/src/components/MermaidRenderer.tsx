@@ -133,6 +133,7 @@ const MermaidRenderer = memo(function MermaidRenderer({
   const error = failure.code === code ? failure.message : '';
   const [showCode, setShowCode] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [inUse, setInUse] = useState(false);
   // The sides of the drawing that have more to scroll to.
   const boxRef = useRef<HTMLDivElement>(null);
   const [more, setMore] = useState<'' | 'left' | 'right' | 'both'>('');
@@ -300,6 +301,8 @@ const MermaidRenderer = memo(function MermaidRenderer({
       options={options}
       expanded={expanded}
       onExpandedChange={setExpanded}
+      inUse={inUse}
+      onRested={() => setInUse(false)}
       drawing={
         <>
           {/* The focus ring is out here: the fade would cut it off. */}
@@ -312,6 +315,8 @@ const MermaidRenderer = memo(function MermaidRenderer({
             <div
               ref={boxRef}
               onScroll={lookForMore}
+              // On touch the buttons are always there: a tap shows what is under them.
+              onClick={() => setInUse(!expanded)}
               // A stop for the arrow keys: Safari's Tab passes a box that only scrolls.
               {...(more && {
                 tabIndex: 0,

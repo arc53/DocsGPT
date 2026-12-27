@@ -222,6 +222,27 @@ describe('MermaidRenderer', () => {
     expect(buttons().contains('right-2')).toBe(false);
   });
 
+  it('has no buttons over it after a tap, until one elsewhere', async () => {
+    await draw('graph TD\nTap --> Gone');
+    const isGone = () =>
+      button('sidePanel.expand')!.parentElement!.classList.contains(
+        'pointer-coarse:pointer-events-none',
+      );
+    expect(isGone()).toBe(false);
+    await act(async () => {
+      container
+        .querySelector('pre svg')!
+        .dispatchEvent(new MouseEvent('click', { bubbles: true }));
+    });
+    expect(isGone()).toBe(true);
+    await act(async () => {
+      document.body.dispatchEvent(
+        new MouseEvent('pointerdown', { bubbles: true }),
+      );
+    });
+    expect(isGone()).toBe(false);
+  });
+
   it('says in plain words that it could not be drawn, and shows the code', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     renderMermaidDiagramMock.mockRejectedValue(
