@@ -42,8 +42,8 @@ type VisualCardProps = {
   buttonsAt?: string;
   /** The reader is at work in it, so the buttons make way. */
   inUse?: boolean;
-  /** The reader came back to it, or pressed something else. */
-  onRested?: () => void;
+  /** The reader came back to it, or pressed something `elsewhere`. */
+  onRested?: (elsewhere: boolean) => void;
   /** What is said about it, in the answer only. */
   children: ReactNode;
 };
@@ -113,7 +113,7 @@ export default function VisualCard({
   useEffect(() => {
     if (!inUse) return;
     const onPress = (event: Event) => {
-      if (!slotRef.current?.contains(event.target as Node)) onRested?.();
+      if (!slotRef.current?.contains(event.target as Node)) onRested?.(true);
     };
     document.addEventListener('pointerdown', onPress, true);
     return () => document.removeEventListener('pointerdown', onPress, true);
@@ -150,7 +150,7 @@ export default function VisualCard({
     <div
       ref={slotRef}
       data-visual
-      onPointerEnter={onRested}
+      onPointerEnter={() => onRested?.(false)}
       // No margins above and below: the 8px a drawing keeps free around it are
       // the distance that the other parts of an answer have.
       className={cn(

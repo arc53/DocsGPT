@@ -831,7 +831,8 @@ Tab stop for the arrow keys, with its focus ring outside the fade.
   the first line), on hover and on their own `focus-visible`, always on touch.
   A slider's value stands in that corner, so the pill fades once the reader
   presses in the visual or moves a slider. It comes back when the pointer goes
-  to the corner or enters the visual again, or after a press outside it; while
+  to the corner or enters the visual again, or after a press outside it (then
+  for at least 3 seconds, whatever the visual says of its sliders); while
   it is gone a finger reaches what is under it. In a diagram's code view it
   stands beside the copy button. The menu starts with the other view (Show as
   table, or Show as code for a diagram), then the downloads.

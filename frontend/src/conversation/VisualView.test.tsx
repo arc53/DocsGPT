@@ -555,6 +555,34 @@ describe('VisualView', () => {
     expect(shows()).toBe(true);
   });
 
+  it('gives its buttons back to a finger whatever the visual says', async () => {
+    await draw();
+    const shows = () =>
+      button('sidePanel.expand')!.parentElement!.classList.contains(
+        'pointer-coarse:opacity-100',
+      );
+    const pressElsewhere = () =>
+      act(async () => {
+        document.body.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true }),
+        );
+      });
+    vi.useFakeTimers();
+    await tell({ type: 'sliding' });
+    expect(shows()).toBe(false);
+    await pressElsewhere();
+    // Long enough to reach them: nothing proves that a slider moves.
+    vi.advanceTimersByTime(2900);
+    await tell({ type: 'sliding' });
+    expect(shows()).toBe(true);
+    await tell({ type: 'pressed' }); // this the app has checked
+    expect(shows()).toBe(false);
+    await pressElsewhere();
+    vi.advanceTimersByTime(3100);
+    await tell({ type: 'sliding' });
+    expect(shows()).toBe(false);
+  });
+
   it('has its buttons again after the large view was used', async () => {
     await draw();
     await click('sidePanel.expand');

@@ -41,7 +41,8 @@ told about must keep working.
 - Send the app the messages listed in `outer-frame.js`. The app treats them as claims: it checks each value and limits how
   many it takes. No message opens a page, sends a question or types for the reader. While the visual has the keyboard,
   it can say that the reader pressed Escape or the shortcut for search, and the app then acts as if they had. It can
-  say at any time that a slider moves, and the app then hides the two buttons in the visual's corner.
+  say at any time that a slider moves, and the app then hides the two buttons in the visual's corner. On a touch screen
+  they come back for at least three seconds after a press outside the visual.
 - Offer a slider's label and value, and the results it shows, for the reader's next question. This is the only text that
   a visual can bring near a prompt by itself. See "Slider values".
 

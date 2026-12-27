@@ -40,6 +40,8 @@ import { cn } from '@/lib/utils';
 
 /** A visual that loads faster than this says nothing about it. */
 const QUIET_LOAD_MS = 400;
+/** Nothing proves that a slider moves, so the buttons stay so long for a finger. */
+const BUTTONS_STAY_MS = 3000;
 /** Characters of its title that go with a question, as the server takes. */
 const MAX_SENT_TITLE = 60;
 const HAS_SCRIPT = /<script|\son[a-z]+\s*=/i;
@@ -150,13 +152,25 @@ const Visual = memo(function Visual({
 
   const sliders = useContext(MovedSlidersContext);
   const collapse = useCallback(() => cardRef.current?.close(), []);
-  const onRested = useCallback(() => setInUse(false), []);
+  const leftAt = useRef(-Infinity);
+  const onRested = useCallback((elsewhere: boolean) => {
+    if (elsewhere) leftAt.current = performance.now();
+    setInUse(false);
+  }, []);
 
   const sentTitle = cleanLabel(title, MAX_SENT_TITLE);
   const onEvent = useCallback(
     (event: VisualEvent) => {
       const note = (trouble: Troubles) =>
         setTroubles((known) => ({ ...trouble, ...known }));
+      /** Open menus close, and the chat stops following its end. */
+      const press = () => {
+        if (cardRef.current?.open) return;
+        for (const type of ['pointerdown', 'mousedown', 'click'])
+          cardRef.current?.dispatchEvent(
+            new MouseEvent(type, { bubbles: true }),
+          );
+      };
       switch (event.type) {
         case 'loading':
           sliders?.drop(id);
@@ -223,16 +237,12 @@ const Visual = memo(function Visual({
           break;
         }
         case 'sliding':
+          if (performance.now() - leftAt.current < BUTTONS_STAY_MS) break;
           if (!cardRef.current?.open) setInUse(true);
           break;
         case 'pressed':
-          // Open menus close, and the chat stops following its end.
-          if (cardRef.current?.open) break;
-          setInUse(true);
-          for (const type of ['pointerdown', 'mousedown', 'click'])
-            cardRef.current?.dispatchEvent(
-              new MouseEvent(type, { bubbles: true }),
-            );
+          if (!cardRef.current?.open) setInUse(true);
+          press();
           break;
       }
     },
