@@ -453,8 +453,9 @@ class ConversationToolResult(Resource):
         """Serve a stored tool result to the user whose turn stored it.
 
         Returns:
-            The result as a JSON or text attachment, 401 without a session, 400 for a missing or
-            malformed parameter, and 404 when the conversation is not the caller's to read or the
+            The result as a JSON or text attachment, 401 without a session, 400 without a
+            ``conversation_id`` or with a missing or malformed ``ref``, and 404 when the
+            conversation is unknown or not the caller's to read (a malformed id included) or the
             result is unknown or past its retention.
         """
         from docsgpt.agents.tool_result_refs import conversation_result_file, is_ref
