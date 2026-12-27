@@ -44,7 +44,13 @@ export default function SliderValues({
           className="text-primary-foreground size-3.75"
         />
       </div>
-      <div className="min-w-0 wrap-anywhere tabular-nums">
+      <div
+        className={cn(
+          'min-w-0 wrap-anywhere tabular-nums',
+          // The message box below it stays on the screen.
+          onRemove && 'scrollbar-overlay max-h-[30dvh] overflow-y-auto',
+        )}
+      >
         {visuals.map((visual) => {
           const own = values.filter((value) => value.visual === visual);
           const results = own.filter(({ result }) => result);

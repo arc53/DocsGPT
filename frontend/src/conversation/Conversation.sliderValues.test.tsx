@@ -127,6 +127,13 @@ it('sends the results the visual showed with its slider, and never alone', async
   ]);
 });
 
+it('leaves room for the message box however much is moved', async () => {
+  await render();
+  await move();
+  const words = container.querySelector('[data-slot="slider-values"] p')!;
+  expect(words.parentElement!.className).toMatch(/max-h-.*overflow-y-auto/);
+});
+
 it('sends nothing once the reader removed it', async () => {
   await render();
   await move();

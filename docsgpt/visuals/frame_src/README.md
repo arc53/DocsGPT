@@ -92,8 +92,8 @@ difference. So we assume that all of it is a lie, and this limits what a lie can
   While the reader writes the question nothing is added or changed. A visual can then only say that its results are no
   longer true, and they disappear: a number field may count only when the reader leaves it.
 - **The reader sees all of it first.** The visual's title, each label and each value stand above the message box, and
-  after sending above the question. The model gets those words and no others. What changes in the visual later changes
-  nothing here.
+  after sending above the question. A long list scrolls there, so that the message box stays on the screen. The model
+  gets those words and no others. What changes in the visual later changes nothing here.
 - **There is little room.** At most ten sliders and ten results, six of one visual; a label is one line of at most 40
   characters; a value is a number with at most a short unit. Characters that are invisible, break the line or turn its
   direction are taken out. `visualHost.ts` checks this, and `docsgpt/visuals/sliders.py` refuses anything else.
