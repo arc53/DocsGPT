@@ -290,3 +290,17 @@ test('a visual that is only a picture it may not load counts as not drawn', asyn
     ['failed', 'empty'],
   ]);
 });
+
+test('a number below its slider stays above the next slider', async ({
+  app,
+}) => {
+  const slider = (id: string) =>
+    `<label><span>Days</span> <input type=range> <output id=${id} style="display: block">7</output></label>`;
+  await app.show(`<div class=card>${slider('one')}${slider('two')}</div><p>x`);
+  const { frame } = app;
+  const box = async (at: string) => (await frame.locator(at).boundingBox())!;
+  const bottom = ({ y, height }: { y: number; height: number }) => y + height;
+  const second = await box('label:nth-child(2)');
+  expect(bottom(await box('#one'))).toBeLessThanOrEqual(second.y);
+  expect(bottom(await box('#two'))).toBeLessThan(bottom(await box('.card')));
+});

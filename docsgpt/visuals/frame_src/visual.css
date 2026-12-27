@@ -381,6 +381,10 @@ input[type='range']::-moz-range-thumb {
 :where(label > output) {
   float: right;
 }
+/* Below its slider it would hang over the next one. */
+:where(label > input ~ output) {
+  float: none;
+}
 :where(.grid > label > :is(input:not([type='range'], [type='checkbox'], [type='radio']), select)) {
   display: block;
   width: 100%;
