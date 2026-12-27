@@ -27,6 +27,7 @@ _HTML_TAG_LOWERCASE = re.compile(r"</?(?:%s)(?=[\s/>])[^<>]*>" % _HTML_TAG_PATTE
 # Tag-shapes inside an <svg> are all markup, so strip them there rather than
 # listing names like "path" globally, where they would eat prose placeholders.
 _SVG_ELEMENT = re.compile(r"<svg(?=[\s/>])[^<>]*>.*?</svg\s*>", re.DOTALL | re.IGNORECASE)
+_SVG_CLOSING_TAG = re.compile(r"</svg\s*>", re.IGNORECASE)
 _ANY_TAG = re.compile(r"<[^<>]*>")
 # Case only has to match for a bare tag, where <BR> cannot be told from
 # Array<Map>. Attributes or a trailing slash mark it as markup either way.
@@ -47,8 +48,11 @@ def _strip_html(text: str) -> str:
     Comments go first, so a tag commented out cannot make a generic argument of
     the same name look like markup.
     """
-    text = _HTML_COMMENT.sub("", text)
-    text = _SVG_ELEMENT.sub(lambda match: _ANY_TAG.sub("", match.group(0)), text)
+    # Only search up to the last closer: every opener after it would scan the rest of the text in vain.
+    end = text.rfind("-->") + len("-->") if "-->" in text else 0
+    text = _HTML_COMMENT.sub("", text[:end]) + text[end:]
+    end = max((match.end() for match in _SVG_CLOSING_TAG.finditer(text)), default=0)
+    text = _SVG_ELEMENT.sub(lambda match: _ANY_TAG.sub("", match.group(0)), text[:end]) + text[end:]
     text = _HTML_TAG_ANY_CASE.sub("", text)
     closed = {match.group(1).lower() for match in _HTML_CLOSING_TAG.finditer(text)}
     if closed:
@@ -175,7 +179,8 @@ class MarkdownParser(BaseParser):
         def append(header: Optional[str], text: str) -> None:
             nonlocal markdown_tups
             before = len(markdown_tups)
-            markdown_tups = self.tups_chunk_append(markdown_tups, header, text)
+            title = None if header is None else _header_text(header)
+            markdown_tups = self.tups_chunk_append(markdown_tups, title, text)
             paths.extend([list(current_path)] * (len(markdown_tups) - before))
 
         for line in lines:
@@ -186,11 +191,12 @@ class MarkdownParser(BaseParser):
             if header_match:
                 # An empty section contributes no tuple, but the header still
                 # advances: a body after a header chain belongs to the last one.
+                # HTML goes before the section is split, so no piece keeps half a comment or tag.
                 if current_header is not None and current_text:
-                    append(current_header, current_text)
+                    append(current_header, _strip_html(current_text))
                 elif current_header is None and current_text.strip():
                     # Text before the first heading is a section of its own, without a header.
-                    append(None, current_text)
+                    append(None, _strip_html(current_text))
 
                 current_header = line
                 current_text = ""
@@ -204,13 +210,9 @@ class MarkdownParser(BaseParser):
         if current_header is None:
             # Trailing line breaks end the document. Internal breaks stay in each chunk.
             current_text = current_text.rstrip("\n")
+        else:
+            current_text = _strip_html(current_text)
         append(current_header, current_text)
-
-        if current_header is not None:
-            markdown_tups = [
-                (None if key is None else _header_text(key), _strip_html(value))
-                for key, value in markdown_tups
-            ]
 
         return markdown_tups, paths
 

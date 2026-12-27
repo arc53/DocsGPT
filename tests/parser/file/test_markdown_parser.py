@@ -1,3 +1,4 @@
+import time
 from pathlib import Path
 from unittest.mock import mock_open, patch
 
@@ -92,6 +93,27 @@ def test_markdown_long_section_without_spaces_leaves_no_tiny_piece() -> None:
     chunks = [chunk for _, chunk in tups]
     assert "".join(chunks).strip() == body
     assert all(len(chunk) == 100 for chunk in chunks[:-1])
+
+
+@pytest.mark.parametrize("markup, kept", [("<!-- y -->", ""), ('<a href="x y">link</a>', "link")])
+def test_markdown_long_section_keeps_no_markup_fragments(markup: str, kept: str) -> None:
+    before, after = "x" * 10, "z " * 40
+    section = f"{before}{markup}{after}\n"
+    tups = MarkdownParser(max_tokens=20).markdown_to_tups(f"{section}# H\n{section}")
+
+    cleaned = f"{before}{kept}{after}\n"
+    assert "".join(chunk for header, chunk in tups if header is None) == cleaned
+    assert "".join(chunk for header, chunk in tups if header == "H") == cleaned + "\n"
+    assert not any(char in chunk for _, chunk in tups for char in "<>")
+
+
+@pytest.mark.parametrize("opener, kept", [("<!-- ", "<!-- "), ("<svg> ", " ")])
+def test_markdown_cleanup_is_fast_with_many_unmatched_openers(opener: str, kept: str) -> None:
+    start = time.perf_counter()
+    tups = MarkdownParser().markdown_to_tups(f"# H\n{opener * 100_000}")
+
+    assert "".join(chunk for _, chunk in tups) == kept * 100_000 + "\n"
+    assert time.perf_counter() - start < 5
 
 
 def test_markdown_html_cleanup_keeps_comparisons() -> None:
