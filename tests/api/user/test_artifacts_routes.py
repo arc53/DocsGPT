@@ -1650,6 +1650,15 @@ class TestGetVisual:
             "visual": {"id": visual_id, "title": "Late fees", "mode": "on", "html": self.PAGE, "blocks": self.BLOCKS},
         }
 
+    def test_a_timeline_has_the_title(self, shown, _patch_db, flask_app, token_owner):
+        conv_id = shown[0]
+        visual_id = ArtifactsRepository(_patch_db).create_visual(
+            OWNER, conversation_id=conv_id, message_id=str(_make_message(_patch_db, conv_id)["id"]),
+            title="Damage claim", html="<ol class=steps><li><b>Claim filed</b><small>By day 30</small></ol>",
+        )
+        visual = self._get(flask_app, visual_id, token=token_owner).json["visual"]
+        assert visual["blocks"] == [{"kind": "text", "text": "Damage claim\nClaim filed (By day 30)"}]
+
     def test_the_admins_choice_counts_at_once(self, shown, _patch_db, flask_app, token_owner):
         from docsgpt.visuals import mode
 

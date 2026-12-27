@@ -25,9 +25,10 @@ SAMPLES = Path(__file__).parents[2] / "frontend/src/conversation/visualText.samp
 @pytest.mark.unit
 @pytest.mark.parametrize("sample", json.loads(SAMPLES.read_text("utf-8")), ids=lambda sample: sample["name"])
 def test_the_samples_shared_with_the_web_app(sample):
-    assert visual_blocks(sample["html"]) == sample["blocks"]
+    title = sample.get("title", "")
+    assert visual_blocks(sample["html"], title) == sample["blocks"]
     if "markdown" in sample:
-        assert visual_markdown(sample["html"]) == sample["markdown"]
+        assert visual_markdown(sample["html"], title) == sample["markdown"]
 
 
 @pytest.mark.unit
@@ -62,6 +63,8 @@ class TestLimits:
         assert len(visual_blocks("<p>x" * (MAX_BLOCKS + 5))) == MAX_BLOCKS
         [table] = visual_blocks("<table>" + ("<tr>" + "<td>x" * (MAX_CELLS + 1)) * (MAX_ROWS + 1) + "</table>")
         assert len(table["rows"]) == MAX_ROWS and {len(row) for row in table["rows"]} == {MAX_CELLS}
+        [steps] = visual_blocks("<ol class=steps>" + "<li>x" * (MAX_ROWS + 5) + "</ol>", "Title")
+        assert steps["text"] == "Title" + "\nx" * (MAX_ROWS - 1)
 
     @pytest.mark.parametrize("html", [
         "<div>" * 100_000,
@@ -97,6 +100,10 @@ class TestLimits:
         "<?" * 131_072,
         "</" * 131_072,
         "<textarea>" + "</textare" * 29_000,
+        "<ol class=steps>" + "<li>" * 9_900,
+        "<ol class=steps>" + "<li>x" * 9_900,
+        "<ol class=steps><li>" + "<p>x" * 9_900,
+        "<ol class=steps><li>" * 49,
     ])
     def test_hostile_text_takes_no_longer_than_plain_text(self, html):
         start = time.process_time()
@@ -112,6 +119,10 @@ class TestVisualText:
             "<tr><th>Month<th>Fee<tr><td>Jan<td>4</table>"
         )
         assert visual_text(html) == "Fees\nBy month, EUR\nMonth | Fee\nJan | 4"
+
+    def test_a_line_for_each_step(self):
+        html = '<ol class="steps">' + "<li><b>Filed</b><small>Day 1</small>To the court.</li>" * 300 + "</ol>"
+        assert visual_text(html).split("\n") == ["Filed (Day 1): To the court."] * 300
 
     def test_it_has_what_the_blocks_leave_out(self):
         html = "<svg><text>label</text></svg><table><tr><th>heading</table>" + "<p>x" * MAX_BLOCKS + "<p>last"

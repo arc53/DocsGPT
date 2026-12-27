@@ -436,7 +436,7 @@ function TextVersion({ blocks }: { blocks: VisualBlock[] }) {
     <div className="flex flex-col gap-2 tabular-nums">
       {blocks.map((block, index) =>
         block.kind === 'text' ? (
-          <p key={index} className="wrap-anywhere">
+          <p key={index} className="wrap-anywhere whitespace-pre-line">
             {block.text}
           </p>
         ) : (

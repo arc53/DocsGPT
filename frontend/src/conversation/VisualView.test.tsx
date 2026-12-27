@@ -316,6 +316,21 @@ describe('VisualView', () => {
     expect(button('actions.retry')).toBeUndefined();
   });
 
+  it('shows each step of a timeline on a line of its own', async () => {
+    const steps = 'Damage claim\nClaim filed (By day 30)';
+    getVisual.mockResolvedValue(
+      answer({
+        mode: 'off',
+        html: null,
+        blocks: [{ kind: 'text', text: steps }],
+      }),
+    );
+    await render();
+    const line = [...container.querySelectorAll('p')].at(-1);
+    expect(line?.textContent).toBe(steps);
+    expect(line?.className).toContain('whitespace-pre-line');
+  });
+
   // A visual's text can be written to be slow to read.
   it('lines up numbers, and is quick with a cell of 200,000 marks', async () => {
     const row = (...cells: string[]) =>

@@ -1,4 +1,7 @@
-/** What a visual says, as the server reads it (`docsgpt/visuals/text.py`). */
+/**
+ * What a visual says, as the server reads it (`docsgpt/visuals/text.py`). A
+ * timeline is one text with a line for its title and for each step.
+ */
 export type VisualBlock =
   | { kind: 'text'; text: string }
   | { kind: 'table'; rows: { text: string; head: boolean }[][] };
@@ -18,13 +21,21 @@ const plainText = (line: string) =>
     )
     .join(' ');
 
+/**
+ * A line as Markdown: no heading, no start of a stretch of code, and no signs
+ * that would make a heading or a table of the line above.
+ */
+const textMarkdown = (line: string) =>
+  plainText(line).replace(/^(?=#+( |$)|~~~|[-=:| ]+$)/, '\\');
+
 /** What a visual says, as Markdown, for copying an answer. */
 export function visualMarkdown(blocks: VisualBlock[]): string {
   return blocks
     .flatMap((block) => {
-      // No heading, and no start of a stretch of code.
+      // Two spaces at its end keep a line apart from the next one, and a reader
+      // of the plain text sees none.
       if (block.kind === 'text')
-        return [plainText(block.text).replace(/^(?=#+( |$)|~~~)/, '\\')];
+        return [block.text.split('\n').map(textMarkdown).join('  \n')];
       const rows = block.rows.filter((row) => row.length > 0);
       if (rows.length === 0) return [];
       // Cells past the first row's last one would be dropped.

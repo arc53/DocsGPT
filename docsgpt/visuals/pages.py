@@ -197,8 +197,8 @@ def answer_markdown(conn: Connection, message: Mapping[str, Any]) -> Optional[st
         [str(visual.get("id")) for visual in shown.values()], str(message["conversation_id"])
     )
     said = {
-        call_id: visual_markdown(pages.get(str(visual.get("id")), "")) or text_markdown(str(visual.get("title") or ""))
-        for call_id, visual in shown.items()
+        call_id: visual_markdown(pages.get(str(visual.get("id")), ""), title) or text_markdown(title)
+        for call_id, visual in shown.items() for title in [str(visual.get("title") or "")]
     }
     # The saved order has the length of each stretch of text as a browser counts it.
     rest = (message["response"] or "").encode("utf-16-le", "surrogatepass")

@@ -61,15 +61,17 @@ class PageTooComplex(ValueError):
 
 
 class _Element:
-    __slots__ = ("tag", "children", "classes", "is_stat_label", "is_block", "may_be_name")
+    __slots__ = ("tag", "children", "classes", "is_stat_label", "is_step", "is_time", "is_block", "may_be_name")
 
     def __init__(self, tag: str, classes: Iterable[str] = (), parents: Sequence["_Element"] = ()) -> None:
         self.tag = tag
         self.children: List[Union[str, _Element]] = []
         self.classes = frozenset(classes)
         self.is_stat_label = tag == "span" and bool(parents) and "stat" in parents[-1].classes
-        in_step = len(parents) > 1 and parents[-1].tag == "li" and "steps" in parents[-2].classes
-        self.is_block = tag not in _INLINE or (tag == "small" and in_step)
+        self.is_step = tag == "li" and bool(parents) and "steps" in parents[-1].classes
+        in_step = bool(parents) and parents[-1].is_step
+        self.is_time = tag == "small" and in_step
+        self.is_block = tag not in _INLINE or self.is_time
         self.may_be_name = tag in ("b", "strong") and (in_step or (bool(parents) and "card" in parents[-1].classes))
 
     def elements(self) -> Iterator["_Element"]:
@@ -246,6 +248,27 @@ def _has_value_cell(element: _Element) -> bool:
     return any(child.tag == "td" or _has_value_cell(child) for child in element.elements())
 
 
+class _Step:
+    """A step of a timeline, or a card in one, as one line: "Claim filed (By day 30): To the court."."""
+
+    def __init__(self) -> None:
+        self._words: List[str] = []
+        self._times: List[str] = []
+
+    def add(self, text: str, is_time: bool = False) -> None:
+        (self._times if is_time and len(self._words) < 2 else self._words).append(text)
+
+    def take_line(self) -> str:
+        """What was added since the last time, or ''."""
+        line, *rest = self._words or [""]
+        if time := ", ".join(re.sub(r"^\((.*)\)$", r"\1", time) for time in self._times):
+            line = f"{line} ({time})" if line else time
+        for index, text in enumerate(rest):
+            line += (" " if line[-1] in ".:;!?…。：；！？" else "; " if index else ": ") + text
+        self._words, self._times = [], []
+        return line
+
+
 def _read(html: str, whole: bool) -> _Reader:
     reader = _Reader(whole)
     reader.feed(html)
@@ -253,22 +276,40 @@ def _read(html: str, whole: bool) -> _Reader:
     return reader
 
 
-def _blocks(html: str, whole: bool) -> List[Dict[str, Any]]:
+def _blocks(html: str, whole: bool, title: str = "") -> List[Dict[str, Any]]:
     """The blocks of a page: as the web app shows them, or ``whole``, with all it leaves out."""
     reader = _read(html, whole)
     max_blocks, max_rows, max_cells = (None, None, None) if whole else (MAX_BLOCKS, MAX_ROWS, MAX_CELLS)
     blocks: List[Dict[str, Any]] = []
     line: List[str] = []
+    steps: List[_Step] = []  # the open one, and the cards open in it
+    above: List[str] = []  # the lines a step may join: a heading or the steps before it
 
     def add_text(text: str) -> None:
         if text:
-            blocks.append({"kind": "text", "text": text})
+            blocks.append({"kind": "text", "lines": [text]})
 
-    def end_line() -> None:
-        add_text(_one_line("".join(line)))
+    def add_step(text: str) -> None:
+        nonlocal above
+        if not blocks and title:
+            above = [_one_line(title)]
+            blocks.append({"kind": "text", "lines": above})
+        if blocks and blocks[-1].get("lines") is above:
+            above.append(text)
+        else:
+            above = [text]
+            blocks.append({"kind": "text", "lines": above})
+
+    def end_line(is_time: bool = False) -> None:
+        text = _one_line("".join(line))
         line.clear()
+        if steps and text:
+            steps[-1].add(text, is_time)
+        else:
+            add_text(text)
 
     def walk(node: Union[str, _Element]) -> None:
+        nonlocal above
         if max_blocks and len(blocks) >= max_blocks:
             return
         if isinstance(node, str):
@@ -277,6 +318,9 @@ def _blocks(html: str, whole: bool) -> List[Dict[str, Any]]:
             end_line()
             if not whole and not _has_value_cell(node):
                 return
+            for step in steps:
+                if text := step.take_line():
+                    add_step(text)
             caption = next((part for part in node.elements() if part.tag == "caption"), None)
             if caption:
                 add_text(_one_line(_text(caption)).replace(" ,", ","))
@@ -286,32 +330,45 @@ def _blocks(html: str, whole: bool) -> List[Dict[str, Any]]:
             ]
             blocks.append({"kind": "table", "rows": rows})
         else:
-            if node.is_block:
+            is_line = node.is_step or (bool(steps) and "card" in node.classes)
+            if node.is_block or (steps and node.tag == "br"):
                 end_line()
+            if is_line:
+                steps.append(_Step())
+            count = len(blocks)
             for child in node.children:
                 walk(child)
             if node.is_block:
-                end_line()
+                end_line(node.is_time)
+            if is_line and (text := steps.pop().take_line()):
+                (steps[-1].add if steps else add_step)(text)
+            if node.tag in _HEADINGS and len(blocks) > count:
+                above = blocks[-1].get("lines", above)
 
     walk(reader.body)
     end_line()
-    return blocks
+    return [
+        {"kind": "text", "text": "\n".join(block["lines"][:max_rows])} if "lines" in block else block
+        for block in blocks
+    ]
 
 
-def visual_blocks(html: str) -> List[Dict[str, Any]]:
+def visual_blocks(html: str, title: str = "") -> List[Dict[str, Any]]:
     """The page as text and tables, in the web app's ``VisualBlock`` shape.
 
     Args:
         html: The page.
+        title: The visual's title, for a timeline (``class="steps"``) the page starts with.
 
     Returns:
         ``{"kind": "text", "text"}`` and ``{"kind": "table", "rows": [[{"text", "head"}]]}``, cut to the ``MAX_``
-        numbers. A table without a value cell, which a script would fill, is left out.
+        numbers. A timeline is one text: its title or the heading above it, and a line for each step. A table
+        without a value cell, which a script would fill, is left out.
 
     Raises:
         PageTooComplex: When the page is past ``MAX_ELEMENTS`` or ``MAX_DEPTH``.
     """
-    return _blocks(html, whole=False)
+    return _blocks(html, whole=False, title=title)
 
 
 def _plain_text(line: str) -> str:
@@ -328,23 +385,28 @@ def _plain_text(line: str) -> str:
 
 
 def text_markdown(line: str) -> str:
-    """A line of a visual's text as a paragraph of Markdown: no heading, and no start of a stretch of code."""
-    return re.sub(r"^(?=#+( |$)|~~~)", r"\\", _plain_text(line))
+    """A line of a visual's text as Markdown: no heading, and no start of a stretch of code.
+
+    Nor signs that would make a heading or a table of the line above.
+    """
+    return re.sub(r"^(?=#+( |$)|~~~|[-=:| ]+$)", r"\\", _plain_text(line))
 
 
-def visual_markdown(html: str) -> str:
+def visual_markdown(html: str, title: str = "") -> str:
     """The page as Markdown: ``visual_blocks``, its tables as Markdown tables.
 
     Args:
         html: The page.
+        title: The visual's title.
 
     Raises:
         PageTooComplex: When the page is past ``MAX_ELEMENTS`` or ``MAX_DEPTH``.
     """
     parts: List[str] = []
-    for block in visual_blocks(html):
+    for block in visual_blocks(html, title):
         if block["kind"] == "text":
-            parts.append(text_markdown(block["text"]))
+            # Two spaces at its end keep a line apart from the next one, and a reader of the plain text sees none.
+            parts.append("  \n".join(map(text_markdown, block["text"].split("\n"))))
         elif rows := [row for row in block["rows"] if row]:
             # Cells past the first row's last one would be dropped.
             width = max(map(len, rows))

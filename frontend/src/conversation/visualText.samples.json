@@ -36,35 +36,102 @@
     ]
   },
   {
-    "name": "gives the name, the time and the text of a step a line each",
-    "html": "<ol class=\"steps\"><li><b>Claim filed</b><small>Day <b>1</b></small>The form goes to the court.</li><li><b>Paid</b> in <small>full</small></li></ol><ul><li>Plain <small>small</small></ul>",
+    "name": "gives a timeline its title and a line for each step",
+    "title": "Damage claim, step by step",
+    "html": "<ol class=\"steps\"><li><b>Damage noted</b><small>Day 0</small></li><li><b>Claim filed</b> <small>By day <b>30</b></small>The form goes to the court. We keep a copy.</li><li><b>Carrier answers</b></li></ol>",
     "blocks": [
       {
         "kind": "text",
-        "text": "Claim filed"
+        "text": "Damage claim, step by step\nDamage noted (Day 0)\nClaim filed (By day 30): The form goes to the court. We keep a copy.\nCarrier answers"
+      }
+    ],
+    "markdown": "Damage claim, step by step  \nDamage noted (Day 0)  \nClaim filed (By day 30): The form goes to the court. We keep a copy.  \nCarrier answers"
+  },
+  {
+    "name": "keeps a timeline's own title, and what stands around it",
+    "title": "Damage claim",
+    "html": "<p>Fee: 4</p><h3>What to do</h3><ol class=\"steps\"><li><small>Day 0</small><b>Note it</b></li><li><b>File it</b></li></ol><p>Good luck</p><ul><li>Plain <small>small</small></ul>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Fee: 4"
       },
       {
         "kind": "text",
-        "text": "Day 1"
+        "text": "What to do\nNote it (Day 0)\nFile it"
       },
       {
         "kind": "text",
-        "text": "The form goes to the court."
-      },
-      {
-        "kind": "text",
-        "text": "Paid in"
-      },
-      {
-        "kind": "text",
-        "text": "full"
+        "text": "Good luck"
       },
       {
         "kind": "text",
         "text": "Plain small"
       }
     ],
-    "markdown": "Claim filed\n\nDay 1\n\nThe form goes to the court.\n\nPaid in\n\nfull\n\nPlain small"
+    "markdown": "Fee: 4\n\nWhat to do  \nNote it (Day 0)  \nFile it\n\nGood luck\n\nPlain small"
+  },
+  {
+    "name": "gives only a timeline the title of the visual",
+    "title": "Fees",
+    "html": "<p>4</p>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "4"
+      }
+    ]
+  },
+  {
+    "name": "puts all of a step in its line",
+    "html": "<ol class=\"steps\"><li><b>They answer</b><small>(60 days)</small><div class=\"grid\"><div class=\"card\"><b>Accepted</b>We pay in 14 days</div><div class=\"card\">If not:<br>court</div></div></li><li><b>Paid</b> in <small>full</small></li><li><p>We wait.</p><p>Nobody calls</p><small>Day 9</small></li><li><small>Day 5</small></li><li></li><li><b>Sent</b><br>By post<ol class=\"steps\"><li><b>Packed</b><small>Day 6</small></li></ol></li></ol>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "They answer (60 days): Accepted: We pay in 14 days; If not: court\nPaid in (full)\nWe wait. Nobody calls; Day 9\nDay 5\nSent: By post; Packed (Day 6)"
+      }
+    ]
+  },
+  {
+    "name": "keeps a table inside a step as a table",
+    "html": "<ol class=\"steps\"><li><b>Pay</b><small>Day 1</small><table><tr><td>Fee<td>4</table>then wait</li><li><b>Done</b></li></ol>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Pay (Day 1)"
+      },
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "Fee",
+              "head": false
+            },
+            {
+              "text": "4",
+              "head": false
+            }
+          ]
+        ]
+      },
+      {
+        "kind": "text",
+        "text": "then wait\nDone"
+      }
+    ],
+    "markdown": "Pay (Day 1)\n\n| Fee | 4 |\n| --- | --- |\n\nthen wait  \nDone"
+  },
+  {
+    "name": "makes no heading, table or line of a step that is only signs",
+    "html": "<ol class=\"steps\"><li>a | b</li><li>--- | ---</li><li>c</li><li>===</li><li>-</li><li># 1</li></ol>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "a | b\n--- | ---\nc\n===\n-\n# 1"
+      }
+    ],
+    "markdown": "a | b  \n\\--- | ---  \nc  \n\\===  \n\\-  \n\\# 1"
   },
   {
     "name": "gives a table with its caption",
@@ -609,8 +676,7 @@
       { "kind": "text", "text": "Plan S" },
       { "kind": "text", "text": "€9 a month" },
       { "kind": "text", "text": "5% off" },
-      { "kind": "text", "text": "承認" },
-      { "kind": "text", "text": "支払い" },
+      { "kind": "text", "text": "承認: 支払い" },
       { "kind": "text", "text": "H2O" }
     ]
   },

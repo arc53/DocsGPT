@@ -63,3 +63,16 @@ def test_a_chat_without_visuals_reads_nothing(monkeypatch):
     monkeypatch.setattr(pages, "db_readonly", MagicMock(side_effect=AssertionError("a query was made")))
     history = [{"prompt": "q", "response": "a"}, {"prompt": "q", "tool_calls": [{"action_name": "x"}]}]
     assert pages.with_visual_texts(history, "chat") is history
+
+
+def test_an_answer_has_the_title_of_its_timeline(monkeypatch):
+    repo = MagicMock()
+    repo.return_value.visual_pages.return_value = {
+        "v1": '<ol class="steps"><li><b>Claim filed</b><small>By day 30</small></li></ol>'
+    }
+    monkeypatch.setattr(pages, "ArtifactsRepository", repo)
+    message = {
+        "conversation_id": "c", "response": "Done.", "message_metadata": {},
+        "tool_calls": [{"call_id": "a", "visual": {"id": "v1", "title": "Damage claim"}}],
+    }
+    assert pages.answer_markdown(MagicMock(), message) == "Damage claim  \nClaim filed (By day 30)\n\nDone."

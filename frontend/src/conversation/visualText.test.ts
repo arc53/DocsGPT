@@ -45,6 +45,22 @@ it('writes Markdown that is read back as the same words, and nothing else', () =
   ]);
 });
 
+it('keeps the lines of a timeline apart, whatever signs they are', () => {
+  const name = 'makes no heading, table or line';
+  const { blocks } = samples.find((sample) => sample.name.startsWith(name))!;
+  const page = document.createElement('div');
+  page.innerHTML = renderToStaticMarkup(
+    createElement(
+      Markdown,
+      { remarkPlugins: [remarkGfm] },
+      visualMarkdown(blocks as VisualBlock[]),
+    ),
+  );
+  expect(page.children).toHaveLength(1);
+  expect(page.querySelectorAll('p > br')).toHaveLength(5);
+  expect(page.textContent).toBe(blocks[0].text);
+});
+
 it('writes no Markdown for a table without cells', () => {
   expect(
     visualMarkdown([

@@ -380,7 +380,7 @@ class GetVisual(Resource):
                 "title": visual["title"],
                 "mode": mode,
                 "html": None if mode == visuals_mode.OFF else visual["html"],
-                "blocks": visual_blocks(visual["html"]),
+                "blocks": visual_blocks(visual["html"], visual["title"]),
             }
             return make_response(jsonify({"success": True, "visual": payload}), 200)
         except Exception as err:
