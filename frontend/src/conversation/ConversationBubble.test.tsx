@@ -1406,6 +1406,18 @@ describe('ConversationBubble', () => {
     expect(
       [...values.querySelectorAll('bdi')].map((part) => part.textContent),
     ).toContain('רווח');
+    // A line breaks between two of them, not between a name and its number.
+    expect(
+      [...values.querySelectorAll('.inline-block')].map(
+        (part) => part.textContent,
+      ),
+    ).toEqual([
+      'Load (EUR) 20,000',
+      'Days late 12',
+      'Fee €600',
+      'רווח 5%',
+      'Rate 5 %',
+    ]);
     expect(values.querySelector('button')).toBeNull();
     await act(async () =>
       container

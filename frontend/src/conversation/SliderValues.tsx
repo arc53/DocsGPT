@@ -27,7 +27,9 @@ export default function SliderValues({
     items.map(({ label, value }, index) => (
       <Fragment key={index}>
         {index > 0 && ' · '}
-        <bdi>{label}</bdi> <bdi>{value}</bdi>
+        <span className="inline-block max-w-full">
+          <bdi>{label}</bdi> <bdi>{value}</bdi>
+        </span>
       </Fragment>
     ));
   return (
