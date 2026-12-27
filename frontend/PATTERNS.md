@@ -475,6 +475,7 @@ Copy is then the answer's, without the error.
 An answer its user stopped before it wrote anything (`error_code: "stopped"`)
 is the same block as a note, `Alert variant="info" role="note"` titled
 `conversation.stoppedTitle`, with the same Retry and Copy: nothing failed.
+Below a visual it stays that note, titled `conversation.incompleteTitle`.
 
 The rows in an answer's step column (Sources, Reasoning, each tool step) are
 one recipe: `Button variant="ghost" size="sm"` at `ml-3.5 w-fit`, which puts a

@@ -555,7 +555,7 @@ export default function ConversationMessages({
         query.error,
         query.errorCode,
         query.errorParams,
-        { offersKnowledge: Boolean(knowledgeFiles) },
+        { offersKnowledge: Boolean(knowledgeFiles), hasPart: isCutShort },
       );
       return (
         <Fragment key={`${index}-ERROR`}>

@@ -966,6 +966,15 @@ describe('ConversationMessages', () => {
       expect(bubbles()).toEqual(['ANSWER', 'ERROR']);
     });
 
+    it.each([
+      ['stopped', 'conversation.errors.stoppedPart'],
+      ['client_disconnect', 'conversation.errors.clientDisconnectPart'],
+    ])('does not say that nothing was written: %s', (errorCode, text) => {
+      render([cut({ response: '', errorCode, tool_calls: [drawn] })]);
+      expect(bubbles()).toEqual(['ANSWER']);
+      expect(container.textContent).toContain(text);
+    });
+
     it('shows no empty bubble when nothing had arrived', () => {
       render([cut({ response: '', errorCode: 'connection_lost' })]);
       expect(container.textContent).toBe('qBroken.');

@@ -895,6 +895,7 @@ export default function WorkflowPreview({
                               query.error,
                               query.errorCode,
                               query.errorParams,
+                              { hasPart: Boolean(query.response) },
                             );
 
                           return (

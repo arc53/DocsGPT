@@ -773,11 +773,11 @@ const ConversationBubble = forwardRef<
               {...(errorCode === 'stopped' && { role: 'note' })}
             >
               <AlertTitle>
-                {errorCode === 'stopped'
-                  ? t('conversation.stoppedTitle')
-                  : type === 'ERROR'
-                    ? t('conversation.failedTitle')
-                    : t('conversation.incompleteTitle')}
+                {type === 'ANSWER'
+                  ? t('conversation.incompleteTitle')
+                  : errorCode === 'stopped'
+                    ? t('conversation.stoppedTitle')
+                    : t('conversation.failedTitle')}
               </AlertTitle>
               <AlertDescription>
                 {/* A div, not a <p>: the fix's busy spinner is a block

@@ -1823,6 +1823,7 @@
     "errors": {
       "agentUnavailable": "This agent isn't available to you. Its link may have been turned off or replaced: ask its owner for the current link.",
       "clientDisconnect": "The response stopped before anything was produced. Try again.",
+      "clientDisconnectPart": "The response stopped before it was finished. Try again.",
       "contextLength": "This message and its attached files are too large for the model's context window. Send fewer or smaller files.",
       "contextLengthKnowledge": "This message and its attached files are too large for the model's context window. Send fewer or smaller files, or make them a Knowledge source the chat can search instead of sending them whole.",
       "contextLengthSized": "This message and its attached files need about {{needed, number}} tokens, more than the model can take ({{available, number}} tokens). Send fewer or smaller files.",
@@ -1837,6 +1838,7 @@
       "serverError": "Please try again later. We apologize for any inconvenience.",
       "shareLinkNotFound": "This link no longer works here. Reload the page and try again.",
       "stopped": "You stopped this answer before it wrote anything. Try again to get one.",
+      "stoppedPart": "You stopped this answer.",
       "timeLimit": "Stopped: time limit. Progress so far is saved.",
       "workflowLoopModelUnavailable": "Item {{item}} of {{total}} failed in the “{{loop}}” loop. The model for step “{{step}}” is unavailable. Open the step in the workflow builder, choose another model and save the workflow.",
       "workflowModelUnavailable": "The model for step “{{step}}” is unavailable. Open the step in the workflow builder, choose another model and save the workflow."

@@ -1284,6 +1284,32 @@ describe('ConversationBubble', () => {
     expect(buttonByText('retry')).toBeDefined();
   });
 
+  it('says below a visual that a stopped answer is not complete, as a note', async () => {
+    await render(
+      <ConversationBubble
+        type="ANSWER"
+        toolCalls={[
+          {
+            call_id: 'v',
+            tool_name: 'show_visual',
+            action_name: 'show_visual',
+            arguments: {},
+            status: 'completed',
+            visual: { id: 'v1', title: 'Fees' },
+          },
+        ]}
+        error={tr('conversation.errors.stoppedPart')}
+        errorCode="stopped"
+      />,
+    );
+    const note = container.querySelector<HTMLElement>(
+      '[role="note"][data-variant="info"]',
+    )!;
+    expect(note.textContent).toBe(
+      "The answer isn't completeYou stopped this answer.",
+    );
+  });
+
   it('makes the Sources header a step row that opens the All sources sheet', async () => {
     const sources = [1, 2, 3, 4].map((n) => ({
       title: `Doc ${n}`,
