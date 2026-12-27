@@ -326,3 +326,19 @@ def test_markdown_resumes_after_a_comment_on_the_same_line() -> None:
         [(None, "first second third\n"), ("Visible", "body\n")],
         [[], ["Visible"]],
     )
+
+
+def test_markdown_keeps_repeated_unmatched_svg_openers() -> None:
+    content = "<svg><path/></svg>visible\n" + "<SVG> draft note\n" * 4000
+    tups = MarkdownParser(max_tokens=256).markdown_to_tups(content)
+    assert "".join(body for _, body in tups) == "visible\n" + ("<SVG> draft note\n" * 4000).rstrip("\n")
+
+
+def test_markdown_strips_svg_spanning_chunk_boundary() -> None:
+    content = '<svg viewBox="0 0 10 10"><path d="M0 0"/><text>Label</text></svg>\nafter\n'
+    tups = MarkdownParser(max_tokens=4).markdown_to_tups(content)
+    joined = "".join(body for _, body in tups)
+    assert "<svg" not in joined
+    assert "<path" not in joined
+    assert "Label" in joined
+    assert "after" in joined

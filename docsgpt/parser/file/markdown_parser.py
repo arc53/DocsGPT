@@ -25,7 +25,8 @@ _HTML_TAG_PATTERN = "|".join(_HTML_TAG_NAMES)
 _HTML_TAG_LOWERCASE = re.compile(r"</?(?:%s)(?=[\s/>])[^<>]*>" % _HTML_TAG_PATTERN)
 # Tag-shapes inside an <svg> are all markup, so strip them there rather than
 # listing names like "path" globally, where they would eat prose placeholders.
-_SVG_ELEMENT = re.compile(r"<svg(?=[\s/>])[^<>]*>.*?</svg\s*>", re.DOTALL | re.IGNORECASE)
+_SVG_OPEN_TAG = re.compile(r"<svg(?=[\s/>])[^<>]*>", re.IGNORECASE)
+_SVG_CLOSING_TAG = re.compile(r"</svg\s*>", re.IGNORECASE)
 _ANY_TAG = re.compile(r"<[^<>]*>")
 # Case only has to match for a bare tag, where <BR> cannot be told from
 # Array<Map>. Attributes or a trailing slash mark it as markup either way.
@@ -94,6 +95,23 @@ def _strip_comments(text: str) -> str:
     return "".join(out)
 
 
+def _strip_svg_tags(text: str) -> str:
+    """Strip tags inside complete ``<svg>...</svg>`` blocks in a single forward pass."""
+    pos = 0
+    out: List[str] = []
+    while (opener := _SVG_OPEN_TAG.search(text, pos)) is not None:
+        closer = _SVG_CLOSING_TAG.search(text, opener.end())
+        if closer is None:
+            break
+        out.append(text[pos : opener.start()])
+        out.append(_ANY_TAG.sub("", text[opener.start() : closer.end()]))
+        pos = closer.end()
+    if pos == 0:
+        return text
+    out.append(text[pos:])
+    return "".join(out)
+
+
 def _strip_html_outside_fences(text: str) -> str:
     """Strip prose tags using closing tags from the entire section.
 
@@ -113,7 +131,7 @@ def _strip_html_outside_fences(text: str) -> str:
     def flush_prose() -> None:
         if not prose:
             return
-        run = _SVG_ELEMENT.sub(lambda match: _ANY_TAG.sub("", match.group(0)), "".join(prose))
+        run = _strip_svg_tags("".join(prose))
         run = _HTML_TAG_ANY_CASE.sub("", run)
         closed.update(match.group(1).lower() for match in _HTML_CLOSING_TAG.finditer(run))
         prose_indices.append(len(parts))
