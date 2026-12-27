@@ -6,19 +6,16 @@ const fence = (language: string, body: string): string =>
   `\`\`\`${language}\n${body}\n\`\`\``;
 
 describe('splitAnswerBlocks chart fences', () => {
-  it('keeps a chart in the same document-level parse even before definitions', () => {
-    const spec = '{"type":"bar","labels":["A"],"datasets":[{"data":[1]}]}';
-    const content = `Before\n\n${fence('chart', spec)}\n\nAfter`;
-    expect(splitAnswerBlocks(content)).toEqual([{ type: 'markdown', content }]);
-  });
-
-  it('keeps a Mermaid diagram in one parse before any later chart or definition', () => {
-    const content = [
-      'Before',
-      fence('mermaid', 'flowchart LR\nA --> B'),
-      'After',
-    ].join('\n\n');
-    expect(splitAnswerBlocks(content)).toEqual([{ type: 'markdown', content }]);
+  it.each([
+    ['chart', '{"type":"bar","labels":["A"],"datasets":[{"data":[1]}]}'],
+    ['mermaid', 'flowchart LR\nA --> B'],
+  ])('keeps a %s fence in a block of its own', (language, body) => {
+    const diagram = fence(language, body);
+    expect(splitAnswerBlocks(`Before\n\n${diagram}\n\nAfter`)).toEqual([
+      { type: 'markdown', content: 'Before' },
+      { type: 'markdown', content: diagram },
+      { type: 'markdown', content: 'After' },
+    ]);
   });
 
   it('still splits ordinary prose into independently rendered blocks', () => {

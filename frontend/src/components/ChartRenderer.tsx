@@ -11,6 +11,7 @@ import {
   PointElement,
   Title,
   Tooltip,
+  type TooltipItem,
 } from 'chart.js';
 import { Bar, Line } from 'react-chartjs-2';
 import { Download } from 'lucide-react';
@@ -81,7 +82,16 @@ const ChartContent: React.FC<ChartRendererProps> = ({ code }) => {
           text: spec.title ?? '',
           color: foreground,
         },
-        tooltip: { enabled: true },
+        tooltip: {
+          enabled: true,
+          callbacks: {
+            // Chart.js rounds to three decimals, which shows 0.0004 as 0.
+            label: ({ dataset, raw }: TooltipItem<'bar' | 'line'>) =>
+              `${dataset.label}: ${Number(raw).toLocaleString(undefined, {
+                maximumFractionDigits: 20,
+              })}`,
+          },
+        },
       },
       scales: {
         x: {

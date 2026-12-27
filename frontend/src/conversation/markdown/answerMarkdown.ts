@@ -239,23 +239,16 @@ export function remarkNestedDiagrams() {
 }
 
 /**
- * Keep document-level definitions and their references in one Markdown parse.
- * Do the same as soon as either diagram language appears, so a later chart
- * or definition cannot remount an earlier interactive diagram and reset its
- * legend or view state. Closed diagrams render through remarkNestedDiagrams.
- * Plain answers retain independently rendered top-level blocks while streaming.
+ * Cut an answer into its top-level blocks, so a streaming answer re-renders
+ * only the block that is still growing. An answer with link or footnote
+ * definitions stays in one parse, as its references need them. Closed diagrams
+ * render through remarkNestedDiagrams either way.
  */
 export function splitAnswerBlocks(content: string): AnswerBlock[] {
   const tree: Root = parser.parse(content);
   let keepWhole = false;
-  visit(tree, ['definition', 'footnoteDefinition', 'code'], (node) => {
-    if (
-      node.type !== 'code' ||
-      node.lang === 'chart' ||
-      node.lang === 'mermaid'
-    ) {
-      keepWhole = true;
-    }
+  visit(tree, ['definition', 'footnoteDefinition'], () => {
+    keepWhole = true;
   });
   if (keepWhole) return [{ type: 'markdown', content }];
 

@@ -84,6 +84,20 @@ describe('ChartRenderer', () => {
     expect(container.textContent).not.toContain('chart.errors');
   });
 
+  it('shows small values in full in the tooltip', async () => {
+    await render(BAR_SPEC);
+    const { label } = (
+      chartProps.bar?.options as {
+        plugins: {
+          tooltip: { callbacks: { label: (item: unknown) => string } };
+        };
+      }
+    ).plugins.tooltip.callbacks;
+    expect(label({ dataset: { label: 'USD' }, raw: 0.0004 })).toBe(
+      `USD: ${(0.0004).toLocaleString(undefined, { maximumFractionDigits: 20 })}`,
+    );
+  });
+
   it('renders a line spec through the line chart', async () => {
     await render(JSON.stringify({ ...JSON.parse(BAR_SPEC), type: 'line' }));
     expect(chartProps.line).not.toBeNull();

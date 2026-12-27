@@ -51,7 +51,7 @@ describe('MarkdownAnswer chart interactions', () => {
   };
 
   it.each([false, true])(
-    'preserves a legend selection when a definition arrives (nested: %s)',
+    'preserves a legend selection when more of the answer arrives (nested: %s)',
     (nested) => {
       const diagram = nested
         ? chart
@@ -59,7 +59,7 @@ describe('MarkdownAnswer chart interactions', () => {
             .map((line) => '> ' + line)
             .join('\n')
         : chart;
-      const content = ['[Report][r]', diagram, 'More text.'].join('\n\n');
+      const content = ['Intro.', diagram, 'More text.'].join('\n\n');
 
       render(content, true);
       const legend = () =>
@@ -68,9 +68,11 @@ describe('MarkdownAnswer chart interactions', () => {
       act(() => legend().click());
       expect(legend().getAttribute('aria-pressed')).toBe('false');
 
-      const complete = content + '\n\n[r]: /report';
+      const complete = [content, chart, 'The end.'].join('\n\n');
       render(complete, true);
-      expect(container.querySelector('a[href="/report"]')).not.toBeNull();
+      expect(
+        container.querySelectorAll('button[aria-pressed]').length,
+      ).toBeGreaterThan(2);
       expect(legend().getAttribute('aria-pressed')).toBe('false');
 
       render(complete, false);
