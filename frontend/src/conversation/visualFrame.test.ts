@@ -143,6 +143,7 @@ describe('numbers in a table', () => {
     [['1,659', '1,712', '1,700'], 'de', [1.659, 1.712, 1.7]],
     [['.5%'], 'en', [0.5]],
     [['100', '1.5'], 'en', [100, 1.5]],
+    [['12.05.2026', '4,500'], 'en', [12052026, 4500]],
     [[`5 ${'words '.repeat(20)}`, '3'], 'en', [null, 3]],
   ])('reads %j in %s', (cells, lang, values) => {
     const separators = frame.numberSeparators(cells, lang);

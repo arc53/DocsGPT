@@ -43,8 +43,9 @@ function numberSeparators(cells, lang) {
     const signs = digits.match(/[.,]/g) || [];
     if (/[ '’]/.test(digits)) group = digits.match(/[ '’]/)[0].replace(' ', '\u00a0');
     if (new Set(signs).size > 1) decimal = signs.at(-1);
-    else if (signs.length > 1) decimal = otherSeparator(signs[0]);
-    else if (signs.length === 1) {
+    else if (signs.length > 1) {
+      if (/\D\d{3}$/.test(digits)) decimal = otherSeparator(signs[0]); // not from a date: 12.05.2026
+    } else if (signs.length === 1) {
       const [before, after] = digits.split(signs[0]);
       if (after.length !== 3 || /^0?$/.test(before) || before.length > 3) decimal = signs[0];
       else {
