@@ -346,8 +346,13 @@ describe('MermaidRenderer', () => {
       await act(async () => resize());
       return /mask-(\w)-from/.exec(box.className)?.[1];
     };
+    const stop = () =>
+      ['tabindex', 'role', 'aria-label'].map((name) => box.getAttribute(name));
     expect(await look(300, 0)).toBeUndefined();
+    expect(stop()).toEqual([null, null, null]);
     expect(await look(800, 0)).toBe('r');
+    // Safari's Tab passes a box that only scrolls: the arrow keys need a stop.
+    expect(stop()).toEqual(['0', 'group', 'mermaid.title']);
     expect(await look(800, 200)).toBe('x');
     expect(await look(800, 500)).toBe('l');
 

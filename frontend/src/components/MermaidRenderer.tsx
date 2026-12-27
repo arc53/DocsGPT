@@ -300,24 +300,33 @@ const MermaidRenderer = memo(function MermaidRenderer({
       onExpandedChange={setExpanded}
       drawing={
         <>
-          <div
-            ref={boxRef}
-            onScroll={lookForMore}
-            className={cn(
-              'overflow-x-auto p-2',
-              showCode && 'hidden',
-              more && FADES[more],
-            )}
-          >
-            <pre
-              ref={diagramRef}
-              id={diagramId.current}
+          {/* The focus ring is out here: the fade would cut it off. */}
+          <div className="has-[>:focus-visible]:ring-ring/50 rounded-lg has-[>:focus-visible]:ring-3">
+            <div
+              ref={boxRef}
+              onScroll={lookForMore}
+              // A stop for the arrow keys: Safari's Tab passes a box that only scrolls.
+              {...(more && {
+                tabIndex: 0,
+                role: 'group',
+                'aria-label': t('mermaid.title'),
+              })}
               className={cn(
-                'font-sans whitespace-normal [&>svg]:mx-auto [&>svg]:min-w-(--smallest-width)',
-                expanded &&
-                  '[&>svg]:max-w-(--large-width)! [&>svg]:min-w-[min(var(--smallest-width),var(--large-width))]',
+                'overflow-x-auto overscroll-x-contain p-2 outline-none',
+                showCode && 'hidden',
+                more && FADES[more],
               )}
-            />
+            >
+              <pre
+                ref={diagramRef}
+                id={diagramId.current}
+                className={cn(
+                  'font-sans whitespace-normal [&>svg]:mx-auto [&>svg]:min-w-(--smallest-width)',
+                  expanded &&
+                    '[&>svg]:max-w-(--large-width)! [&>svg]:min-w-[min(var(--smallest-width),var(--large-width))]',
+                )}
+              />
+            </div>
           </div>
           {showCode && <div className="p-2">{fence}</div>}
           {expanded && (
