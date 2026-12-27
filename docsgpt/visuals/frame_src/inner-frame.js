@@ -661,7 +661,10 @@ const readSlider = (slider) => {
   const isNumber = ({ textContent }) =>
     digitsOf(textContent) === digitsOf(slider.value) && textContent.trim() !== allWords;
   // The innermost one: around it can stand the name too.
-  const number = label && [...label.querySelectorAll('*')].filter(isNumber).at(-1);
+  let number = label && [...label.querySelectorAll('*')].filter(isNumber).at(-1);
+  // "<div><output>26</output> months</div>" is all value.
+  while (number && number.parentNode !== label && SHORT_NUMBER.test(trimText(number.parentNode.textContent)))
+    number = number.parentNode;
   const shown = number?.textContent;
   number?.remove();
   const name = label ? labelWords(label) : slider.getAttribute('aria-label');

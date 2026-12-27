@@ -380,15 +380,20 @@ function labelOf(field) {
   return before?.localName === 'label' && !before.htmlFor ? before : null;
 }
 
-// The words of a label, without the value and the fields in it, and without a small line about them.
+// The words of a label, without the value and the fields in it. And if a name is left then, without a small line about
+// them and without what is behind a slider: "€1,000 to €50,000".
 function labelWords(label) {
   const copy = label.cloneNode(true);
-  const wordsWithout = (parts) => {
-    copy.querySelectorAll(parts).forEach((element) => element.remove());
+  const without = (nodes) => {
+    [...nodes].forEach((node) => node.remove());
     return trimText(copy.textContent).replace(/\s*[:=–—]$/, '');
   };
-  const words = wordsWithout('output, input, select, textarea, button');
-  return wordsWithout('small') || words;
+  const behind = [];
+  let node = copy.querySelector('input[type=range]');
+  while ((node = node?.nextSibling)) behind.push(node);
+  const words = without(copy.querySelectorAll('output, input, select, textarea, button'));
+  const shorter = [without(copy.querySelectorAll('small')), without(behind)];
+  return shorter.reverse().find((name) => /\p{L}/u.test(name)) || words;
 }
 
 // In <label>Days <output>7</output><input></label> the label belongs to the <output>, and the field has no name for a
