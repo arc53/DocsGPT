@@ -15,7 +15,7 @@ from docsgpt.agents.tools.base import Tool
 SHOW_VISUAL = "show_visual"
 
 DESCRIPTION = """\
-Show a small page inside your answer. Answer data with a trend or comparison with a chart: call this first, unasked, instead of a Markdown table. Also use it to try other numbers, or when a timeline or side-by-side view beats text. Not for a single fact. Terms, lists and exact values to look up stay a Markdown table in your reply. A flow with branches is a ```mermaid block in your reply, never this tool.
+Show a small page inside your answer. Answer data with a trend or comparison with a chart: call this first, unasked, instead of a Markdown table. Also use it to try other numbers, or when a timeline or side-by-side view beats text. Not for a single fact. Terms, lists and exact values to look up stay a Markdown table in your reply. A diagram of boxes and arrows (a flow, a sequence, states, an org chart) goes into `mermaid`, never into `html`.
 
 One idea, under 500px high, in the language of the answer. No links, and no sentences about what the data shows: those go in your reply.
 
@@ -70,8 +70,15 @@ class ShowVisualTool(Tool):
                     "properties": {
                         "title": {"type": "string", "description": "What the visual shows, in a few words."},
                         "html": {"type": "string", "description": "The page's body content."},
+                        # Small models draw every diagram with this tool, whatever its text says. Here they write
+                        # good Mermaid, and ``checked_page`` sends it on to the reply, where the app draws it.
+                        "mermaid": {
+                            "type": "string",
+                            "description": "Instead of html, for a diagram of boxes and arrows or when asked for "
+                            "Mermaid: its Mermaid source.",
+                        },
                     },
-                    "required": ["title", "html"],
+                    "required": ["title"],
                 },
             }
         ]

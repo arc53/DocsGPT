@@ -60,6 +60,16 @@ describe('layoutAnswer', () => {
     expect(layout([tool('w'), tool('v')], [failed, drawn])).toHaveLength(2);
   });
 
+  it('hides a visual that the model writes as Mermaid in its reply instead', () => {
+    const moved = call('v', {
+      tool_name: 'show_visual',
+      status: 'error',
+      error_type: 'mermaid_in_reply',
+    });
+    const reply = text('```mermaid\nflowchart TD\n```');
+    expect(shape(layout([tool('v'), reply], [moved]))).toEqual(['text']);
+  });
+
   it('keeps a visual out of the group, and a failed one too', () => {
     const visual = (id: string, status: ToolCallsType['status']) =>
       call(id, { tool_name: 'show_visual', status });

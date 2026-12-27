@@ -969,14 +969,16 @@
   "show_visual.show_visual": {
     "type": "object",
     "required": [
-      "title",
-      "html"
+      "title"
     ],
     "properties": {
       "title": {
         "type": "string"
       },
       "html": {
+        "type": "string"
+      },
+      "mermaid": {
         "type": "string"
       }
     }

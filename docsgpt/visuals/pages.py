@@ -41,9 +41,17 @@ _GONE = "This visual is no longer shown to the user."
 NEWEST_TOKENS = 4_000
 OLDER_TOKENS = 200
 
-
 class VisualRefused(Exception):
     """A visual that is not shown; the message tells the model why and what to do instead."""
+
+    #: Set when the call is the model's business alone: the chat shows nothing of it.
+    error_type: Optional[str] = None
+
+
+class BelongsInReply(VisualRefused):
+    """A Mermaid diagram: the app draws it in the reply, not here."""
+
+    error_type = "mermaid_in_reply"
 
 
 def _clean(value: Any) -> str:
@@ -58,8 +66,14 @@ def checked_page(arguments: Dict[str, Any]) -> Tuple[str, str, str]:
         arguments: The call's arguments.
 
     Raises:
-        VisualRefused: A part is missing, the page is over a limit, or a table in it would lose names or numbers.
+        VisualRefused: A part is missing, the page is over a limit, a table in it would lose names or numbers, or
+            it is a Mermaid diagram.
     """
+    if _clean(arguments.get("mermaid")).strip():
+        raise BelongsInReply(
+            "Not shown yet: the app draws Mermaid only in your reply. Write this source there now, as a ```mermaid "
+            "block, and don't call show_visual for it again."
+        )
     title, html = " ".join(_clean(arguments.get("title")).split())[:MAX_TITLE_CHARS], _clean(arguments.get("html"))
     if not title:
         raise VisualRefused("Not shown: title is missing. Call show_visual again with a title and html.")

@@ -39,10 +39,11 @@ def _names(executor: ToolExecutor, offers_visuals: bool = True) -> set:
 
 @pytest.mark.unit
 class TestTool:
-    def test_the_title_comes_first_and_both_are_required(self):
+    def test_the_title_comes_first_and_a_diagram_has_a_place_of_its_own(self):
         [action] = ShowVisualTool().get_actions_metadata()
         assert action["name"] == SHOW_VISUAL
-        assert list(action["parameters"]["properties"]) == action["parameters"]["required"] == ["title", "html"]
+        assert list(action["parameters"]["properties"]) == ["title", "html", "mermaid"]
+        assert action["parameters"]["required"] == ["title"]
 
     def test_the_example_calculator_names_what_its_script_reads_and_changes(self):
         """Models copy it; without ids they guessed where the value is, and the sliders did nothing."""

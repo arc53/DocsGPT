@@ -94,8 +94,12 @@ export function layoutAnswer(
       const call = callById.get(step.call_id);
       // A refused question round is the model's business, not the user's.
       if (!call || isHiddenCall(call)) return;
-      // Nor is a visual it had to write again.
-      if (isVisualCall(call) && call.status === 'error' && index < lastDrawn)
+      // Nor is a visual it had to write again, or as Mermaid in its reply.
+      if (
+        isVisualCall(call) &&
+        call.status === 'error' &&
+        (index < lastDrawn || call.error_type === 'mermaid_in_reply')
+      )
         return;
       if (!isGroupable(call)) {
         flush();

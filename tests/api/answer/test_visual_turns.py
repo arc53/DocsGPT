@@ -271,6 +271,12 @@ class TestNotShown:
         for html in ("\n", "..."):
             assert "html is missing" in self._refused(chat, *_call(html=html))
 
+    @pytest.mark.parametrize("html", ["", PAGE])
+    def test_a_diagram_belongs_in_the_reply_and_the_call_is_not_for_the_reader(self, chat, html):
+        assert "```mermaid" in self._refused(chat, *_call(html=html, mermaid=f"flowchart TD\n  a[{MARK}] --> b"))
+        queries = chat.client.get(f"/api/get_single_conversation?id={chat.conversation_id}").get_json()["queries"]
+        assert queries[-1]["tool_calls"][0]["error_type"] == "mermaid_in_reply"
+
     def test_a_table_with_text_outside_its_cells(self, chat):
         told = self._refused(chat, *_call(html=f"<table data-chart=columns><tr>{MARK}</td><td>12,600</td></tr>"))
         assert "<td>" in told and "Call show_visual again" in told

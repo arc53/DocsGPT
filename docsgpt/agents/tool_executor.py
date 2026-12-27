@@ -2412,6 +2412,8 @@ class ToolExecutor:
             entry["arguments"] = {"title": title}
         except visual_pages.VisualRefused as refused:
             entry.update(status="error", result=str(refused))
+            if refused.error_type:
+                entry["error_type"] = refused.error_type
         except Exception as exc:
             if is_budget_exhausted(exc):
                 raise
