@@ -26,8 +26,8 @@ A chart is a table, drawn for you. Never draw one yourself:
 data-chart is one of columns (up to 12 periods), line (more, or two years), bars (compare names), stacked, grouped (several number columns), share (parts of a whole). Cells as people read them: 4,200, +12%. Seldom needed on a tr or th: data-focus for the one that matters, data-tone="good|careful|bad" for paid, open, disputed. When a script changes cells, the chart redraws. Write the first numbers into the table yourself: Copy and export read them from there.
 
 A calculator starts at a typical case and charts the whole range:
-<label>Days late <output>7</output><input type="range"></label>
-<div class="stat"><span>Fee</span><b>€420</b></div>
+<label>Days late <output id="days-out">7</output><input id="days" type="range"></label>
+<div class="stat"><span>Fee</span><b id="fee">€420</b></div>
 
 Steps in time; what depends on an answer goes side by side:
 <ol class="steps"><li><b>Claim filed</b><small>Day 1</small>Text</li><li><b>They answer</b><div class="grid"><div class="card">If yes</div><div class="card">If no</div></div></li></ol>

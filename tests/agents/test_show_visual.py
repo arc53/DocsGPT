@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import re
 from contextlib import nullcontext
 from unittest.mock import MagicMock, patch
 
@@ -11,7 +12,7 @@ from docsgpt.agents import default_tools
 from docsgpt.agents.default_tools import default_tool_id
 from docsgpt.agents.tool_executor import ToolExecutor
 from docsgpt.agents.tools.code_executor import CodeExecutorTool
-from docsgpt.agents.tools.show_visual import CODE_NOTE, SHOW_VISUAL, ShowVisualTool
+from docsgpt.agents.tools.show_visual import CODE_NOTE, DESCRIPTION, SHOW_VISUAL, ShowVisualTool
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
@@ -42,6 +43,12 @@ class TestTool:
         [action] = ShowVisualTool().get_actions_metadata()
         assert action["name"] == SHOW_VISUAL
         assert list(action["parameters"]["properties"]) == action["parameters"]["required"] == ["title", "html"]
+
+    def test_the_example_calculator_names_what_its_script_reads_and_changes(self):
+        """Models copy it; without ids they guessed where the value is, and the sliders did nothing."""
+        example = DESCRIPTION.split("A calculator", 1)[1].split("Steps in time", 1)[0]
+        parts = re.findall(r"<(?:output|input|b)\b[^>]*>", example)
+        assert len(parts) == 3 and all(" id=" in part for part in parts)
 
     def test_it_asks_for_room_for_a_whole_page(self):
         executor = ToolExecutor(user="alice")
