@@ -483,8 +483,8 @@ describe('the rows of a CSV file', () => {
     [
       'fr',
       [
-        ['mai', '1 234,5', '5'],
-        ['juin', '(2 100)', '7'],
+        ['mai', '1 234,5', '50'],
+        ['juin', '(2 100)', '70'],
       ],
     ],
   ])('gives back the values of the chart, in %s: %j', (lang, rows) => {
