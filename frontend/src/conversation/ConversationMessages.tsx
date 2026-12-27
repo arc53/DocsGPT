@@ -37,7 +37,7 @@ import {
   TERMINATED_RESPONSE_PLACEHOLDER,
 } from './conversationModels';
 import { lastShownIndex } from './shownQueries';
-import { CONNECTION_LOST, curatedErrorText } from './curatedError';
+import { curatedErrorText } from './curatedError';
 import WorkspaceMismatchAction from './WorkspaceMismatchAction';
 import StreamingStatusLine from './StreamingStatusLine';
 import { pendingQuestionCall, type QuestionAction } from './questionCall';
@@ -95,11 +95,6 @@ type ConversationMessagesProps = {
    * the agent preview), where nothing would pick the rest up.
    */
   personRequestMode?: 'chat' | 'outside';
-  /**
-   * Keep the text a failed answer had above its error, whatever the error (a
-   * shared page, which can't read the rest back from the server).
-   */
-  keepsPartialAnswer?: boolean;
 };
 
 // The backend's code for a turn that did not fit the model's window.
@@ -193,7 +188,6 @@ export default function ConversationMessages({
   canAddToKnowledge = false,
   onKnowledgeAdded,
   personRequestMode = 'chat',
-  keepsPartialAnswer = false,
 }: ConversationMessagesProps) {
   const { t } = useTranslation();
 
@@ -526,7 +520,6 @@ export default function ConversationMessages({
           ? ''
           : query.response;
       const hasPartialProgress =
-        partialResponse ||
         query.thought ||
         query.tool_calls?.length ||
         query.research ||
@@ -534,11 +527,9 @@ export default function ConversationMessages({
       // A workflow that failed keeps its steps in view: which one failed,
       // and why.
       const showPartial =
-        (query.errorCode === 'time_limit' && hasPartialProgress) ||
-        Boolean(query.workflow_run_id && partialResponse) ||
         // Text a guardrail took back is already gone from the query.
-        ((keepsPartialAnswer || query.errorCode === CONNECTION_LOST) &&
-          Boolean(partialResponse)) ||
+        Boolean(partialResponse) ||
+        (query.errorCode === 'time_limit' && hasPartialProgress) ||
         hasVisual(query.tool_calls) ||
         Boolean(query.workflow?.steps.length) ||
         waitingQuestions ||
@@ -546,8 +537,7 @@ export default function ConversationMessages({
       // With a part of the answer there, its bubble says what stopped it;
       // steps alone are no answer.
       const isCutShort =
-        showPartial &&
-        (Boolean(partialResponse) || hasVisual(query.tool_calls));
+        Boolean(partialResponse) || hasVisual(query.tool_calls);
       const failure = {
         errorCode: query.errorCode,
         retryBtn: retryButton,

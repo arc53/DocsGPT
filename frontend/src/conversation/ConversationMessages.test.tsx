@@ -941,6 +941,8 @@ describe('ConversationMessages', () => {
       ['connection_lost', cut({ errorCode: 'connection_lost' })],
       ['time_limit', cut({ errorCode: 'time_limit' })],
       ['a failed workflow', cut({ workflow_run_id: 'run-1' })],
+      ['model_limit', cut({ errorCode: 'model_limit' })],
+      ['an error without a code', cut()],
       [
         'model_limit, with only a chart',
         cut({ response: '', errorCode: 'model_limit', tool_calls: [drawn] }),

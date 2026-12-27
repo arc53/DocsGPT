@@ -199,7 +199,7 @@ describe('applyMessageTail — streaming partial', () => {
     expect(state.queries[0].error).toBeUndefined();
   });
 
-  it('surfaces failed status as error and clears response', () => {
+  it('surfaces failed status as error and clears the placeholder', () => {
     const state = seedSlice();
     const next = reducer(
       state,
@@ -208,7 +208,7 @@ describe('applyMessageTail — streaming partial', () => {
         tail: {
           message_id: 'm-1',
           status: 'failed',
-          response: 'whatever',
+          response: TERMINATED_RESPONSE_PLACEHOLDER,
           error: 'worker died',
         },
       }),
@@ -1592,6 +1592,21 @@ describe('time limit partial answers', () => {
   });
 });
 
+it('keeps the text of an answer that an error stopped half way', () => {
+  const saved = { prompt: 'q', response: 'Half an ans', status: 'failed' };
+  const failure = { error: 'x', error_code: 'model_limit' };
+  const reloaded = mapServerQueryToClient({ ...saved, metadata: failure });
+  const polled = reducer(
+    seedSlice(),
+    applyMessageTail({ index: 0, tail: { ...saved, ...failure } }),
+  ).queries[0];
+  for (const query of [reloaded, polled])
+    expect(query).toMatchObject({
+      response: 'Half an ans',
+      errorCode: 'model_limit',
+    });
+});
+
 it('keeps the text and order of a failed answer that shows a visual', () => {
   const saved = {
     prompt: 'q',
@@ -1942,7 +1957,7 @@ describe('resumeQuestion', () => {
           json: async () => ({
             status: 'failed',
             tool_calls: calls,
-            response: 'placeholder',
+            response: TERMINATED_RESPONSE_PLACEHOLDER,
             error: 'Generation failed.',
             error_code: 'server_error',
           }),

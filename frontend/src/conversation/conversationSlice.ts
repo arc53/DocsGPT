@@ -130,12 +130,11 @@ export function readStoredError(
   return { ...stored, message: stored.message || FAILED_FALLBACK };
 }
 
-// Timeouts and workflows can save the work completed before an error, and a
-// visual the reader saw stays with the text around it.
+// What the reader saw before an error stays: the text, a visual, and the steps
+// a timeout saved.
 // A terminated producer may instead have left its reservation placeholder.
 function keepsFailedAnswer(
   code: string | undefined,
-  workflowRunId: string | undefined,
   response: unknown,
   toolCalls: ToolCallsType[] | undefined,
 ): boolean {
@@ -143,7 +142,7 @@ function keepsFailedAnswer(
   return (
     code === 'time_limit' ||
     hasVisual(toolCalls) ||
-    (Boolean(workflowRunId) && typeof response === 'string' && response !== '')
+    (typeof response === 'string' && response !== '')
   );
 }
 
@@ -194,13 +193,7 @@ export function mapServerQueryToClient(raw: any): Query {
   }
   if (
     isTerminalComplete ||
-    (isFailed &&
-      keepsFailedAnswer(
-        query.errorCode,
-        query.workflow_run_id,
-        raw?.response,
-        toolCalls,
-      ))
+    (isFailed && keepsFailedAnswer(query.errorCode, raw?.response, toolCalls))
   ) {
     query.response = raw?.response ?? '';
     // The order the parts streamed in, saved with the message.
@@ -2178,14 +2171,7 @@ export const conversationSlice = createSlice({
         );
         query.error = stored.message;
         setErrorDetail(query, stored.code, stored.params);
-        if (
-          !keepsFailedAnswer(
-            stored.code,
-            tail?.workflow_run_id ?? query.workflow_run_id,
-            tail?.response,
-            query.tool_calls,
-          )
-        ) {
+        if (!keepsFailedAnswer(stored.code, tail?.response, query.tool_calls)) {
           delete query.response;
           return;
         }
