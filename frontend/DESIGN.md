@@ -822,7 +822,8 @@ shown as a file (the artifact panel) keeps that panel's frame.
 A drawing wider than its place shrinks until its 14px text is about 10px, if
 all of it fits then. Otherwise it stops at 12px and scrolls, and the side that
 has more fades, as at a visual's wide table. The scrolling box is then a named
-Tab stop for the arrow keys, with its focus ring outside the fade.
+Tab stop for the arrow keys (in the large view always), with its focus ring
+outside the fade.
 
 - **Distance**: no margin above or below. A drawing keeps 8px free around it,
   which with the text's own `my-2` is the 16px between the answer's parts.
@@ -836,14 +837,22 @@ Tab stop for the arrow keys, with its focus ring outside the fade.
   it is gone a finger reaches what is under it. In a diagram's code view it
   stands beside the copy button. The menu starts with the other view (Show as
   table, or Show as code for a diagram), then the downloads.
-- **Expand in place** opens the same running frame or drawing in a card over
-  the page (`bg-card shadow-modal rounded-2xl`; the whole screen below `sm`),
-  with the other view and Collapse as labelled buttons. It is a native
-  `<dialog>`, not a `Modal`: a frame that moves to a portal starts again and
-  loses its state. A diagram's card is `bg-background`, the colour its labels
-  are filled with; the drawing grows up to twice its size while it fits, and
-  shrinks to fit the height by the same rule as the width in the answer. One
-  that is still taller scrolls, and the bottom edge fades.
+- **Expand in place** opens the same running frame or drawing over the page.
+  Below `lg` it is a bottom sheet (see Bottom sheets) as high as the drawing,
+  with the other view as an outline footer button and no X. A strip 44px high
+  across its top moves it, since a frame keeps the touches on it. From `lg` it
+  has a Modal's surface and motion, up to 1176px wide, with the other view and
+  the X in the title's row. The title is `text-xl font-semibold`, and there is
+  none when the drawing has its own: a chart, or a diagram with a title. It is
+  a native `<dialog>`, not a `Modal`: a frame that moves to a portal starts
+  again and loses its state. It takes the focus on itself and closes through
+  `collapse` in `VisualCard`, whatever asked for it.
+- **A diagram in the large view** grows up to twice its size while it fits,
+  and shrinks to fit the height by the same rule as the width in the answer.
+  One that is still taller scrolls, and the bottom edge fades until its end. A
+  wide one keeps the part in its middle when its place changes width. Its
+  labels are filled with the colour under them: `--diagram-ground`, `card` in
+  the large view and `background` in the answer.
 - **While it is written**: "Drawing a visual…" in the answer's waiting line. A
   diagram appears when its fence is closed, never half drawn or as code. A
   fence inside a list or a quote stays a code block.
@@ -2538,10 +2547,10 @@ side="right"`); compose SidePanel.
 
 #### Bottom sheets
 
-`SheetContent side="bottom" handle` and the mobile branch of `Modal` share
-`useBottomSheet`, `SheetHandle`, `bg-card`, 18px top corners
-(`rounded-t-2xl`), `shadow-lg` and no top border or X. `max-h-sheet`
-leaves 48px of tappable scrim below the top safe area. Use `pb-safe-0` for
+`SheetContent side="bottom" handle`, the mobile branch of `Modal` and the
+large view of a visual (`VisualCard`) share `useBottomSheet`, `SheetHandle`,
+`bg-card`, 18px top corners (`rounded-t-2xl`), `shadow-lg` and no top border
+or X. `max-h-sheet` leaves 48px of tappable scrim below the top safe area. Use `pb-safe-0` for
 a picker with its own spacing and `pb-safe` for a modal with a footer. Keep
 the safe-area calculations in `index.css`.
 
@@ -2551,6 +2560,9 @@ the safe-area calculations in `index.css`.
 - Set `longForm` on a Modal to open at the cap from the start. This applies
   to MCP servers, custom models, schedules, uploads, access token creation
   and the mapping step of agent import.
+- `fitContent` is for a drawing (`VisualCard`): one stop, as high as the
+  content, which the sheet follows as it grows. Zoomed in, a finger moves the
+  view and not the sheet.
 - Drag the header or handle. When two stops exist the 44px handle is a
   button that toggles them. The list scrolls normally. A downward pull
   starting at its top moves the sheet. A flick moves one stop. A slow
@@ -2566,9 +2578,9 @@ the safe-area calculations in `index.css`.
 Closing a bottom sheet resets iOS Safari's bottom bar. Safari 26 takes the bar's
 colour from a fixed element that appears on the bottom edge, so an open sheet
 turns it `bg-card`, and it never changes back when the sheet goes away or the
-page changes colour. `SheetContent side="bottom"` and `Modal`'s phone sheet
-mount `BottomTintReset` (`ui/bar-tint-reset.ts`), which shows a 6px
-`bg-background` strip on the edge for one painted frame after the sheet
+page changes colour. `SheetContent side="bottom"`, `Modal`'s phone sheet and
+`VisualCard`'s mount `BottomTintReset` (`ui/bar-tint-reset.ts`), which shows
+a 6px `bg-background` strip on the edge for one painted frame after the sheet
 unmounts, and Safari samples the page colour again. `useDarkTheme` calls
 `resetBottomTint()` and `resetTopTint()` (a 16px strip on the top edge) when the
 theme changes. Anything else fixed to the bottom edge that can go away (a
@@ -2837,7 +2849,8 @@ shows.
   `size="icon-sm"` IconButton (a 32 pill with a "Close" tooltip, like the
   Back beside it) at `top-2 right-2`, labelled `t('close')`; a side panel's
   is the same IconButton in `PanelHeader`'s title row, labelled
-  `t('sidePanel.close')`. Never hand-place another X.
+  `t('sidePanel.close')`, and `VisualCard`'s large view has one like Modal's in
+  its title row. Never hand-place another X.
 - **Disabled**: buttons (Button, Tabs) use
   `disabled:pointer-events-none disabled:opacity-50`, so the pointer passes
   through, and so do targets that act like one: the Dropzone and the Command,
@@ -2847,8 +2860,8 @@ shows.
   `pointer-events-none`, which would hide the cursor.
 - **Elevation**: cards have no shadow; fields and outline buttons
   `shadow-xs`; popovers, menus and select lists `shadow-md`; sheets
-  `shadow-lg`; modals (Modal and DialogContent) `shadow-modal`; toasts
-  `shadow-toast`. The one exception in `ui/` is the Switch thumb, `bg-white
+  `shadow-lg`; modals (Modal, DialogContent and a visual's large view)
+  `shadow-modal`; toasts `shadow-toast`. The one exception in `ui/` is the Switch thumb, `bg-white
 shadow-lg` in both themes: the knob is white on any track, and a white knob
   on a white card needs the lift to read as raised. The off track is
   `bg-input`. Outside `ui/` the only shadows are: the workflow

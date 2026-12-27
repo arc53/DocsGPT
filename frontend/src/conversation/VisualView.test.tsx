@@ -459,6 +459,7 @@ describe('VisualView', () => {
   it('opens the same running frame large, and closes from inside it', async () => {
     await draw();
     const box = hosts[0].box;
+    button('sidePanel.expand')!.focus();
     await click('sidePanel.expand');
     const dialog = container.querySelector('dialog');
     expect(dialog?.open).toBe(true);
@@ -476,7 +477,7 @@ describe('VisualView', () => {
     expect(document.activeElement).toBe(button('sidePanel.expand'));
 
     await click('sidePanel.expand');
-    await click('sidePanel.collapse');
+    await click('close');
     expect(dialog?.open).toBe(false);
   });
 
@@ -484,13 +485,14 @@ describe('VisualView', () => {
   it('keeps the keyboard out of the frames behind the large view', async () => {
     await draw();
     await click('sidePanel.expand');
-    button('sidePanel.collapse')?.blur();
+    const dialog = container.querySelector('dialog')!;
+    dialog.blur();
     const behind = document.createElement('iframe');
     vi.spyOn(document, 'activeElement', 'get').mockReturnValue(behind);
     window.dispatchEvent(new Event('blur'));
     await new Promise((done) => setTimeout(done));
     vi.restoreAllMocks();
-    expect(document.activeElement).toBe(button('sidePanel.collapse'));
+    expect(document.activeElement).toBe(dialog);
   });
 
   it('closes the large view of one that was stopped', async () => {
@@ -499,6 +501,25 @@ describe('VisualView', () => {
     await tell({ type: 'stopped', reason: 'silent' });
     expect(container.querySelector('dialog')?.open).toBe(false);
     expect(text()).toContain('conversation.visual.slow');
+  });
+
+  it('is out of the way at once for the search', async () => {
+    await draw();
+    await click('sidePanel.expand');
+    const dialog = container.querySelector('dialog')!;
+    // On its way out it would still lie over what opens.
+    vi.spyOn(dialog, 'getAnimations').mockReturnValue([
+      { finished: new Promise(() => {}) } as never,
+    ]);
+    const wasOpen: boolean[] = [];
+    const onKey = () => wasOpen.push(dialog.open);
+    window.addEventListener('keydown', onKey);
+    await tell({ type: 'key', key: 'Escape' });
+    expect(dialog.dataset.state).toBe('closed');
+    await tell({ type: 'key', key: 'Search' });
+    window.removeEventListener('keydown', onKey);
+    expect(wasOpen).toEqual([false]);
+    expect(dialog.dataset.state).toBeUndefined();
   });
 
   it('passes the app its keys and presses', async () => {
@@ -606,7 +627,7 @@ describe('VisualView', () => {
     await draw();
     await click('sidePanel.expand');
     await tell({ type: 'pressed' }, { type: 'sliding' });
-    await click('sidePanel.collapse');
+    await click('close');
     expect(
       button('sidePanel.expand')!.parentElement!.classList.contains(
         'pointer-coarse:opacity-100',
@@ -636,6 +657,15 @@ describe('VisualView', () => {
     await openMenu();
     expect(menu()[0]).toBe('conversation.visual.chart');
   });
+
+  it.each([0, 1])(
+    'has a title above the large view only without a chart, which has its own (%i)',
+    async (count) => {
+      await draw({ type: 'charts', count });
+      await click('sidePanel.expand');
+      expect(!!container.querySelector('dialog h2')).toBe(!count);
+    },
+  );
 
   it('downloads every chart under the name of the visual', async () => {
     await draw({ type: 'charts', count: 2 });

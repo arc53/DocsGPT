@@ -75,7 +75,11 @@ const sheetBottomShape =
   'bottom-sheet inset-x-0 bottom-0 h-auto max-h-sheet rounded-t-2xl bg-card';
 
 /** Keep the 44px target draggable even when there's no second stop to tap. */
-function SheetHandle({ sheet }: { sheet: ReturnType<typeof useBottomSheet> }) {
+function SheetHandle({
+  sheet,
+}: {
+  sheet: Omit<ReturnType<typeof useBottomSheet>, 'ref'>;
+}) {
   const { t } = useTranslation();
   const className =
     'relative z-10 mx-auto -mb-5 flex h-11 w-28 shrink-0 touch-none cursor-grab justify-center rounded-lg pt-2 active:cursor-grabbing';

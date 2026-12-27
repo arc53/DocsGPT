@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 
 import mermaid from 'mermaid';
 
-import { lookKeys, mermaidTheme, recolour } from './mermaidTheme';
+import { lookKeys, mermaidTheme, onAnyGround, recolour } from './mermaidTheme';
 
 /** Put the app's real tokens on the page. */
 function loadTokens(css: string = readFileSync('src/index.css', 'utf8')): void {
@@ -67,6 +67,19 @@ describe('mermaidTheme', () => {
     loadTokens(css.replace('--background: #ffffff', '--background: #fff'));
     expect(JSON.stringify(mermaidTheme(false))).toBe(full);
   });
+
+  // Mermaid writes a colour of ours as it is, and the browser one in `themeCSS`.
+  it.each(['#222327', 'rgb(34, 35, 39)'])(
+    'lets the ground of a drawing change, and no word in it (%s)',
+    (own) => {
+      const svg = (ground: string) =>
+        `<svg><style>#a > b{fill:${ground};color:#fafafa;}</style><rect style="fill:${ground}"/><text>${own}</text></svg>`;
+      expect(onAnyGround(svg(own), true)).toBe(
+        svg(`var(--diagram-ground, ${own})`),
+      );
+      expect(onAnyGround(svg(own), false)).toBe(svg(own));
+    },
+  );
 
   it.each([5, 6, 11, 12, 22, 23, 44, 45, 88, 89, 176, 177, 365])(
     'leaves room between the dates under a plan with %i of them',

@@ -151,7 +151,10 @@ const Visual = memo(function Visual({
   const [inUse, setInUse] = useState(false);
 
   const sliders = useContext(MovedSlidersContext);
-  const collapse = useCallback(() => cardRef.current?.close(), []);
+  const collapse = useCallback(
+    () => cardRef.current?.dispatchEvent(new Event('cancel')),
+    [],
+  );
   const leftAt = useRef(-Infinity);
   const onRested = useCallback((elsewhere: boolean) => {
     if (elsewhere) leftAt.current = performance.now();
@@ -227,9 +230,12 @@ const Visual = memo(function Visual({
           break;
         case 'key': {
           // The key never reached this page; the app's own listeners get it.
-          const wasOpen = cardRef.current?.open;
-          collapse();
-          if (event.key === 'Escape' && wasOpen) break;
+          if (event.key === 'Escape' && cardRef.current?.open) {
+            collapse();
+            break;
+          }
+          // At once: nothing can open over a modal dialog.
+          cardRef.current?.close();
           document.dispatchEvent(
             new KeyboardEvent('keydown', {
               key: event.key === 'Search' ? 'k' : 'Escape',
@@ -397,6 +403,7 @@ const Visual = memo(function Visual({
       <VisualCard
         title={title}
         cardRef={cardRef}
+        isTitled={charts > 0}
         drawing={mode !== 'off' && <div ref={boxRef} />}
         isReady={run === 'ready'}
         view={view}

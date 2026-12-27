@@ -21,6 +21,7 @@ vi.mock('../hooks', async () => {
       isDark.set = set;
       return [value];
     },
+    useMediaQuery: () => ({ isMobile: false }),
   };
 });
 vi.mock('../utils/browserUtils', () => ({ downloadBlob: downloadBlobMock }));
@@ -36,6 +37,8 @@ describe('MermaidRenderer', () => {
   let root: Root;
 
   beforeEach(() => {
+    document.head.innerHTML =
+      '<style>.light { --background: #ffffff } .dark { --background: #222327 }</style>';
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -55,6 +58,7 @@ describe('MermaidRenderer', () => {
   afterEach(async () => {
     await act(async () => root.unmount());
     container.remove();
+    document.head.innerHTML = '';
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -138,28 +142,76 @@ describe('MermaidRenderer', () => {
     expect(button('sidePanel.expand')).toBeDefined();
   });
 
-  // The labels of a drawing are filled with the page's own colour.
-  it('sits in the text on the page colour, without a frame or a title', async () => {
+  it('sits in the text without a frame or a title, and large on a card', async () => {
     await draw('flowchart LR\nNo box');
     expect(container.textContent).toBe('');
-    expect(container.querySelector('dialog')!.className).toContain(
-      'bg-transparent',
-    );
+    const { classList } = container.querySelector('dialog')!;
+    expect(classList.contains('bg-transparent')).toBe(true);
     await click('sidePanel.expand');
-    expect(container.querySelector('dialog')!.className).toContain(
-      'bg-background',
+    expect(classList.contains('bg-card')).toBe(true);
+  });
+
+  it.each([
+    ['light', '#ffffff'],
+    ['dark', '#222327'],
+  ])('fills its labels with the ground it lies on (%s)', async (theme, own) => {
+    isDark.value = theme === 'dark';
+    await draw(
+      `flowchart LR\nA -- ${own} --> ${theme}`,
+      `<svg><rect fill="${own}"></rect><text>${own}</text></svg>`,
     );
+    expect(container.querySelector('pre rect')!.getAttribute('fill')).toBe(
+      `var(--diagram-ground, ${own})`,
+    );
+    expect(container.querySelector('pre text')!.textContent).toBe(own);
+
+    const host = container.querySelector('pre')!.classList;
+    expect(host.contains('[--diagram-ground:var(--card)]')).toBe(false);
+    await click('sidePanel.expand');
+    expect(host.contains('[--diagram-ground:var(--card)]')).toBe(true);
+  });
+
+  it.each([
+    ['<text class="titleText">Relaunch</text>', false],
+    ['<g class="chart-title"><text>Fees</text></g>', false],
+    ['<g class="main"><g class="title"><text>Fees</text></g></g>', false],
+    ['<text x="50">A sequence</text>', false],
+    ['<text class="titleText"></text>', true],
+    ['<text class="sectionTitle">Part one</text>', true],
+    ['<g class="node title"><text>A box</text></g>', true],
+  ])(
+    'has a title above the large view only when none is drawn: %s',
+    async (drawn, shown) => {
+      await draw(`gantt\n  title ${drawn}`, `<svg>${drawn}</svg>`);
+      await click('sidePanel.expand');
+      expect(!!container.querySelector('dialog h2')).toBe(shown);
+    },
+  );
+
+  it('is back in the answer after a source that could not be drawn', async () => {
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    await draw('flowchart LR\nWas --> Large');
+    await click('sidePanel.expand');
+    renderMermaidDiagramMock.mockRejectedValue(new Error('Broken'));
+    await act(async () => {
+      root.render(<MermaidRenderer code={'flowchart LR\nBroken[x (y)]'} />);
+    });
+    expect(container.querySelector('dialog')).toBeNull();
+    await draw('flowchart LR\nGood --> Again');
+    expect(container.querySelector('dialog')!.dataset.state).toBeUndefined();
+    expect(button('sidePanel.expand')).toBeDefined();
   });
 
   it('opens the same drawing large and gives the focus back', async () => {
     await draw('flowchart LR\nLarge');
     const drawing = container.querySelector('pre svg');
     const dialog = container.querySelector('dialog')!;
+    button('sidePanel.expand')!.focus();
     await click('sidePanel.expand');
     expect(dialog.open).toBe(true);
     expect(dialog.getAttribute('aria-label')).toBe('mermaid.title');
     expect(dialog.querySelector('pre svg')).toBe(drawing);
-    await click('sidePanel.collapse');
+    await click('close');
     expect(dialog.open).toBe(false);
     await act(
       () => new Promise<void>((done) => requestAnimationFrame(() => done())),
@@ -200,12 +252,15 @@ describe('MermaidRenderer', () => {
       'mermaid.downloadAs MMD',
     ]);
     await choose('mermaid.showCode');
-    expect(container.textContent).toContain('Menu --> Code');
+    // In a sheet a mouse selects it, and doesn't pull the sheet.
+    expect(container.querySelector('[data-sheet-text]')!.textContent).toContain(
+      'Menu --> Code',
+    );
     expect(
       container.querySelector('pre[id^="mermaid-"]')!.closest('.hidden'),
     ).not.toBeNull();
 
-    // The large view has the same switch beside Collapse.
+    // The large view has the same switch beside the X.
     await click('sidePanel.expand');
     await click('mermaid.showDrawing');
     expect(container.textContent).not.toContain('Menu --> Code');
@@ -298,7 +353,7 @@ describe('MermaidRenderer', () => {
 
   it('shrinks a tall drawing in the large view while its text can still be read', async () => {
     await draw('flowchart TD\nTall', '<svg viewBox="0 0 400 800"></svg>');
-    const room = '(var(--card-height) - 104px) * 0.5';
+    const room = '(var(--card-height) - var(--around) - 32px) * 0.5';
     expect(
       container
         .querySelector<SVGElement>('pre svg')!
@@ -306,14 +361,42 @@ describe('MermaidRenderer', () => {
     ).toBe(
       `clamp(min(344px, max(${room}, (296px - ${room}) * 9999)), ${room}, 800px)`,
     );
+  });
 
-    // The bottom edge shows that there is more, in the large view only.
-    const fade = () =>
-      container.querySelector('dialog > .sticky[class*="-bottom"]');
-    expect(fade()).toBeNull();
+  it('fades the bottom edge of the large view while there is more below', async () => {
+    let tell = (_: boolean) => {};
+    vi.stubGlobal(
+      'IntersectionObserver',
+      class {
+        constructor(look: (entries: object[]) => void) {
+          tell = (isIntersecting) => look([{ isIntersecting }]);
+        }
+        observe() {}
+        disconnect() {
+          tell = () => {};
+        }
+      },
+    );
+    await draw('flowchart TD\nLong');
+    const fade = () => container.querySelector('dialog .sticky');
+    const inSight = (isEnd: boolean) => act(async () => tell(isEnd));
     await click('sidePanel.expand');
+    expect(fade()).toBeNull();
+    await inSight(false);
     expect(fade()).not.toBeNull();
-    await click('sidePanel.collapse');
+    await inSight(true);
+    expect(fade()).toBeNull();
+    // The arrow keys need a stop to scroll it, at its end too.
+    const box = container.querySelector('pre')!.parentElement!;
+    expect(box.getAttribute('tabindex')).toBe('0');
+    await inSight(false);
+    await click('mermaid.showCode');
+    expect(fade()).toBeNull();
+    await inSight(false);
+    expect(fade()).toBeNull();
+    await click('mermaid.showDrawing');
+    await inSight(false);
+    await click('close');
     expect(fade()).toBeNull();
   });
 
@@ -351,47 +434,116 @@ describe('MermaidRenderer', () => {
     expect(viewBox()).toBe('-50 -10 450 220');
   });
 
-  it('fades the side of a wide drawing that has more', async () => {
+  describe('a wide drawing', () => {
     let resize = () => {};
-    vi.stubGlobal(
-      'ResizeObserver',
-      class {
-        constructor(look: () => void) {
-          resize = look;
-        }
-        observe() {}
-        disconnect() {}
-      },
-    );
-    onTestFinished(() => {
-      vi.unstubAllGlobals();
-    });
-    await draw('flowchart LR\nFades');
-    const box = container.querySelector('pre')!.parentElement!;
-    const look = async (full: number, scrollLeft: number) => {
-      Object.defineProperties(box, {
-        clientWidth: { value: 300, configurable: true },
-        scrollWidth: { value: full, configurable: true },
-        scrollLeft: { value: scrollLeft, configurable: true },
+    let box: HTMLElement;
+    /** Give its place a width, as the browser does: a scroll past the end is cut. */
+    const setWidth = (width: number, full = 1000) =>
+      act(async () => {
+        Object.defineProperties(box, {
+          clientWidth: { value: width, configurable: true },
+          scrollWidth: { value: full, configurable: true },
+        });
+        resize();
       });
-      await act(async () => resize());
-      return /mask-(\w)-from/.exec(box.className)?.[1];
-    };
-    const stop = () =>
-      ['tabindex', 'role', 'aria-label'].map((name) => box.getAttribute(name));
-    expect(await look(300, 0)).toBeUndefined();
-    expect(stop()).toEqual([null, null, null]);
-    expect(await look(800, 0)).toBe('r');
-    // Safari's Tab passes a box that only scrolls: the arrow keys need a stop.
-    expect(stop()).toEqual(['0', 'group', 'mermaid.title']);
-    expect(await look(800, 200)).toBe('x');
-    expect(await look(800, 500)).toBe('l');
+    const scrollTo = (left: number) =>
+      act(async () => {
+        box.scrollLeft = left;
+        box.dispatchEvent(new Event('scroll'));
+      });
 
-    // Scrolled by hand, and in the large view too.
-    await click('sidePanel.expand');
-    Object.defineProperty(box, 'scrollLeft', { value: 0 });
-    await act(async () => box.dispatchEvent(new Event('scroll')));
-    expect(box.className).toContain('mask-r-from');
+    beforeEach(async () => {
+      const looks: (() => void)[] = [];
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          constructor(look: () => void) {
+            looks.push(look);
+          }
+          observe() {}
+          disconnect() {}
+        },
+      );
+      await draw('flowchart LR\nWide place');
+      resize = looks[0];
+      box = container.querySelector('pre')!.parentElement!;
+      let left = 0;
+      Object.defineProperty(box, 'scrollLeft', {
+        configurable: true,
+        get: () => left,
+        set: (to: number) => {
+          left = Math.max(0, Math.min(to, box.scrollWidth - box.clientWidth));
+        },
+      });
+    });
+
+    it('fades the side that has more', async () => {
+      const side = () => /mask-(\w)-from/.exec(box.className)?.[1];
+      const stop = () =>
+        ['tabindex', 'role', 'aria-label'].map((name) =>
+          box.getAttribute(name),
+        );
+      await setWidth(1000);
+      expect(side()).toBeUndefined();
+      expect(stop()).toEqual([null, null, null]);
+      await setWidth(300);
+      expect(side()).toBe('r');
+      // Safari's Tab passes a box that only scrolls: the arrow keys need a stop.
+      expect(stop()).toEqual(['0', 'group', 'mermaid.title']);
+      await scrollTo(200);
+      expect(side()).toBe('x');
+      await scrollTo(700);
+      expect(side()).toBe('l');
+      // In the large view too.
+      await click('sidePanel.expand');
+      await scrollTo(0);
+      expect(side()).toBe('r');
+    });
+
+    it('keeps the part in its middle when its place gets another width', async () => {
+      await setWidth(400);
+      await scrollTo(300);
+      await setWidth(800);
+      expect(box.scrollLeft).toBe(100);
+      // As far as it goes, and back: the browser tells of its own moves too.
+      await setWidth(1000);
+      await scrollTo(box.scrollLeft);
+      await setWidth(400);
+      await scrollTo(box.scrollLeft);
+      expect(box.scrollLeft).toBe(300);
+      // The browser cut it before the new width was known here.
+      Object.defineProperty(box, 'clientWidth', { value: 600 });
+      await scrollTo(0);
+      expect(box.scrollLeft).toBe(200);
+    });
+
+    it('stays at its start when its place gets narrower', async () => {
+      await setWidth(400);
+      await scrollTo(0);
+      await setWidth(200);
+      expect(box.scrollLeft).toBe(0);
+    });
+
+    it('opens with its first box in the middle, and stays put in the other theme', async () => {
+      await setWidth(400);
+      vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+        function (this: Element) {
+          return this.matches('.node')
+            ? new DOMRect(700 - box.scrollLeft, 0, 100)
+            : new DOMRect();
+        },
+      );
+      await draw('flowchart TD\nRoot', '<svg><g class="node"></g></svg>');
+      expect(box.scrollLeft).toBe(550);
+      await scrollTo(300);
+      await act(async () => isDark.set(true));
+      expect(renderMermaidDiagramMock).toHaveBeenLastCalledWith(
+        expect.objectContaining({ isDarkTheme: true }),
+      );
+      expect(box.scrollLeft).toBe(300);
+      await draw('flowchart TD\nNext', '<svg><g class="node"></g></svg>');
+      expect(box.scrollLeft).toBe(550);
+    });
   });
 
   describe('files', () => {
@@ -404,7 +556,7 @@ describe('MermaidRenderer', () => {
     async function download(format: string, code: string) {
       isDark.value = true;
       renderMermaidDiagramMock.mockResolvedValue({
-        svg: '<svg viewBox="0 0 300 200"></svg>',
+        svg: '<svg viewBox="0 0 300 200"><rect fill="#ffffff"></rect></svg>',
       });
       await act(async () => {
         root.render(<MermaidRenderer code={code} />);
@@ -424,6 +576,7 @@ describe('MermaidRenderer', () => {
       const text = await (blob as Blob).text();
       expect(text).toContain('width="300"');
       expect(text).toContain('height="200"');
+      expect(text).toContain('fill="#ffffff"'); // no var(), which few programs read
       expect(text).toMatch(/background:\s*(#fff|white)/);
     });
 

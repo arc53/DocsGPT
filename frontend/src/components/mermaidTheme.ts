@@ -37,6 +37,31 @@ function readPalette(dark: boolean) {
   };
 }
 
+/**
+ * Let a drawing lie on another colour: what is filled with the background (the labels on lines, the gaps
+ * between slices) takes `--diagram-ground` where that is set. Only in tags and styles, so a label that
+ * names the colour keeps its words.
+ */
+export function onAnyGround(svg: string, dark: boolean): string {
+  const { background } = readPalette(dark);
+  // The browser writes the colours of `themeCSS` its own way.
+  const css = `rgb(${channels(background).join(', ')})`;
+  return svg.replace(/<style[^]*?<\/style>|<[^>]*>/g, (part) =>
+    [background, css].reduce(
+      (text, own) => text.replaceAll(own, `var(--diagram-ground, ${own})`),
+      part,
+    ),
+  );
+}
+
+/** Has a drawing a heading? Not every kind draws the title that its source gives. */
+export const hasTitle = (drawing: HTMLElement): boolean =>
+  [
+    ...drawing.querySelectorAll(
+      'text[class*="itle"]:not(.sectionTitle), .chart-title > text, .main > .title > text, svg > text:not([class])',
+    ),
+  ].some((text) => text.textContent?.trim());
+
 /** Repeat a value over Mermaid's numbered variables: `pie1`, `pie2`, … */
 const numbered = (name: string, values: string[], from = 0) =>
   Object.fromEntries(values.map((value, i) => [`${name}${i + from}`, value]));

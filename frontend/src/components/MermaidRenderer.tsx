@@ -1,5 +1,12 @@
 import { Code, Workflow } from 'lucide-react';
-import { memo, useLayoutEffect, useRef, useState } from 'react';
+import {
+  type UIEvent,
+  memo,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from 'react';
 import type { RenderResult } from 'mermaid';
 import { useTranslation } from 'react-i18next';
 
@@ -8,6 +15,7 @@ import { loadFont } from '../conversation/visualHost';
 import { useDarkTheme } from '../hooks';
 import { downloadBlob } from '../utils/browserUtils';
 import { renderMermaidDiagram } from './mermaidSecurity';
+import { hasTitle, onAnyGround } from './mermaidTheme';
 import { ACTIONS } from './ui/actions';
 import VisualCard, { VisualDetails } from './VisualCard';
 import { CodeFence } from '@/lib/markdown';
@@ -39,8 +47,6 @@ function rememberDiagram(
 const SMALLEST_SCALE = 0.86;
 /** Down to here it still shrinks when all of it fits then, rather than hide an edge. */
 const SMALLEST_TO_FIT = 0.74;
-/** What stands above and below a drawing in the large view: the buttons, the spaces and the fade. */
-const AROUND_LARGE = 104;
 
 /** Fades the side of a wide drawing that has more, as a visual's table does. */
 const FADES = {
@@ -59,11 +65,11 @@ function cutSides(drawing: SVGSVGElement): void {
   drawing.style.maxWidth = `${right - left}px`;
 }
 
-/** Put a drawing in place, no smaller than its text can be read. */
+/** Put a drawing in place, no smaller than its text can be read. Returns the `middle` it opens at. */
 function showDiagram(
   host: HTMLElement,
   { svg, bindFunctions }: Pick<RenderResult, 'svg' | 'bindFunctions'>,
-): void {
+): number {
   // Mermaid strict mode sanitizes this generated SVG before it is returned.
   host.innerHTML = svg;
   const drawing = host.querySelector('svg');
@@ -82,7 +88,8 @@ function showDiagram(
     );
     drawing.style.height = 'auto';
     // For the large view: as wide as makes it fit the height too, up to twice its size, and no smaller than above.
-    const room = `(var(--card-height) - ${AROUND_LARGE}px) * ${+(width / height).toFixed(4)}`;
+    // 32px: the space of its own around it, and a scroll bar.
+    const room = `(var(--card-height) - var(--around) - 32px) * ${+(width / height).toFixed(4)}`;
     drawing.style.setProperty(
       '--large-width',
       `clamp(min(${readable}px, max(${room}, (${fitting}px - ${room}) * 9999)), ${room}, ${2 * width}px)`,
@@ -90,14 +97,13 @@ function showDiagram(
   }
   bindFunctions?.(host);
   // A wide drawing opens where it starts: a tree at its root, not at an empty corner.
-  const frame = host.parentElement;
+  const box = host.parentElement!;
   const first = host.querySelector('.node')?.getBoundingClientRect();
-  if (frame && first)
-    frame.scrollLeft +=
-      first.x +
-      first.width / 2 -
-      frame.getBoundingClientRect().x -
-      frame.clientWidth / 2;
+  if (!first) return 0;
+  const { x } = box.getBoundingClientRect();
+  return (
+    (first.x + first.width / 2 - x + box.scrollLeft) / box.scrollWidth || 0
+  );
 }
 
 /** The app's font as a style for a picture, which can't use the fonts of the page. */
@@ -131,12 +137,36 @@ const MermaidRenderer = memo(function MermaidRenderer({
   const [failure, setFailure] = useState({ code: '', message: '' });
   // Of this source only: the next one starts with its host in place.
   const error = failure.code === code ? failure.message : '';
+  const [isTitled, setIsTitled] = useState(false);
   const [showCode, setShowCode] = useState(false);
   const [expanded, setExpanded] = useState(false);
   const [inUse, setInUse] = useState(false);
   // The sides of the drawing that have more to scroll to.
   const boxRef = useRef<HTMLDivElement>(null);
   const [more, setMore] = useState<'' | 'left' | 'right' | 'both'>('');
+  /** Which part of a wide drawing is in the middle, from 0 to 1: it stays there at another width. */
+  const middle = useRef(0);
+  const placedAt = useRef('');
+  const placedCode = useRef('');
+  const goToMiddle = () => {
+    const box = boxRef.current;
+    if (!box) return;
+    placedAt.current = `${box.clientWidth} ${box.scrollWidth}`;
+    box.scrollLeft = middle.current * box.scrollWidth - box.clientWidth / 2;
+    lookForMore();
+  };
+  const onScroll = (event: UIEvent<HTMLDivElement>) => {
+    const { scrollLeft, scrollWidth, clientWidth } = event.currentTarget;
+    // The browser moved it, for another width.
+    if (placedAt.current !== `${clientWidth} ${scrollWidth}`)
+      return goToMiddle();
+    const own = middle.current * scrollWidth - clientWidth / 2;
+    const reached = Math.max(0, Math.min(own, scrollWidth - clientWidth));
+    // Not where it was put: the reader moved it.
+    if (Math.abs(scrollLeft - reached) > 2)
+      middle.current = (scrollLeft + clientWidth / 2) / scrollWidth;
+    lookForMore();
+  };
   const lookForMore = () => {
     const box = boxRef.current;
     if (!box) return;
@@ -151,13 +181,20 @@ const MermaidRenderer = memo(function MermaidRenderer({
     let cancelled = false;
     const key = `${isDarkTheme ? 'dark' : 'light'}\n${code}`;
     const show = (diagram: Pick<RenderResult, 'svg' | 'bindFunctions'>) => {
-      if (diagramRef.current) showDiagram(diagramRef.current, diagram);
+      const host = diagramRef.current;
+      if (host) {
+        const start = showDiagram(host, diagram);
+        // The other theme draws it again: it stays where the reader left it.
+        if (placedCode.current !== code) middle.current = start;
+        placedCode.current = code;
+        setIsTitled(hasTitle(host));
+      }
       setIsDrawn(true);
-      lookForMore();
+      goToMiddle();
     };
     const renderDiagram = async () => {
       try {
-        const diagram = await renderMermaidDiagram({
+        const { svg, bindFunctions } = await renderMermaidDiagram({
           // Mermaid owns and removes this temporary ID while rendering. It
           // must never match the visible host's ID.
           id: `${diagramId.current}-render-${++renderSequence.current}`,
@@ -166,6 +203,7 @@ const MermaidRenderer = memo(function MermaidRenderer({
           securityLevel: 'strict',
         });
         if (cancelled) return;
+        const diagram = { svg: onAnyGround(svg, isDarkTheme), bindFunctions };
         rememberDiagram(key, diagram);
         show(diagram);
       } catch (err) {
@@ -184,10 +222,26 @@ const MermaidRenderer = memo(function MermaidRenderer({
 
   useLayoutEffect(() => {
     if (!boxRef.current || typeof ResizeObserver === 'undefined') return;
-    const observer = new ResizeObserver(lookForMore);
+    const observer = new ResizeObserver(goToMiddle);
     observer.observe(boxRef.current);
     return () => observer.disconnect();
   }, [error]);
+
+  // Has a tall drawing more below in the large view?
+  const endRef = useRef<HTMLDivElement>(null);
+  const [below, setBelow] = useState(false);
+  useEffect(() => {
+    if (!expanded || showCode || !endRef.current) return;
+    const observer = new IntersectionObserver(
+      (entries) => setBelow(!entries.at(-1)!.isIntersecting),
+      { root: cardRef.current },
+    );
+    observer.observe(endRef.current);
+    return () => {
+      observer.disconnect();
+      setBelow(false);
+    };
+  }, [expanded, showCode]);
 
   /** The drawing for a file: always the light look, on white, at its own size. */
   const fileSvg = async (style = '') => {
@@ -286,8 +340,7 @@ const MermaidRenderer = memo(function MermaidRenderer({
     <VisualCard
       title={t('mermaid.title')}
       cardRef={cardRef}
-      // The labels in a drawing are filled with the page's colour.
-      ground="bg-background"
+      isTitled={isTitled}
       // 8px wider on each side than the text, with 8px inside, as a visual is.
       className="-mx-2"
       // In the header of the code, beside its copy button.
@@ -310,15 +363,16 @@ const MermaidRenderer = memo(function MermaidRenderer({
             className={cn(
               'has-[>:focus-visible]:ring-ring/50 rounded-lg has-[>:focus-visible]:ring-3',
               more && !expanded && 'mb-2', // or the text below touches the scrollbar
+              expanded && 'ring-inset', // the scrolling body would cut it
             )}
           >
             <div
               ref={boxRef}
-              onScroll={lookForMore}
+              onScroll={onScroll}
               // On touch the buttons are always there: a tap shows what is under them.
               onClick={() => setInUse(!expanded)}
               // A stop for the arrow keys: Safari's Tab passes a box that only scrolls.
-              {...(more && {
+              {...((more || expanded) && {
                 tabIndex: 0,
                 role: 'group',
                 'aria-label': t('mermaid.title'),
@@ -335,17 +389,23 @@ const MermaidRenderer = memo(function MermaidRenderer({
                 className={cn(
                   'font-sans whitespace-normal [&>svg]:mx-auto [&>svg]:min-w-(--smallest-width)',
                   expanded &&
-                    '[&>svg]:max-w-(--large-width)! [&>svg]:min-w-[min(var(--smallest-width),var(--large-width))]',
+                    '[--diagram-ground:var(--card)] [&>svg]:max-w-(--large-width)! [&>svg]:min-w-[min(var(--smallest-width),var(--large-width))]',
                 )}
               />
             </div>
           </div>
-          {showCode && <div className="px-2 py-3">{fence}</div>}
-          {expanded && (
-            // Fades the bottom edge of the card. At the end of the drawing it lies on the empty space below it.
+          {showCode && (
+            <div data-sheet-text className="px-2 py-3">
+              {fence}
+            </div>
+          )}
+          {/* In sight at the end of the drawing. */}
+          <div ref={endRef} className="-mt-0.5 h-0.5" />
+          {below && (
+            // Fades the bottom edge of the large view.
             <div
               aria-hidden
-              className="from-background pointer-events-none sticky -bottom-4 -mt-2 -mb-4 h-10 bg-linear-to-t to-transparent"
+              className="from-card pointer-events-none sticky bottom-0 -mt-10 h-10 bg-linear-to-t to-transparent"
             />
           )}
         </>
