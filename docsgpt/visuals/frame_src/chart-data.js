@@ -28,6 +28,7 @@ const KIND_ALIASES = {
   doughnut: 'share',
 };
 const MAX_NAMED_SERIES = 8; // there are eight series colours
+const SMALLEST_BAR = 0.005; // of the largest one: about a pixel
 const MAX_NUMBERS = 5000; // drawing more holds the browser for seconds
 
 // A mark on every one of several says nothing, so then none is marked.
@@ -226,6 +227,13 @@ function haveOrder(rows, lang) {
   return rows.every(({ name }) => /^\D{0,6}\d/.test(name) || monthNames.get(lang).has(name.slice(0, 3).toLowerCase()));
 }
 
+// 34 claims next to 41,200 euros: bars that nobody sees. Then the table says more.
+function hasInvisibleSeries({ kind, series }) {
+  if (!['columns', 'bars', 'grouped'].includes(kind)) return false;
+  const sizes = series.map((one) => Math.max(...one.values.map(Math.abs)));
+  return sizes.some((size) => size > 0 && size < Math.max(...sizes) * SMALLEST_BAR);
+}
+
 // Everything a chart needs from its table. Throws when there is nothing to draw, and the table stays on show.
 function chartData(table) {
   let data = readTable(table);
@@ -237,6 +245,7 @@ function chartData(table) {
     else if (data.series.length === 1) data = rowsAsParts(data);
   }
   data = colorSeries(foldSeries(data));
+  if (hasInvisibleSeries(data)) throw new Error('A column is too small to see next to the others');
   if (data.kind === 'columns' && data.series.length > 1) data.kind = 'grouped';
   return { ...data, ordered: haveOrder(data.rows, data.lang) };
 }

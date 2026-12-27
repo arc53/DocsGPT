@@ -367,25 +367,28 @@ function markOverflow() {
   });
 }
 
-// The label a reader sees at a field. Often a slider's is just in front, without a `for`, or the small line of its .stat.
+// The label a reader sees at a field. A slider's is often the small line of its .stat, or just in front without a `for`.
 function labelOf(field) {
   const own = field.closest('label') || field.labels[0];
-  if (own || field.type !== 'range') return own;
+  if (field.type !== 'range') return own;
   const stat = field.closest('.stat');
-  if (stat?.querySelectorAll('input, select, textarea').length === 1) {
-    const line = stat.querySelector(':scope > span');
-    if (line) return line;
-  }
+  const line = stat?.querySelector(':scope > span');
+  if (line && stat.querySelectorAll('input, select, textarea').length === 1) return line;
+  if (own) return own;
   const fields = [...document.querySelectorAll('label, input, select, textarea')];
   const before = fields[fields.indexOf(field) - 1];
   return before?.localName === 'label' && !before.htmlFor ? before : null;
 }
 
-// The words of a label, without the value and the fields in it.
+// The words of a label, without the value and the fields in it, and without a small line about them.
 function labelWords(label) {
   const copy = label.cloneNode(true);
-  copy.querySelectorAll('output, input, select, textarea, button').forEach((element) => element.remove());
-  return trimText(copy.textContent).replace(/\s*[:=]$/, '');
+  const wordsWithout = (parts) => {
+    copy.querySelectorAll(parts).forEach((element) => element.remove());
+    return trimText(copy.textContent).replace(/\s*[:=]$/, '');
+  };
+  const words = wordsWithout('output, input, select, textarea, button');
+  return wordsWithout('small') || words;
 }
 
 // In <label>Days <output>7</output><input></label> the label belongs to the <output>, and the field has no name for a

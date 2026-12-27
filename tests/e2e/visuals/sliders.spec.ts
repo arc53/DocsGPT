@@ -79,6 +79,24 @@ test.describe('a slider the reader moved', () => {
       '12000',
     ],
     [
+      'with its name in a .stat and its number in the label',
+      `<div class=stat><span>Load</span><label>${input}<b>€<i id=out></i></b></label></div>${script('days.oninput = () => (out.textContent = days.value)')}`,
+      'Load',
+      '12000',
+    ],
+    [
+      'with a small line about its ends',
+      `<label><span>Load: €<output id=out></output></span>${input}<small>€0 – €50,000</small></label>${script('days.oninput = () => (out.value = days.value)')}`,
+      'Load',
+      '€12000',
+    ],
+    [
+      'with the unit behind its number',
+      `<label>Load: <output id=out></output> tons${input}</label>${script('days.oninput = () => (out.value = days.value)')}`,
+      'Load',
+      '12000 tons',
+    ],
+    [
       'with its number and its name in one row',
       `<label><div><span>Load</span> <b id=out></b></div>${input}</label>${script('days.oninput = () => (out.textContent = days.value)')}`,
       'Load',

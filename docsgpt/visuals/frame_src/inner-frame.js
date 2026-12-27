@@ -647,14 +647,18 @@ const digitsOf = (text) => text.replace(/\D/g, '');
 const sendSlider = (slider) => {
   const label = labelOf(slider)?.cloneNode(true);
   // The number a label shows is the value, not a part of the name.
-  const words = label?.textContent.trim();
+  const allWords = label?.textContent.trim();
   const isNumber = ({ textContent }) =>
-    digitsOf(textContent) === digitsOf(slider.value) && textContent.trim() !== words;
-  const number = label && [...label.querySelectorAll('*')].find(isNumber);
-  const shown = number?.textContent;
+    digitsOf(textContent) === digitsOf(slider.value) && textContent.trim() !== allWords;
+  // The innermost one: around it can stand the name too.
+  const number = label && [...label.querySelectorAll('*')].filter(isNumber).at(-1);
+  let shown = number?.textContent;
   number?.remove();
-  const name = label ? labelWords(label) : slider.getAttribute('aria-label');
+  let name = label ? labelWords(label) : slider.getAttribute('aria-label');
   if (!name) return;
+  // "Term: 26 months": what is left behind the colon is the unit.
+  const [, words, unit] = (number && name.match(/^(.*[^\s:=])\s*[:=]\s*(\S{1,7})$/)) || [];
+  if (unit) [name, shown] = [words, /^\p{Sc}$/u.test(unit) ? unit + shown.trim() : `${shown.trim()} ${unit}`];
   if (!sliderNumbers.has(slider)) sliderNumbers.set(slider, movedSliders++);
   // A finger moves a slider without giving the frame the focus.
   if (!hasFocus(document) && activationIsActive(activation)) focusFrame(window);

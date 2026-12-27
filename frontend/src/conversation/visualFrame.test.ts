@@ -192,6 +192,22 @@ describe('chart data', () => {
     expect(data.ordered).toBe(true);
   });
 
+  it('stays a table when one column would be too small to see', () => {
+    const claims = (kind: string, count: number) =>
+      table(
+        kind,
+        ['Status', 'Claims', 'Amount (EUR)'],
+        ['Paid', count, '41,200'],
+        ['Open', 0, '18,900'],
+      );
+    expect(() => read(claims('grouped', 34))).toThrow('too small');
+    expect(() => read(claims('columns', 34))).toThrow('too small');
+    expect(read(claims('grouped', 900)).series).toHaveLength(2);
+    // Nothing at all is an answer too, and in a sum a small part is part of it.
+    expect(read(claims('grouped', 0)).series).toHaveLength(2);
+    expect(read(claims('stacked', 34)).series).toHaveLength(2);
+  });
+
   it.each([
     ['2025, 2026', ['2025', '2026', 'Change'], [3, 5, '+2'], [6, 4, '−2']],
     ['A, B, C', ['A', 'B', 'C'], [3, 5, 2], [6, 7, 1]],
