@@ -169,9 +169,12 @@ const reportField = () => {
   if (!reportedField) send('blocked', { what: 'field' });
   reportedField = true;
 };
+const removedFields = new WeakSet(); // their labels go later, see removeLabels
+const remember = saved(WeakSet.prototype.add);
 const removeField = (field) => {
   removeElement(field);
   reportField();
+  remember(removedFields, field);
 };
 // All shadow roots of the page. Not an array: the visual can change what writing to an array does.
 const shadowRoots = Object.create(null);
@@ -318,6 +321,8 @@ const cancelLostPress = () => {
 // before it starts.
 const OPENS = /^(mousedown|(aux)?click|key(down|press|up)|DOMActivate)$/;
 const parentOf = savedGetterOrNull(Node.prototype, 'parentNode');
+const previousOf = savedGetter(Node.prototype, 'previousSibling');
+const rootOf = saved(Node.prototype.getRootNode);
 const hostOf = savedGetterOrNull(ShadowRoot.prototype, 'host');
 const slotOf = savedGetterOrNull(Element.prototype, 'assignedSlot');
 const slotOfText = savedGetterOrNull(Text.prototype, 'assignedSlot');
@@ -678,6 +683,53 @@ addEventListener(
   true,
 );
 
+// ---------- What only served a removed field goes with it: its label and, before the scripts run, a wrapper with nothing
+// left in it. This is for the looks and no guard. So it runs after the fields are gone, and what may be more than a label
+// stays.
+
+const MORE_THAN_WORDS =
+  'input, select, textarea, button, output, meter, progress, table, img, svg, canvas, video, a, [id], [contenteditable]';
+const AMOUNT = /\p{Sc}\s?\d|\d\s?[\p{Sc}%]/u;
+const isOnlyWords = (label) =>
+  !label.querySelector(MORE_THAN_WORDS) &&
+  !AMOUNT.test(label.textContent) &&
+  ![...label.querySelectorAll('*')].some(({ textContent }) => /\d/.test(textContent) && !/\p{L}/u.test(textContent));
+const WRAPPER = ':is(div, p, span, li, section, fieldset):not([id])'; // one with an id is for a script to fill
+const isEmpty = (element) =>
+  !element.shadowRoot && !element.querySelector(':not(br)') && !/\S/.test(element.textContent);
+const removeIfEmpty = (element) => {
+  if (!nameOf(element) || !matches(element, WRAPPER) || !isEmpty(element)) return;
+  const parent = parentOf(element);
+  removeElement(element);
+  removeIfEmpty(parent);
+};
+const isGap = (node) => nameOf(node) === 'br' || (node.nodeType === Node.TEXT_NODE && !/\S/.test(node.data));
+
+/**
+ * `changes` are the records of a MutationObserver: a removed field no longer knows where it was. Later on an empty
+ * wrapper stays: it can be where a script puts what it draws next.
+ */
+const removeLabels = (changes, withWrappers = false) => {
+  for (const { target, previousSibling, removedNodes } of changes)
+    for (const field of removedNodes) {
+      if (!removedFields.has(field)) continue;
+      const labels = [];
+      if (field.id) labels.push(...rootOf(target).querySelectorAll(`label[for="${CSS.escape(field.id)}"]`));
+      for (let node = target; node; node = parentOf(node)) if (isLabel(node)) labels.push(node);
+      let before = previousSibling;
+      while (before && isGap(before)) before = previousOf(before);
+      if (before && isLabel(before) && !before.htmlFor && !before.nextElementSibling?.matches('input, select, textarea'))
+        labels.push(before);
+      for (const label of labels) {
+        if (label.control || !isOnlyWords(label)) continue;
+        const parent = parentOf(label);
+        removeElement(label);
+        if (withWrappers) removeIfEmpty(parent);
+      }
+      if (withWrappers) removeIfEmpty(target);
+    }
+};
+
 // ---------- The visual's page
 
 const sentPage = document.getElementById('page');
@@ -694,7 +746,11 @@ const removeBanned = (tree) => {
   tree.querySelectorAll('template').forEach(({ content }) => content && removeBanned(content));
 };
 removeBanned(page);
+const fieldWatcher = new PageObserver(() => {});
+fieldWatcher.observe(page, { childList: true, subtree: true });
 page.querySelectorAll(SECRET_FIELDS).forEach(removeField);
+removeLabels(fieldWatcher.takeRecords(), true);
+fieldWatcher.disconnect();
 page.querySelectorAll('input,textarea,select,form').forEach((element) => element.setAttribute('autocomplete', 'off'));
 // The frame is as tall as the page, so 100vh would mean "as tall as myself": the page would grow for ever or stay flat.
 const fixViewportHeights = (css) =>
@@ -780,6 +836,7 @@ const treeWatcher = new PageObserver((changes) => {
     for (const node of addedNodes)
       if (node.nodeType === Node.ELEMENT_NODE)
         for (const element of [node, ...node.querySelectorAll('*')]) adoptElement(element);
+  removeLabels(changes);
 });
 function watchTree(tree) {
   observe(treeWatcher, tree, {
@@ -877,6 +934,7 @@ sizeObserver.observe(root);
 sizeObserver.observe(document.body);
 
 const isDrawn = () =>
+  reportedField || // the app then says so, also when that was all
   /\S/.test(document.body.innerText) ||
   [...document.body.querySelectorAll('svg,canvas,img,video,button,input,meter,progress')].some(
     (element) => element.getBoundingClientRect().height > 0,

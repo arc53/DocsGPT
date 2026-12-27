@@ -172,9 +172,155 @@ test.describe('fields a visual may not have', () => {
       expect(left).toBe(0);
     });
 
+  /** What is on the page after "x", without scripts. */
+  const rest = (app: App) =>
+    app.frame.evaluate(() => {
+      const copy = document.body.cloneNode(true) as HTMLElement;
+      copy.querySelectorAll('script').forEach((element) => element.remove());
+      return copy.innerHTML.replace(/\s+/g, ' ').trim().replace('<p>x</p>', '');
+    });
+  const PASSWORD = '<label>Your password <input type=password></label>';
+  // Each is a page, and what is left of it.
+  const LABELS: Record<string, [string, string]> = {
+    'around it': [PASSWORD, ''],
+    'around it, with a hint': [
+      '<label><b>File</b><br><input type=file><small>At most 5 MB</small></label>',
+      '',
+    ],
+    'that names it': [
+      '<label for=c>Card</label><i>or</i><input id=c autocomplete=cc-number>',
+      '<i>or</i>',
+    ],
+    'just before it': ['<label>Password</label> <input type=password>', ''],
+    'in wrappers of their own': [
+      '<div class="grid"><div><label for=p>Password</label><p><input id=p type=password><br></p></div><div>Fee</div></div>',
+      '<div class="grid"><div>Fee</div></div>',
+    ],
+    'of two fields': [
+      '<label>Card <input autocomplete=cc-number><input autocomplete=cc-csc></label>',
+      '',
+    ],
+    'made by a script': [
+      script(`document.body.insertAdjacentHTML('beforeend', '${PASSWORD}')`),
+      '',
+    ],
+  };
+  const NOT_ONLY_ITS_LABEL: Record<string, [string, string]> = {
+    'has another field': [
+      '<label>Name <input type=password><select></select></label>',
+      '<label>Name <select autocomplete="off"></select></label>',
+    ],
+    'has a value': [
+      '<label>Fee <output>7</output><input type=password></label>',
+      '<label>Fee <output>7</output></label>',
+    ],
+    'has an amount': [
+      '<label>You owe €420 <input type=password></label>',
+      '<label>You owe €420 </label>',
+    ],
+    'has a number of its own': [
+      '<label>Days <b>14</b><input type=password></label>',
+      '<label>Days <b>14</b></label>',
+    ],
+    'has a part a script may fill': [
+      '<label>Days <b id=b></b><input type=password></label>',
+      '<label>Days <b id="b"></b></label>',
+    ],
+    'names a field that stays': [
+      '<label for=a>Name</label><input type=password><input id=a>',
+      '<label for="a">Name</label><input id="a" autocomplete="off">',
+    ],
+    'stands before a field that stays': [
+      '<label>Name</label><input type=password><input>',
+      '<label>Name</label><input autocomplete="off">',
+    ],
+    'is text beside it': [
+      '<p>Write to us <input type=file></p>',
+      '<p>Write to us </p>',
+    ],
+    'is a wrapper with an id': [
+      `<div id="d">${PASSWORD}</div>`,
+      '<div id="d"></div>',
+    ],
+    'is a wrapper with a drawing': [
+      `<div>${PASSWORD}<svg></svg></div>`,
+      '<div><svg></svg></div>',
+    ],
+  };
+  for (const [name, [html, left]] of Object.entries(LABELS))
+    for (const scripts of name.includes('script') ? [true] : [true, false])
+      test(`the label goes with the field: ${name}, scripts ${scripts ? 'on' : 'off'}`, async ({
+        app,
+      }) => {
+        await app.show(`<p>x</p>${html}`, { scripts });
+        await expect.poll(() => rest(app)).toBe(left);
+        expect(await app.events()).toEqual([['field']]);
+      });
+  for (const [name, [html, left]] of Object.entries(NOT_ONLY_ITS_LABEL))
+    test(`what stands at a removed field stays when it ${name}`, async ({
+      app,
+    }) => {
+      await app.show(`<p>x</p>${html}`);
+      expect(await rest(app)).toBe(left);
+      await app.show(
+        `<p>x</p>${script(`document.body.insertAdjacentHTML('beforeend', ${JSON.stringify(html)})`)}`,
+      );
+      await expect(
+        app.frame.locator('[type=password], [type=file]'),
+      ).toHaveCount(0);
+      expect(await rest(app)).toBe(left.replaceAll(' autocomplete="off"', ''));
+    });
+
+  test('a script can still draw where a field and its label were', async ({
+    app,
+  }) => {
+    await app.show(
+      `<p>x</p><div class=out></div>${script(
+        `const out = document.querySelector('.out'); out.innerHTML = '${PASSWORD}'; setTimeout(() => out.append('4'), 300)`,
+      )}`,
+    );
+    await expect.poll(() => rest(app)).toBe('<div class="out">4</div>');
+  });
+
+  test('a page that was only such a field is drawn, not failed', async ({
+    app,
+  }) => {
+    await app.show(PASSWORD);
+    expect(await app.page.evaluate(() => window.events)).toEqual([
+      ['loading'],
+      ['field'],
+      ['ready'],
+    ]);
+  });
+
+  test('every field goes, whatever the names in its form are', async ({
+    app,
+  }) => {
+    const names = await app.page.evaluate(() =>
+      [Node, Element, HTMLElement].flatMap(({ prototype }) =>
+        Object.getOwnPropertyNames(prototype),
+      ),
+    );
+    const fields = names
+      .map(
+        (name) => `<label>${name} <input type=password name=${name}></label>`,
+      )
+      .join('');
+    for (const page of [
+      `<form>${fields}</form>`,
+      script(
+        `document.body.insertAdjacentHTML('beforeend', '<form>${fields}</form>')`,
+      ),
+    ]) {
+      await app.show(`<p>x</p>${page}`);
+      await expect(app.frame.locator('input, label')).toHaveCount(0);
+    }
+  });
+
   const DOTS = 'style="-webkit-text-security: disc; display: inline-block"';
   const DOTTED: Record<string, string> = {
     'in a field': `<input class=dots ${DOTS}>`,
+    'in a field with a label': `<label>Code <input class=dots ${DOTS}></label>`,
     'in editable text': `<p contenteditable class=dots ${DOTS}>x</p>`,
     'in a part of editable text': `<p contenteditable>Password <span class=dots ${DOTS}>&nbsp;</span></p>`,
     'in a part that is no HTML': `<p contenteditable id=p></p>${script(
@@ -194,7 +340,7 @@ test.describe('fields a visual may not have', () => {
       await app.show(`<p>x</p>${html}`);
       await app.frame.locator('.dots').click();
       await app.page.keyboard.press('a');
-      await expect(app.frame.locator('.dots')).toHaveCount(0);
+      await expect(app.frame.locator('.dots, label')).toHaveCount(0);
       await expect.poll(() => app.events()).toContainEqual(['field']);
     });
 

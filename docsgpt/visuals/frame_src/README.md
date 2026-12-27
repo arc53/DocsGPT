@@ -53,7 +53,7 @@ told about must keep working.
 | Go to another address, or take the app's page there | `frame-src 'none'` in the outer frame, the sandbox |
 | Take the reader back in the history | The history methods are switched off |
 | Open a link, a window or a download | The sandbox. Links are shown as text with the address next to it, and a click that a script makes on one is cancelled before it starts: Safari connects to a link's host before the sandbox stops the new window. A video can't go into a window of its own |
-| Have a field that the browser takes for a password, a card, a code or a file | Such fields are removed, also when a script makes them later, and so are fields whose text the browser shows as dots. No field can become a file field, and no script can click one |
+| Have a field that the browser takes for a password, a card, a code or a file | Such fields are removed, also when a script makes them later, and so are fields whose text the browser shows as dots. No field can become a file field, and no script can click one. The label of a removed field goes too: this is for the looks only |
 | Read or fill the clipboard | The clipboard interface is removed. The reader can still copy text |
 | Put a formula into a downloaded CSV file | It sends cells, not a file. `visualMessages.ts` writes the file, each cell in quotes, and an apostrophe before what a spreadsheet would run |
 | Take the keyboard or move the chat by itself | Focus and scrolling need a press of the reader in the visual, just before, and that the reader is still there. What `inner-frame.js` can't prevent `visualHost.ts` undoes: it gives the keyboard back to the message box |
