@@ -33,7 +33,20 @@ vi.mock('../../components/MessageInput', () => ({
   },
 }));
 vi.mock('../../conversation/ConversationBubble', () => ({
-  default: ({ message }: { message: string }) => <div>{message}</div>,
+  default: ({
+    type,
+    message,
+    error,
+  }: {
+    type: string;
+    message: string;
+    error?: string;
+  }) => (
+    <div data-type={type}>
+      {message}
+      {error}
+    </div>
+  ),
 }));
 
 vi.mock('./workflowPreviewSlice', async (importOriginal) => ({
@@ -302,6 +315,19 @@ describe('WorkflowPreview starters', () => {
     expect(container.textContent).toContain(
       'conversation.errors.workflowLoopModelUnavailable',
     );
+  });
+
+  it('shows an error after a part of the answer in the same bubble', async () => {
+    redux.values.set(selectWorkflowPreviewQueries, [
+      { prompt: 'Review', response: 'First item', error: 'Broken.' },
+    ]);
+    await renderPreview();
+    const bubbles = [...container.querySelectorAll('[data-type]')];
+    expect(bubbles.map((bubble) => bubble.getAttribute('data-type'))).toEqual([
+      'QUESTION',
+      'ANSWER',
+    ]);
+    expect(bubbles[1].textContent).toBe('First itemBroken.');
   });
 
   it.each([

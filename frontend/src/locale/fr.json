@@ -1879,6 +1879,7 @@
       "removeDislike": "Retirer le je n’aime pas",
       "removeLike": "Retirer le j’aime"
     },
+    "incompleteTitle": "La réponse est incomplète",
     "inlineSteps": {
       "arguments": "Arguments",
       "code": "Code",

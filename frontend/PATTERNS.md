@@ -468,6 +468,10 @@ text` with `tone="current"`, no icon; see DESIGN.md › Alert): the bubble's
 `errorAction` puts it in the message's paragraph, so it is inline content,
 and once the files are accepted it gives way to the "Ask again when they're
 ready" status.
+When a part of the answer (text or a visual) is there, the same block stands
+below that part in the answer's own bubble, titled `conversation.incompleteTitle`,
+and the turn has one action row under it: Retry, then the answer's own actions.
+Copy is then the answer's, without the error.
 An answer its user stopped before it wrote anything (`error_code: "stopped"`)
 is the same block as a note, `Alert variant="info" role="note"` titled
 `conversation.stoppedTitle`, with the same Retry and Copy: nothing failed.

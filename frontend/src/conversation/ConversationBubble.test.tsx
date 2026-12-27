@@ -1230,6 +1230,42 @@ describe('ConversationBubble', () => {
     expect(detail.querySelector('p')).toBeNull();
   });
 
+  it('says that an answer is not complete below its part, with one row of actions', async () => {
+    await render(
+      <ConversationBubble
+        type="ANSWER"
+        message="Half an ans"
+        error="The model has reached its usage limit."
+        errorCode="model_limit"
+        errorAction={<button type="button">fix</button>}
+        retryBtn={<button type="button" aria-label="retry" />}
+      />,
+    );
+    const alert = container.querySelector<HTMLElement>('[role="alert"]')!;
+    expect(alert.textContent).toBe(
+      `${tr('conversation.incompleteTitle')}The model has reached its usage limit. fix`,
+    );
+    expect(tr('conversation.incompleteTitle')).toBe(
+      "The answer isn't complete",
+    );
+    const text = container.textContent!;
+    expect(text.indexOf('Half an ans')).toBeLessThan(
+      text.indexOf(alert.textContent!),
+    );
+    const row = [...container.querySelectorAll('button[aria-label]')];
+    expect(row.map((button) => button.getAttribute('aria-label'))).toEqual([
+      'retry',
+      tr('conversation.copy'),
+    ]);
+    expect(
+      alert.compareDocumentPosition(row[0]) & Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    // Copy is the answer's: the reader wants what the model wrote.
+    copied.mockClear();
+    await act(async () => (row[1] as HTMLButtonElement).click());
+    expect(copied).toHaveBeenCalledWith('Half an ans');
+  });
+
   it('shows an answer the user stopped as a note, not a failure', async () => {
     const stopped = 'You stopped this answer before it wrote anything.';
     await render(

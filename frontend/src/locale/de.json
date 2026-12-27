@@ -1828,6 +1828,7 @@
       "removeDislike": "„Gefällt mir nicht“ entfernen",
       "removeLike": "„Gefällt mir“ entfernen"
     },
+    "incompleteTitle": "Die Antwort ist nicht vollständig",
     "inlineSteps": {
       "arguments": "Argumente",
       "code": "Code",

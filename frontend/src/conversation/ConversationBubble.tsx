@@ -134,9 +134,11 @@ const ConversationBubble = forwardRef<
     personRequestMode?: 'chat' | 'outside';
     research?: ResearchState;
     retryBtn?: React.ReactElement;
+    /** What stopped an ANSWER half way, shown below the part that is there. */
+    error?: string;
     /**
-     * Why an ERROR turn failed, when the backend says. Its presence marks
-     * ``message`` as curated text for the user rather than a raw exception.
+     * Why the turn failed, when the backend says. Its presence marks the
+     * error as curated text for the user rather than a raw exception.
      */
     errorCode?: string;
     /**
@@ -203,6 +205,7 @@ const ConversationBubble = forwardRef<
     personRequestMode = 'chat',
     research,
     retryBtn,
+    error,
     errorCode,
     errorAction,
     questionNumber,
@@ -479,6 +482,7 @@ const ConversationBubble = forwardRef<
       type === 'ERROR' ||
       sources?.length === 0
     );
+    const failure = type === 'ERROR' ? message : error;
     bubble = (
       <div
         ref={ref}
@@ -648,42 +652,7 @@ const ConversationBubble = forwardRef<
             }
           />
         )}
-        {type === 'ERROR' ? (
-          message && (
-            // On the answer's ml-6 text column. Without a code the backend's
-            // error is often a raw provider exception, so it is mono detail
-            // under a readable title; a curated error (it has a code) is
-            // written for the user and reads as prose.
-            // An answer its user stopped is a note: nothing went wrong.
-            <div className="animate-in fade-in slide-in-from-bottom-1.5 mr-5 ml-6 self-stretch duration-260 ease-out motion-reduce:animate-none">
-              <Alert
-                variant={errorCode === 'stopped' ? 'info' : 'destructive'}
-                {...(errorCode === 'stopped' && { role: 'note' })}
-              >
-                <AlertTitle>
-                  {errorCode === 'stopped'
-                    ? t('conversation.stoppedTitle')
-                    : t('conversation.failedTitle')}
-                </AlertTitle>
-                <AlertDescription>
-                  {/* A div, not a <p>: the fix's busy spinner is a block
-                      element. leading-relaxed is what a <p> here gets. */}
-                  <div
-                    className={cn(
-                      'leading-relaxed wrap-break-word whitespace-pre-wrap',
-                      !errorCode && 'font-mono text-xs',
-                    )}
-                  >
-                    {message}
-                    {/* A fix (Add to Knowledge) is a link at the end of
-                        the message, in the Alert's colour. */}
-                    {errorAction && <> {errorAction}</>}
-                  </div>
-                </AlertDescription>
-              </Alert>
-            </div>
-          )
-        ) : (
+        {type === 'ANSWER' && (
           <AnswerFlow
             message={message}
             thought={thought}
@@ -787,6 +756,47 @@ const ConversationBubble = forwardRef<
             className="mr-5 ml-6"
           />
         )}
+        {failure && (
+          // On the answer's ml-6 text column. Without a code the backend's
+          // error is often a raw provider exception, so it is mono detail
+          // under a readable title; a curated error (it has a code) is
+          // written for the user and reads as prose.
+          // An answer its user stopped is a note: nothing went wrong.
+          <div
+            className={cn(
+              'animate-in fade-in slide-in-from-bottom-1.5 mr-5 ml-6 self-stretch duration-260 ease-out motion-reduce:animate-none',
+              type === 'ANSWER' && 'mt-4',
+            )}
+          >
+            <Alert
+              variant={errorCode === 'stopped' ? 'info' : 'destructive'}
+              {...(errorCode === 'stopped' && { role: 'note' })}
+            >
+              <AlertTitle>
+                {errorCode === 'stopped'
+                  ? t('conversation.stoppedTitle')
+                  : type === 'ERROR'
+                    ? t('conversation.failedTitle')
+                    : t('conversation.incompleteTitle')}
+              </AlertTitle>
+              <AlertDescription>
+                {/* A div, not a <p>: the fix's busy spinner is a block
+                    element. leading-relaxed is what a <p> here gets. */}
+                <div
+                  className={cn(
+                    'leading-relaxed wrap-break-word whitespace-pre-wrap',
+                    !errorCode && 'font-mono text-xs',
+                  )}
+                >
+                  {failure}
+                  {/* A fix (Add to Knowledge) is a link at the end of
+                      the message, in the Alert's colour. */}
+                  {errorAction && <> {errorAction}</>}
+                </div>
+              </AlertDescription>
+            </Alert>
+          </div>
+        )}
         {/* Not drawn while streaming: an empty row's margins made the end of
             the stream shrink the turn, which jolts the chat scroll. */}
         {(message || showsVisual) && (type === 'ERROR' || !isStreaming) && (
@@ -806,6 +816,7 @@ const ConversationBubble = forwardRef<
               <>
                 {!isStreaming && (
                   <>
+                    {retryBtn}
                     <div className="relative block items-center justify-center">
                       <CopyButton
                         textToCopy={

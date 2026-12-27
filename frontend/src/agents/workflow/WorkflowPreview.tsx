@@ -888,6 +888,14 @@ export default function WorkflowPreview({
                             !!query.workflowRunId ||
                             hasAnswerBubble ||
                             !!query.error;
+                          const errorText =
+                            query.error &&
+                            curatedErrorText(
+                              t,
+                              query.error,
+                              query.errorCode,
+                              query.errorParams,
+                            );
 
                           return (
                             <Fragment key={index}>
@@ -941,6 +949,10 @@ export default function WorkflowPreview({
                                     <ConversationBubble
                                       className="mb-7"
                                       message={query.response}
+                                      error={
+                                        query.response ? errorText : undefined
+                                      }
+                                      errorCode={query.errorCode}
                                       type="ANSWER"
                                       thought={
                                         shouldShowThought
@@ -962,16 +974,12 @@ export default function WorkflowPreview({
                                     />
                                   )}
 
-                                  {/* Error bubble */}
-                                  {query.error && (
+                                  {/* Error bubble: after a part of the
+                                    answer, the answer's own says it. */}
+                                  {errorText && !query.response && (
                                     <ConversationBubble
                                       className="mb-7"
-                                      message={curatedErrorText(
-                                        t,
-                                        query.error,
-                                        query.errorCode,
-                                        query.errorParams,
-                                      )}
+                                      message={errorText}
                                       errorCode={query.errorCode}
                                       type="ERROR"
                                     />

@@ -8,6 +8,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('./ConversationBubble', () => ({
   default: ({
     message,
+    error,
     retryBtn,
     errorCode,
     errorAction,
@@ -26,6 +27,7 @@ vi.mock('./ConversationBubble', () => ({
     personRequest?: { title: string };
     personRequestMode?: string;
     message?: string;
+    error?: string;
     retryBtn?: React.ReactNode;
     errorCode?: string;
     errorAction?: React.ReactNode;
@@ -43,6 +45,7 @@ vi.mock('./ConversationBubble', () => ({
     >
       {personRequest && <span>{personRequest.title}</span>}
       {message}
+      {error}
       {retryBtn}
       {errorAction}
       {research?.plan?.map((step) => (
@@ -919,6 +922,46 @@ describe('ConversationMessages', () => {
       expect(
         container.querySelector('[aria-label="conversation.retry"]'),
       ).not.toBeNull();
+    });
+
+    const drawn = {
+      call_id: 'v',
+      tool_name: 'show_visual',
+      action_name: 'show_visual',
+      arguments: {},
+      status: 'completed',
+      visual: { id: 'v1', title: 'Fees' },
+    } as const;
+    const bubbles = () =>
+      [...container.querySelectorAll<HTMLElement>('[data-type]')]
+        .map((bubble) => bubble.dataset.type)
+        .slice(1);
+
+    it.each([
+      ['connection_lost', cut({ errorCode: 'connection_lost' })],
+      ['time_limit', cut({ errorCode: 'time_limit' })],
+      ['a failed workflow', cut({ workflow_run_id: 'run-1' })],
+      [
+        'model_limit, with only a chart',
+        cut({ response: '', errorCode: 'model_limit', tool_calls: [drawn] }),
+      ],
+    ])('shows the part and what stopped it as one answer: %s', (_, query) => {
+      render([query]);
+      expect(bubbles()).toEqual(['ANSWER']);
+      expect(
+        container.querySelectorAll('[aria-label="conversation.retry"]'),
+      ).toHaveLength(1);
+    });
+
+    it('is a failed answer while only its steps are there', () => {
+      render([
+        cut({
+          response: '',
+          errorCode: 'time_limit',
+          tool_calls: [{ ...drawn, tool_name: 'search', visual: undefined }],
+        }),
+      ]);
+      expect(bubbles()).toEqual(['ANSWER', 'ERROR']);
     });
 
     it('shows no empty bubble when nothing had arrived', () => {

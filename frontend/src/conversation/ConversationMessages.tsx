@@ -543,6 +543,30 @@ export default function ConversationMessages({
         Boolean(query.workflow?.steps.length) ||
         waitingQuestions ||
         waitingApprovals;
+      // With a part of the answer there, its bubble says what stopped it;
+      // steps alone are no answer.
+      const isCutShort =
+        showPartial &&
+        (Boolean(partialResponse) || hasVisual(query.tool_calls));
+      const failure = {
+        errorCode: query.errorCode,
+        retryBtn: retryButton,
+        errorAction: knowledgeFiles ? (
+          <AddToKnowledgeAction
+            files={knowledgeFiles}
+            onAdded={() => onKnowledgeAdded?.(index)}
+          />
+        ) : query.errorCode === 'workspace_mismatch' ? (
+          <WorkspaceMismatchAction agentId={agentId} />
+        ) : undefined,
+      };
+      const errorText = curatedErrorText(
+        t,
+        query.error,
+        query.errorCode,
+        query.errorParams,
+        { offersKnowledge: Boolean(knowledgeFiles) },
+      );
       return (
         <Fragment key={`${index}-ERROR`}>
           {showPartial ? (
@@ -566,31 +590,17 @@ export default function ConversationMessages({
               agentId={agentId}
               messageId={query.messageId}
               isStreaming={false}
+              {...(isCutShort && { error: errorText, ...failure })}
             />
           ) : null}
-          <ConversationBubble
-            className={bubbleMargin}
-            message={curatedErrorText(
-              t,
-              query.error,
-              query.errorCode,
-              query.errorParams,
-              { offersKnowledge: Boolean(knowledgeFiles) },
-            )}
-            type="ERROR"
-            retryBtn={retryButton}
-            errorCode={query.errorCode}
-            errorAction={
-              knowledgeFiles ? (
-                <AddToKnowledgeAction
-                  files={knowledgeFiles}
-                  onAdded={() => onKnowledgeAdded?.(index)}
-                />
-              ) : query.errorCode === 'workspace_mismatch' ? (
-                <WorkspaceMismatchAction agentId={agentId} />
-              ) : undefined
-            }
-          />
+          {!isCutShort && (
+            <ConversationBubble
+              className={bubbleMargin}
+              message={errorText}
+              type="ERROR"
+              {...failure}
+            />
+          )}
         </Fragment>
       );
     }

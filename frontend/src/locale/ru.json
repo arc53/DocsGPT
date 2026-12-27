@@ -1930,6 +1930,7 @@
       "removeDislike": "Убрать отметку «Не нравится»",
       "removeLike": "Убрать отметку «Нравится»"
     },
+    "incompleteTitle": "Ответ не завершён",
     "inlineSteps": {
       "arguments": "Аргументы",
       "code": "Код",
