@@ -61,23 +61,29 @@ const hasWord = (text, word) => text.split(/[^\p{L}\p{Sc}%‰％.]+/u).includes(
 
 // The cells of a table for a file, row by row. A number is written plainly whatever the language of the table, with the
 // value the chart has. A currency or a percent sign that a column shares goes into its heading, so that the cells stay
-// numbers. Any other cell is as the table writes it.
+// numbers. Any other cell, and the first of each row, which is its name, is as the table writes it.
 function plainRows(table) {
   const { head, separators } = tableParts(table);
   const rows = [...table.rows];
   const texts = rows.map((row) => [...row.cells].map((cell) => trimText(cell.textContent)));
   const numbers = rows.map((row, i) =>
-    texts[i].map((text) => (row === head || row.closest('thead') ? null : plainNumber(text, separators))),
+    texts[i].map((text, column) =>
+      !column || row === head || row.closest('thead') ? null : plainNumber(text, separators),
+    ),
   );
-  // Under a heading that spans columns the others don't stand above their cells.
-  const names = head && [...head.cells].every((cell) => cell.colSpan === 1) ? texts[rows.indexOf(head)] : [];
+  // Beside a cell that spans columns or rows the others don't stand under their headings.
+  const isAligned = ({ cells }) =>
+    cells.length === head?.cells.length && [...cells].every((cell) => cell.colSpan === 1 && cell.rowSpan === 1);
+  const aligned = rows.map(isAligned);
+  const names = head && isAligned(head) ? texts[rows.indexOf(head)] : [];
   const units = names.map((_, column) => {
-    const found = new Set(numbers.map((row) => row[column]?.unit).filter((unit) => unit !== undefined));
+    const cells = numbers.filter((_, i) => aligned[i]).map((row) => row[column]);
+    const found = new Set(cells.filter(Boolean).map((number) => number.unit));
     return found.size === 1 ? [...found][0] : '';
   });
   return rows.map((row, i) =>
     texts[i].map((text, column) => {
-      const unit = units[column];
+      const unit = aligned[i] && units[column];
       if (row === head) return unit && !hasWord(text, unit) ? `${text} (${unit})`.trim() : text;
       const number = numbers[i][column];
       if (!number) return text;

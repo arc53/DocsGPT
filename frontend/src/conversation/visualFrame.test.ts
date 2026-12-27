@@ -146,6 +146,9 @@ describe('numbers in a table', () => {
     [['.5%'], 'en', [0.5]],
     [['100', '1.5'], 'en', [100, 1.5]],
     [['12.05.2026', '4,500'], 'en', [12052026, 4500]],
+    [['12.05.2026', '4.512', '3.278'], 'en', [12052026, 4512, 3278]],
+    [['192.168.100.200', '4,500'], 'en', [192168100200, 4500]],
+    [['(5%)', '(120) €'], 'en', [-5, -120]],
     [[`5 ${'words '.repeat(20)}`, '3'], 'en', [null, 3]],
   ])('reads %j in %s', (cells, lang, values) => {
     const separators = frame.numberSeparators(cells, lang);
@@ -324,6 +327,10 @@ describe('the rows of a CSV file', () => {
       ['-12.5', '-3', '-1200', '+1100'],
     ],
     ['en', ['.5', '0', '0.125'], ['0.5', '0', '0.125']],
+    ['en', ['1 234 567', '4 500'], ['1234567', '4500']],
+    ['fr', ['800 555 123'], ['800555123']],
+    ['de', ['1.200.500.000', '1.234.567'], ['1200500000', '1234567']],
+    ['en', ['4.512', '12.05.2026'], ['4512', '12.05.2026']],
   ])('writes the numbers of a table in %s plainly: %j', (lang, cells, plain) =>
     expect(column(lang, 'Fee', ...cells)).toEqual(['Fee', ...plain]),
   );
@@ -345,6 +352,12 @@ describe('the rows of a CSV file', () => {
     '~4,500',
     '1)',
     'INV 1001',
+    '192.168.100.200',
+    '10.20.30.100',
+    '10.0.0.1',
+    '1.10.100',
+    '800 555 123',
+    '+49 170 123 456',
     '—',
     '',
   ])('leaves %j as it is written', (cell) => {
@@ -362,6 +375,25 @@ describe('the rows of a CSV file', () => {
     expect(rows[1]).toEqual([cell, '4500']);
   });
 
+  it.each(['4,500', '1.200', '2,026', '€5'])(
+    'leaves the name of a row as it is written: %j',
+    (name) =>
+      expect(
+        frame.plainRows(
+          tableOf(
+            [
+              ['Plan', 'Fee'],
+              [name, '4,500'],
+            ],
+            'en',
+          ),
+        ),
+      ).toEqual([
+        ['Plan', 'Fee'],
+        [name, '4500'],
+      ]),
+  );
+
   it.each<[string, string, string[], string[]]>([
     ['en', 'Fee', ['EUR 4,500', 'EUR 900'], ['Fee (EUR)', '4500', '900']],
     ['de', 'Gebühr', ['4.500 €', '−900 €'], ['Gebühr (€)', '4500', '-900']],
@@ -369,6 +401,10 @@ describe('the rows of a CSV file', () => {
     ['en', 'Fee, EUR', ['EUR 4,500', '—'], ['Fee, EUR', '4500', '—']],
     ['en', '', ['€5', '€6'], ['(€)', '5', '6']],
     ['sv', 'Skrot', ['4 500 kr'], ['Skrot (kr)', '4500']],
+    ['da', 'Gebyr', ['4.500 kr.', '900 kr.'], ['Gebyr (kr.)', '4500', '900']],
+    ['ru', 'Цена', ['1 234 р.'], ['Цена (р.)', '1234']],
+    ['en', 'Share', ['(5%)', '12%'], ['Share (%)', '-5', '12']],
+    ['en', 'Fee', ['(120) €', '(€5)'], ['Fee (€)', '-120', '-5']],
     // One heading can't name them.
     ['en', 'Fee', ['€4,500', '$-3,200', '7'], ['Fee', '€4500', '$-3200', '7']],
   ])(
@@ -391,6 +427,35 @@ describe('the rows of a CSV file', () => {
       ['Jan', '€4500', '€1200'],
       ['Jan', '€4500', '€1200', '38%'],
     ]);
+  });
+
+  it.each([
+    [
+      'a total over two columns',
+      '<tr><th>Lane<th>Carrier<th>Fee<tr><td>A<td>Baltic<td>€4,500<tfoot><tr><td colspan=2>Total<td>€7,500',
+      [
+        ['Lane', 'Carrier', 'Fee (€)'],
+        ['A', 'Baltic', '4500'],
+        ['Total', '€7500'],
+      ],
+    ],
+    [
+      'a name over two rows',
+      '<tr><th>Quarter<th>Month<th>Fee<tr><td rowspan=2>Q1<td>Jan<td>€4,500<tr><td>Feb<td>€900',
+      [
+        ['Quarter', 'Month', 'Fee'],
+        ['Q1', 'Jan', '€4500'],
+        ['Feb', '€900'],
+      ],
+    ],
+  ])('names no wrong column after %s', (_, rows, file) => {
+    const page = new DOMParser().parseFromString(
+      `<table lang=en>${rows}</table>`,
+      'text/html',
+    );
+    expect(frame.plainRows(page.querySelector('table') as Element)).toEqual(
+      file,
+    );
   });
 
   it.each<[string, string[][]]>([

@@ -10,6 +10,13 @@ const UNITS = [
   [1e9, /^([Bb]n\b|[Mm]rd|[Bb]illion|[Mm]illiard|млрд)/],
 ];
 
+// 4500, 4,500 or 12,34,567, but no date (12.05.2026), no version (1.10.100) and no zero in front (0012).
+const WHOLE_NUMBER = /^(?:0|[1-9]\d*|[1-9]\d{0,2}([., '’])\d{3}(?:\1\d{3})*|[1-9]\d?(?:,\d\d)+,\d{3})?$/;
+// These look like thousands too: 192.168.100.200, +49 170 123 456 and, where nobody writes thousands so, 800 555 123.
+const IP_ADDRESS = /^(?:\d\d?|1\d\d|2[0-4]\d|25[0-5])(?:\.(?:1\d\d|2[0-4]\d|25[0-5])){3}$/;
+const PHONE_WITH_COUNTRY = /^\+\d{1,3}(?: \d{3}){3}$/;
+const PHONE = /^\d{3} \d{3} \d{3}$/;
+
 const LONGEST_CELL = 100; // a longer one is a text, and would hold the browser in the expressions below
 
 const trimText = (text) => (text || '').replace(/\s+/g, ' ').trim();
@@ -35,6 +42,7 @@ function numberSeparators(cells, lang) {
   let decimal;
   let group;
   let unsure; // the sign of cells like "4,200"
+  let dateSign; // the sign of cells like "12.05.2026"
   let hasShortWhole = false;
   let thousandsScore = 0;
   for (const cell of cells) {
@@ -44,7 +52,8 @@ function numberSeparators(cells, lang) {
     if (/[ '’]/.test(digits)) group = digits.match(/[ '’]/)[0].replace(' ', '\u00a0');
     if (new Set(signs).size > 1) decimal = signs.at(-1);
     else if (signs.length > 1) {
-      if (/\D\d{3}$/.test(digits)) decimal = otherSeparator(signs[0]); // not from a date: 12.05.2026
+      if (WHOLE_NUMBER.test(digits) && !IP_ADDRESS.test(digits)) decimal = otherSeparator(signs[0]);
+      else dateSign = signs[0];
     } else if (signs.length === 1) {
       const [before, after] = digits.split(signs[0]);
       if (after.length !== 3 || /^0?$/.test(before) || before.length > 3) decimal = signs[0];
@@ -57,12 +66,13 @@ function numberSeparators(cells, lang) {
   if (!decimal && unsure) {
     // Nobody writes 4.200 with three decimals beside a plain 900, and numbers that mostly end in 00 are thousands.
     // For a comma 0 is enough: models write 41,250 in any language, but 1.250 kg in an English page is a decimal.
-    const thousands = hasShortWhole || thousandsScore > 0 || unsure !== usual.decimal;
+    // Who writes 12.05.2026 writes 4.512 for thousands.
+    const thousands = hasShortWhole || thousandsScore > 0 || unsure !== usual.decimal || unsure === dateSign;
     decimal = thousands ? otherSeparator(unsure) : unsure;
   }
   decimal ||= usual.decimal;
   group ||= decimal === usual.decimal ? usual.group : otherSeparator(decimal);
-  return { decimal, group };
+  return { decimal, group, usualGroup: usual.group };
 }
 
 // The number in a cell, with the text around it (a currency, a percent sign), or null when there is none.
@@ -84,7 +94,7 @@ function readNumber(cell, separators) {
   return {
     value: (negative ? -1 : 1) * Number(digits) * (unit?.[0] || 1),
     before: before.replace(/[-−–(]\s*/, ''),
-    after: after.replace(unit?.[1] || '', '').replace(/^\s*\)/, ''),
+    after: after.replace(unit?.[1] || '', '').replace(/^(\s*\D{0,4})\)/, '$1'),
     negative,
     digits, // 4500.5
     written: match[0], // 4,500.5
@@ -93,9 +103,7 @@ function readNumber(cell, separators) {
 }
 
 const CURRENCIES = new Set(Intl.supportedValuesOf?.('currency'));
-const MONEY_OR_PERCENT = /^(?:[A-Z]{0,3}\p{Sc}|[%‰％]|kr|zł|Kč|Ft|руб\.?|元|円)$/u;
-// 4500 or 4,500, but no date (12.05.2026) and no name with a zero in front (0012).
-const WHOLE_NUMBER = /^(?:0|[1-9]\d*|[1-9]\d{0,2}(?:[., '’]\d{2,3})*[., '’]\d{3})?$/;
+const MONEY_OR_PERCENT = /^(?:[A-Z]{0,3}\p{Sc}|[%‰％]|kr\.?|zł|Kč|Ft|(?:руб|р)\.?|元|円)$/u;
 
 // The number of a cell that holds nothing else, as a program reads it: "4500.5", "-3". `before` and `after` have its
 // currency or percent sign, and `unit` is that sign alone. Null for any other cell ("30 days", "Q1", "4.2k").
@@ -103,9 +111,12 @@ function plainNumber(cell, separators) {
   const number = readNumber(cell, separators);
   if (!number || number.isShort) return null;
   const { digits, written, after, negative } = number;
-  const whole = digits.includes('.') ? written.slice(0, written.lastIndexOf(separators.decimal)) : written;
-  if (!WHOLE_NUMBER.test(whole)) return null;
-  if (/[()]/.test(cell) && !/^[^()]*\([^()]*\)\s*$/.test(cell)) return null; // "1)"
+  const [whole, decimals = '', ...others] = written.split(separators.decimal);
+  if (!WHOLE_NUMBER.test(whole) || /\D/.test(decimals) || others.length) return null;
+  const text = plainSpaces(cell);
+  if (IP_ADDRESS.test(text) || PHONE_WITH_COUNTRY.test(text)) return null;
+  if (PHONE.test(text) && !/\s/.test(separators.usualGroup)) return null;
+  if (/[()]/.test(text) && !/^[^()]*\([^()]*\)[^()]*$/.test(text)) return null; // "1)"
   const before = number.before.replace('+', '');
   const unit = (before + after).trim();
   if (unit && !MONEY_OR_PERCENT.test(unit) && !CURRENCIES.has(unit)) return null;
