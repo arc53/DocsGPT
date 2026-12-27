@@ -221,7 +221,8 @@ _DOCS = "https://docs.docsgpt.cloud/Sources/Connectors"
 GITHUB_MCP_URL = "https://api.githubcopilot.com/mcp/readonly"
 GITHUB_MCP_WRITE_URL = "https://api.githubcopilot.com/mcp/"
 # Where a GitHub user makes a fine-grained token (Contents and Metadata: read;
-# Issues and Pull requests: read and write when agents may make changes).
+# when agents may make changes, read and write on what they may change: Issues,
+# Pull requests, or Contents for files).
 GITHUB_TOKEN_URL = "https://github.com/settings/personal-access-tokens/new"
 
 # Tool templates any connector's server can use (an MCP server, an OpenAPI
@@ -282,8 +283,9 @@ _BUILT_IN: tuple[ConnectorDefinition, ...] = (
                 "access_token",
                 "Personal access token",
                 hint=(
-                    "Fine-grained, with read access to Contents and Metadata. For agent changes, also read "
-                    "and write on Issues and Pull requests. <link>Create a token on GitHub</link>"
+                    "Fine-grained, with read access to Contents and Metadata. If agents should make changes, add "
+                    "read and write access only to what they may change: Issues, Pull requests or Contents (files). "
+                    "<link>Create a token on GitHub</link>"
                 ),
                 hint_url=GITHUB_TOKEN_URL,
             ),
