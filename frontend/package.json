@@ -45,7 +45,7 @@
     "micromark-util-symbol": "^2.0.1",
     "radix-ui": "^1.8.2",
     "react": "^19.3.1",
-    "react-chartjs-2": "^5.3.1",
+    "react-chartjs-2": "^6.0.0",
     "react-day-picker": "^10.0.2",
     "react-dom": "^19.3.1",
     "react-dropzone": "^20.2.1",
