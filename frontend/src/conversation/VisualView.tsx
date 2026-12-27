@@ -204,6 +204,9 @@ const Visual = memo(function Visual({
           break;
         case 'slider': {
           const { slider, label, value, moved } = event;
+          // A finger that drags makes no press, and the chat would jump when
+          // the values above the message box take their room.
+          if (moved) press();
           if (sentTitle)
             sliders?.[moved ? 'move' : 'follow']({
               visualId: id,

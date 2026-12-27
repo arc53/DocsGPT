@@ -583,6 +583,25 @@ describe('VisualView', () => {
     expect(shows()).toBe(false);
   });
 
+  it('stays where it is when a slider was moved with a finger', async () => {
+    // The chat stops following its end at a click in a visual.
+    const clicks = vi.fn();
+    container.addEventListener('click', clicks);
+    sliders.move.mockImplementationOnce(() =>
+      // Before the values above the message box make the chat shorter.
+      expect(clicks).toHaveBeenCalledOnce(),
+    );
+    const days = { slider: 0, label: 'Days late', value: '12' };
+    await draw({ type: 'slider', ...days, moved: true });
+    expect(sliders.move).toHaveBeenCalledOnce();
+    await tell({ type: 'slider', ...days, moved: false });
+    expect(clicks).toHaveBeenCalledOnce();
+    await click('sidePanel.expand');
+    clicks.mockClear();
+    await tell({ type: 'slider', ...days, moved: true });
+    expect(clicks).not.toHaveBeenCalled();
+  });
+
   it('has its buttons again after the large view was used', async () => {
     await draw();
     await click('sidePanel.expand');
