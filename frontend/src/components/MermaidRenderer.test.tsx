@@ -212,6 +212,16 @@ describe('MermaidRenderer', () => {
     expect(container.querySelector('.hidden pre')).toBeNull();
   });
 
+  it('has its buttons beside the copy button of the code, not on it', async () => {
+    await draw('flowchart LR\nBeside --> Copy');
+    const buttons = () => button('sidePanel.expand')!.parentElement!.classList;
+    expect(buttons().contains('right-2')).toBe(true);
+    await openMenu();
+    await act(async () => menuItems()[0].click());
+    expect(buttons().contains('right-12')).toBe(true);
+    expect(buttons().contains('right-2')).toBe(false);
+  });
+
   it('says in plain words that it could not be drawn, and shows the code', async () => {
     vi.spyOn(console, 'error').mockImplementation(() => {});
     renderMermaidDiagramMock.mockRejectedValue(

@@ -146,9 +146,11 @@ const Visual = memo(function Visual({
   const [charts, setCharts] = useState(0);
   const [asTable, setAsTable] = useState(false);
   const [expanded, setExpanded] = useState(false);
+  const [inUse, setInUse] = useState(false);
 
   const sliders = useContext(MovedSlidersContext);
   const collapse = useCallback(() => cardRef.current?.close(), []);
+  const onRested = useCallback(() => setInUse(false), []);
 
   const sentTitle = cleanLabel(title, MAX_SENT_TITLE);
   const onEvent = useCallback(
@@ -220,9 +222,13 @@ const Visual = memo(function Visual({
           );
           break;
         }
+        case 'sliding':
+          if (!cardRef.current?.open) setInUse(true);
+          break;
         case 'pressed':
           // Open menus close, and the chat stops following its end.
           if (cardRef.current?.open) break;
+          setInUse(true);
           for (const type of ['pointerdown', 'mousedown', 'click'])
             cardRef.current?.dispatchEvent(
               new MouseEvent(type, { bubbles: true }),
@@ -384,6 +390,8 @@ const Visual = memo(function Visual({
         options={options}
         expanded={expanded}
         onExpandedChange={setExpanded}
+        inUse={inUse}
+        onRested={onRested}
         // 8px wider on each side than the text: the page keeps 8px inside for
         // its focus rings, so its text lines up with the answer's.
         className="mr-3 ml-4"
@@ -391,11 +399,11 @@ const Visual = memo(function Visual({
         {isLoading && isSlow && (
           <StreamingStatusLine
             label={t('conversation.streamingStatus.drawingVisual')}
-            className="absolute top-0 left-2"
+            className="absolute top-2 left-2"
           />
         )}
         {words && (
-          <div className="mx-2 text-sm">
+          <div className="mx-2 mb-1 text-sm">
             <div
               className={cn(
                 'flex min-h-8 flex-wrap items-center gap-x-3 gap-y-2',

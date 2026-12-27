@@ -824,10 +824,17 @@ all of it fits then. Otherwise it stops at 12px and scrolls, and the side that
 has more fades, as at a visual's wide table. The scrolling box is then a named
 Tab stop for the arrow keys, with its focus ring outside the fade.
 
-- **Buttons**: ⋯ and Expand in one bordered pill in the gap above the visual,
-  on hover and focus, always on touch. They never cover the visual. The menu
-  starts with the other view (Show as table, or Show as code for a diagram),
-  then the downloads.
+- **Distance**: no margin above or below. A drawing keeps 8px free around it,
+  which with the text's own `my-2` is the 16px between the answer's parts.
+- **Buttons**: ⋯ and Expand in one bordered pill over the top right corner of
+  the visual (`top-1 right-2`: its end on the text's right edge, its middle on
+  the first line), on hover and on their own `focus-visible`, always on touch.
+  A slider's value stands in that corner, so the pill fades once the reader
+  presses in the visual or moves a slider. It comes back when the pointer goes
+  to the corner or enters the visual again, or after a press outside it; while
+  it is gone a finger reaches what is under it. In a diagram's code view it
+  stands beside the copy button. The menu starts with the other view (Show as
+  table, or Show as code for a diagram), then the downloads.
 - **Expand in place** opens the same running frame or drawing in a card over
   the page (`bg-card shadow-modal rounded-2xl`; the whole screen below `sm`),
   with the other view and Collapse as labelled buttons. It is a native

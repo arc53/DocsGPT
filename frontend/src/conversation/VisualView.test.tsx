@@ -522,6 +522,51 @@ describe('VisualView', () => {
     expect(presses).toHaveBeenCalledOnce();
   });
 
+  it('hides its buttons from a press in it until the reader is elsewhere', async () => {
+    await draw();
+    const slot = container.querySelector('[data-visual]')!;
+    const shows = () => {
+      const { classList } = button('sidePanel.expand')!.parentElement!;
+      const always = classList.contains('pointer-coarse:opacity-100');
+      expect(classList.contains('group-hover/visual:opacity-100')).toBe(always);
+      // What can't be seen must let a finger through to the visual.
+      expect(classList.contains('pointer-coarse:pointer-events-none')).toBe(
+        !always,
+      );
+      return always;
+    };
+    const pointer = (type: string, target: Element) =>
+      act(async () => {
+        target.dispatchEvent(new PointerEvent(type, { bubbles: true }));
+      });
+    expect(shows()).toBe(true);
+
+    await tell({ type: 'pressed' });
+    expect(shows()).toBe(false);
+    await pointer('pointerover', slot); // comes in again
+    expect(shows()).toBe(true);
+
+    // With the keyboard or a finger: no press tells of it.
+    await tell({ type: 'sliding' });
+    expect(shows()).toBe(false);
+    await pointer('pointerdown', slot);
+    expect(shows()).toBe(false);
+    await pointer('pointerdown', document.body);
+    expect(shows()).toBe(true);
+  });
+
+  it('has its buttons again after the large view was used', async () => {
+    await draw();
+    await click('sidePanel.expand');
+    await tell({ type: 'pressed' }, { type: 'sliding' });
+    await click('sidePanel.collapse');
+    expect(
+      button('sidePanel.expand')!.parentElement!.classList.contains(
+        'pointer-coarse:opacity-100',
+      ),
+    ).toBe(true);
+  });
+
   it('has only Reload in the menu when there is no chart', async () => {
     await draw();
     await openMenu();

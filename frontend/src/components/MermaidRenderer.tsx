@@ -289,6 +289,8 @@ const MermaidRenderer = memo(function MermaidRenderer({
       ground="bg-background"
       // 8px wider on each side than the text, with 8px inside, as a visual is.
       className="-mx-2"
+      // In the header of the code, beside its copy button.
+      buttonsAt={showCode ? 'top-4 right-12' : undefined}
       isReady={isDrawn}
       view={{
         label: t(showCode ? 'mermaid.showDrawing' : 'mermaid.showCode'),
@@ -301,7 +303,12 @@ const MermaidRenderer = memo(function MermaidRenderer({
       drawing={
         <>
           {/* The focus ring is out here: the fade would cut it off. */}
-          <div className="has-[>:focus-visible]:ring-ring/50 rounded-lg has-[>:focus-visible]:ring-3">
+          <div
+            className={cn(
+              'has-[>:focus-visible]:ring-ring/50 rounded-lg has-[>:focus-visible]:ring-3',
+              more && !expanded && 'mb-2', // or the text below touches the scrollbar
+            )}
+          >
             <div
               ref={boxRef}
               onScroll={lookForMore}
@@ -328,7 +335,7 @@ const MermaidRenderer = memo(function MermaidRenderer({
               />
             </div>
           </div>
-          {showCode && <div className="p-2">{fence}</div>}
+          {showCode && <div className="px-2 py-3">{fence}</div>}
           {expanded && (
             // Fades the bottom edge of the card. At the end of the drawing it lies on the empty space below it.
             <div
@@ -343,7 +350,7 @@ const MermaidRenderer = memo(function MermaidRenderer({
         // Only when it takes a while: most are drawn at once.
         <StreamingStatusLine
           label={t('conversation.streamingStatus.drawingVisual')}
-          className="animate-in fade-in fill-mode-backwards absolute top-0 left-2 delay-400"
+          className="animate-in fade-in fill-mode-backwards absolute top-2 left-2 delay-400"
         />
       )}
     </VisualCard>

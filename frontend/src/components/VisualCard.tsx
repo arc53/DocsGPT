@@ -38,13 +38,19 @@ type VisualCardProps = {
   ground?: 'bg-card' | 'bg-background';
   /** The margins on the left and right. */
   className: string;
+  /** Where the menu and Expand stand, when something else is in the corner. */
+  buttonsAt?: string;
+  /** The reader is at work in it, so the buttons make way. */
+  inUse?: boolean;
+  /** The reader came back to it, or pressed something else. */
+  onRested?: () => void;
   /** What is said about it, in the answer only. */
   children: ReactNode;
 };
 
 /**
  * What the model drew, as part of the answer's text: no box, the menu and
- * Expand in the gap above it, and a large view of the same elements.
+ * Expand in its top right corner, and a large view of the same elements.
  */
 export default function VisualCard({
   title,
@@ -57,6 +63,9 @@ export default function VisualCard({
   onExpandedChange,
   ground = 'bg-card',
   className,
+  buttonsAt,
+  inUse = false,
+  onRested,
   children,
 }: VisualCardProps) {
   const { t } = useTranslation();
@@ -100,6 +109,16 @@ export default function VisualCard({
     return () => window.removeEventListener('keydown', onKeyDown, true);
   }, [expanded, cardRef]);
 
+  // A finger never leaves it as a pointer does: it presses something else.
+  useEffect(() => {
+    if (!inUse) return;
+    const onPress = (event: Event) => {
+      if (!slotRef.current?.contains(event.target as Node)) onRested?.();
+    };
+    document.addEventListener('pointerdown', onPress, true);
+    return () => document.removeEventListener('pointerdown', onPress, true);
+  }, [inUse, onRested]);
+
   const collapse = () => cardRef.current?.close();
   const expand = () => {
     const slot = slotRef.current;
@@ -131,8 +150,11 @@ export default function VisualCard({
     <div
       ref={slotRef}
       data-visual
+      onPointerEnter={onRested}
+      // No margins above and below: the 8px a drawing keeps free around it are
+      // the distance that the other parts of an answer have.
       className={cn(
-        'group/visual relative mt-8 mb-4 min-h-6 min-w-0 [overflow-anchor:none]',
+        'group/visual relative min-h-10 min-w-0 [overflow-anchor:none]',
         className,
       )}
     >
@@ -172,9 +194,17 @@ export default function VisualCard({
             </div>
           ) : (
             isReady && (
-              // In the gap above the page: a slider's value in its top right
-              // corner stays readable while the reader drags it.
-              <div className="bg-background absolute -top-7 right-2 z-20 flex rounded-full border opacity-0 shadow-xs transition-opacity group-focus-within/visual:opacity-100 group-hover/visual:opacity-100 has-data-[state=open]:opacity-100 motion-reduce:transition-none pointer-coarse:opacity-100">
+              // A slider's value stands in the same corner, so they are gone
+              // while the reader moves it, and a finger reaches what is there.
+              <div
+                className={cn(
+                  'bg-background absolute top-1 right-2 z-20 flex rounded-full border opacity-0 shadow-xs transition-opacity hover:opacity-100 has-focus-visible:opacity-100 has-data-[state=open]:opacity-100 motion-reduce:transition-none',
+                  inUse
+                    ? 'pointer-coarse:pointer-events-none'
+                    : 'group-hover/visual:opacity-100 pointer-coarse:opacity-100',
+                  buttonsAt,
+                )}
+              >
                 <ActionMenu
                   size="panel"
                   options={view ? [view, ...options] : options}
