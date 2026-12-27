@@ -6,6 +6,8 @@ import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import pytest
+
 from docsgpt.visuals import pages
 
 PAGE = "<p class=zq7page>Late fees doubled</p>"
@@ -21,6 +23,27 @@ def _messages(arguments: str, name: str = "show_visual", result: str = pages.SHO
 
 
 AGENT = SimpleNamespace(tool_executor=SimpleNamespace(page_calls={"show_visual"}))
+
+
+class TestCheckedPage:
+    """Small models take the colour for quiet text as a light ground, and nobody can read what is on it."""
+
+    @pytest.mark.parametrize("page", [
+        '<div style="background: var(COLOUR); padding: 15px"><b>€420</b></div>',
+        "<div style='padding:1rem;background-color:var(COLOUR, #f5f5f5)'>€420</div>",
+        "<style>.stat { padding: 12px; background: var(COLOUR); }</style><p class=stat>€420</p>",
+    ])
+    def test_a_box_in_the_colour_for_text_gets_the_one_for_grounds(self, page):
+        arguments = {"title": "Fee", "html": page.replace("COLOUR", "--muted-foreground")}
+        assert pages.checked_page(arguments)[1] == page.replace("COLOUR", "--muted")
+
+    @pytest.mark.parametrize("page", [
+        '<div style="background: var(--muted-foreground); padding: 9px; color: white">€420</div>',
+        '<div style="background: var(--muted-foreground); height: 1px"></div>',
+        '<p style="padding: 9px; color: var(--muted-foreground)">background: var(--muted-foreground)</p>',
+    ])
+    def test_white_text_lines_and_words_keep_it(self, page):
+        assert pages.checked_page({"title": "Fee", "html": page})[1] == page
 
 
 class TestWithoutPages:

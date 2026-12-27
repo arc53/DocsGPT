@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, Dict, List, Mapping, Optional, Tuple
 
 from sqlalchemy import Connection
@@ -41,6 +42,11 @@ _GONE = "This visual is no longer shown to the user."
 NEWEST_TOKENS = 4_000
 OLDER_TOKENS = 200
 
+_STYLES = re.compile(r"""\{[^{}<]*\}|\bstyle\s*=\s*(?:"[^"]*"|'[^']*')""")
+_TEXT_COLOUR_BEHIND = re.compile(r"(\bbackground(?:-color)?\s*:\s*var\(\s*)--muted-foreground\b")
+_WHITE_TEXT = re.compile(r"(?<![-\w])color\s*:\s*(?:white|#fff|var\(\s*--background)", re.IGNORECASE)
+
+
 class VisualRefused(Exception):
     """A visual that is not shown; the message tells the model why and what to do instead."""
 
@@ -57,6 +63,19 @@ class BelongsInReply(VisualRefused):
 def _clean(value: Any) -> str:
     """The text as PostgreSQL can keep it: without NUL characters and halves of characters."""
     return value.replace("\x00", "").encode("utf-8", "replace").decode("utf-8") if isinstance(value, str) else ""
+
+
+def _with_readable_boxes(html: str) -> str:
+    """The page with a light ground where a box has the dark colour of quiet text.
+
+    Small models take ``--muted-foreground`` for a ground now and then, also when they are told what it is for. A
+    style without padding is a line or a dot, and white text can be read on it, so both stay.
+    """
+    if _WHITE_TEXT.search(html):
+        return html
+    return _STYLES.sub(
+        lambda style: _TEXT_COLOUR_BEHIND.sub(r"\1--muted", style[0]) if "padding" in style[0] else style[0], html
+    )
 
 
 def checked_page(arguments: Dict[str, Any]) -> Tuple[str, str, str]:
@@ -100,7 +119,7 @@ def checked_page(arguments: Dict[str, Any]) -> Tuple[str, str, str]:
             "Not shown: a table has text outside its cells, or a row with more cells than the first. Call show_visual "
             "again with a whole <table> and every row like <tr><td>name</td><td>number</td></tr>."
         )
-    return title, html, text
+    return title, _with_readable_boxes(html), text
 
 
 def keep_page(user_id: str, conversation_id: Optional[str], message_id: Optional[str], title: str, html: str) -> str:

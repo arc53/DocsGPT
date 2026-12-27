@@ -19,7 +19,7 @@ Show a small page inside your answer. Answer data with a trend or comparison wit
 
 One idea, under 500px high, in the language of the answer. No links, and no sentences about what the data shows: those go in your reply.
 
-`html` is body content, with an inline <script> if needed; nothing loads from the internet. Plain elements already look like the app: CSS for layout only, no page background, outer card or fonts. Colours only var(--chart-1) to var(--chart-5), --success, --destructive-text, --muted-foreground, and --border for lines only. A box is <div class="card">.
+`html` is body content, with an inline <script> if needed; nothing loads from the internet. Plain elements already look like the app: CSS for layout only, no page background, outer card or fonts. Colours only var(--chart-1) to var(--chart-5), --success, --destructive-text, --muted-foreground for text only, --border for lines only, and --muted behind text. A box is <div class="card">.
 
 A chart is a table, drawn for you. Never draw one yourself:
 <table data-chart="columns" lang="en"><caption>Late fees by month <small>EUR, 2026</small></caption><thead><tr><th>Month</th><th>Fees</th></tr></thead><tbody><tr><td>Jan</td><td>4,200</td></tr><tr><td>Feb</td><td>5,100</td></tr></tbody></table>
