@@ -57,9 +57,12 @@ const post = saved(outerFrame.postMessage);
 const send = (type, data) => post(outerFrame, { visual: 1, type, ...data }, '*');
 send('started');
 
+let hadError = false;
 const reportError = (error) => {
   const message = String(error?.message || error).slice(0, 300);
-  if (!/ResizeObserver loop/.test(message)) send('error', { message }); // harmless, browsers report it as an error
+  if (/ResizeObserver loop/.test(message)) return; // harmless, browsers report it as an error
+  hadError = true;
+  send('error', { message });
 };
 addEventListener('error', (event) => event.message && reportError(event.message));
 addEventListener('unhandledrejection', (event) => reportError(event.reason));
@@ -683,18 +686,26 @@ addEventListener(
   true,
 );
 
-// ---------- What only served a removed field goes with it: its label and, before the scripts run, a wrapper with nothing
-// left in it. This is for the looks and no guard. So it runs after the fields are gone, and what may be more than a label
-// stays.
+// ---------- What only served a removed field goes with it: its label and, on a page without scripts, a wrapper with
+// nothing left in it. This is for the looks and no guard. So it runs after the fields are gone, and what may be more
+// than a label stays.
 
 const MORE_THAN_WORDS =
   'input, select, textarea, button, output, meter, progress, table, img, svg, canvas, video, a, [id], [contenteditable]';
-const AMOUNT = /\p{Sc}\s?\d|\d\s?[\p{Sc}%]/u;
-const isOnlyWords = (label) =>
-  !label.querySelector(MORE_THAN_WORDS) &&
-  !AMOUNT.test(label.textContent) &&
-  ![...label.querySelectorAll('*')].some(({ textContent }) => /\d/.test(textContent) && !/\p{L}/u.test(textContent));
-const WRAPPER = ':is(div, p, span, li, section, fieldset):not([id])'; // one with an id is for a script to fill
+const LONGEST_NAME = 60;
+// "Your loan is 5000", "Plan: Gold", "We need this once."
+const VALUE_OR_SENTENCE = /\p{N}|[:：]\s*\S|\p{L}[.!](\s|$)|[。！]/u;
+/** Whether a label is no more than the name of its field. One with an id is for a script to find. */
+const isOnlyName = (label) => {
+  const words = trimText(label.textContent);
+  return (
+    !label.id &&
+    !label.querySelector(MORE_THAN_WORDS) &&
+    words.length <= LONGEST_NAME &&
+    !VALUE_OR_SENTENCE.test(words)
+  );
+};
+const WRAPPER = ':is(div, p, span, li, section, fieldset):not([id])';
 const isEmpty = (element) =>
   !element.shadowRoot && !element.querySelector(':not(br)') && !/\S/.test(element.textContent);
 const removeIfEmpty = (element) => {
@@ -706,8 +717,8 @@ const removeIfEmpty = (element) => {
 const isGap = (node) => nameOf(node) === 'br' || (node.nodeType === Node.TEXT_NODE && !/\S/.test(node.data));
 
 /**
- * `changes` are the records of a MutationObserver: a removed field no longer knows where it was. Later on an empty
- * wrapper stays: it can be where a script puts what it draws next.
+ * `changes` are the records of a MutationObserver: a removed field no longer knows where it was. Where scripts run an
+ * empty wrapper stays: it can be where one puts what it draws.
  */
 const removeLabels = (changes, withWrappers = false) => {
   for (const { target, previousSibling, removedNodes } of changes)
@@ -718,10 +729,12 @@ const removeLabels = (changes, withWrappers = false) => {
       for (let node = target; node; node = parentOf(node)) if (isLabel(node)) labels.push(node);
       let before = previousSibling;
       while (before && isGap(before)) before = previousOf(before);
-      if (before && isLabel(before) && !before.htmlFor && !before.nextElementSibling?.matches('input, select, textarea'))
-        labels.push(before);
+      if (before && isLabel(before) && !before.htmlFor) {
+        const next = before.nextElementSibling;
+        if (!next || !matches(next, 'input, select, textarea')) labels.push(before);
+      }
       for (const label of labels) {
-        if (label.control || !isOnlyWords(label)) continue;
+        if (label.control || !isOnlyName(label)) continue;
         const parent = parentOf(label);
         removeElement(label);
         if (withWrappers) removeIfEmpty(parent);
@@ -733,6 +746,7 @@ const removeLabels = (changes, withWrappers = false) => {
 // ---------- The visual's page
 
 const sentPage = document.getElementById('page');
+const hasScripts = scriptsOn && /<script|[\s"'/]on[a-z]+\s*=/i.test(sentPage.textContent);
 parsingPage = true;
 const page = new DOMParser().parseFromString(sentPage.textContent, 'text/html');
 parsingPage = false;
@@ -749,7 +763,7 @@ removeBanned(page);
 const fieldWatcher = new PageObserver(() => {});
 fieldWatcher.observe(page, { childList: true, subtree: true });
 page.querySelectorAll(SECRET_FIELDS).forEach(removeField);
-removeLabels(fieldWatcher.takeRecords(), true);
+removeLabels(fieldWatcher.takeRecords(), !hasScripts);
 fieldWatcher.disconnect();
 page.querySelectorAll('input,textarea,select,form').forEach((element) => element.setAttribute('autocomplete', 'off'));
 // The frame is as tall as the page, so 100vh would mean "as tall as myself": the page would grow for ever or stay flat.
@@ -934,7 +948,7 @@ sizeObserver.observe(root);
 sizeObserver.observe(document.body);
 
 const isDrawn = () =>
-  reportedField || // the app then says so, also when that was all
+  (reportedField && !hadError) || // the app then says so, also when that was all
   /\S/.test(document.body.innerText) ||
   [...document.body.querySelectorAll('svg,canvas,img,video,button,input,meter,progress')].some(
     (element) => element.getBoundingClientRect().height > 0,

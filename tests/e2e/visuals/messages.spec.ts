@@ -184,7 +184,7 @@ test.describe('fields a visual may not have', () => {
   const LABELS: Record<string, [string, string]> = {
     'around it': [PASSWORD, ''],
     'around it, with a hint': [
-      '<label><b>File</b><br><input type=file><small>At most 5 MB</small></label>',
+      '<label><b>File</b><br><input type=file><small>PDF or Word</small></label>',
       '',
     ],
     'that names it': [
@@ -221,6 +221,26 @@ test.describe('fields a visual may not have', () => {
     'has a number of its own': [
       '<label>Days <b>14</b><input type=password></label>',
       '<label>Days <b>14</b></label>',
+    ],
+    'has a number in its text': [
+      '<label>Loan amount: 5000 <input type=password></label>',
+      '<label>Loan amount: 5000 </label>',
+    ],
+    'names it and has a number': [
+      '<label for=p>Your policy number is 12345678</label><input id=p type=password>',
+      '<label for="p">Your policy number is 12345678</label>',
+    ],
+    'has a value in words': [
+      '<label>Status: paid <input type=password></label>',
+      '<label>Status: paid </label>',
+    ],
+    'has a sentence': [
+      '<label for=p>We need this only once. The premium goes down by a third when you pay by the year.</label><input id=p type=password>',
+      '<label for="p">We need this only once. The premium goes down by a third when you pay by the year.</label>',
+    ],
+    'has an id': [
+      '<label id=lb for=p>Password</label><input id=p type=password>',
+      '<label id="lb" for="p">Password</label>',
     ],
     'has a part a script may fill': [
       '<label>Days <b id=b></b><input type=password></label>',
@@ -282,6 +302,27 @@ test.describe('fields a visual may not have', () => {
     await expect.poll(() => rest(app)).toBe('<div class="out">4</div>');
   });
 
+  test('a script finds the label with an id and every wrapper', async ({
+    app,
+  }) => {
+    await app.show(
+      `<p>x</p><label id=lb for=p>Password</label><input id=p type=password><div class=out>${PASSWORD}</div><p id=o></p>${script(
+        "lb.textContent = 'Fee'; document.querySelector('.out').textContent = '42'; o.textContent = 'end'",
+      )}`,
+    );
+    expect(await rest(app)).toBe(
+      '<label id="lb" for="p">Fee</label><div class="out">42</div><p id="o">end</p>',
+    );
+    expect(await app.events()).toEqual([['field']]);
+  });
+
+  test('a page whose script failed is not drawn because it lost a field', async ({
+    app,
+  }) => {
+    await app.show(`${PASSWORD}<div id=chart></div>${script('null.x')}`);
+    await expect.poll(() => app.events()).toContainEqual(['failed', 'empty']);
+  });
+
   test('a page that was only such a field is drawn, not failed', async ({
     app,
   }) => {
@@ -315,6 +356,12 @@ test.describe('fields a visual may not have', () => {
       await app.show(`<p>x</p>${page}`);
       await expect(app.frame.locator('input, label')).toHaveCount(0);
     }
+    // The form can also stand right after the label.
+    await app.show(
+      '<p>x</p><label>P</label><input type=password><form><input name=matches></form>',
+    );
+    await expect(app.frame.locator('label')).toHaveCount(0);
+    await expect(app.frame.locator('input')).toHaveCount(1);
   });
 
   const DOTS = 'style="-webkit-text-security: disc; display: inline-block"';
