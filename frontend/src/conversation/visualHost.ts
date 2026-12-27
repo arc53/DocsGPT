@@ -161,6 +161,7 @@ function startWatching() {
   // mouse: a finger on the frame, the Tab key and a screen reader can also move
   // the focus there, and the app can't tell them from the visual.
   let byMouse = false;
+  let tabbedAt = -Infinity;
   let left: { field: EventTarget | null; at: number } | undefined;
   for (const type of ['pointermove', 'pointerdown'] as const)
     addEventListener(
@@ -171,7 +172,9 @@ function startWatching() {
   addEventListener(
     'keydown',
     (event) => {
-      if (event.key === 'Tab') byMouse = false;
+      if (event.key !== 'Tab') return;
+      byMouse = false;
+      tabbedAt = now();
     },
     true,
   );
@@ -180,6 +183,8 @@ function startWatching() {
   });
   // Firefox tells who has the keyboard now only after the event.
   addEventListener('blur', () => {
+    // The reader went into the frame: nothing took the focus.
+    if (now() - tabbedAt < SAME_MOMENT_MS) return;
     const field = left?.field;
     const lostByMouse =
       byMouse &&

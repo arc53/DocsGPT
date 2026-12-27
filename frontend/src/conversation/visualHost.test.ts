@@ -246,6 +246,22 @@ it.each([
   field.remove();
 });
 
+it.each([
+  ['stops one that takes the keyboard again and again', '', true],
+  ['lets a reader go through it with Tab', 'Tab', false],
+])('%s', async (_, key, stops) => {
+  await started();
+  const focused = vi.spyOn(document, 'activeElement', 'get');
+  focused.mockReturnValue(frame());
+  for (let i = 0; i < 6; i++) {
+    if (key) window.dispatchEvent(new KeyboardEvent('keydown', { key }));
+    window.dispatchEvent(new Event('blur'));
+    await vi.advanceTimersByTimeAsync(300);
+  }
+  focused.mockRestore();
+  expect(!frame()).toBe(stops);
+});
+
 it('takes an export only as the answer to its question', async () => {
   await started();
   tell('export', { format: 'csv', data: [['unasked']] });
