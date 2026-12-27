@@ -2,7 +2,7 @@ key: mcp:bitpont
 name: Bitpont
 description: Find swap, bridge and Earn tools and inspect their inputs. Quotes and transactions start disabled.
 category: business
-mcp_url: https://www.bitpont.com/api/v1/mcp
+mcp_url: https://www.bitpont.com/api/v1/mcp?catalog=compact
 auth_kind: mcp
 capabilities: [read, write]
 default_actions: [bitpont_searchTools, bitpont_getTool]
