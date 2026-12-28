@@ -1075,6 +1075,18 @@ def translate_stream_event(
                 _make_chunk(completion_id, model_name, {"content": clean})
             )
 
-    # Skip: tool_calls (redundant), research_plan, research_progress
+    elif event_type == "tool_calls":
+        # The turn's closing list repeats every tool_call chunk already sent,
+        # except a result stored whole: its ref is set after its tool_call went
+        # out. Forward only those refs, so a client can offer the full result.
+        refs = [
+            {"call_id": call.get("call_id"), "result_ref": call["result_ref"]}
+            for call in event_data.get("tool_calls") or []
+            if isinstance(call, dict) and call.get("result_ref")
+        ]
+        if refs:
+            chunks.append(_make_docsgpt_chunk({"type": "tool_calls", "tool_calls": refs}, completion_id, model_name))
+
+    # Skip: research_plan, research_progress
 
     return chunks

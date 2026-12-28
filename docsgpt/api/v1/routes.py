@@ -615,7 +615,8 @@ def chat_completions():
                     # Files the client adds with its tool results join the turn.
                     extra_attachment_ids=internal_data.get("attachments") or None,
                 )
-                processor.conversation_id = conversation_id
+                # The resume set ``processor.conversation_id`` to the chat's row id, which
+                # the stream hands its tools; the claim stays under the id as sent.
                 claimed_conversation_id = conversation_id
             else:
                 # Compatibility fallback for old/completed conversations and

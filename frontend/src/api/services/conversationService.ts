@@ -59,6 +59,17 @@ const conversationService = {
     apiClient.post(endpoints.CONVERSATION.FEEDBACK, data, token, {}),
   getConversation: (id: string, token: string | null): Promise<any> =>
     apiClient.get(endpoints.CONVERSATION.CONVERSATION(id), token, {}),
+  /** The whole result of a tool call too large for the model's context. */
+  getToolResult: (
+    conversationId: string,
+    ref: string,
+    token: string | null,
+  ): Promise<Response> =>
+    apiClient.get(
+      endpoints.CONVERSATION.CONVERSATION_TOOL_RESULT(conversationId, ref),
+      token,
+      {},
+    ),
   tailMessage: (messageId: string, token: string | null): Promise<any> =>
     apiClient.get(endpoints.CONVERSATION.MESSAGE_TAIL(messageId), token, {}),
   getConversations: (

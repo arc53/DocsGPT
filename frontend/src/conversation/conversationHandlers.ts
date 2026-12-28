@@ -943,6 +943,7 @@ export function handleV1ChatCompletionStreaming(
   onEvent: (event: MessageEvent) => void,
   tools?: any[],
   attachments?: string[],
+  conversationId?: string | null,
 ): Promise<Answer> {
   // Build messages array from history + current question
   const messages: any[] = [];
@@ -961,6 +962,11 @@ export function handleV1ChatCompletionStreaming(
   }
   if (attachments && attachments.length > 0) {
     payload.docsgpt = { attachments };
+  }
+  // Continues the conversation /v1 started for this chat; without it each
+  // question would start a new one.
+  if (conversationId) {
+    payload.docsgpt = { ...payload.docsgpt, conversation_id: conversationId };
   }
 
   return new Promise<Answer>((resolve, reject) => {
@@ -1051,6 +1057,10 @@ function translateV1ChunkToInternalEvents(
       events.push({ type: 'source', source: ext.sources });
     } else if (ext.type === 'tool_call') {
       events.push({ type: 'tool_call', data: ext.data });
+    } else if (ext.type === 'tool_calls') {
+      // The turn's closing refs: a result stored whole gets its ref after
+      // its tool_call chunk was sent, so only this chunk carries it.
+      events.push({ type: 'tool_calls', tool_calls: ext.tool_calls });
     } else if (ext.type === 'tool_calls_pending') {
       events.push({
         type: 'tool_calls_pending',

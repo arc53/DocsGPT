@@ -224,6 +224,13 @@ const USE_V1_API = envVar('VITE_USE_V1_API') === 'true';
 
 let loadSeq = 0;
 let abortController: AbortController | null = null;
+
+// The agent key each conversation /v1 started in this session was created
+// for. A later question in that chat names it, so its turns (and the results
+// its tools store) stay in the conversation the tool step downloads from; an
+// id /v1 did not create for this key would be refused as not found.
+const v1ConversationKeys = new Map<string, string>();
+
 export function handleAbort() {
   if (abortController) {
     abortController.abort();
@@ -632,13 +639,15 @@ async function answerQuestion(
                 );
               }
             } else if (data.type === 'id') {
+              // /v1 sends no ``message_id``, so a new chat learns its id
+              // here. Adopt it in the closure too, or the live guard above
+              // drops every later event (tool_calls refs, end); and leave
+              // status alone, as the ``message_id`` branch does.
               const currentState = getState() as RootState;
               if (currentState.conversation.conversationId === null) {
-                dispatch(
-                  updateConversationId({
-                    query: { conversationId: data.id },
-                  }),
-                );
+                dispatch(conversationSlice.actions.setConversationId(data.id));
+                currentConversationId = data.id;
+                v1ConversationKeys.set(data.id, agentKey);
               }
             } else if (data.type === 'message_id') {
               if (data.conversation_id) {
@@ -685,6 +694,13 @@ async function answerQuestion(
                 updateToolCall({
                   index: targetIndex,
                   tool_call: data.data as ToolCallsType,
+                }),
+              );
+            } else if (data.type === 'tool_calls') {
+              dispatch(
+                conversationSlice.actions.setToolResultRefs({
+                  index: targetIndex,
+                  toolCalls: data.tool_calls,
                 }),
               );
             } else if (data.type === 'tool_calls_pending') {
@@ -740,6 +756,10 @@ async function answerQuestion(
         },
         undefined,
         attachmentIds.length > 0 ? attachmentIds : undefined,
+        currentConversationId &&
+          v1ConversationKeys.get(currentConversationId) === agentKey
+          ? currentConversationId
+          : undefined,
       );
     } else if (API_STREAMING) {
       await handleFetchAnswerSteaming(
@@ -838,6 +858,13 @@ async function answerQuestion(
                 updateToolCall({
                   index: targetIndex,
                   tool_call: data.data as ToolCallsType,
+                }),
+              );
+            } else if (data.type === 'tool_calls') {
+              dispatch(
+                conversationSlice.actions.setToolResultRefs({
+                  index: targetIndex,
+                  toolCalls: data.tool_calls,
                 }),
               );
             } else if (data.type === 'tool_calls_pending') {
@@ -1683,6 +1710,13 @@ async function sendToolActions(
             tool_call: data.data as ToolCallsType,
           }),
         );
+      } else if (data.type === 'tool_calls') {
+        dispatch(
+          conversationSlice.actions.setToolResultRefs({
+            index: targetIndex,
+            toolCalls: data.tool_calls,
+          }),
+        );
       } else if (data.type === 'tool_calls_pending') {
         dispatch(
           conversationSlice.actions.pauseForToolActions({
@@ -1954,6 +1988,22 @@ export const conversationSlice = createSlice({
 
       if (!state.queries[index].segments) state.queries[index].segments = [];
       recordToolCall(state.queries[index].segments, tool_call.call_id);
+    },
+    // The turn's closing ``tool_calls`` event: a result too large for the
+    // model was stored after its ``tool_call`` event went out, so its ref
+    // arrives only here. Copies just the ref onto calls already shown.
+    setToolResultRefs(
+      state,
+      action: PayloadAction<{ index: number; toolCalls: unknown }>,
+    ) {
+      const { index, toolCalls } = action.payload;
+      const calls = state.queries[index]?.tool_calls;
+      if (!calls || !Array.isArray(toolCalls)) return;
+      for (const incoming of toolCalls as Partial<ToolCallsType>[]) {
+        if (!incoming?.result_ref) continue;
+        const call = calls.find((c) => c.call_id === incoming.call_id);
+        if (call) call.result_ref = incoming.result_ref;
+      }
     },
     // Records the workflow run id so the answer bubble can render the run's
     // produced artifacts (useRunArtifacts lists them by this id).
@@ -2374,6 +2424,7 @@ export const {
   updateStreamingSource,
   updateToolCall,
   setToolDecision,
+  setToolResultRefs,
   setWorkflowRunId,
   updateWorkflowStep,
   updateWorkflowLoopItem,

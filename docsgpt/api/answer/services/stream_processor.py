@@ -67,7 +67,7 @@ from docsgpt.core.settings import settings
 from docsgpt.guardrails.config import AgentConfig, context_window_limit_of, history_token_limit_of
 from sqlalchemy import text as sql_text
 
-from docsgpt.storage.db.base_repository import looks_like_uuid
+from docsgpt.storage.db.base_repository import canonical_uuid, looks_like_uuid
 from docsgpt.storage.db.repositories.agents import AgentsRepository, agent_row_to_dict
 from docsgpt.storage.db.repositories.attachments import AttachmentsRepository
 from docsgpt.storage.db.repositories.prompts import PromptsRepository
@@ -3364,7 +3364,13 @@ class StreamProcessor:
             public_link_caller=resume_public_link,
             api_write_allowlist=agent_config.get("api_write_allowlist"),
         )
-        tool_executor.conversation_id = conversation_id
+        # The conversation's row id, as a normal turn's executor has it: results a tool
+        # stores whole are kept under it, and the tool step's download looks them up by
+        # it. The request may name the chat by a legacy id or an uppercase UUID. The
+        # agent and ``self.conversation_id`` carry it too: the route hands the latter to
+        # ``complete_stream``, which sets it on the executor again.
+        row_conversation_id = canonical_uuid(state.get("conversation_id") or conversation_id)
+        tool_executor.conversation_id = row_conversation_id
         # Who decided this pause's approvals: the person sending the request,
         # or the agent's key when it came from outside (a widget, API or /v1
         # client), never the owner it runs as.
@@ -3505,7 +3511,7 @@ class StreamProcessor:
             agent_kwargs["last_compression_at"] = agent_config["last_compression_at"]
 
         agent = AgentCreator.create_agent(agent_key, **agent_kwargs)
-        agent.conversation_id = conversation_id
+        agent.conversation_id = row_conversation_id
         agent.initial_user_id = self.initial_user_id
         agent.local_timezone = self._local_timezone()
         # The bound the turn began with; a state saved without one leaves the
@@ -3539,7 +3545,7 @@ class StreamProcessor:
         self.model_user_id = model_user_id
         self.agent_id = agent_id
         self.agent_config["user_api_key"] = user_api_key
-        self.conversation_id = conversation_id
+        self.conversation_id = row_conversation_id
         # Reused on resume so the same WAL row gets finalised and
         # request_id stays consistent across token_usage rows.
         self.reserved_message_id = agent_config.get("reserved_message_id")
