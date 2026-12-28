@@ -891,7 +891,13 @@ describe('Logs chat row context', () => {
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
-    await act(async () => root.render(<Logs agentId="agent-1" />));
+    await act(async () =>
+      root.render(
+        <MemoryRouter>
+          <Logs agentId="agent-1" />
+        </MemoryRouter>,
+      ),
+    );
   });
 
   afterEach(() => {
@@ -905,14 +911,13 @@ describe('Logs chat row context', () => {
     ).not.toBeNull();
   });
 
-  it('shows the passthrough values and the rating, not the conversation', async () => {
+  it('shows the passthrough values and the rating', async () => {
     const toggle = Array.from(
       container.querySelectorAll<HTMLButtonElement>('button[aria-expanded]'),
     ).find((el) => el.textContent?.includes('[stream_answer]'))!;
     await act(async () => toggle.click());
     expect(container.textContent).toContain('user_id=emp-42, office=Berlin');
     expect(container.textContent).toContain('settings.logs.detail.feedback');
-    expect(container.textContent).not.toContain(chat.conversation_id);
   });
 });
 

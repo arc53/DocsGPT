@@ -79,6 +79,15 @@ describe('curatedErrorText', () => {
     );
   });
 
+  it('words a question refused because its link or chat is gone', () => {
+    expect(curatedErrorText(t, 'x', 'share_link_not_found')).toBe(
+      'conversation.errors.shareLinkNotFound',
+    );
+    expect(curatedErrorText(t, 'x', 'conversation_not_found')).toBe(
+      'conversation.errors.conversationNotFound',
+    );
+  });
+
   it('words an edit refused while the chat waits for a person', () => {
     expect(curatedErrorText(t, 'x', 'request_open')).toBe(
       'conversation.errors.requestOpen',

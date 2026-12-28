@@ -17,6 +17,8 @@ from typing import Any
 from sqlalchemy import Connection
 
 from docsgpt.parser import incremental
+from docsgpt.parser.connectors.listing_filter import EXCLUDED_TYPE
+from docsgpt.parser.file.constants import SUPPORTED_SOURCE_IMAGE_EXTENSIONS
 from docsgpt.parser.file.tesseract import LanguageWarning, public_warning, summarize_warnings
 from docsgpt.parser.incremental import SkippedFile
 from docsgpt.parser.tokenization import count_tokens_windowed
@@ -77,15 +79,39 @@ def skipped_revisions(loader: Any, previous: Any = None) -> dict[str, SkippedFil
 
     A failed read or an incomplete listing says nothing about eligibility. In
     particular, a skipped key outside the listing may never have been indexed.
+    An image this load tried to read is the exception: it is no longer skipped
+    for its type or for OCR being off, and the failed read is reported by itself.
     """
     current = getattr(loader, "skipped", None)
     skipped = dict(current) if isinstance(current, dict) else {}
     for path, record in incremental.stored_skipped_files(previous).items():
-        if path in loader.fetch_failed or path in loader.ocr_refused or (
-            not loader.listing_complete and path not in loader.listed
-        ):
+        tried = path in loader.fetch_failed or path in loader.ocr_refused
+        if tried and _image_not_read(record):
+            continue
+        if tried or (not loader.listing_complete and path not in loader.listed):
             skipped.setdefault(path, record)
     return skipped
+
+
+def _image_not_read(record: SkippedFile) -> bool:
+    """Whether a skip says only that images were not read: OCR was off, or S3 images were not supported yet."""
+    return record.reason == incremental.IMAGE_OCR_OFF or (
+        record.reason == EXCLUDED_TYPE and record.path.lower().endswith(SUPPORTED_SOURCE_IMAGE_EXTENSIONS)
+    )
+
+
+def without_failed_validators(files: Mapping[str, dict], loader: Any) -> dict[str, dict]:
+    """The indexed files' records, less the fetch validators of the objects this load tried and could not read.
+
+    An object is read only when its validators did not vouch for it. An unchanged one (an image left out
+    while OCR was off) would match them at the next sync, which would then keep the older copy without the
+    read it still needs, and call the failure over.
+    """
+    failed = {*loader.fetch_failed, *loader.ocr_refused}
+    return {
+        path: {key: value for key, value in record.items() if key != "fetch"} if path in failed else record
+        for path, record in files.items()
+    }
 
 
 def reported(skipped: Mapping[str, SkippedFile]) -> dict[str, SkippedFile]:

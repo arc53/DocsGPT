@@ -941,6 +941,7 @@ describe('Upload source-type tiles', () => {
       entries: [{ url: 'https://docs.example.com/guide', mode: 'page' }],
       skip: [],
       keep_links: false,
+      respect_robots: false,
     });
   });
 
@@ -1019,6 +1020,7 @@ describe('Upload source-type tiles', () => {
       ],
       skip: [],
       keep_links: false,
+      respect_robots: false,
     });
   });
 
@@ -1190,6 +1192,32 @@ describe('Upload source-type tiles', () => {
     await typeInto(urlInput(), 'https://docs.example.com/guide');
     await act(async () => trainButton().click());
     expect(JSON.parse(String(sent[0].body.get('data'))).keep_links).toBe(true);
+  });
+
+  it('sends Respect robots.txt with a whole site only', async () => {
+    const sent = stubXhr();
+    await openType('website');
+    const respect = () =>
+      document.body.querySelector<HTMLButtonElement>(
+        'button[id$="-respect-robots"]',
+      );
+    const pickMode = (mode: string) =>
+      act(async () =>
+        Array.from(document.body.querySelectorAll('button'))
+          .find(
+            (b) => b.textContent === `modals.uploadDoc.website.mode.${mode}`,
+          )!
+          .click(),
+      );
+    expect(respect()).toBeNull();
+    await pickMode('site');
+    expect(respect()!.getAttribute('aria-checked')).toBe('false');
+    await act(async () => respect()!.click());
+    await typeInto(urlInput(), 'https://docs.example.com/');
+    await act(async () => trainButton().click());
+    expect(JSON.parse(String(sent[0].body.get('data'))).respect_robots).toBe(
+      true,
+    );
   });
 
   it("names each address's remove button by its address", async () => {

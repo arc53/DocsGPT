@@ -61,7 +61,12 @@ import {
 import LabelChips from './LabelChips';
 import TraceChips from './traces/TraceChips';
 import TraceSheet from './traces/TraceSheet';
-import { isLogLabel, LOG_LABELS, revealElement } from './logsLinks';
+import {
+  isLogLabel,
+  LOG_LABELS,
+  logsDrilldownPath,
+  revealElement,
+} from './logsLinks';
 import {
   mergeLoadedPages,
   newestFirst,
@@ -682,6 +687,8 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
           targetMessageId={messageTarget}
           tagNames={tagNames}
           improvePathOf={improvePathOf}
+          agentId={agentId}
+          conversationFilter={conversationFilter}
         />
       </div>
       <TraceSheet
@@ -722,6 +729,10 @@ type LogsTableProps = {
   tagNames: Record<string, string>;
   /** Where a row's "Improve the agent" goes; null offers none. */
   improvePathOf: (log: LogData) => string | null;
+  /** The agent whose Logs these are; left out on the account's. */
+  agentId?: string;
+  /** The conversation the list is narrowed to. */
+  conversationFilter: string | null;
 };
 function LogsTable({
   logs,
@@ -735,6 +746,8 @@ function LogsTable({
   targetMessageId,
   tagNames,
   improvePathOf,
+  agentId,
+  conversationFilter,
 }: LogsTableProps) {
   const { t } = useTranslation();
   const [openLogId, setOpenLogId] = useState<string | null>(null);
@@ -818,6 +831,8 @@ function LogsTable({
             onViewTrace={onViewTrace}
             tagNames={tagNames}
             improvePath={improvePathOf(log)}
+            agentId={agentId}
+            conversationFilter={conversationFilter}
           />
         ))}
         <div ref={sentinelRef} aria-hidden="true" className="h-px w-full" />
@@ -851,6 +866,8 @@ const Log = React.memo(function Log({
   onViewTrace,
   tagNames,
   improvePath,
+  agentId,
+  conversationFilter,
 }: {
   log: LogData;
   isOpen: boolean;
@@ -859,6 +876,8 @@ const Log = React.memo(function Log({
   tagNames: Record<string, string>;
   /** The agent form's drawer on this conversation; null offers none. */
   improvePath: string | null;
+  agentId?: string;
+  conversationFilter: string | null;
 }) {
   const { t } = useTranslation();
   const bodyId = useId();
@@ -905,10 +924,29 @@ const Log = React.memo(function Log({
     Object.entries(log).filter(([key]) => !COPY_OMITS.includes(key)),
   );
 
-  const detailRows: [string, string][] = [];
+  const detailRows: [string, React.ReactNode][] = [];
+  // The conversation's id leads to all of its rows, unless the list shows
+  // those already or the filter would not take the id.
+  const conversationId = log.conversation_id;
+  const conversationRow: [string, React.ReactNode] | null = conversationId
+    ? [
+        t('settings.logs.detail.conversation'),
+        isUuid(conversationId) &&
+        conversationId.toLowerCase() !== conversationFilter?.toLowerCase() ? (
+          <Button variant="link" size="text" asChild>
+            <Link to={logsDrilldownPath({ agentId, conversationId })}>
+              {conversationId}
+            </Link>
+          </Button>
+        ) : (
+          conversationId
+        ),
+      ]
+    : null;
   if (log.event_type === 'chat') {
     if (log.agent_id)
       detailRows.push([t('settings.logs.detail.agent'), log.agent_id]);
+    if (conversationRow) detailRows.push(conversationRow);
     if (log.tool_calls?.length)
       detailRows.push([
         t('settings.logs.detail.toolCalls'),
@@ -945,11 +983,7 @@ const Log = React.memo(function Log({
     const duration = formatDuration(log.started_at, log.finished_at);
     if (duration)
       detailRows.push([t('settings.logs.detail.duration'), duration]);
-    if (log.conversation_id)
-      detailRows.push([
-        t('settings.logs.detail.conversation'),
-        log.conversation_id,
-      ]);
+    if (conversationRow) detailRows.push(conversationRow);
   } else if (log.event_type === 'workflow') {
     if (log.workflow_name)
       detailRows.push([t('settings.logs.detail.workflow'), log.workflow_name]);
