@@ -384,12 +384,12 @@ const STYLED =
   /^(?:flowchart|swimlane|state|class|er$|block|requirement|treemap|usecase)/;
 
 /**
- * Where words can look like a style line: front matter, notes, comments, quotes and brackets. Notes and
- * brackets end somewhere, or many open ones would hold the page.
+ * Where words can look like a style line: front matter, notes, comments, quotes and brackets. A note
+ * left open takes the rest and brackets end somewhere, or many open ones would hold the page.
  */
 const WORDS = [
   /^---\n[\s\S]*?\n---$/,
-  /^[ \t]*note\b[^:\n]*\n[\s\S]{0,2000}?\bend note\b/,
+  /^[ \t]*note[ \t]+(?:left|right) of\b[^:\n]*(?=\n)[\s\S]*?(?:\n[ \t]*end note\b|(?![\s\S]))/,
   /%%.*/,
   /"[^"]*"/,
   /[[(][^\])"]{0,500}[\])]/,
@@ -437,7 +437,7 @@ export function recolour(code: string, kind: string, dark: boolean): string {
     );
   if (!STYLED.test(kind)) return code;
   return code.replace(
-    new RegExp(`${WORDS}|${STYLE_LINE}`, 'gm'),
+    new RegExp(`${WORDS}|${STYLE_LINE}`, 'gim'),
     (all, head?: string, rules?: string) => {
       if (!head || !rules) return all;
       const parts = rules

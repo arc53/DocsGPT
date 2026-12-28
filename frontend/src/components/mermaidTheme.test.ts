@@ -166,20 +166,27 @@ describe('recolour', () => {
     );
   });
 
-  it.each(['(', '[', 'note\n', 'style ', 'style a,', 'style a:,', 'style a\n'])(
-    'takes a long text of %j in no time',
-    (piece) => {
-      const long = (length: number) => {
-        const code = `flowchart TD\nstyle a,${piece.repeat(length / piece.length)}`;
-        const started = performance.now();
-        recolour(code, 'flowchart-v2', false);
-        return performance.now() - started;
-      };
-      expect(long(50_000)).toBeLessThan(400);
-      // Mermaid refuses a longer one, so nothing is done with it.
-      expect(long(5_000_000)).toBeLessThan(400);
-    },
-  );
+  it.each([
+    '(',
+    '[',
+    '\nnote right of a\nend ',
+    'style ',
+    'style a,',
+    'style a:,',
+    'style a\n',
+  ])('takes a long text of %j in no time', (piece) => {
+    const long = (length: number) => {
+      const start = 'flowchart TD\nstyle a,';
+      const code = start + piece.repeat((length - start.length) / piece.length);
+      expect(code.length).toBeLessThanOrEqual(length);
+      const started = performance.now();
+      recolour(code, 'flowchart-v2', false);
+      return performance.now() - started;
+    };
+    expect(long(50_000)).toBeLessThan(400);
+    // Mermaid refuses a longer one, so nothing is done with it.
+    expect(long(5_000_000)).toBeLessThan(400);
+  });
 
   it('reads a style line in capitals too', () => {
     expect(
@@ -199,6 +206,25 @@ describe('recolour', () => {
     ['sequence', 'sequenceDiagram\nrect rgb(255, 0, 0)\nA->>B: x\nend'],
   ])('replaces the colour in a %s: %j', (kind, code) => {
     expect(recolour(code, kind, false)).not.toMatch(/#f00|255, 0, 0/);
+  });
+
+  it('leaves the words of a long note alone', () => {
+    const code = `stateDiagram-v2\nnote right of A\n${'x'.repeat(2100)}, the end note\nstyle A fill:#f00\nend note`;
+    expect(recolour(code, 'stateDiagram', false)).toBe(code);
+  });
+
+  it.each([
+    'note right of A: short',
+    'note left of A\nlong\nend note',
+    'Note left of A\nstyle B fill:#f00\nEnd note',
+    'note left of A\nlong\nEnd note',
+    'note "floats" as N',
+  ])('reads a style line after a note: %j', (note) => {
+    const style = (colour: string) =>
+      `stateDiagram-v2\n${note}\nstyle A fill:${colour}`;
+    expect(recolour(style('#f00000'), 'stateDiagram', false)).toBe(
+      style('#fde9e9,color:#171717'),
+    );
   });
 
   it.each([

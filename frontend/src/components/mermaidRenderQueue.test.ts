@@ -103,22 +103,24 @@ describe('renderMermaidDiagram', () => {
     'gives Mermaid a place that adds nothing to the page, and takes it away when it %s',
     async (how) => {
       let place: HTMLElement | undefined;
+      let whileDrawing: unknown;
       mermaidMock.render.mockImplementation(async (_id, _code, element) => {
         place = element;
-        expect(place!.isConnected).toBe(true);
-        expect(place!.className).toBe('invisible fixed inset-0');
+        whileDrawing = [place!.isConnected, place!.className];
         if (how === 'fails') throw new Error('Parse error');
         return { svg: '<svg></svg>' };
       });
 
-      await renderMermaidDiagram({
+      const drawing = renderMermaidDiagram({
         id: 'diagram',
         code: 'flowchart LR',
         isDarkTheme: false,
         securityLevel: 'strict',
-      }).catch(() => undefined);
+      });
+      if (how === 'fails') await expect(drawing).rejects.toThrow('Parse error');
+      else await expect(drawing).resolves.toEqual({ svg: '<svg></svg>' });
 
-      expect(place).toBeDefined();
+      expect(whileDrawing).toEqual([true, 'invisible fixed inset-0']);
       expect(place!.isConnected).toBe(false);
     },
   );
