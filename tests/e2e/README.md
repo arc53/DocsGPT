@@ -63,6 +63,8 @@ Traces, screenshots, and videos for failed tests land under `test-results/`.
 Trace is captured `on-first-retry` (the first attempt runs clean; the retry
 records for debugging).
 
+The tests of visuals only print their results: no HTML report, traces or videos.
+
 ## Structure
 
 - `specs/` — test files, grouped by tier (`auth/`, `tier-a/`, `tier-b/`, `tier-c/`).

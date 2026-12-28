@@ -140,7 +140,7 @@ imageio writes animated GIF and WebP; for MP4 and other video the code runs `ffm
 
 ### What the model is told
 
-The Code Executor's tool description is under 300 words and depends only on the deployment (backend, `SANDBOX_EXEC_TIMEOUT`, `SANDBOX_EXEC_MAX_TIMEOUT`, `SANDBOX_MAX_TTL` and the manifest), not on the conversation, so providers can cache it. It tells the model:
+The Code Executor's tool description is under 300 words and depends only on the deployment (backend, `SANDBOX_EXEC_TIMEOUT`, `SANDBOX_EXEC_MAX_TIMEOUT`, `SANDBOX_MAX_TTL` and the manifest) and on whether the chat can show visuals, so providers can cache it. It tells the model:
 
 - what carries over between calls on this backend, and that a result marked `session: new` means it starts again;
 - that every file it writes in the working directory becomes a download, except under `scratch/`, that files elsewhere (such as `/tmp`) are never saved, and to save each deliverable once under its final name;

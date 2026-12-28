@@ -377,6 +377,7 @@ The tool calls the API at the address this web app uses. Agent tools can't call 
 - Analytics charts and Insights look back 90 days at most, over fixed periods in UTC: the last hour, 24 hours, or 7, 15, 30 or 90 days. There is no custom date range.
 - Insights leaves out the periods longer than its results are kept (`ANALYTICS_RETENTION_DAYS`, 90 days by default), except the one already picked (see [Analytics](#analytics)).
 - Insights compares a period with the one before it only while results for both are kept, so at the default of 90 days the **90 days** period never shows a change (see [The figures](#the-figures)).
+- A token usage chart shows at most eight groups; the smaller ones are added up as **Other** (see [Analytics](#analytics)).
 
 **Insights**
 
