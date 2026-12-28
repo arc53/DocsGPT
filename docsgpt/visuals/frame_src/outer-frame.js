@@ -35,9 +35,10 @@
         value: text(result?.value, 300),
       })),
     }),
-    export: ({ format, data }) => {
-      if (format === 'csv') return { format, data: Array.isArray(data) ? data : null }; // the app checks each cell
-      return format === 'png' ? { format, data: text(data, 8e6) } : undefined;
+    export: ({ id, format, data }) => {
+      const answer = { id: count(id, 1e9) }; // the number the app gave its question
+      if (format === 'csv') return { ...answer, data: Array.isArray(data) ? data : null }; // the app checks each cell
+      return format === 'png' ? { ...answer, data: text(data, 8e6) } : undefined;
     },
   };
   const FROM_APP = ['ping', 'view', 'export'];

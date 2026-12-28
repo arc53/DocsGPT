@@ -89,6 +89,15 @@ it('sends the visual once, when the frame asks for it', async () => {
   ]);
 });
 
+it('starts without the font when its file breaks off', async () => {
+  vi.resetModules(); // the font is loaded once
+  const fresh = await import('./visualHost');
+  const response = new Response();
+  response.arrayBuffer = () => Promise.reject(new TypeError());
+  vi.mocked(fetch).mockResolvedValue(response);
+  await expect(fresh.loadFont()).resolves.toBeNull();
+});
+
 it('shows the frame with its height once it is ready', async () => {
   await started();
   tell('size', { height: 321 });
@@ -267,12 +276,19 @@ it('takes an export only as the answer to its question', async () => {
   tell('export', { format: 'csv', data: [['unasked']] });
   const file = visual.exportChart('csv');
   expect(frameWindow.postMessage).toHaveBeenLastCalledWith(
-    { type: 'export', format: 'csv', chart: 0, colors: undefined },
+    { type: 'export', id: 1, format: 'csv', chart: 0, colors: undefined },
     '*',
   );
-  tell('export', { format: 'png', data: 'x' });
-  tell('export', { format: 'csv', data: [['A', '=1']] });
+  tell('export', { id: 0, format: 'csv', data: [['old']] });
+  tell('export', { id: 1, format: 'csv', data: [['A', '=1']] });
   await expect(file).resolves.toBe(`"A","'=1"`);
+
+  const given = visual.exportChart('csv', 0);
+  const next = visual.exportChart('csv', 1);
+  tell('export', { id: 2, format: 'csv', data: [['0']] });
+  tell('export', { id: 3, format: 'csv', data: [['1']] });
+  await expect(given).resolves.toBeNull();
+  await expect(next).resolves.toBe('"1"');
 
   const late = visual.exportChart('csv');
   await vi.advanceTimersByTimeAsync(5000);

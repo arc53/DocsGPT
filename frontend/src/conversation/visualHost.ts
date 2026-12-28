@@ -226,10 +226,9 @@ let fontFile: Promise<ArrayBuffer | null> | undefined;
  * needs no address at all, and the PNG of a Mermaid drawing has it inside.
  */
 export const loadFont = () =>
-  (fontFile ??= fetch('/fonts/Inter-Variable.ttf').then(
-    (response) => (response.ok ? response.arrayBuffer() : null),
-    () => null,
-  ));
+  (fontFile ??= fetch('/fonts/Inter-Variable.ttf')
+    .then((response) => (response.ok ? response.arrayBuffer() : null))
+    .catch(() => null));
 
 /** What scrolls around `element`; null for the page itself. */
 function scrollParent(element: HTMLElement): HTMLElement | null {
@@ -245,7 +244,9 @@ function scrollParent(element: HTMLElement): HTMLElement | null {
 export class Visual {
   private run: Run | null = null;
   private theme: VisualTheme;
+  private exports = 0;
   private exporting?: {
+    id: number;
     format: 'csv' | 'png';
     done: (file: string | null) => void;
   };
@@ -296,9 +297,10 @@ export class Visual {
         this.exporting = undefined;
         resolve(file);
       };
-      this.exporting = { format, done };
+      const id = ++this.exports;
+      this.exporting = { id, format, done };
       const colors = format === 'png' ? visualTheme('light').vars : undefined;
-      this.post({ type: 'export', format, chart, colors });
+      this.post({ type: 'export', id, format, chart, colors });
     });
   }
 
@@ -531,8 +533,8 @@ export class Visual {
         });
         break;
       case 'export':
-        // Only as an answer to our own question.
-        if (this.exporting && this.exporting.format === message.format)
+        // Only as the answer to our last question.
+        if (this.exporting && this.exporting.id === message.id)
           this.exporting.done(
             checkedExport(this.exporting.format, message.data),
           );

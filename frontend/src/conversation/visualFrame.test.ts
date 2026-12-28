@@ -198,6 +198,70 @@ describe('chart data', () => {
     expect(data.ordered).toBe(true);
   });
 
+  it.each([
+    [['Total', 'A', 'B'], 'A, B'],
+    [['A', 'B', 'Grand total: 2026'], 'A, B'],
+    [['A', 'B', 'Gesamtsumme'], 'A, B'],
+    [['Итого', 'A', 'B'], 'A, B'],
+    [['A', 'B', '合計 (円)'], 'A, B'],
+    [['TotalEnergies', 'Shell', 'BP'], 'TotalEnergies, Shell, BP'],
+    [['Sumitomo', 'Summer', 'Sum'], 'Sumitomo, Summer'],
+    [['Total capacity', 'Needed', 'Free'], 'Total capacity, Needed, Free'],
+  ])('leaves out only a row that is a total: %j', (names, drawn) => {
+    const data = read(
+      table('bars', ['Name', 'Fee'], ...names.map((name) => [name, 5])),
+    );
+    expect(data.rows.map((one) => one.name).join(', ')).toBe(drawn);
+  });
+
+  it.each([
+    ['Jan, Feb', ['Jan', 4], ['Feb', 5], ['Total YTD', 9]],
+    ['Miete, Strom', ['Miete', 4], ['Strom', 5], ['Gesamtkosten', 9]],
+    ['Total fees, Rent, Tax', ['Total fees', 9], ['Rent', 4], ['Tax', 5]],
+    ['Paid, Open, Total hours', ['Paid', 4], ['Open', 5], ['Total hours', 7]],
+    [
+      'Total 24, Total 25, Total 26',
+      ['Total 24', 4],
+      ['Total 25', 5],
+      ['Total 26', 7],
+    ],
+  ])('draws the rows %s and no sum of them', (names, ...rows) => {
+    const data = read(table('bars', ['Name', 'Fee'], ...rows));
+    expect(data.rows.map((one) => one.name).join(', ')).toBe(names);
+  });
+
+  it('leaves out only a column that is a total', () => {
+    const names = (kind: string, last: string, ...rows: number[][]) =>
+      read(
+        table(
+          kind,
+          ['Row', 'A', 'B', last],
+          ...rows.map((row) => ['x', ...row]),
+        ),
+      ).series.map((one) => one.name);
+    const rows = [
+      [1, 2, 3],
+      [3, 4, 7],
+    ];
+    expect(names('grouped', 'Total fees', ...rows)).toEqual(['A', 'B']);
+    expect(names('grouped', 'C', ...rows)).toEqual(['A', 'B', 'C']);
+    expect(names('stacked', 'All', ...rows)).toEqual(['A', 'B']);
+    expect(names('stacked', 'C', rows[0])).toEqual(['A', 'B', 'C']); // chance
+  });
+
+  it.each([
+    ['de', ['1,4 Mio. €', '2,8 Mio. €'], '4.200.000 €'],
+    ['de', ['1,4 Millionen €', '2,8 Millionen €'], '4.200.000 €'],
+    ['en', ['$1.4 million', '$2.8 million'], '$4,200,000'],
+    ['en', ['1.4M EUR', '2.8M EUR'], '4,200,000 EUR'],
+    ['ru', ['1,4 млн руб.', '2,8 млн руб.'], '4\u00a0200\u00a0000 руб.'],
+    ['ja', ['140万円', '280万円'], '4,200,000円'],
+  ])('writes a total in full, in %s: %j', (lang, cells, total) => {
+    const html = table('bars', ['A', 'B'], ...cells.map((cell) => ['x', cell]));
+    const data = read(html.replace('<table', `<table lang="${lang}"`));
+    expect(data.write(4.2e6)).toBe(total);
+  });
+
   it('stays a table when one column would be too small to see', () => {
     const claims = (kind: string, count: number) =>
       table(
@@ -216,9 +280,23 @@ describe('chart data', () => {
 
   it.each([
     ['2025, 2026', ['2025', '2026', 'Change'], [3, 5, '+2'], [6, 4, '−2']],
+    ['2025, 2026', ['2025', '2026', '+/-'], [3, 5, '+2'], [6, 4, '−2']],
+    ['Año, Mes', ['Año', 'Mes', 'Diferencia'], [3, 5, '+2'], [6, 9, '+3']],
     ['A, B, C', ['A', 'B', 'C'], [3, 5, 2], [6, 7, 1]],
     ['Fee', ['Fee', 'Quarter'], [4200, 'Q1'], [4700, 'Q2']],
-  ])('draws %s and no change or quarter', (names, head, ...rows) => {
+    ['Fee', ['Fee', 'Δ'], ['4,200', '—'], ['5,300', '+1,100']],
+    ['Fund A, Fund B', ['Fund A', 'Fund B'], ['+12%', '3%'], ['-5%', '4%']],
+    ['Fund A, Fund B', ['Fund A', 'Fund B'], ['+2%', '-3%'], ['-5%', '-4%']],
+    [
+      'Change 2025, Change 2026',
+      ['Change 2025', 'Change 2026'],
+      ['+2%', '-3%'],
+      ['-5%', '-4%'],
+    ],
+    ['Wage change, Inflation', ['Wage change', 'Inflation'], ['+3%', '2%']],
+    ['Basic, Plus, Premium', ['Basic', 'Plus', 'Premium'], [10, 20, 30]],
+    ['Q1, Q2', ['Q1', 'Q2', 'Total (EUR)'], [4, 5, 10], [6, 7, 14]],
+  ])('draws %s and no change, quarter or total', (names, head, ...rows) => {
     const data = read(
       table(
         'columns',

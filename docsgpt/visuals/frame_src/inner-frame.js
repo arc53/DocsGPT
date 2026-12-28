@@ -621,9 +621,9 @@ const FROM_APP = {
     themeChanged();
   },
   view: ({ asTable }) => charts?.showAsTable(asTable),
-  async export({ format, chart, colors }) {
+  async export({ id, format, chart, colors }) {
     const data = format === 'png' ? await charts?.toPng(chart, colors, fontFile) : charts?.toRows(chart);
-    send('export', { format, data: data ?? null });
+    send('export', { id, format, data: data ?? null });
   },
 };
 addEventListener('message', ({ source, data }) => {
@@ -652,6 +652,7 @@ for (const type of ['pointerdown', 'click'])
 // for the next question. A script that moves a slider makes no trusted event. But the visual can send these messages by
 // itself, so nothing here is a guard: the reader sees what goes with the question.
 
+// Enough to find a slider's number in its label. The app also compares the sign and the decimals (visualMessages.ts).
 const digitsOf = (text) => text.replace(/\D/g, '');
 /** A slider's name, null when it has none, and its number as the visual shows it. */
 const readSlider = (slider) => {
@@ -1020,7 +1021,7 @@ scripts.forEach((script, index) => {
     return;
   }
   const guarded = guardLoops(code);
-  const enter = `;__enterScript(${index},s=>eval(s));\n`;
+  const enter = `;__enterScript(${index},__code=>eval(__code));\n`; // a short name would hide the visual's own
   pieces.push({ index, code: `${enter}${parses(guarded) ? guarded : code}\n` });
 });
 

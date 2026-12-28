@@ -41,6 +41,22 @@ const digitsOf = (text: string) => text.replace(/\D/g, '');
 const MAX_RESULTS = 6;
 
 /**
+ * Whether a text shows this number, in any language: the same digits, sign and
+ * decimals. "1.234" can be 1234 too.
+ */
+function shows(text: string, own: string): boolean {
+  const [before] = text.split(/\d/, 1);
+  const digitsAtEnd = text.match(/\d[.,'’ ]+(\d+)\D*$/)?.[1].length;
+  const decimals = own.split('.')[1]?.length;
+  return (
+    SHOWN_NUMBER.test(text) &&
+    digitsOf(text) === digitsOf(own) &&
+    /[-−–]/.test(before) === own.startsWith('-') &&
+    (digitsAtEnd === decimals || (!decimals && digitsAtEnd === 3))
+  );
+}
+
+/**
  * A slider the visual says the reader moved, or null. Its value is the number
  * as the visual shows it, or the slider's own when that is another number.
  */
@@ -52,9 +68,7 @@ export function checkedSlider(
   const label = cleanLabel(message.label ?? '', MAX_LABEL);
   const own = String(value);
   const shown = cleanLabel(message.shown ?? '', MAX_LABEL);
-  const text = [shown, own].find(
-    (number) => SHOWN_NUMBER.test(number) && digitsOf(number) === digitsOf(own),
-  );
+  const text = [shown, own].find((number) => shows(number, own));
   return label && text
     ? { slider: slider as number, label, value: text }
     : null;

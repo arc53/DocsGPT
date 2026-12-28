@@ -143,6 +143,12 @@ test.describe('a slider the reader moved', () => {
       '12000',
     ],
     [
+      'with its number without the sign',
+      `<label>Discount <b id=out></b><input id=days type=range min=-50 max=0 value=-31></label>${script('days.oninput = () => (out.textContent = -days.value + "%")')}`,
+      'Discount',
+      '-30',
+    ],
+    [
       'under a label that is not its own',
       `<label>Fee <input value=3></label><div><label>Load</label><div>${input}</div></div>`,
       'Load',

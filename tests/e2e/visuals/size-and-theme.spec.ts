@@ -48,11 +48,12 @@ test('the text below moves once, and never again', async ({ app }) => {
   const HTML = '<div style="height: 200px">x</div>';
   const places = async () => {
     await app.page.evaluate((read) => {
-      const seen = new Set<number>();
-      (window as unknown as { seen: Set<number> }).seen = seen;
+      const seen: number[] = [];
+      (window as unknown as { seen: number[] }).seen = seen;
       const measure = new Function(`return ${read}`)() as typeof top;
       const look = () => {
-        seen.add(measure('after'));
+        const place = measure('after');
+        if (place !== seen.at(-1)) seen.push(place);
         requestAnimationFrame(look);
       };
       look();
@@ -60,7 +61,7 @@ test('the text below moves once, and never again', async ({ app }) => {
     await app.show(HTML, { id: 'known' });
     await app.page.waitForTimeout(600);
     return app.page.evaluate(
-      () => (window as unknown as { seen: Set<number> }).seen.size,
+      () => (window as unknown as { seen: number[] }).seen.length,
     );
   };
   expect(await places()).toBeLessThanOrEqual(3); // before, the first height, drawn

@@ -20,6 +20,12 @@ const PAGES: [string, string, string, string?][] = [
     '#go',
   ],
   [
+    'onclick with a const of any name',
+    `${OUT}<button id=go onclick="out.textContent = s.value + e.value">x</button>${script("const s = { value: 'o' }, e = { value: 'k' }")}`,
+    'ok',
+    '#go',
+  ],
+  [
     'onclick in HTML a script made',
     `${OUT}<div id=list></div>${script(
       "const items = ['a', 'b']; list.innerHTML = items.map((x, i) => `<button id=b${i} onclick=\"pick(${i})\">${x}</button>`).join(''); function pick(i) { out.textContent = items[i] }",

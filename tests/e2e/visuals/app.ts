@@ -9,7 +9,10 @@ declare global {
     visual?: {
       setTheme: (theme: unknown) => void;
       showAsTable: (asTable: boolean) => void;
-      exportChart: (format: 'csv' | 'png') => Promise<string | null>;
+      exportChart: (
+        format: 'csv' | 'png',
+        chart?: number,
+      ) => Promise<string | null>;
       reload: () => Promise<void>;
       destroy: () => void;
     };
