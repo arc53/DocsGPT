@@ -3473,6 +3473,7 @@ class LLMHandler(ABC):
             )
             if (
                 not answered
+                and finish_reason != "length"  # the caller's limit ended the answer
                 and reasoning_buffer
                 and not _answer_recovered
                 and not structured_output

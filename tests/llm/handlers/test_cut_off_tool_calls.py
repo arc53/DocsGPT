@@ -1,6 +1,7 @@
 """A tool call the output limit cut off is reported to the model, tried once more, and never lost."""
 
 import types
+from itertools import chain
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
@@ -144,7 +145,7 @@ PROVIDERS = [
 ]
 
 
-def _turn(build, *rounds, llm_params=None):
+def _turn(build, *rounds, llm_params=None, thoughts=()):
     """Run one turn against a provider scripted with ``rounds``; returns (text, events, runs, sent, agent)."""
     sent = []
     llm = build(list(rounds), sent)
@@ -152,11 +153,11 @@ def _turn(build, *rounds, llm_params=None):
     agent.llm_params = llm_params or {}
     agent.tools = TOOLS
     messages = [{"role": "user", "content": "Show the fees"}]
-    first = llm.gen_stream(model="m", messages=messages, tools=TOOLS)
+    first = chain(thoughts, llm.gen_stream(model="m", messages=messages, tools=TOOLS))
     handler = LLMHandlerCreator.create_handler(llm.provider_name)
     events, _ = _drain(handler.handle_streaming(agent, first, TOOLS_DICT, messages))
     text = "".join(e for e in events if isinstance(e, str))
-    return text, [e["data"] for e in events if isinstance(e, dict)], executed, sent, agent
+    return text, [e["data"] for e in events if isinstance(e, dict) and "data" in e], executed, sent, agent
 
 
 @pytest.mark.unit
@@ -239,6 +240,15 @@ class TestEveryProvider:
         )
 
         assert (text, events, executed, len(sent)) == ("Here it is. ", [], [], 1)
+        assert agent.llm._last_finish_reason == "length"
+
+    def test_a_limit_of_the_caller_ends_an_answer_that_only_thought(self, build):
+        thought = {"type": "thought", "thought": "Hm."}
+        text, _, _, sent, agent = _turn(
+            build, ("", [CUT_DRAW], "length"), ("More.", [], "stop"), llm_params={"max_tokens": 20}, thoughts=[thought]
+        )
+
+        assert (text, len(sent)) == ("", 1)
         assert agent.llm._last_finish_reason == "length"
 
     def test_text_cut_without_a_call_stays_the_answer(self, build):
