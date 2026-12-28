@@ -45,6 +45,30 @@ it('writes Markdown that is read back as the same words, and nothing else', () =
   ]);
 });
 
+it.each(samples.filter((sample) => sample.name.includes('marks and signs')))(
+  'reads the same as Markdown: $name',
+  ({ blocks }) => {
+    const page = document.createElement('div');
+    page.innerHTML = renderToStaticMarkup(
+      createElement(
+        Markdown,
+        { remarkPlugins: [remarkGfm] },
+        visualMarkdown(blocks as VisualBlock[]),
+      ),
+    );
+    expect(page.querySelector('em,strong,del,hr,li,blockquote')).toBeNull();
+    expect(
+      [...page.querySelectorAll('p,th')].map((part) => part.textContent),
+    ).toEqual(
+      (blocks as VisualBlock[]).flatMap((block) =>
+        block.kind === 'text'
+          ? [block.text]
+          : block.rows.flat().map((cell) => cell.text),
+      ),
+    );
+  },
+);
+
 it('keeps the lines of a timeline apart, whatever signs they are', () => {
   const name = 'makes no heading, table or line';
   const { blocks } = samples.find((sample) => sample.name.startsWith(name))!;

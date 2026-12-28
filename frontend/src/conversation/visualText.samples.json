@@ -662,6 +662,146 @@
     "markdown": "!\\[x](/a.png) \\[y]\\[z] \\`code\\` \\<b>b\\</b> C:\\\\\n\n\\# 9\n\n\\~~~\n\na|b at `https://a.example/%60c%7Cd,` `(www.a.example),` `c@a.example` or `@team`\n\n| 1 < 2 |  |  |\n| --- | --- | --- |\n| a\\\\\\|b | \\<img src=x> | `https://a.example/\\%7C` |"
   },
   {
+    "name": "keeps marks and signs that Markdown would change",
+    "html": "<p>Cost = n*rate*days, not *much*</p><p>* * *</p><p>*, a.*</p><p>____</p><p>- 5%</p><p>&gt; 5 days</p><p>3. Mai</p><p>_x_ and __init__</p><p>~~5~~ or ~6~</p><p>&amp;copy; and &amp;#65;</p><table><tr><td>n*rate*days</td><td>&amp;copy;</td><td>~5~</td><td>- 5%</td></tr></table><h3>Steps</h3><ol class=\"steps\"><li>2*3</li><li>4*5</li><li>1. Mai: sent</li><li>15. Mai: paid</li><li>* paid late</li></ol>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Cost = n*rate*days, not *much*"
+      },
+      {
+        "kind": "text",
+        "text": "* * *"
+      },
+      {
+        "kind": "text",
+        "text": "*, a.*"
+      },
+      {
+        "kind": "text",
+        "text": "____"
+      },
+      {
+        "kind": "text",
+        "text": "- 5%"
+      },
+      {
+        "kind": "text",
+        "text": "> 5 days"
+      },
+      {
+        "kind": "text",
+        "text": "3. Mai"
+      },
+      {
+        "kind": "text",
+        "text": "_x_ and __init__"
+      },
+      {
+        "kind": "text",
+        "text": "~~5~~ or ~6~"
+      },
+      {
+        "kind": "text",
+        "text": "&copy; and &#65;"
+      },
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "n*rate*days",
+              "head": false
+            },
+            {
+              "text": "&copy;",
+              "head": false
+            },
+            {
+              "text": "~5~",
+              "head": false
+            },
+            {
+              "text": "- 5%",
+              "head": false
+            }
+          ]
+        ]
+      },
+      {
+        "kind": "text",
+        "text": "Steps\n2*3\n4*5\n1. Mai: sent\n15. Mai: paid\n* paid late"
+      }
+    ],
+    "markdown": "Cost = n\\*rate\\*days, not \\*much\\*\n\n\\* * *\n\n\\*, a.\\*\n\n\\____\n\n\\- 5%\n\n\\> 5 days\n\n3\\. Mai\n\n\\_x\\_ and \\_\\_init\\_\\_\n\n\\~\\~5\\~\\~ or \\~6\\~\n\n\\&copy; and \\&#65;\n\n| n\\*rate\\*days | \\&copy; | \\~5\\~ | - 5% |\n| --- | --- | --- | --- |\n\nSteps  \n2\\*3  \n4\\*5  \n1\\. Mai: sent  \n15\\. Mai: paid  \n\\* paid late"
+  },
+  {
+    "name": "leaves alone the marks and signs that Markdown shows as they are",
+    "html": "<p>3 * 4 = 12, 2*3 = 6</p><p>a_b, snake_case and other_name</p><p>R&amp;D, AT&amp;T &amp; more</p><p>12.05.2026, 2026-05-12, 1.5 or -5%</p><p>~100 to ~200, ~5%-~10%</p><p>Fee*, VAT* (10 %) and rent*</p><p>*incl. VAT</p><p>Name: ____ Date: ____</p><p>5 &gt; 4, +12%, 14:00 - 15:00</p><table><tr><td>3 * 4 = 12, 2*3 = 6</td><td>a_b, snake_case and other_name</td><td>R&amp;D, AT&amp;T &amp; more</td><td>12.05.2026, 2026-05-12, 1.5 or -5%</td></tr></table>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "3 * 4 = 12, 2*3 = 6"
+      },
+      {
+        "kind": "text",
+        "text": "a_b, snake_case and other_name"
+      },
+      {
+        "kind": "text",
+        "text": "R&D, AT&T & more"
+      },
+      {
+        "kind": "text",
+        "text": "12.05.2026, 2026-05-12, 1.5 or -5%"
+      },
+      {
+        "kind": "text",
+        "text": "~100 to ~200, ~5%-~10%"
+      },
+      {
+        "kind": "text",
+        "text": "Fee*, VAT* (10 %) and rent*"
+      },
+      {
+        "kind": "text",
+        "text": "*incl. VAT"
+      },
+      {
+        "kind": "text",
+        "text": "Name: ____ Date: ____"
+      },
+      {
+        "kind": "text",
+        "text": "5 > 4, +12%, 14:00 - 15:00"
+      },
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "3 * 4 = 12, 2*3 = 6",
+              "head": false
+            },
+            {
+              "text": "a_b, snake_case and other_name",
+              "head": false
+            },
+            {
+              "text": "R&D, AT&T & more",
+              "head": false
+            },
+            {
+              "text": "12.05.2026, 2026-05-12, 1.5 or -5%",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ],
+    "markdown": "3 * 4 = 12, 2*3 = 6\n\na_b, snake_case and other_name\n\nR&D, AT&T & more\n\n12.05.2026, 2026-05-12, 1.5 or -5%\n\n~100 to ~200, ~5%-~10%\n\nFee*, VAT* (10 %) and rent*\n\n*incl. VAT\n\nName: ____ Date: ____\n\n5 > 4, +12%, 14:00 - 15:00\n\n| 3 * 4 = 12, 2*3 = 6 | a_b, snake_case and other_name | R&D, AT&T & more | 12.05.2026, 2026-05-12, 1.5 or -5% |\n| --- | --- | --- | --- |"
+  },
+  {
     "name": "gives a picture's text",
     "html": "<p>The port: <img src='https://a.example/p.png' alt='The harbour &amp; the quay'>, May<table><tr><td><img alt=Up><td>4<img></table><img hidden alt=No>",
     "blocks": [

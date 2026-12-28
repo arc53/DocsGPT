@@ -91,7 +91,7 @@ class _Reader(HTMLParser):
         self._unclosed = dict.fromkeys(_FORMATTING, 0)
         self.broken_table = False
         self._charts: List[_Element] = []
-        self._has_wide_cells = False
+        self._wide_cells: set[_Element] = set()
 
     def handle_starttag(self, tag: str, attrs: List[tuple[str, Optional[str]]]) -> None:
         if tag in ("html", "head", "body"):
@@ -119,7 +119,8 @@ class _Reader(HTMLParser):
                 self._close(_HEADINGS)
         values = dict(attrs)
         element = _Element(tag, (values.get("class") or "").split(), self._open)
-        self._has_wide_cells |= tag in _CELLS and "colspan" in values
+        if tag in _CELLS and "colspan" in values:
+            self._wide_cells.add(element)
         if tag == "table" and "data-chart" in values:
             self._charts.append(element)
         if tag == "br":
@@ -209,9 +210,9 @@ class _Reader(HTMLParser):
         if self.cdata_elem or not re.match("<([a-z!?]|/.)", rest, re.IGNORECASE | re.DOTALL):
             self.handle_data(unescape(rest))
         self._close_from(1)
-        if not self._has_wide_cells:
-            for widths in ([len(row) for row in _rows(chart)] for chart in self._charts):
-                self.broken_table |= any(width > widths[0] for width in widths)
+        for rows in map(_rows, self._charts):
+            if self._wide_cells.isdisjoint(cell for row in rows for cell in row):
+                self.broken_table |= any(len(row) > len(rows[0]) for row in rows)
 
 
 def _is_name(before: List[Union[str, _Element]], text: str) -> bool:
@@ -376,25 +377,42 @@ def visual_blocks(html: str, title: str = "") -> List[Dict[str, Any]]:
     return _blocks(html, whole=False, title=title)
 
 
-def _plain_text(line: str) -> str:
-    """A line of a visual's text as Markdown that reads the same.
+#: A pair of these signs makes what is between them italic, bold or crossed out; "3 * 4", "Fee*, VAT*", "a_b" and
+#: "~5-~10" stay.
+_PAIRS = {
+    "*": r"(\*[^\s*,]|(?<![a-zA-Z0-9])\*,).*\*",
+    "_": r"(?<![a-zA-Z0-9_])_+[^\s_].*_",
+    "~": r"~[^\s~]([^~]*[^\s~])?~(?<![-–/]~(?=[0-9]))",
+}
+
+
+def _plain_text(text: str) -> str:
+    """A visual's text as Markdown that reads the same.
 
     The text is a stranger's: it must not become a picture, a link or markup where the Markdown is shown. An address
     is code, as a program links one even when it is escaped.
     """
-    return " ".join(
-        f"`{word.replace('`', '%60').replace('|', '%7C')}`" if re.search(r"://|www\.|@.", word, re.IGNORECASE)
-        else re.sub(r"[\\`[]|<(?=[a-z/!?])", r"\\\g<0>", word, flags=re.IGNORECASE)
-        for word in line.split(" ")
-    )
+    signs = "".join(sign for sign, pair in _PAIRS.items() if re.search(pair, text, re.DOTALL))
+    markup = re.compile(rf"[\\`[{signs}]|<(?=[a-z/!?])|&(?=#?[a-z0-9]+;)", re.IGNORECASE)
+
+    def escape(match: re.Match[str]) -> str:
+        word = match[0]
+        if re.search(r"://|www\.|@.", word, re.IGNORECASE):
+            return f"`{word.replace('`', '%60').replace('|', '%7C')}`"
+        return markup.sub(r"\\\g<0>", word)
+
+    return re.sub(r"[^ \n]+", escape, text)
 
 
-def text_markdown(line: str) -> str:
-    """A line of a visual's text as Markdown: no heading, and no start of a stretch of code.
+def text_markdown(text: str) -> str:
+    """Lines of a visual's text as Markdown: no heading, list or quote, and no start of a stretch of code.
 
-    Nor signs that would make a heading or a table of the line above.
+    Nor signs that would make a rule, or a heading or a table of the line above. A list would count "3. May" and
+    "17. May" as 3 and 4.
     """
-    return re.sub(r"^(?=#+( |$)|~~~|[-=:| ]+$)", r"\\", _plain_text(line))
+    start = r"^([0-9]{1,9}(?=[.)]( |$))|(?=#+( |$)|[-+*]( |$)|>|~~~|[-=:|_* ]+$))"
+    # Two spaces at its end keep a line apart from the next one, and a reader of the plain text sees none.
+    return re.sub(start, r"\1\\", _plain_text(text), flags=re.MULTILINE).replace("\n", "  \n")
 
 
 def visual_markdown(html: str, title: str = "") -> str:
@@ -410,8 +428,7 @@ def visual_markdown(html: str, title: str = "") -> str:
     parts: List[str] = []
     for block in visual_blocks(html, title):
         if block["kind"] == "text":
-            # Two spaces at its end keep a line apart from the next one, and a reader of the plain text sees none.
-            parts.append("  \n".join(map(text_markdown, block["text"].split("\n"))))
+            parts.append(text_markdown(block["text"]))
         elif rows := [row for row in block["rows"] if row]:
             # Cells past the first row's last one would be dropped.
             width = max(map(len, rows))
