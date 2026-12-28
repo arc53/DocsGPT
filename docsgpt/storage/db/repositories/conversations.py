@@ -1254,6 +1254,14 @@ class ConversationsRepository:
         """
         if not looks_like_uuid(message_id):
             return False
+        # The chat first, then its message, as in ``truncate_after``.
+        self._conn.execute(
+            text(
+                "SELECT 1 FROM conversations WHERE id = "
+                "(SELECT conversation_id FROM conversation_messages WHERE id = CAST(:id AS uuid)) FOR UPDATE"
+            ),
+            {"id": message_id},
+        )
         deleted = self._conn.execute(
             text(
                 "DELETE FROM conversation_messages WHERE id = CAST(:id AS uuid) "

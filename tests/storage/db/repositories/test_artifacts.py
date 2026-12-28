@@ -776,15 +776,19 @@ class TestVisuals:
         assert _repo(pg_conn).total_bytes_for_user("user-1") == len("<p>é</p>".encode())
 
     @pytest.mark.fresh_db
-    @pytest.mark.parametrize("delete, between", [
-        (lambda repo, _chat: repo.delete_all_for_user("user-1"), "delete_for_user_conversations"),
-        (lambda repo, chat: repo.truncate_after(chat, -1), "delete_visuals_of_messages"),
-    ], ids=["all chats deleted", "answer asked again"])
-    def test_an_answer_that_saves_one_never_stops_a_delete(self, pg_engine, monkeypatch, delete, between):
+    @pytest.mark.parametrize("delete, owner, between", [
+        (lambda repo, *_: repo.delete_all_for_user("user-1"), ArtifactsRepository, "delete_for_user_conversations"),
+        (lambda repo, chat, _: repo.truncate_after(chat, -1), ArtifactsRepository, "delete_visuals_of_messages"),
+        (
+            lambda repo, _, message: repo.delete_in_flight_message(message),
+            ConversationsRepository, "_drop_compression_points",
+        ),
+    ], ids=["all chats deleted", "answer asked again", "answer taken back"])
+    def test_an_answer_that_saves_one_never_stops_a_delete(self, pg_engine, monkeypatch, delete, owner, between):
         with pg_engine.begin() as conn:
             chats = ConversationsRepository(conn)
             chat = str(chats.create("user-1", "Chat")["id"])
-            message = str(chats.append_message(chat, {"prompt": "q", "response": "a"})["id"])
+            message = str(chats.reserve_message(chat, prompt="q", placeholder_response="a")["id"])
 
         def save():
             with pg_engine.begin() as conn:
@@ -792,7 +796,7 @@ class TestVisuals:
                     "user-1", conversation_id=chat, message_id=message, title="Fees", html="<p>1</p>"
                 )
 
-        real, saving = getattr(ArtifactsRepository, between), []
+        real, saving = getattr(owner, between), []
 
         def save_meanwhile(self, *args):
             saving.append(pool.submit(save))
@@ -804,12 +808,14 @@ class TestVisuals:
                     if conn.execute(waiting).scalar():
                         break
                 time.sleep(0.01)
+            else:
+                pytest.fail("the save never waited for the delete")
             return real(self, *args)
 
-        monkeypatch.setattr(ArtifactsRepository, between, save_meanwhile)
+        monkeypatch.setattr(owner, between, save_meanwhile)
         with ThreadPoolExecutor(1) as pool:
             with pg_engine.begin() as conn:
-                assert delete(ConversationsRepository(conn), chat) == 1
+                assert delete(ConversationsRepository(conn), chat, message) == 1
             assert saving[0].result() is None
         with pg_engine.connect() as conn:
             assert conn.execute(text("SELECT count(*) FROM artifacts")).scalar() == 0
