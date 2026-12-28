@@ -141,7 +141,7 @@ class TokenCounter:
         try:
             arguments = json.loads(arguments)
         except (TypeError, ValueError):
-            pass
+            pass  # Not JSON: counted as written.
         return num_tokens_from_string(f"{function.get('name')} {arguments}")
 
     @staticmethod

@@ -289,7 +289,7 @@ def _without_page(call: Dict, said: Dict[Any, str]) -> Dict:
         arguments = json.loads(function.get("arguments") or "{}")
         said[call.get("id")] = _shown_before(visual_text(arguments.pop("html", "")), NEWEST_TOKENS)
     except PageTooComplex:
-        pass
+        pass  # The html is out already; what such a page says is not read.
     except Exception:
         # No object, or a page that was refused as it can't be read.
         arguments = {}
