@@ -12,7 +12,12 @@ const OTHER_WORDS = {
 };
 const IS_OTHER =
   /^(others?|the rest|rest|andere|sonstige|übrige|otros?|autres?|другие|прочие|その他|其他|其它)([\s(]|$)/i;
-const IS_TOTAL = /^(grand )?(total|sum|gesamt|summe|insgesamt|suma|somme|итог|всего|合計|总计|總計)/i;
+const MAY_BE_TOTAL =
+  /^(grand )?(totals?|sum|gesamt(summe)?|summe|insgesamt|suma|somme|итого?|всего|合計|总计|總計)/i;
+// "Total" or "Total (EUR)". TotalEnergies is a company, and "Total fees" or "Total 2026" can be a number of its own.
+const IS_TOTAL = new RegExp(`${MAY_BE_TOTAL.source}[^\\p{L}\\d]*([(,:].*)?$`, 'iu');
+const IS_CHANGE =
+  /change|dif[ef]|delta|[Δ∆±]|\+\/?[-−–]|\bvs\b|änderung|abweich|cambio|varia|volu[ct]i|écart|измен|разни|増減|[変变變]化|差/i;
 const TONE_COLORS = { good: '--success', careful: '--warning', bad: '--destructive', neutral: '--chart-other' };
 // Names models use for the same six kinds.
 const KIND_ALIASES = {
@@ -124,17 +129,23 @@ function readTable(table) {
 
   // A "% of total", a change ("+1,100") or a "Total" column belongs in the table, not in the picture.
   const isPercent = (column) => column.cells.every((cell) => !cell || cell.after.includes('%'));
-  const isChange = (column) => column.texts.some((text) => text.startsWith('+'));
-  for (const is of [isPercent, isChange]) columns = columns.filter((column) => is(column) === is(columns[0]));
+  const isChange = ({ name, cells }) =>
+    IS_CHANGE.test(name) && cells.every((cell) => !cell || cell.value <= 0 || cell.before.includes('+'));
+  columns = columns.filter((column) => isPercent(column) === isPercent(columns[0]));
+  columns = columns.filter((column) => !isChange(column) || isChange(columns[0]));
+  const kind = KIND_ALIASES[table.dataset.chart] || table.dataset.chart;
+  const lastAddsUp = (values) => {
+    const last = values.at(-1);
+    return Math.abs(sum(values.slice(0, -1)) - last) <= Math.abs(last) * 0.001;
+  };
   const isTotal = (column) => {
     if (IS_TOTAL.test(column.name)) return true;
     // Between two years and their difference the later year is a sum too.
     if (column !== columns.at(-1)) return false;
-    const rest = columns.filter((one) => one !== column);
-    return lines.every((_, i) => {
-      const difference = sum(rest.map((one) => one.values[i])) - column.values[i];
-      return Math.abs(difference) <= Math.abs(column.values[i]) * 0.001;
-    });
+    // Prices of 10, 20 and 30 add up too. Only on top of its own parts a total without the word does harm.
+    const isStack = (kind === 'stacked' || kind === 'share') && lines.length > 1;
+    if (!isStack && !MAY_BE_TOTAL.test(column.name)) return false;
+    return lines.every((_, i) => lastAddsUp(columns.map((one) => one.values[i])));
   };
   const totals = columns.length > 2 ? columns.find(isTotal) : undefined;
   columns = columns.filter((column) => column !== totals);
@@ -142,7 +153,11 @@ function readTable(table) {
   const rowName = (row) => trimText(row.cells[0].textContent);
   // Models put a mark on the row, its name or its number. All mean the row.
   const rowMark = (row, name) => [row, ...row.cells].find((element) => name in element.dataset)?.dataset[name];
-  const kept = lines.map((_, i) => i).filter((i) => !(lines.length > 2 && IS_TOTAL.test(rowName(lines[i]))));
+  const isTotalRow = (row) => {
+    if (IS_TOTAL.test(rowName(row))) return true;
+    return row === lines.at(-1) && MAY_BE_TOTAL.test(rowName(row)) && columns.every((one) => lastAddsUp(one.values));
+  };
+  const kept = lines.map((_, i) => i).filter((i) => !(lines.length > 2 && isTotalRow(lines[i])));
   if (!kept.length) return null;
   const pick = (list) => kept.map((i) => list[i]);
 
@@ -154,7 +169,7 @@ function readTable(table) {
 
   return {
     lang,
-    kind: KIND_ALIASES[table.dataset.chart] || table.dataset.chart,
+    kind,
     corner: head ? trimText(headings[0]?.textContent) : '',
     rows: withoutFocusOnAll(
       kept.map((i) => ({

@@ -113,6 +113,19 @@ test('shows its table, and gives a CSV and a light picture', async ({
   });
 });
 
+test('a picture asked for during another one is its own', async ({ app }) => {
+  await app.show(`${FEES}<p>x</p>${FEES.replaceAll('00', '50')}`);
+  const areOwn = await app.page.evaluate(async () => {
+    const picture = (chart: number) => window.visual?.exportChart('png', chart);
+    const own = [await picture(0), await picture(1)];
+    void picture(0);
+    void picture(0);
+    const again = [await picture(0), await picture(1)];
+    return again.map((one, i) => !!one && one === own[i]);
+  });
+  expect(areOwn).toEqual([true, true]);
+});
+
 test('a CSV has plain numbers in any language', async ({ app }) => {
   await app.show(
     `<table data-chart="line" lang="de"><tr><th>Monat<th>Gebühr<th>Anteil
@@ -174,8 +187,9 @@ test('a CSV holds no formula, whatever its first line or a message says', async 
   await app.show(
     table +
       script(
-        `setInterval(() => { for (const data of ['""=1+1', [['=1+1'], ['sep=|']], [[{}]]])
-          parent.postMessage({ visual: 1, type: 'export', format: 'csv', data }, '*') }, 20)`,
+        `let id = 1; addEventListener('message', ({ data }) => { if (data.id) id = data.id + 1 });
+        setInterval(() => { for (const data of ['""=1+1', [['=1+1'], ['sep=|']], [[{}]]])
+          parent.postMessage({ visual: 1, type: 'export', id, format: 'csv', data }, '*') }, 20)`,
       ),
   );
   for (let i = 0; i < 9; i++)
@@ -327,6 +341,29 @@ test('follows a script that fills or replaces its table', async ({ app }) => {
   await app.frame.click('#go');
   await expect(app.frame.locator('.chart')).toHaveCount(1);
   await expect(app.frame.locator('.chart-plot svg')).toContainText('new');
+});
+
+test('draws a table again however often a script replaces it', async ({
+  app,
+}) => {
+  await app.show(`<div id=box>${FEES}</div>`);
+  await app.frame.evaluate(async (html) => {
+    const box = document.getElementById('box');
+    for (let i = 0; box && i < 120; i++) {
+      box.innerHTML = html;
+      await new Promise(requestAnimationFrame);
+    }
+  }, FEES);
+  await expect(bars(app)).toHaveCount(9);
+});
+
+test('a table in a cell of another one leaves both', async ({ app }) => {
+  await app.show(
+    '<table id=t1><tr><th>A<th>B<tr><td>outer<td><table id=t2><tr><td>inner</table></table>',
+  );
+  await expect(app.frame.locator('#t1')).toContainText('outer');
+  await expect(app.frame.locator('#t1 #t2')).toHaveText('inner');
+  await expect(app.frame.locator('figure.table')).toHaveCount(2);
 });
 
 const HIDING: Record<string, [string, string]> = {

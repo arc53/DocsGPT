@@ -422,7 +422,7 @@ function breakAfterName(name) {
  * `onCount(number)` is told how many charts there are whenever that changes.
  */
 function startCharts(onCount) {
-  const charts = [];
+  let charts = [];
   const liveCharts = () => charts.filter((chart) => chart.figure.isConnected && !chart.figure.hidden);
   let count = 0;
   const reportCount = () => {
@@ -432,7 +432,9 @@ function startCharts(onCount) {
   const tableSizes = new ResizeObserver(markOverflow);
   const adoptTable = (table) => {
     table.dataset.adopted = '';
-    table.closest('figure.chart, figure.table')?.replaceWith(table); // a script replaced a table we had put in a box
+    // A script replaced a table we had put in a box. A table in a cell of another one is not that.
+    const around = table.parentElement.closest('table, figure.chart, figure.table');
+    if (around?.localName === 'figure') around.replaceWith(table);
     const box = make('div', { class: 'scroll' });
     const figure = make('figure', { class: 'table' }, box);
     table.replaceWith(figure);
@@ -445,6 +447,8 @@ function startCharts(onCount) {
     let waiting = false;
     const refresh = () => {
       waiting = false;
+      // A script can replace its table at every step: those that are gone don't count.
+      if (charts.length >= MAX_CHARTS) charts = charts.filter(({ figure }) => figure.isConnected);
       const isChart = !!chart || (table.dataset.chart !== undefined && charts.length < MAX_CHARTS);
       copyCaption(table, figure);
       alignNumbers(table);

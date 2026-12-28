@@ -91,10 +91,12 @@ function readNumber(cell, separators) {
     /\($/.test(before.replace(/[^\p{L}\d(]/gu, '')) && /^\s*[^\d]{0,4}\)/.test(after) && match.index < 4;
   const negative = isMinus || inBrackets;
   digits = digits.replace(separators.decimal, '.');
+  // " Mio. €" and " million €" leave " €": the value has the unit in it.
+  const rest = unit ? after.trimStart().replace(unit[1], '').replace(/^[a-zа-я]*\.?/i, '') : after;
   return {
     value: (negative ? -1 : 1) * Number(digits) * (unit?.[0] || 1),
     before: before.replace(/[-−–(]\s*/, ''),
-    after: after.replace(unit?.[1] || '', '').replace(/^(\s*\D{0,4})\)/, '$1'),
+    after: rest.replace(/^(\s*\D{0,4})\)/, '$1'),
     negative,
     digits, // 4500.5
     written: match[0], // 4,500.5
