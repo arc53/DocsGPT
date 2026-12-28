@@ -32,7 +32,8 @@ export const answerSyntaxPlugins: PluggableList = [
 
 // A line's container prefix (blockquote markers, indentation) and the rest.
 const LINE = /^((?:[ \t]*>)*[ \t]*)([\s\S]*)$/;
-const FENCE_OPEN = /^(`{3,}|~{3,})/;
+// Backticks that close on their line are inline code.
+const FENCE_OPEN = /^(`{3,}(?=[^`]*$)|~{3,})/;
 const DOLLAR_FENCE = /^\$\$\s*$/;
 
 function splitLine(line: string): [prefix: string, rest: string] {
@@ -135,8 +136,8 @@ function splitOpenMath(content: string): {
   if (fence) {
     const [opening, ...body] = content.slice(fenceStart).split('\n');
     // An indented one belongs to a list, where it stays code.
-    const inDiagram = /^(?:`+|~+)\s*mermaid\b/.test(opening);
-    const isHeldBack = inDiagram || (!body.length && !/`[^`]+`/.test(opening));
+    const inDiagram = /^(?:`+|~+)\s*mermaid(?!\S)/.test(opening);
+    const isHeldBack = inDiagram || !body.length;
     return {
       head: isHeldBack ? content.slice(0, fenceStart) : content,
       math: '',
