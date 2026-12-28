@@ -271,3 +271,28 @@ def test_markdown_without_headings_keeps_line_breaks_at_chunk_boundaries() -> No
     assert len(tups) > 1
     assert tups[0] == (None, "abc\n")
     assert "".join(value for _, value in tups) == content.rstrip("\n")
+
+
+def test_markdown_nested_heading_paths_preserve_hashes() -> None:
+    content = "# C# Guide ##\n## #define examples\nbody\n## F#\nmore\n# C Guide\nlast\n"
+
+    tups, paths = MarkdownParser().markdown_to_sections(content)
+
+    assert [header for header, _ in tups] == ["#define examples", "F#", "C Guide"]
+    assert paths == [
+        ["C# Guide", "#define examples"],
+        ["C# Guide", "F#"],
+        ["C Guide"],
+    ]
+
+
+def test_markdown_file_metadata_preserves_heading_hashes(tmp_path: Path) -> None:
+    file = tmp_path / "guide.md"
+    file.write_text("# C#\n## Entra [#entra-id] ##\nbody\n", encoding="utf-8")
+    parser = MarkdownParser()
+
+    sections = parser.parse_file(file)
+    headings = parser.get_file_metadata(file)["layout"]["headings"]
+
+    assert sections == ["\n\nEntra [#entra-id]\nbody\n\n"]
+    assert headings == [[0, len(sections[0]), ["C#", "Entra [#entra-id]"]]]
