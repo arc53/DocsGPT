@@ -11,6 +11,7 @@ from docsgpt.core import log_context
 from docsgpt.core.settings import settings
 from celery.signals import (
     before_task_publish,
+    celeryd_after_setup,
     setup_logging,
     task_postrun,
     task_prerun,
@@ -62,6 +63,28 @@ def _write_log_rows_inline(*args, **kwargs):
     from docsgpt.storage.db import deferred
 
     deferred.write_inline()
+
+
+@celeryd_after_setup.connect
+def _share_memory_with_children(instance: Any, **kwargs: Any) -> None:
+    """Freeze the startup heap so forked children keep sharing it.
+
+    A full collection writes to every object it checks, which makes each
+    child copy those pages. ``celeryd_after_setup`` fires once the pool object
+    exists and before the pool or the embedded beat forks, in either order.
+
+    Args:
+        instance: The Celery worker that is starting.
+        **kwargs: The signal's other arguments, unused.
+    """
+    if sys.platform != "linux" or instance.pool_start_method != "fork":
+        return
+
+    from celery.concurrency.prefork import TaskPool
+
+    if isinstance(instance.pool, TaskPool):
+        gc.collect()
+        gc.freeze()
 
 
 @worker_process_init.connect

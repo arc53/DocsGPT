@@ -1,3 +1,5 @@
+import importlib
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -339,6 +341,52 @@ class TestReclaimIsSkippedForEmbeds:
         from docsgpt.vectorstore.embeddings_delegated import EMBED_TASK
 
         assert EMBED_TASK in _NO_RECLAIM_TASKS
+
+
+@pytest.mark.unit
+class TestStartupHeapIsFrozenBeforeTheFork:
+    """Prefork children share the startup heap only while no collection writes to it."""
+
+    @staticmethod
+    def _calls(pool, platform="linux", start_method="fork"):
+        from docsgpt.celery_init import _share_memory_with_children
+
+        instance = SimpleNamespace(pool=pool, pool_start_method=start_method)
+        gc_calls = MagicMock()
+        with patch("docsgpt.celery_init.sys.platform", platform), patch("docsgpt.celery_init.gc", gc_calls):
+            _share_memory_with_children(instance=instance, sender="celery@test", signal=None, conf=None)
+        return [call[0] for call in gc_calls.method_calls]
+
+    @staticmethod
+    def _pool(module):
+        cls = importlib.import_module(f"celery.concurrency.{module}").TaskPool
+        return cls.__new__(cls)
+
+    def test_prefork_collects_then_freezes(self):
+        assert self._calls(self._pool("prefork")) == ["collect", "freeze"]
+
+    @pytest.mark.parametrize("module", ["solo", "thread"])
+    def test_pools_that_run_tasks_in_the_main_process_do_not(self, module):
+        assert self._calls(self._pool(module)) == []
+
+    def test_spawned_children_share_nothing_to_protect(self):
+        assert self._calls(self._pool("prefork"), start_method="spawn") == []
+
+    def test_other_platforms_do_not(self):
+        assert self._calls(self._pool("prefork"), platform="darwin") == []
+
+    def test_it_listens_to_the_signal_and_celery_still_names_the_start_method(self):
+        """Celery only logs a failing handler, so a renamed attribute would silently lose the saving."""
+        from celery.signals import celeryd_after_setup
+
+        from docsgpt.celery_init import _share_memory_with_children, celery
+
+        assert _share_memory_with_children in [ref() for _, ref in celeryd_after_setup.receivers]
+
+        worker = celery.WorkController.__new__(celery.WorkController)
+        worker.app = celery
+        worker.setup_defaults()
+        assert worker.pool_start_method == "fork"
 
 
 @pytest.mark.unit
