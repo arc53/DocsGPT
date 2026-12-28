@@ -222,7 +222,11 @@ export function toResourceOptions(
     )
     .map((row) => ({
       value: row.id as string,
-      label: getToolDisplayName(row) || String(row.id),
+      // An agent or a source keeps its name, even one a tool has too.
+      label:
+        (family === 'tools'
+          ? getToolDisplayName(row)
+          : (row.name as string | null)?.trim()) || String(row.id),
     }))
     .sort((a, b) => a.label.localeCompare(b.label));
 }

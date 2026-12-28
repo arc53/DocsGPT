@@ -278,6 +278,15 @@ describe('toResourceOptions', () => {
     expect(visuals.label).toBe('Grafiken');
   });
 
+  it.each(['agents', 'sources', 'prompts'])(
+    'leaves the name a person gave alone: %s',
+    (family) => {
+      expect(
+        toResourceOptions(family, [{ id: ID_A, name: 'show_visual' }]),
+      ).toEqual([{ value: ID_A, label: 'show_visual' }]);
+    },
+  );
+
   it('returns nothing for an error body', () => {
     expect(toResourceOptions('agents', { success: false })).toEqual([]);
   });
