@@ -74,6 +74,107 @@ def _header_text(line: str) -> str:
     return _ATX_MARKS.sub("", line).strip()
 
 
+_LINK = re.compile(r"\[(.*?)\]\((.*?)\)")
+_BACKTICKS = re.compile(r"`+")
+_NOT_NEWLINE = re.compile(r"[^\n]")
+_INDENTED = re.compile(r"^(?: {4}| {0,3}\t)")
+_LIST_ITEM = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]")
+# What may stand before a fence inside a list item or a block quote.
+_CONTAINER_PREFIX = re.compile(r"^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])[ \t]+)*")
+
+
+def _mask_inline_code(paragraph: str) -> str:
+    """Blank out the inline code of one paragraph, keeping its length and line breaks.
+
+    As in CommonMark, a code span runs from a run of backticks to the next run
+    of the same length. A run without a partner is literal text.
+    """
+    runs = list(_BACKTICKS.finditer(paragraph))
+    partner: Dict[int, int] = {}
+    last_of_length: Dict[int, int] = {}
+    for index in range(len(runs) - 1, -1, -1):
+        length = len(runs[index].group())
+        if length in last_of_length:
+            partner[index] = last_of_length[length]
+        last_of_length[length] = index
+
+    out: List[str] = []
+    position = index = 0
+    while index < len(runs):
+        start = runs[index].start()
+        if index not in partner or paragraph[start - 1:start] == "\\":
+            index += 1
+            continue
+        end = runs[partner[index]].end()
+        out += [paragraph[position:start], _NOT_NEWLINE.sub(" ", paragraph[start:end])]
+        position = end
+        index = partner[index] + 1
+    return "".join(out) + paragraph[position:]
+
+
+def _mask_code(text: str) -> str:
+    """Blank out code in Markdown, so a pattern meant for prose cannot match inside it.
+
+    Covers fenced blocks (also in list items and block quotes), indented blocks
+    and inline code. An indented line under a list item is read as the item's
+    text, because that is where a list continues its paragraphs.
+
+    Args:
+        text: The Markdown.
+
+    Returns:
+        The text with each character of code replaced by a space. Its length
+        and line breaks are unchanged, so offsets match the original.
+    """
+    out: List[str] = []
+    paragraph: List[str] = []
+    open_fence: Optional[str] = None
+    # Whether the open fence stands inside a list item or a block quote.
+    nested = False
+    in_list = False
+    # An indented block cannot interrupt a paragraph: it needs a blank line, or code, before it.
+    may_indent = True
+
+    def flush() -> None:
+        if paragraph:
+            out.append(_mask_inline_code("\n".join(paragraph)))
+            paragraph.clear()
+
+    for line in text.split("\n"):
+        blank = not line.strip()
+        if open_fence is not None and nested and not blank and line[0] not in " \t>":
+            # The list item or quote ended, and an unclosed fence ends with it.
+            open_fence = None
+        was_fenced = open_fence is not None
+        if was_fenced:
+            open_fence = MarkdownParser._next_fence_state(line.lstrip(" \t>") if nested else line, open_fence)
+        else:
+            if not blank and _LIST_ITEM.match(line):
+                in_list = True
+            elif not blank and may_indent and not line[0].isspace():
+                in_list = False
+            if not in_list and may_indent and not blank and _INDENTED.match(line):
+                flush()
+                out.append(" " * len(line))
+                continue
+            prefix = _CONTAINER_PREFIX.match(line).group()
+            open_fence = MarkdownParser._next_fence_state(line[len(prefix):], None)
+            nested = len(prefix) > 3 or bool(prefix.strip())
+        if was_fenced or open_fence is not None:
+            flush()
+            out.append(" " * len(line))
+            may_indent = True
+        elif blank:
+            flush()
+            out.append(line)
+            may_indent = True
+        else:
+            paragraph.append(line)
+            may_indent = False
+    flush()
+    return "\n".join(out)
+
+
 class MarkdownParser(BaseParser):
     """Markdown parser.
 
@@ -225,10 +326,25 @@ class MarkdownParser(BaseParser):
     #     return str(table_lists)
 
     def remove_hyperlinks(self, content: str) -> str:
-        """Get a dictionary of a markdown file from its path."""
-        pattern = r"\[(.*?)\]\((.*?)\)"
-        content = re.sub(pattern, r"\1", content)
-        return content
+        """Replace each link with its label, leaving code as it is written.
+
+        Code such as ``handlers[name](event)`` has the shape of a link, so links
+        are looked for in a copy with the code blanked out.
+
+        Args:
+            content: The Markdown.
+
+        Returns:
+            The Markdown with link targets removed from its prose.
+        """
+        if "](" not in content:
+            return content
+        out: List[str] = []
+        position = 0
+        for match in _LINK.finditer(_mask_code(content)):
+            out += [content[position:match.start()], content[match.start(1):match.end(1)]]
+            position = match.end()
+        return "".join(out) + content[position:]
 
     def _init_parser(self) -> Dict:
         """Initialize the parser with the config."""

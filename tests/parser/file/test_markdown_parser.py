@@ -271,3 +271,65 @@ def test_markdown_without_headings_keeps_line_breaks_at_chunk_boundaries() -> No
     assert len(tups) > 1
     assert tups[0] == (None, "abc\n")
     assert "".join(value for _, value in tups) == content.rstrip("\n")
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "```cpp\nsort(a, b, [](T x, T y) { return x.rank() < y.rank(); });\n```",
+        "```js\nhandlers[event.type](event);\n```",
+        "~~~python\nresult = OPERATIONS[name](left, right)\n~~~",
+        "````md\n```\n[docs](https://example.com)\n```\n````",
+        "```js\nhandlers[a](b);\n\nhandlers[c](d);",
+        "1. Step\n\n    ```js\n    handlers[a](b);\n\n    handlers[c](d);\n    ```",
+        "- ```js\n  handlers[a](b);\n\n  handlers[c](d);\n  ```",
+        "> ```js\n> handlers[a](b);\n>\n> handlers[c](d);\n> ```",
+        "Example:\n\n    handlers[a](b);\n\n    handlers[c](d);",
+        "Example:\n\n\thandlers[a](b);",
+        "Call `funcs[0](x)` here.",
+        "Call ``funcs[`0`](x)`` here.",
+        "Wrapped `code\nfuncs[0](x)` here.",
+        "[0] is `funcs[0](x)`.",
+    ],
+    ids=[
+        "backtick-fence", "handler-call", "tilde-fence", "fence-in-longer-fence", "unclosed-fence", "fence-in-list",
+        "fence-on-list-marker", "fence-in-quote", "indented-block", "tab-indented-block", "inline", "double-backtick",
+        "wrapped-inline", "bracket-before-inline",
+    ],
+)
+def test_markdown_remove_hyperlinks_leaves_code_alone(code: str) -> None:
+    link = "See [the guide](https://example.com/guide)."
+    content = f"{link}\n\n{code}"
+    assert MarkdownParser().remove_hyperlinks(content) == f"See the guide.\n\n{code}"
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("[a](u) and [b](v)", "a and b"),
+        ("[`run()`](https://example.com)", "`run()`"),
+        ("a stray ` and [a](u)", "a stray ` and a"),
+        ("a stray ` here\n\n[a](u) and `x`", "a stray ` here\n\na and `x`"),
+        ("```\ncode\n```\n[a](u)", "```\ncode\n```\na"),
+        ("- ```\n  code\n  ```\n\n[a](u)", "- ```\n  code\n  ```\n\na"),
+        ("- item\n\n    more [a](u)", "- item\n\n    more a"),
+        ("text\n    wrapped [a](u)", "text\n    wrapped a"),
+        ("- item\n\ntext\n\n    x[i](y)\n\n[a](u)", "- item\n\ntext\n\n    x[i](y)\n\na"),
+        ("```\r\nx[i](y)\r\n```\r\n[a](u)\r\n", "```\r\nx[i](y)\r\n```\r\na\r\n"),
+    ],
+    ids=[
+        "two-links", "code-label", "stray-backtick", "stray-backtick-before-paragraph", "after-fence",
+        "after-list-fence", "list-paragraph", "wrapped-paragraph", "indented-block-after-list", "crlf",
+    ],
+)
+def test_markdown_remove_hyperlinks_still_cleans_prose(content: str, expected: str) -> None:
+    assert MarkdownParser().remove_hyperlinks(content) == expected
+
+
+def test_markdown_parse_file_keeps_code_that_looks_like_a_link(tmp_path: Path) -> None:
+    code = "```js\nhandlers[event.type](event);\n```"
+    path = tmp_path / "events.md"
+    path.write_text(f"# Events\n\nSee [the guide](https://example.com).\n\n{code}\n", encoding="utf-8")
+    text = "".join(MarkdownParser().parse_file(path))
+    assert code in text
+    assert "See the guide." in text
