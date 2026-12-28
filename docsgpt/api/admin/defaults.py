@@ -142,14 +142,19 @@ class AdminAgentDefaultsResource(Resource):
         return make_response(jsonify(_agents_body(after)), 200)
 
 
-def _builtin_models() -> list[dict]:
+def _builtin_models(*in_use: str | None) -> list[dict]:
     """The enabled built-in models an admin may pick, as ``{id, display_name, provider}``.
 
     Never the calling admin's own custom models: those resolve for them alone.
+
+    Args:
+        in_use: The stored task model and the one that runs without it, listed even when hidden.
     """
+    registry = ModelRegistry.get_instance()
+    models = [*registry.get_enabled_models(), *(m for m in registry.get_hidden_models() if m.id in in_use)]
     return [
         {"id": m.id, "display_name": m.display_name, "provider": m.display_provider or m.provider.value}
-        for m in ModelRegistry.get_instance().get_enabled_models()
+        for m in models
         if getattr(m, "source", "builtin") != "user"
     ]
 
@@ -163,12 +168,13 @@ def _models_body(conn) -> dict:
     ``task_model_error`` is the last refused-key failure of the model that
     runs for members without a choice (``{model_id, code, at}``), else ``None``.
     """
+    stored = model_defaults.stored_task_model(conn)
     fallback = resolve_task_model_id(None, None, None)
     return {
         "success": True,
-        **task_model_status(model_defaults.stored_task_model(conn), None, fallback),
+        **task_model_status(stored, None, fallback),
         "fallback_model_id": fallback,
-        "models": _builtin_models(),
+        "models": _builtin_models(stored, fallback),
     }
 
 

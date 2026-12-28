@@ -214,6 +214,20 @@ def test_filename_match_prefers_the_latest_upload(monkeypatch):
 
 
 @pytest.mark.unit
+def test_a_withheld_file_keeps_its_ref_and_matches_nothing(monkeypatch):
+    """Refused by ref, id and name, while the files after it keep their numbers."""
+    _patch_bridge(monkeypatch)
+    withheld = {**_attachment(filename="notes.txt"), "withheld": True}
+    second, third = _attachment(filename="sales.csv"), _attachment(filename="costs.csv")
+    _FakeAttachmentsRepo.rows = {a["id"]: a for a in (withheld, second, third)}
+    conversation = [withheld, second, third]
+    for ref in ("F1", withheld["id"], "notes.txt"):
+        assert match_attachment(conversation, ref, USER) is None
+    assert match_attachment(conversation, "F2", USER)["id"] == second["id"]
+    assert match_attachment(conversation, "F3", USER)["id"] == third["id"]
+
+
+@pytest.mark.unit
 def test_match_rejects_when_owner_check_fails(monkeypatch):
     """An attachment dict present in the request but NOT owned by user is rejected at the owner re-check."""
     _patch_bridge(monkeypatch)

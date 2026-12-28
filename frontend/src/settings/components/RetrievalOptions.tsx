@@ -25,7 +25,7 @@ import type {
   RetrievalExposure,
   SourceConfig,
 } from '../../models/misc';
-import { groupModels } from '../../models/modelGroups';
+import { groupModels, offeredModels } from '../../models/modelGroups';
 import type { Model } from '../../models/types';
 
 // Defaults mirror the backend SourceConfig
@@ -752,14 +752,15 @@ export default function RetrievalOptions({
   };
 
   // The catalog first, then the team's custom models, then the caller's own.
-  const modelItems = useMemo(() => {
-    const groups = groupModels(availableModels);
+  // A hidden model is listed only where it is the saved one.
+  const modelItems = (saved: string | null) => {
+    const groups = groupModels(offeredModels(availableModels, [saved]));
     return [...groups.builtin, ...groups.team, ...groups.user].map((model) => (
       <SelectItem key={model.id} value={model.id}>
         {model.display_name}
       </SelectItem>
     ));
-  }, [availableModels]);
+  };
 
   const tr = (key: string, opts?: Record<string, unknown>) =>
     t(`settings.sources.retrievalOptions.${key}`, opts ?? {});
@@ -1042,7 +1043,7 @@ export default function RetrievalOptions({
                       ? tr('graph.defaultModel')
                       : tr('prescreen.modelPlaceholder')}
                   </SelectItem>
-                  {modelItems}
+                  {modelItems(prescreen.model)}
                 </SelectContent>
               </Select>
             </SettingRow>
@@ -1332,7 +1333,7 @@ export default function RetrievalOptions({
                   <SelectItem value={INHERIT_MODEL}>
                     {tr('graph.defaultModel')}
                   </SelectItem>
-                  {modelItems}
+                  {modelItems(value.graph.extraction_model)}
                 </SelectContent>
               </Select>
             </SettingRow>

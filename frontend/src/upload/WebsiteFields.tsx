@@ -33,7 +33,8 @@ const DISCOVERY: WebsiteDiscovery[] = ['auto', 'sitemap', 'links'];
 /**
  * The Website source's fields: the addresses, "This page" or "Whole site",
  * a whole site's scope, whether to keep links in the page text (when
- * `keepLinks` is passed) and how often to re-fetch (when `syncFrequency` is
+ * `keepLinks` is passed), whether a whole site's robots.txt is respected (when
+ * `respectRobots` is passed) and how often to re-fetch (when `syncFrequency` is
  * passed). Used by Add knowledge and by a source's "Add pages".
  *
  * @param draft The form's state (see `website.ts`).
@@ -45,6 +46,9 @@ const DISCOVERY: WebsiteDiscovery[] = ['auto', 'sitemap', 'links'];
  * @param keepLinks The source's "Keep links in page text"; the row is hidden
  *   without it.
  * @param onKeepLinksChange Receives the switch's new state.
+ * @param respectRobots The source's "Respect robots.txt"; the row shows for a
+ *   whole site, and is hidden without it.
+ * @param onRespectRobotsChange Receives the switch's new state.
  */
 export default function WebsiteFields({
   draft,
@@ -54,6 +58,8 @@ export default function WebsiteFields({
   onSyncFrequencyChange,
   keepLinks,
   onKeepLinksChange,
+  respectRobots,
+  onRespectRobotsChange,
 }: {
   draft: WebsiteDraft;
   onChange: (draft: WebsiteDraft) => void;
@@ -62,6 +68,8 @@ export default function WebsiteFields({
   onSyncFrequencyChange?: (value: SyncFrequency) => void;
   keepLinks?: boolean;
   onKeepLinksChange?: (value: boolean) => void;
+  respectRobots?: boolean;
+  onRespectRobotsChange?: (value: boolean) => void;
 }) {
   const { t } = useTranslation();
   const id = useId();
@@ -73,6 +81,8 @@ export default function WebsiteFields({
   const isSite = draft.mode === 'site';
   const showSync = !!syncFrequency && !!onSyncFrequencyChange;
   const showKeepLinks = keepLinks !== undefined && !!onKeepLinksChange;
+  const showRespectRobots =
+    isSite && respectRobots !== undefined && !!onRespectRobotsChange;
   // A whole site starts from one address.
   const urls = isSite ? draft.urls.slice(0, 1) : draft.urls;
 
@@ -282,6 +292,20 @@ export default function WebsiteFields({
                 id={`${id}-keep-links`}
                 checked={keepLinks}
                 onCheckedChange={onKeepLinksChange}
+              />
+            </SettingRow>
+          )}
+          {showRespectRobots && (
+            <SettingRow
+              label={tr('respectRobots')}
+              description={tr('respectRobotsHint')}
+              htmlFor={`${id}-respect-robots`}
+              alignStart
+            >
+              <Switch
+                id={`${id}-respect-robots`}
+                checked={respectRobots}
+                onCheckedChange={onRespectRobotsChange}
               />
             </SettingRow>
           )}

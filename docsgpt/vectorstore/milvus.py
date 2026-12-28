@@ -253,11 +253,13 @@ class MilvusStore(BaseVectorStore):
             return None
 
     def _scan_chunks(self) -> List[Dict[str, Any]]:
-        """Every chunk of this source; a client error raises."""
+        """Every chunk of this source, as the last write or delete left it; a client error raises."""
         rows = self._client.query(
             collection_name=self._collection,
             filter=self._filter,
             output_fields=["id", "text", "metadata"],
+            # The default (bounded) may miss the writes of the last seconds: a cleared source would still list chunks.
+            consistency_level="Strong",
         )
         return [
             {

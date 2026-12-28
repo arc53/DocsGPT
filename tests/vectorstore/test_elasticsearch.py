@@ -275,7 +275,26 @@ class TestElasticsearchStoreDeleteIndex:
         mock_es.delete_by_query.assert_called_once_with(
             index="test_index",
             query={"match": {"metadata.source_id.keyword": "src1"}},
+            # The rebuild lists the source's chunks right after: unrefreshed, it would still find these.
+            refresh=True,
         )
+
+
+    def test_a_scan_right_after_finds_none_of_the_source(self, monkeypatch):
+        from docsgpt.vectorstore.elasticsearch import ElasticsearchStore
+        from tests.vectorstore.contract.fakes import FakeElasticsearch, elasticsearch_modules
+
+        client = FakeElasticsearch()
+        client._create("chunks")
+        for name in ("src1", "src2"):
+            client.docs[name] = {"text": name, "vector": [1.0], "metadata": {"source_id": name}}
+        monkeypatch.setattr(ElasticsearchStore, "_es_connection", client)
+        store = ElasticsearchStore("src1", "key", "chunks")
+        with elasticsearch_modules(client):
+            store.delete_index()
+
+            assert store._scan_chunks() == []
+        assert set(client.docs) == {"src2"}
 
 
 @pytest.mark.unit

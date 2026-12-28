@@ -118,6 +118,13 @@ export function curatedErrorText(
       return t('conversation.errors.requestOpen');
     case 'request_check_failed':
       return t('conversation.errors.requestCheckFailed');
+    // The chat the question continues is gone, or no longer the caller's.
+    case 'conversation_not_found':
+      return t('conversation.errors.conversationNotFound');
+    // The link was revoked or paused, or its key was reset, with its page
+    // open: a reload picks up a new key, or shows that the link is gone.
+    case 'share_link_not_found':
+      return t('conversation.errors.shareLinkNotFound');
     case 'resume_model_unavailable':
       return t('conversation.errors.resumeModelUnavailable');
     case 'workflow_model_unavailable':

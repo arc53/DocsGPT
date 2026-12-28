@@ -212,8 +212,12 @@ class ElasticsearchStore(BaseVectorStore):
             return []
 
     def delete_index(self):
-        self._es_connection.delete_by_query(index=self.index_name, query={"match": {
-                                      "metadata.source_id.keyword": self.source_id}},)
+        """Delete every chunk of this source; a search or scan right after no longer finds them."""
+        self._es_connection.delete_by_query(
+            index=self.index_name,
+            query={"match": {"metadata.source_id.keyword": self.source_id}},
+            refresh=True,
+        )
 
     def _source_filter(self) -> Dict[str, Any]:
         """Term query matching this source's chunks."""

@@ -151,6 +151,8 @@ The app applies pending revisions on start (`AUTO_MIGRATE`, on by default); `doc
 
 **Adding a setting.** Settings are Pydantic fields in `docsgpt/core/settings/`, one module per domain. Add the field to the group it belongs to, with a `description` (a test fails without one). The docs reference, `docs/content/Deploying/Settings-Reference.mdx`, is regenerated from the settings on `main` after your change merges; leave it out of your pull request (to preview it, `python -m docsgpt.core.settings.reference` prints the page). If operators will commonly set the new value, also add a commented example to `.env-template`.
 
+**Changing what a feature supports.** Each feature page in the docs ends with a `## Limits` section: what the feature does not do, where it works, and its caps and defaults. When your change alters one of those (a new cap, a different default, one more supported vector store), update that section in the same pull request; [`docs/AGENTS.md`](docs/AGENTS.md) describes what goes in it.
+
 **Adding or changing a REST route.** REST routes are documented in the docs site from the flask-restx Swagger document; the snapshot, `docs/data/swagger.json`, is regenerated on `main` after your change merges, so leave it out of your pull request. The [REST API Reference](https://docs.docsgpt.cloud/API/reference) page renders that snapshot.
 
 **Adding UI text.** Add the key to all eight files in `frontend/src/locale/`, not only `en.json`; see Frontend Contributions above. The files keep their keys sorted, so two pull requests that each add a string rarely touch the same lines: put the key where its name goes, or run `npm run locale:sort` in `frontend/`.
