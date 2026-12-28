@@ -62,3 +62,10 @@ describe('initializeSecureMermaid', () => {
     });
   });
 });
+
+it("keeps Mermaid's tooltip, which stays in the page, from making it taller", () => {
+  const css = readFileSync('src/index.css', 'utf8');
+  expect(css).toMatch(
+    /\.mermaidTooltip \{\s+position: fixed !important;\s+top: 0;\s+left: 0;/,
+  );
+});

@@ -221,6 +221,14 @@
   }
 }
 
+/* Mermaid leaves its tooltip at the end of the page, empty but with a border:
+   in the flow of the page it brings a second scroll bar, on every page. */
+.mermaidTooltip {
+  position: fixed !important;
+  top: 0;
+  left: 0;
+}
+
 @layer base {
   :root {
     --viewport-height: 100vh;

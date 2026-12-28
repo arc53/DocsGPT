@@ -58,8 +58,8 @@ describe('renderMermaidDiagram', () => {
       ],
     );
     expect(mermaidMock.render.mock.calls).toEqual([
-      ['conversation-diagram', 'flowchart LR\nA --> B'],
-      ['artifact-diagram', 'flowchart LR\nB --> C'],
+      ['conversation-diagram', 'flowchart LR\nA --> B', expect.anything()],
+      ['artifact-diagram', 'flowchart LR\nB --> C', expect.anything()],
     ]);
   });
 
@@ -84,11 +84,13 @@ describe('renderMermaidDiagram', () => {
       1,
       'theme-diagram',
       code,
+      expect.anything(),
     );
     expect(mermaidMock.render).toHaveBeenNthCalledWith(
       2,
       'theme-diagram',
       code,
+      expect.anything(),
     );
     expect(
       mermaidMock.initialize.mock.calls.map(
@@ -96,4 +98,28 @@ describe('renderMermaidDiagram', () => {
       ),
     ).toEqual([false, true]);
   });
+
+  it.each(['draws', 'fails'])(
+    'gives Mermaid a place that adds nothing to the page, and takes it away when it %s',
+    async (how) => {
+      let place: HTMLElement | undefined;
+      mermaidMock.render.mockImplementation(async (_id, _code, element) => {
+        place = element;
+        expect(place!.isConnected).toBe(true);
+        expect(place!.className).toBe('invisible fixed inset-0');
+        if (how === 'fails') throw new Error('Parse error');
+        return { svg: '<svg></svg>' };
+      });
+
+      await renderMermaidDiagram({
+        id: 'diagram',
+        code: 'flowchart LR',
+        isDarkTheme: false,
+        securityLevel: 'strict',
+      }).catch(() => undefined);
+
+      expect(place).toBeDefined();
+      expect(place!.isConnected).toBe(false);
+    },
+  );
 });

@@ -43,7 +43,15 @@ export function renderMermaidDiagram({
     await document.fonts?.load('14px Inter').catch(() => undefined);
     initializeSecureMermaid(isDarkTheme, securityLevel);
     const kind = mermaid.detectType(code);
-    return mermaid.render(id, recolour(code, kind, isDarkTheme));
+    // It draws at the end of the page otherwise, which gets a scroll bar for that moment.
+    const place = document.createElement('div');
+    place.className = 'invisible fixed inset-0';
+    document.body.append(place);
+    try {
+      return await mermaid.render(id, recolour(code, kind, isDarkTheme), place);
+    } finally {
+      place.remove();
+    }
   };
   const result = renderQueue.then(render, render);
   renderQueue = result.then(
