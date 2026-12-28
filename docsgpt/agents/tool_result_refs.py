@@ -469,7 +469,7 @@ def offload_result(
 
 
 def _fitted_ref_text(stored: StoredResult, head: str, preview_chars: int, max_tokens: int) -> str:
-    """``ref_text`` shrunk toward ``max_tokens``, keeping at least the ref and how to query it."""
+    """Fit the message to the token limit, retaining a whole ref whenever possible."""
     text = ref_text(stored, head, preview_chars)
     if max_tokens <= 0:
         return text
@@ -480,7 +480,23 @@ def _fitted_ref_text(stored: StoredResult, head: str, preview_chars: int, max_to
         if not _over(text, max_tokens):
             break
         text = ref_text(stored, head, 0, shape_chars=shape_chars)
-    return text
+    if _count(text) <= max_tokens:
+        return text
+    # A very small cap may not fit the usual instructions, even with no
+    # preview or shape. Prefer an actionable complete reference; never cut
+    # the reference itself into an invalid handle. The full stored result
+    # and its reference remain available to subsequent turns.
+    for fallback in (
+        f'query_tool_result(ref="{stored.ref}")',
+        stored.ref,
+        "Result stored.",
+        "Stored",
+        "...",
+        "",
+    ):
+        if _count(fallback) <= max_tokens:
+            return fallback
+    return ""
 
 
 def ref_text(stored: StoredResult, head: str, preview_chars: int, shape_chars: int = SHAPE_MAX_CHARS) -> str:

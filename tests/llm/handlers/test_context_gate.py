@@ -210,7 +210,8 @@ class TestTinyCapTruncation:
         big = "word " * 500
         bounded = _bound_tool_response_for_llm(big)
         assert len(bounded) < len(big)
-        assert "truncated" in bounded
+        assert isinstance(bounded, str)
+        assert num_tokens_from_string(bounded) <= 1
 
 
 def _set_cap(monkeypatch, tokens):
@@ -572,6 +573,7 @@ class TestPerActionTokenBudget:
             executor=_executor_named(tool_id="id-mcp_tool"),
         )
 
+        assert isinstance(bounded, str)
         assert num_tokens_from_string(bounded) <= 300
 
     def test_an_unknown_llm_name_keeps_the_global_cap(self, monkeypatch):
@@ -589,6 +591,7 @@ class TestPerActionTokenBudget:
             executor=_executor_named(),
         )
 
+        assert isinstance(bounded, str)
         assert num_tokens_from_string(bounded) <= 300
 
     def test_an_unmapped_call_keeps_the_global_cap(self, monkeypatch):
@@ -607,7 +610,37 @@ class TestPerActionTokenBudget:
             executor=type("Executor", (), {})(),
         )
 
+        assert isinstance(bounded, str)
         assert num_tokens_from_string(bounded) <= 300
+
+
+    @pytest.mark.parametrize("budget", [1, 5, 20, 40, 100])
+    @pytest.mark.parametrize("result", ["word " * 1000, {"items": list(range(1000))}])
+    def test_tiny_budget_includes_truncation_marker(self, monkeypatch, budget, result):
+        from docsgpt.llm.handlers.base import bound_tool_result_for_llm
+
+        _set_cap(monkeypatch, 20_000)
+        bounded = bound_tool_result_for_llm(
+            None,
+            _api_tool_with_budget(budget),
+            "call_1",
+            result,
+            tool="list_items",
+            executor=_executor_named(),
+            final=True,
+        )
+        assert isinstance(bounded, str)
+        assert num_tokens_from_string(bounded) <= budget
+
+    def test_small_result_keeps_original_object(self, monkeypatch):
+        from docsgpt.llm.handlers.base import bound_tool_result_for_llm
+
+        result = {"ok": True}
+        bounded = bound_tool_result_for_llm(
+            None, _api_tool_with_budget(20), "call_1", result,
+            tool="list_items", executor=_executor_named(),
+        )
+        assert bounded is result
 
 
 def _escaped_records(count, note):

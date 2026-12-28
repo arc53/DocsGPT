@@ -553,21 +553,29 @@ def _cut_tool_response(
                 num_tokens_from_string(trimmed),
             )
             return trimmed
-    target_chars = int(max_tokens * chars_per_token * 0.95)
-    keep = int(target_chars * 0.4)
     marker = (
         f"\n\n[... tool result truncated: {tokens:,} tokens exceeded the "
         f"{max_tokens:,}-token per-result limit ...]\n\n"
     )
-    if keep <= 0:
-        # ``text[-0:]`` would return the WHOLE string, not nothing.
-        return marker.strip()
-    logger.warning(
-        "Tool result truncated from %s to ~%s tokens before LLM handoff",
-        tokens,
-        max_tokens,
-    )
-    return text[:keep] + marker + text[-keep:]
+    # The marker is part of the LLM-visible result, including at very small
+    # per-action limits. Count the full candidate rather than relying on a
+    # character estimate (which can differ from the actual token count).
+    if num_tokens_from_string(marker.strip()) > max_tokens:
+        marker = "\n\n[tool result truncated]\n\n"
+    if num_tokens_from_string(marker.strip()) > max_tokens:
+        return next(
+            (fallback for fallback in ("Truncated", "...", "") if num_tokens_from_string(fallback) <= max_tokens),
+            "",
+        )
+    remaining = max(0, max_tokens - num_tokens_from_string(marker))
+    keep = min(len(text) // 2, int(remaining * chars_per_token * 0.4))
+    while keep > 0:
+        candidate = text[:keep] + marker + text[-keep:]
+        if num_tokens_from_string(candidate) <= max_tokens:
+            logger.warning("Tool result truncated from %s to <=%s tokens before LLM handoff", tokens, max_tokens)
+            return candidate
+        keep //= 2
+    return marker.strip()
 
 
 def _call_record(executor: Any, call_id: Optional[str]) -> Optional[Dict]:

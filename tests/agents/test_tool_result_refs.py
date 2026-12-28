@@ -79,6 +79,23 @@ class TestStorage:
 
         assert "the limit is 500" in offloaded.text
 
+    @pytest.mark.parametrize("budget", [1, 5, 20, 40, 100])
+    @pytest.mark.parametrize("value", [ITEMS, "word " * 1000])
+    def test_tiny_budget_bounds_ref_message(self, storage, small_cap, budget, value):
+        from docsgpt.utils import num_tokens_from_string
+
+        executor = _executor()
+        text = str(value)
+        offloaded = refs.offload_result(
+            value, executor=executor, tool="list_items",
+            tokens=num_tokens_from_string(text), text=text, max_tokens=budget,
+        )
+
+        assert offloaded is not None
+        assert isinstance(offloaded.text, str)
+        assert num_tokens_from_string(offloaded.text) <= budget
+        assert refs.load_result(offloaded.ref, executor=executor).data == value
+
     def test_an_explicit_budget_offloads_while_the_global_cap_is_off(self, storage, monkeypatch):
         """A positive per-call budget is enough to store a reference even with the global cap at zero."""
         from docsgpt.utils import num_tokens_from_string
@@ -173,7 +190,10 @@ class TestStorage:
         monkeypatch.setattr("docsgpt.core.settings.settings.TOOL_RESULT_MAX_TOKENS", 40, raising=False)
         offloaded = _store(ITEMS, _executor())
         assert offloaded.ref in offloaded.text and "query_tool_result" in offloaded.text
-        assert "(left out to fit the limit)" in offloaded.text and "Shape:" not in offloaded.text
+        from docsgpt.utils import num_tokens_from_string
+
+        assert num_tokens_from_string(offloaded.text) <= 40
+        assert "Shape:" not in offloaded.text
 
     def test_a_turn_only_scope_is_kept_in_memory_and_never_written(self, storage, small_cap, tmp_path):
         executor = _executor(conversation_id=None)
