@@ -36,10 +36,6 @@ const charts = vi.hoisted(() => ({
     data: {
       datasets: { label: string; data: number[]; backgroundColor: string }[];
     };
-    tooltipCallbacks: {
-      label: (item: unknown) => string;
-      footer?: (items: unknown[]) => string;
-    };
   }[],
 }));
 vi.mock('../AnalyticsChart', () => ({

@@ -29,10 +29,10 @@ import {
 } from './traceUtils';
 
 /**
- * Icon per span kind, and one of the five chart series per group of kinds:
- * the agent and its steps, model calls (the decision model's included), tool
+ * Icon per span kind, and one of the chart series per group of kinds: the
+ * agent and its steps, model calls (the decision model's included), tool
  * calls, retrieval (with its embedding, per-source search and rerank), and
- * guardrails.
+ * guardrails (not `chart-5`: its red is a failed step's).
  */
 const KIND_STYLE: Record<string, { icon: React.ElementType; bar: string }> = {
   agent: { icon: Bot, bar: 'bg-chart-1' },
@@ -44,7 +44,7 @@ const KIND_STYLE: Record<string, { icon: React.ElementType; bar: string }> = {
   search: { icon: Database, bar: 'bg-chart-4' },
   embedding: { icon: Binary, bar: 'bg-chart-4' },
   rerank: { icon: ListFilter, bar: 'bg-chart-4' },
-  guardrail: { icon: ShieldCheck, bar: 'bg-chart-5' },
+  guardrail: { icon: ShieldCheck, bar: 'bg-chart-6' },
 };
 
 const INACTIVE_STATUSES = ['cancelled', 'pending', 'denied', 'skipped'];

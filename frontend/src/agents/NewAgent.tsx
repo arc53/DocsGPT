@@ -137,6 +137,7 @@ import {
 import {
   getToolDisplayName,
   isAgentPickerToolVisible,
+  SHOW_VISUAL,
 } from '../utils/toolUtils';
 import { agentEditPath, agentsListPath, isWorkflowAgent } from './paths';
 import { cleanStarters } from './starters';
@@ -472,6 +473,24 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
   // Tools on the agent when it loaded: the owner's private ones don't come
   // back in the caller's own tool list, so the picker adds a row for each.
   const [attachedTools, setAttachedTools] = useState<ToolSummary[]>([]);
+  // Research and structured output answer in one fixed form, without visuals.
+  const canShowVisuals = agent.agent_type !== 'research' && !agent.json_schema;
+  const offersTool = useCallback(
+    (tool: UserToolType) =>
+      isAgentPickerToolVisible(tool) &&
+      (canShowVisuals || tool.name !== SHOW_VISUAL),
+    [canShowVisuals],
+  );
+  // The line under the Tools field once Visuals is ticked. The tool list
+  // leaves Visuals out while an admin has them off.
+  const visualsHint = !selectedTools.some((tool) => tool.name === SHOW_VISUAL)
+    ? undefined
+    : rawUserTools.length > 0 &&
+        !rawUserTools.some((tool) => tool.name === SHOW_VISUAL)
+      ? t('conversation.visual.off')
+      : canShowVisuals
+        ? t('agents.form.visuals.elsewhere')
+        : t('agents.form.visuals.notHere');
   // Saves ask before what the caller added runs with their access, and
   // carry the stopped items the caller chose to keep running (takeovers).
   // A new agent has no sponsors to read again.
@@ -2824,13 +2843,14 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                       id={toolsPickerId}
                       labelSurface="background"
                       label={t('agents.form.sections.tools')}
+                      hint={visualsHint}
                     >
                       <ToolsPicker
                         open={isToolsPopupOpen}
                         onOpenChange={setIsToolsPopupOpen}
                         tools={pickerTools}
                         holderFolder={holderFolder}
-                        filter={isAgentPickerToolVisible}
+                        filter={offersTool}
                         // What was on the agent when it loaded or last saved: the
                         // owner's private tools don't come back in the caller's list.
                         attached={attachedTools}

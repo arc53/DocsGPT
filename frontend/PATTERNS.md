@@ -169,21 +169,22 @@ agent-scoped copy. Each agent page reads the agent once (`useAgent`); a failed
 read is `EmptyState tone="destructive" size="sm" illustration="none" onRetry`
 under the toolbar.
 
-Chart panels: every chart on Analytics and Insights is
+Chart panels: every chart on Analytics, Insights and Admin usage is
 `settings/insights/ChartPanel`, never a hand-built Card. It is `subtle lg`,
-`min-h-[345px]`, and fills its grid row; the chart sits out of flow, so the
-row's height comes from its tallest panel and never from a canvas. The title is
-a `SectionHeader as="h2" size="xs"` (the panels sit straight under the page's
-title), and `actions` share its wrapping row (Token usage's Group by select,
+`min-h-[345px]`, and fills its row; the canvas sits out of flow, so the
+row's height comes from its tallest panel (a legend of many names makes one
+taller) and never from a canvas. The title is a `SectionHeader as="h2"
+size="xs"` (the panels sit straight under the page's title), and `actions` share its wrapping row (Token usage's Group by select,
 and its Background tokens switch pushed right with `ml-auto`). The body is one
 of: `loading`, the `analysis` SkeletonLoader in the chart's place under the
 real title; `error` with `onRetry`, the destructive `EmptyState size="sm"`
 ("Could not load this chart." on Analytics); `empty`, an `EmptyState size="sm"
 illustration="none"` saying why there is no figure yet; `children`, an in-flow
 body that sizes itself (Insights' share bars when there is no trend to draw);
-else the chart and its legend container. `summary` sits in flow between the
-title row and the body (Insights' headline), and only with figures. Analytics pairs them in `xl:flex-row` rows; Insights lays them
-in `grid-cols-1 xl:grid-cols-2` with `gap-3`, in rows of equal height.
+else `chart`, an `AnalyticsChart`, which draws its own legend and tooltip
+(DESIGN.md › Colour tokens). `summary` sits in flow between the title row and
+the body (Insights' headline), and only with figures. Analytics pairs them in
+`xl:flex-row` rows; Insights lays them in `grid-cols-1 xl:grid-cols-2` with `gap-3`, in rows of equal height.
 
 Insights (`settings/insights/ConversationInsights`, the body of an agent's
 Insights and of Settings › Insights) draws one state from `insightsState`.
@@ -224,12 +225,12 @@ far)", a panel "Not enough data yet", a tag row `—`.
   font-bold`), what it is and its denominator ("of 67 questions"), and
   "Previous period: 63%" with an up, down or equal arrow once the previous
   period (`previous` in the API) has `MIN_SAMPLE`. Over time they draw counts,
-  never shares, so a quiet week is a short column: `AnalyticsChart
-  columnTooltip` (one tooltip per column with each non-empty series rounded,
-  "<1" for slivers, the bucket's count in the footer; level x labels). The
-  headline's mix strip and its legend ("Fully answered 59%") name the series,
-  so the chart draws no legend. Buckets are the API's `bucket_unit` (it
-  coarsens days to weeks while they average under 10 answers), labelled by
+  never shares, so a quiet week is a short column. The values are rounded
+  (`formatValue={formatEstimate}`, "<1" for slivers) and the tooltip ends with
+  the bucket's count (`tooltipFooter`). The headline's mix strip and its
+  legend ("Fully answered 59%") name the series, so the chart draws no legend
+  (`legend={false}`). Buckets are the API's `bucket_unit` (it coarsens days to
+  weeks while they average under 10 answers), labelled by
   `bucketLabel` ("17 Oct", "13–19 Oct", "14:00"). Fewer than `MIN_BUCKETS` (3)
   buckets with `MIN_SAMPLE` items each is no trend: the panel shows the
   period's mix as `ShareBars` under the headline, without the strip, each bar
@@ -467,9 +468,14 @@ text` with `tone="current"`, no icon; see DESIGN.md › Alert): the bubble's
 `errorAction` puts it in the message's paragraph, so it is inline content,
 and once the files are accepted it gives way to the "Ask again when they're
 ready" status.
+When a part of the answer (text or a visual) is there, the same block stands
+below that part in the answer's own bubble, titled `conversation.incompleteTitle`,
+and the turn has one action row under it: Retry, then the answer's own actions.
+Copy is then the answer's, without the error.
 An answer its user stopped before it wrote anything (`error_code: "stopped"`)
 is the same block as a note, `Alert variant="info" role="note"` titled
 `conversation.stoppedTitle`, with the same Retry and Copy: nothing failed.
+Below a visual it stays that note, titled `conversation.incompleteTitle`.
 
 The rows in an answer's step column (Sources, Reasoning, each tool step) are
 one recipe: `Button variant="ghost" size="sm"` at `ml-3.5 w-fit`, which puts a
@@ -504,6 +510,10 @@ that order into blocks:
 - One or two calls stay single step rows. Approval bars, question blocks,
   wiki-write cards and the scheduler card carry actions (or a record), so they
   end a run and stay in the column.
+- A visual (`show_visual`) is text, not a step: it ends a run too. While the
+  model writes it the waiting line says "Drawing a visual…"; a call that
+  failed is an ordinary step (see DESIGN.md › Visuals). A Mermaid diagram in
+  the text gets the same waiting line until its fence is closed.
 - Labels name the action and its target (`describeToolCall`: "Read wiki page
   /sales/pricing.md", "Added todo “…”", "Updated the note", "Checked the BTC
   price in EUR"); a tool without its own case is "Used {tool}: {action}", and

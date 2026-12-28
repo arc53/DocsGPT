@@ -10,7 +10,7 @@ import type { Connection, ConnectorDefinition } from '../connectors/types';
 import { toolGroupTitle } from '../settings/toolGroupTitle';
 import { groupTools } from '../settings/toolGroups';
 import { type AccessFields, isOwner } from '../utils/accessUtils';
-import { getToolDisplayName } from '../utils/toolUtils';
+import { getToolDescription, getToolDisplayName } from '../utils/toolUtils';
 import type { MultiSelectPopoverItem } from './MultiSelectPopover';
 import {
   type FiledItem,
@@ -124,7 +124,7 @@ export function toolPickerItems<T extends PickerTool>(
       const catalogText =
         connector && connector.publisher !== 'custom'
           ? connectorDescription(t, connector)
-          : tool.description || undefined;
+          : getToolDescription(tool);
       // Another team's tool names that team; a person's shared one, who
       // shared it.
       const sharedBy =
