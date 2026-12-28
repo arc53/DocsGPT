@@ -169,7 +169,7 @@ class Chart {
   showTooltip(row) {
     const { drawing, plot, tooltip } = this;
     if (!drawing) return;
-    const { svg, view, spots, namedAtEnd } = drawing;
+    const { svg, view, spots } = drawing;
     const spot = spots[row];
     this.activeRow = spot ? row : -1;
     tooltip.hidden = !spot;
