@@ -294,6 +294,8 @@ describe('chart data', () => {
       ['-5%', '-4%'],
     ],
     ['Wage change, Inflation', ['Wage change', 'Inflation'], ['+3%', '2%']],
+    ['Sales, Variable costs', ['Sales', 'Variable costs'], [100, -60]],
+    ['Sales, Exchange loss', ['Sales', 'Exchange loss'], [100, -6]],
     ['Basic, Plus, Premium', ['Basic', 'Plus', 'Premium'], [10, 20, 30]],
     ['Q1, Q2', ['Q1', 'Q2', 'Total (EUR)'], [4, 5, 10], [6, 7, 14]],
   ])('draws %s and no change, quarter or total', (names, head, ...rows) => {

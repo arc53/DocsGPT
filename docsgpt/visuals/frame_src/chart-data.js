@@ -17,7 +17,7 @@ const MAY_BE_TOTAL =
 // "Total" or "Total (EUR)". TotalEnergies is a company, and "Total fees" or "Total 2026" can be a number of its own.
 const IS_TOTAL = new RegExp(`${MAY_BE_TOTAL.source}[^\\p{L}\\d]*([(,:].*)?$`, 'iu');
 const IS_CHANGE =
-  /change|dif[ef]|delta|[Δ∆±]|\+\/?[-−–]|\bvs\b|änderung|abweich|cambio|varia|volu[ct]i|écart|измен|разни|増減|[変变變]化|差/i;
+  /(?<!ex)change|dif(f|eren)|delta|[Δ∆±]|\+\/?[-−–]|\bvs\b|änderung|abweich|cambio|varia(?!b)|volu[ct]i|écart|измен|разни|増減|[変变變]化|差/i;
 const TONE_COLORS = { good: '--success', careful: '--warning', bad: '--destructive', neutral: '--chart-other' };
 // Names models use for the same six kinds.
 const KIND_ALIASES = {
