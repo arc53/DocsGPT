@@ -210,8 +210,9 @@ class TestEveryProvider:
         assert sent[1].get("tools") and not sent[2].get("tools")
         assert _CUT_OFF_AGAIN_RESULT in str(sent[2])
 
-    def test_a_call_cut_before_its_first_argument_is_not_run_empty(self, build):
-        _, events, executed, _, _ = _turn(build, ("", [("c2", "draw", "")], "length"), ("Text.", [], "stop"))
+    @pytest.mark.parametrize("arguments", ["", " \n"])
+    def test_a_call_cut_before_its_first_argument_is_not_run_empty(self, build, arguments):
+        _, events, executed, _, _ = _turn(build, ("", [("c2", "draw", arguments)], "length"), ("Text.", [], "stop"))
 
         assert executed == []
         assert [e["status"] for e in events] == ["error"]
@@ -223,7 +224,7 @@ class TestEveryProvider:
         assert [name for name, _ in executed] == ["search"]
         assert events == []
 
-    @pytest.mark.parametrize("arguments", ["", "{}"])
+    @pytest.mark.parametrize("arguments", ["", " ", "{}"])
     @pytest.mark.parametrize("tool", ["list", "sync"])  # sync may run in the background, a parameter of ours
     def test_a_call_of_a_tool_without_parameters_is_complete(self, build, tool, arguments):
         text, events, executed, _, _ = _turn(build, ("", [("c2", tool, arguments)], "length"), ("Two.", [], "stop"))

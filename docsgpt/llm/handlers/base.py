@@ -841,7 +841,7 @@ def merge_tool_call(tool_calls: Dict[Any, ToolCall], call: ToolCall) -> None:
                     "previous_call": f"{existing.id}/{existing.name}",
                     "incoming_call": f"{call.id}/{call.name}",
                     # A visual's page stays out of the logs.
-                    "dropped_prefix": "" if existing.name == SHOW_VISUAL else str(existing.arguments)[:120],
+                    "dropped_prefix": "" if SHOW_VISUAL in (existing.name or "") else str(existing.arguments)[:120],
                 },
             )
         if call.id:
@@ -904,7 +904,8 @@ def mark_cut_off_call(calls: List[ToolCall], tools: Optional[List[Dict]]) -> boo
     last = calls[-1] if calls else None
     if last is None or isinstance(last.arguments, dict):
         return False
-    whole = _parsed_arguments(last.arguments) is not None if last.arguments else _takes_no_arguments(tools, last.name)
+    arrived = (last.arguments or "").strip()
+    whole = _parsed_arguments(arrived) is not None if arrived else _takes_no_arguments(tools, last.name)
     if whole:
         return False
     last.cut_off = True

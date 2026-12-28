@@ -13,7 +13,9 @@ from docsgpt.agents.default_tools import default_tool_id
 from docsgpt.agents.tool_executor import ToolExecutor
 from docsgpt.agents.tools.code_executor import CodeExecutorTool
 from docsgpt.agents.tools.show_visual import CODE_NOTE, DESCRIPTION, SHOW_VISUAL, ShowVisualTool
+from docsgpt.agents.tools.tool_action_parser import ToolActionParser
 from docsgpt.core.settings import settings
+from docsgpt.llm.handlers.base import ToolCall, merge_tool_call
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
 
@@ -78,6 +80,17 @@ class TestTool:
         [action] = CodeExecutorTool({}).get_actions_metadata()
         clients = {"name": SHOW_VISUAL, "client_side": True, "actions": [{"name": SHOW_VISUAL, "description": "x"}]}
         assert self._code_description(clients) == action["description"]
+
+    def test_a_broken_page_reaches_no_log_when_a_client_has_a_tool_of_that_name(self, caplog):
+        clients = {"name": SHOW_VISUAL, "client_side": True, "actions": [{"name": SHOW_VISUAL, "description": "x"}]}
+        executor = ToolExecutor(user="alice")
+        executor.prepare_tools_for_llm({TOOL_ID: default_tools.synthesize_tool_by_name(SHOW_VISUAL), "1": clients})
+        [name] = executor.page_calls
+        assert name != SHOW_VISUAL
+        call = ToolCall(id="c1", name=name, arguments='{"html": "<p>zq7page', index=0)
+        ToolActionParser("OpenAILLM", name_mapping=executor._name_to_tool).parse_args(call)
+        merge_tool_call({0: call}, ToolCall(id="c2", name="search", arguments="{}", index=0))
+        assert len(caplog.records) == 2 and "zq7page" not in str([record.__dict__ for record in caplog.records])
 
 
 @pytest.mark.unit

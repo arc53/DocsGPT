@@ -79,8 +79,10 @@ class ToolActionParser:
                 # a day of triage on 2026-08-19. Truncated because tool
                 # arguments carry user content.
                 raw = call.arguments
-                # Those of ``show_visual`` hold a page, which no log keeps.
-                preview = "" if call.name == SHOW_VISUAL else raw[:120] if isinstance(raw, str) else repr(raw)[:120]
+                # Those of ``show_visual``, also with a longer name (``prepare_tools_for_llm``), hold a page, which
+                # no log keeps.
+                is_page = SHOW_VISUAL in (call.name or "")
+                preview = "" if is_page else raw[:120] if isinstance(raw, str) else repr(raw)[:120]
                 logger.error(
                     "Error parsing OpenAI LLM call: arguments are not decodable "
                     "JSON (%s); length=%s prefix=%r",
