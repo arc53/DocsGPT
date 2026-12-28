@@ -283,7 +283,10 @@ const Visual = memo(function Visual({
     const host = new VisualHost(boxRef.current, {
       id,
       html,
-      title: t('conversation.visual.frameTitle', { title }),
+      title: t('conversation.visual.frameTitle', {
+        title,
+        interpolation: { escapeValue: false },
+      }),
       theme: themeRef.current,
       scripts: mode === 'on',
       onEvent,

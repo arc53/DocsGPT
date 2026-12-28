@@ -932,6 +932,11 @@ describe('ConversationMessages', () => {
       status: 'completed',
       visual: { id: 'v1', title: 'Fees' },
     } as const;
+    const waitingStep: Partial<Query> = {
+      tool_calls: [
+        { ...drawn, visual: undefined, status: 'awaiting_approval' },
+      ],
+    };
     const bubbles = () =>
       [...container.querySelectorAll<HTMLElement>('[data-type]')]
         .map((bubble) => bubble.dataset.type)
@@ -953,6 +958,20 @@ describe('ConversationMessages', () => {
       expect(
         container.querySelectorAll('[aria-label="conversation.retry"]'),
       ).toHaveLength(1);
+    });
+
+    // A visual starts again when its place in the page is new.
+    it.each([
+      ['its text', { response: 'Half an ans' }],
+      ['its visual', { response: '', tool_calls: [drawn] }],
+      ['a step that waits', { ...waitingStep, response: '' }],
+    ])('leaves %s where it is when the error comes', (_, part) => {
+      const { error, ...answer } = cut(part);
+      render([answer]);
+      const bubble = container.querySelector('[data-type="ANSWER"]');
+      expect(bubble).not.toBeNull();
+      render([{ ...answer, error }]);
+      expect(container.querySelector('[data-type="ANSWER"]')).toBe(bubble);
     });
 
     it('is a failed answer while only its steps are there', () => {

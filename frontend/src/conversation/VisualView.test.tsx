@@ -4,8 +4,17 @@ import { createRoot, type Root } from 'react-dom/client';
 import { Provider } from 'react-redux';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-const t = (key: string, params?: Record<string, string>) =>
-  params ? `${key} ${Object.values(params).join(' ')}` : key;
+// Escapes as i18next does, unless told not to.
+const t = (
+  key: string,
+  {
+    interpolation,
+    ...params
+  }: Record<string, string> & { interpolation?: { escapeValue: boolean } } = {},
+) =>
+  [key, ...Object.values(params)]
+    .join(' ')
+    .replaceAll('/', interpolation?.escapeValue === false ? '/' : '&#x2F;');
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({ i18n: { language: 'en' }, t }),
 }));
@@ -231,6 +240,13 @@ describe('VisualView', () => {
     await tell({ type: 'loading' }, { type: 'ready' });
     expect(button('sidePanel.expand')).toBeDefined();
     expect(text()).toBe('');
+  });
+
+  it('names its frame as the title is written', async () => {
+    await render({ ...call, visual: { id: 'v1', title: 'Cost/day' } });
+    expect(hosts[0].options.title).toBe(
+      'conversation.visual.frameTitle Cost/day',
+    );
   });
 
   it('tells the chat about a moved slider, and to forget it with the visual', async () => {

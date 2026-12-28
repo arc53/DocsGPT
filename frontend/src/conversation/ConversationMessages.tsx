@@ -556,9 +556,11 @@ export default function ConversationMessages({
         { offersKnowledge: Boolean(knowledgeFiles), hasPart: isCutShort },
       );
       return (
-        <Fragment key={`${index}-ERROR`}>
+        // The answer keeps its keys, or an error would start its visuals again.
+        <Fragment key={`${index}-ANSWER`}>
           {showPartial ? (
             <ConversationBubble
+              key="answer"
               className={bubbleMargin}
               message={partialResponse}
               type="ANSWER"
@@ -621,6 +623,7 @@ export default function ConversationMessages({
             </Alert>
           ) : null}
           <ConversationBubble
+            key="answer"
             className={bubbleMargin}
             message={query.response}
             type={'ANSWER'}
