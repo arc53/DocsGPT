@@ -19,6 +19,19 @@ def _repo(conn) -> ArtifactsRepository:
     return ArtifactsRepository(conn)
 
 
+def _until_one_waits(engine) -> None:
+    """Return once a transaction waits for another one's lock."""
+    waiting = text(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    for _ in range(500):
+        with engine.connect() as conn:
+            if conn.execute(waiting).scalar():
+                return
+        time.sleep(0.01)
+    pytest.fail("nothing waited for a lock")
+
+
 def _conversation_id() -> str:
     return str(uuid.uuid4())
 
@@ -800,16 +813,7 @@ class TestVisuals:
 
         def save_meanwhile(self, *args):
             saving.append(pool.submit(save))
-            waiting = text(
-                "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
-            )
-            for _ in range(500):
-                with pg_engine.connect() as conn:
-                    if conn.execute(waiting).scalar():
-                        break
-                time.sleep(0.01)
-            else:
-                pytest.fail("the save never waited for the delete")
+            _until_one_waits(pg_engine)
             return real(self, *args)
 
         monkeypatch.setattr(owner, between, save_meanwhile)
@@ -819,3 +823,23 @@ class TestVisuals:
             assert saving[0].result() is None
         with pg_engine.connect() as conn:
             assert conn.execute(text("SELECT count(*) FROM artifacts")).scalar() == 0
+
+    @pytest.mark.fresh_db
+    def test_an_answer_saved_in_its_place_never_stops_a_retry(self, pg_engine):
+        with pg_engine.begin() as conn:
+            chats = ConversationsRepository(conn)
+            chat = str(chats.create("user-1", "Chat")["id"])
+            chats.append_message(chat, {"prompt": "q", "response": "a"})
+
+        def retry():
+            with pg_engine.begin() as conn:
+                return ConversationsRepository(conn).truncate_after(chat, -1)
+
+        with ThreadPoolExecutor(1) as pool:
+            with pg_engine.begin() as conn:
+                chats = ConversationsRepository(conn)
+                chats.update_message_at(chat, 0, {"response": "b"})
+                retrying = pool.submit(retry)
+                _until_one_waits(pg_engine)
+                assert chats.truncate_after(chat, 0) == 0
+            assert retrying.result() == 1

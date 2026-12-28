@@ -1116,6 +1116,13 @@ class ConversationsRepository:
         )
         return _message_row_to_dict(result.fetchone())
 
+    def _lock_chat(self, conversation_id: str) -> None:
+        """Lock a chat before its messages, the order in which an answer that saves a visual locks them."""
+        self._conn.execute(
+            text("SELECT 1 FROM conversations WHERE id = CAST(:id AS uuid) FOR UPDATE"),
+            {"id": conversation_id},
+        )
+
     def update_message_at(
         self, conversation_id: str, position: int, fields: dict,
     ) -> bool:
@@ -1168,6 +1175,7 @@ class ConversationsRepository:
             f"UPDATE conversation_messages SET {', '.join(set_parts)} "
             "WHERE conversation_id = CAST(:conv_id AS uuid) AND position = :pos"
         )
+        self._lock_chat(conversation_id)
         result = self._conn.execute(text(sql), params)
         return result.rowcount > 0
 
@@ -1669,11 +1677,7 @@ class ConversationsRepository:
         # a non-UUID id reaches this code path.
         if not looks_like_uuid(conversation_id):
             return 0
-        # The chat first, then its messages: the order in which an answer that saves a visual locks them.
-        self._conn.execute(
-            text("SELECT 1 FROM conversations WHERE id = CAST(:id AS uuid) FOR UPDATE"),
-            {"id": conversation_id},
-        )
+        self._lock_chat(conversation_id)
         superseded = self._conn.execute(
             text(
                 """
