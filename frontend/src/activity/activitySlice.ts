@@ -273,6 +273,7 @@ const REFRESH_EVENTS: ReadonlySet<string> = new Set([
   'message.started',
   'message.finished',
   'job.updated',
+  'memory.updated',
   'conversation.continued',
   'schedule.run.started',
   'schedule.run.completed',
@@ -302,6 +303,9 @@ const PROGRESS_EVENTS: ReadonlySet<string> = new Set([
   'request.created',
 ]);
 
+/** An automatic memory update's last states. */
+const MEMORY_ENDED: ReadonlySet<string> = new Set(['completed', 'failed']);
+
 const JOB_ENDED: ReadonlySet<string> = new Set([
   'completed',
   'failed',
@@ -317,6 +321,8 @@ const endsSomething = (event: SSEEvent): boolean => {
     running?: boolean;
   };
   if (event.type === 'job.updated') return JOB_ENDED.has(payload.status ?? '');
+  if (event.type === 'memory.updated')
+    return MEMORY_ENDED.has(payload.status ?? '');
   // A webhook run's marker: `running` is false when it ends.
   if (event.type === 'activity.updated') return payload.running !== true;
   return true;

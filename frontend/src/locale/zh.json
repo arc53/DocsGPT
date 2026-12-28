@@ -117,9 +117,10 @@
         "when": "时间"
       },
       "empty": "还没有已完成的运行",
-      "emptyHint": "你的计划、Webhook、工作流、后台任务和监控的运行完成后会显示在这里。",
+      "emptyHint": "你的计划、Webhook、工作流、后台任务、监控和记忆更新的运行完成后会显示在这里。",
       "kind": {
         "job": "后台",
+        "memory": "记忆",
         "monitor": "监控",
         "request": "请求",
         "schedule": "计划",
@@ -130,6 +131,7 @@
       "kindFilters": {
         "all": "全部",
         "job": "后台",
+        "memory": "记忆",
         "monitor": "监控唤醒",
         "request": "请求",
         "schedule": "计划",
@@ -139,12 +141,24 @@
       "label": "历史",
       "loadError": "无法加载历史",
       "loadMore": "加载更多",
+      "memory": {
+        "created": "已创建 {{path}}",
+        "errors": {
+          "interrupted": "中断次数过多",
+          "invalid_output": "模型的回答无法使用",
+          "limit_reached": "已达到用量上限",
+          "model_failed": "无法连接到模型",
+          "no_model": "没有可用于后台任务的模型",
+          "no_payer": "没有人为此工作付费"
+        },
+        "updated": "已更新 {{path}}"
+      },
       "noAnswerIn": "{{time}}内无人回答",
       "noMatches": "没有符合这些筛选条件的运行",
       "periodFilter": "时间段",
       "period_one": "最近 {{formatted}} 天",
       "period_other": "最近 {{formatted}} 天",
-      "retention": "默认情况下，计划运行保留 90 天，Webhook 运行保留 30 天，后台任务和监控唤醒保留 7 天。工作流运行会一直列出，其追踪保留 30 天。",
+      "retention": "默认情况下，计划运行保留 90 天，Webhook 运行保留 30 天，后台任务和监控唤醒保留 7 天。工作流运行会一直列出，其追踪保留 30 天。记忆更新保留 90 天。",
       "runLoadError": "无法打开此次运行。请重试。",
       "search": "搜索运行",
       "status": {
@@ -169,10 +183,11 @@
         "skipped": "已跳过",
         "success": "成功"
       },
-      "subtitle": "你的计划、Webhook、工作流、后台任务和监控已完成的运行。完整的技术日志在“设置 › 日志”中。",
+      "subtitle": "你的计划、Webhook、工作流、后台任务、监控和记忆更新已完成的运行。完整的技术日志在“设置 › 日志”中。",
       "trigger": {
         "approval": "批准链接",
         "chat": "聊天",
+        "compression": "总结之前",
         "cron": "计划",
         "manual": "手动",
         "monitor": "发现变化",
@@ -181,6 +196,7 @@
         "step": "工作流步骤",
         "tool": "工具批准",
         "trigger": "Webhook 链接",
+        "turn": "回答完成",
         "webhook": "Webhook"
       },
       "waited": "等待回答 {{time}}",
@@ -192,6 +208,7 @@
       "code": "代码执行",
       "ingest": "知识",
       "job": "后台任务",
+      "memory": "记忆更新",
       "schedule": "计划运行",
       "webhook": "Webhook 运行",
       "workflow": "工作流"
@@ -256,6 +273,11 @@
       "fromChat": "来自 {{name}}",
       "label": "当前",
       "loadError": "无法加载你的活动",
+      "memory": {
+        "queued": "等待开始",
+        "retrying": "失败，稍后重试",
+        "saving": "正在保存重要内容"
+      },
       "needsYou": "需要你处理",
       "nothingPlanned": "未来 24 小时没有计划运行的内容",
       "nothingRunning": "没有正在运行的内容",
@@ -393,6 +415,15 @@
         "jsonSchema": "JSON响应架构",
         "jsonSchemaDescription": "定义JSON架构以强制执行结构化输出格式",
         "limitRange": "请输入 {{min, number}} 到 {{max, number}} 之间的 token 数。",
+        "memory": {
+          "beforeCompression": "总结前保存记忆",
+          "beforeCompressionDescription": "长对话即将被总结时，保留原始消息，并保存之后需要的内容。会消耗额外的 token。",
+          "needsTool": "智能体拥有“Memory”工具后，这些记忆设置才会生效。",
+          "search": "搜索记忆",
+          "searchDescription": "让智能体搜索相关记忆，而不必逐个打开文件。",
+          "update": "每次回答后更新记忆",
+          "updateDescription": "回答完成后在后台回顾对话，保存新的事实、更正和偏好。会消耗额外的 token。保存的内容可在“活动”中查看。"
+        },
         "origins": {
           "add": "添加",
           "description": "只有列出的网站和此实例信任的网站可以使用此代理的 API 密钥调用它",
@@ -1966,6 +1997,7 @@
       "memoryRead": "正在从记忆读取 {{path}}…",
       "memoryRename": "正在重命名记忆中的 {{path}}…",
       "memorySave": "正在将 {{path}} 保存到记忆…",
+      "memorySearch": "正在搜索记忆…",
       "noteDelete": "正在删除笔记…",
       "noteRead": "正在阅读笔记…",
       "noteUpdate": "正在更新笔记…",
@@ -2048,6 +2080,7 @@
       "memoryRead": "已从记忆读取 {{path}}",
       "memoryRename": "已重命名记忆中的 {{path}}",
       "memorySave": "已将 {{path}} 保存到记忆",
+      "memorySearch": "已搜索记忆",
       "noteDelete": "已删除笔记",
       "noteRead": "已阅读笔记",
       "noteUpdate": "已更新笔记",

@@ -37,6 +37,7 @@ from docsgpt.error import bounded_error_text, sanitize_api_error, user_facing_er
 from docsgpt.llm.deadlines import interruptible
 from docsgpt.llm.credential_scope import CredentialScopeError
 from docsgpt.llm.llm_creator import LLMCreator, ModelNotAvailableError
+from docsgpt.memory.settings import agent_memory_config, run_scope
 from docsgpt.quotas.agent_limits import agent_limit_exceeded
 from docsgpt.quotas.http import agent_limit_response, quota_exceeded_response
 from docsgpt.quotas.payer import agent_payer_and_team, billed_to, published_access_payer
@@ -204,6 +205,29 @@ class RunAdmission:
     def stream_limits(self) -> Optional[RunLimits]:
         """The stream's limits: the same budgets, with no stop the setup recorded (the stream checks again)."""
         return self.limits.fresh() if self.limits is not None else None
+
+
+def _memory_review(agent: Any, *, failed: bool) -> Dict[str, Any]:
+    """The ``finalize_message`` argument that queues a finished turn's memory review, or none.
+
+    Args:
+        agent: The agent that ran the turn.
+        failed: The turn reported an error, so it is not reviewed even if part of its answer is kept.
+
+    Returns:
+        ``{"memory_scope": ...}`` when the agent reviews finished turns and this run may, else ``{}``.
+    """
+    if failed or not agent_memory_config(agent).update_after_conversation:
+        return {}
+    executor = getattr(agent, "tool_executor", None)
+    scope = run_scope(
+        user_id=getattr(executor, "user", None),
+        agent_id=getattr(executor, "agent_id", None),
+        external_caller=getattr(executor, "external_caller", False) is True,
+        public_link_caller=getattr(executor, "public_link_caller", False) is True,
+        headless=getattr(executor, "headless", False) is True,
+    )
+    return {"memory_scope": scope} if scope is not None else {}
 
 
 def _billing_basis(
@@ -2119,6 +2143,7 @@ class BaseAnswerResource:
                         # It ran to the end: unread unless the user watches it.
                         mark_unread_when_away=True,
                         **({"claim": checked_claim} if checked_claim else {}),
+                        **_memory_review(agent, failed=bool(stream_error)),
                     )
                     if finalize_outcome is MessageUpdateOutcome.UPDATED:
                         # A Stop that landed after the last event still stops the turn's jobs.

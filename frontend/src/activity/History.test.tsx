@@ -222,6 +222,52 @@ describe('History page', () => {
     );
   });
 
+  it('shows what an agent saved to its memory, and why it could not', async () => {
+    const memory = (overrides: Partial<HistoryRun>) =>
+      run({
+        kind: 'memory',
+        title: null,
+        trigger: 'turn',
+        schedule_id: null,
+        tokens: null,
+        ...overrides,
+      });
+    activity.history.mockResolvedValue({
+      runs: [
+        memory({
+          id: 'u1',
+          memory_changes: [
+            {
+              path: '/profile.md',
+              action: 'updated',
+              text: 'Lives in Lisbon.',
+            },
+            { path: '/old.md', action: 'created', text: null },
+          ],
+        }),
+        memory({
+          id: 'u2',
+          status: 'failed',
+          error_type: 'no_model',
+          memory_changes: [],
+        }),
+      ],
+      has_more: false,
+    });
+    await render();
+    const [saved, failed] = titles();
+    expect(saved).toContain('activity.history.kind.memory');
+    expect(saved).toContain(
+      'activity.history.memory.updated: Lives in Lisbon. · activity.history.memory.created',
+    );
+    expect(failed).toContain('activity.history.memory.errors.no_model');
+    // One line has room for "Updated…" alone: what was saved wraps.
+    const line = container.querySelector(
+      '[data-kind="memory"] [title*="Lives in Lisbon."]',
+    )!;
+    expect(line.className).not.toContain('line-clamp-1');
+  });
+
   it('opens a scheduled run in its details', async () => {
     await render();
     await act(async () => row('schedule').click());

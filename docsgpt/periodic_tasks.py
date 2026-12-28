@@ -21,6 +21,8 @@ _ANALYTICS_TASKS = "docsgpt.analytics.tasks."
 
 #: How often the person-request expiry sweep runs.
 PERSON_REQUEST_SWEEP_SECONDS = 60
+#: How often memory updates left behind are queued again.
+MEMORY_SWEEP_SECONDS = 60
 #: How often the stamp pass takes its next few sources (``stamp-documents``).
 STAMP_TICK_SECONDS = 600
 #: How often the keyword index backfill takes its next few sources (``index-lexical``).
@@ -76,6 +78,14 @@ def beat_schedule() -> dict[str, dict[str, Any]]:
         # Request logs (user_logs, stack_logs) past REQUEST_LOGS_RETENTION_DAYS; does nothing at 0, the default.
         "cleanup-request-logs": _entry(_TASKS + "cleanup_request_logs", timedelta(hours=24)),
         "cleanup-orphan-memories": _entry(_TASKS + "cleanup_orphan_memories", timedelta(hours=24)),
+        # Automatic memory updates (``docsgpt/memory``): one whose task was lost, whose worker died or whose
+        # retry is due is queued again; finished ones past their retention are deleted.
+        "sweep-memory-updates": _entry(
+            _TASKS + "sweep_memory_updates",
+            timedelta(seconds=MEMORY_SWEEP_SECONDS),
+            expires=MEMORY_SWEEP_SECONDS,
+        ),
+        "cleanup-memory-updates": _entry(_TASKS + "cleanup_memory_updates", timedelta(hours=24)),
         # Scheduler dispatcher and run-log trim.
         "dispatch-scheduled-runs": _entry(
             _TASKS + "dispatch_scheduled_runs", timedelta(seconds=max(15, settings.SCHEDULE_DISPATCHER_INTERVAL))

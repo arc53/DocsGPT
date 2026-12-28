@@ -5,11 +5,51 @@ import uuid
 from .action_contracts import contract, scalar
 from .base import Tool
 from .path_utils import validate_tool_path
-from docsgpt.storage.db.repositories.memories import MemoriesRepository
+from docsgpt.storage.db.repositories.memories import MemoriesRepository, search_terms
 from docsgpt.storage.db.session import db_readonly, db_session
 
 
 logger = logging.getLogger(__name__)
+
+#: Files ``memory_search`` returns unless asked for another number, and the most it ever does.
+DEFAULT_SEARCH_RESULTS = 5
+MAX_SEARCH_RESULTS = 20
+#: Characters of a query that are read, and of each file's snippet.
+MAX_SEARCH_QUERY_CHARS = 500
+SEARCH_SNIPPET_CHARS = 500
+
+
+def _snippet(content: str, terms: List[str], max_chars: int = SEARCH_SNIPPET_CHARS) -> str:
+    """The lines of a file that match a search best, in file order and within ``max_chars``.
+
+    Args:
+        content: The file's text.
+        terms: The lowercased terms searched for.
+        max_chars: Most characters to return.
+
+    Returns:
+        The matching lines, each cut around its first match when it is long; the start of the file when only
+        its path matched.
+    """
+    lines = [line.strip() for line in content.splitlines() if line.strip()]
+    hits = [(sum(term in line.lower() for term in terms), index) for index, line in enumerate(lines)]
+    best = sorted((hit for hit in hits if hit[0]), key=lambda hit: (-hit[0], hit[1]))
+    picked: Dict[int, str] = {}
+    room = max_chars
+    for _count, index in best or [(0, index) for index in range(len(lines))]:
+        line = lines[index]
+        if len(line) > room:
+            if picked:
+                continue
+            # The words of the query are not all in the line, so the first one found places the window.
+            at = min((p for p in (line.lower().find(term) for term in terms) if p >= 0), default=0)
+            start = max(0, min(at - max_chars // 4, len(line) - max_chars))
+            line = ("…" if start else "") + line[start:start + max_chars - 2] + "…"
+        picked[index] = line
+        room -= len(line) + 1
+        if room <= 0:
+            break
+    return "\n".join(picked[index] for index in sorted(picked))
 
 
 class MemoryTool(Tool):
@@ -39,6 +79,10 @@ class MemoryTool(Tool):
         else:
             # Last resort fallback (shouldn't happen in normal use)
             self.tool_id = str(uuid.uuid4())
+
+        # An agent whose ``config.memory.search`` is off gets the tool without its search
+        # (``docsgpt.memory.settings.apply_search_setting``): refused here however the call got in.
+        self.search_enabled: bool = (tool_config or {}).get("search_enabled") is not False
 
     def _pg_enabled(self) -> bool:
         """Return True if this MemoryTool's tool_id is a real ``user_tools.id``.
@@ -77,9 +121,9 @@ class MemoryTool(Tool):
         """Execute an action by name.
 
         Args:
-            action_name: One of memory_view, memory_create, memory_str_replace,
-                memory_insert, memory_delete, memory_rename (legacy unprefixed
-                names are accepted too).
+            action_name: One of memory_view, memory_search, memory_create,
+                memory_str_replace, memory_insert, memory_delete, memory_rename
+                (legacy unprefixed names are accepted too).
             **kwargs: Parameters for the action.
 
         Returns:
@@ -103,6 +147,11 @@ class MemoryTool(Tool):
                 kwargs.get("path", "/"),
                 kwargs.get("view_range")
             )
+
+        if action_name == "search":
+            if not self.search_enabled:
+                return "Error: memory search is turned off for this agent."
+            return self._search(kwargs.get("query", ""), kwargs.get("limit"))
 
         if action_name == "create":
             return self._create(
@@ -140,6 +189,11 @@ class MemoryTool(Tool):
             scalar("string", "The directory listing or the file's numbered lines, or an error."),
             read_only=True,
         ),
+        "memory_search": contract(
+            scalar("string", "The best matching files' paths and snippets, a no-match note, or an error."),
+            read_only=True,
+            needs_input=True,
+        ),
         "memory_create": contract(
             scalar("string", "What was done, or an error."),
             read_only=False,
@@ -164,7 +218,7 @@ class MemoryTool(Tool):
 
     def get_actions_metadata(self) -> List[Dict[str, Any]]:
         """Return JSON metadata describing supported actions for tool schemas."""
-        return [
+        actions = [
             {
                 "name": "memory_view",
                 "description": (
@@ -286,7 +340,30 @@ class MemoryTool(Tool):
                     "required": ["old_path", "new_path"]
                 },
             },
+            {
+                "name": "memory_search",
+                "description": (
+                    "Search the saved memory files with a plain-language query and get the best matching "
+                    "snippets with their paths. Use it when you don't know which file holds something; open a "
+                    "file with memory_view."
+                ),
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "What to look for, in plain words (e.g., preferred programming language)."
+                        },
+                        "limit": {
+                            "type": "integer",
+                            "description": "Most files to return, 1 to 20 (default 5)."
+                        }
+                    },
+                    "required": ["query"]
+                },
+            },
         ]
+        return [a for a in actions if self.search_enabled or a["name"] != "memory_search"]
 
     def get_config_requirements(self) -> Dict[str, Any]:
         """Return configuration requirements."""
@@ -372,6 +449,33 @@ class MemoryTool(Tool):
 
         return content
 
+    def _search(self, query: Any, limit: Any = None) -> str:
+        """Search the memory files and return snippets with their paths.
+
+        Args:
+            query: What to look for, in plain words.
+            limit: Most files to return; an unusable value gets the default.
+
+        Returns:
+            The best matches first, or why there are none.
+        """
+        query = query.strip() if isinstance(query, str) else ""
+        if not query:
+            return "Error: query is required."
+        query = query[:MAX_SEARCH_QUERY_CHARS]
+        try:
+            count = int(limit) if limit not in (None, "") else DEFAULT_SEARCH_RESULTS
+        except (TypeError, ValueError):
+            count = DEFAULT_SEARCH_RESULTS
+        count = min(max(count, 1), MAX_SEARCH_RESULTS)
+        with db_readonly() as conn:
+            rows = MemoriesRepository(conn).search(self.user_id, self.tool_id, query, limit=count)
+        if not rows:
+            return f"No memories match: {query}"
+        words, pairs = search_terms(query)
+        found = "\n\n".join(f"{row['path']}\n{_snippet(str(row['content']), words + pairs)}" for row in rows)
+        return f"Found {len(rows)} memory file(s):\n\n{found}"
+
     def _create(self, path: str, file_text: str) -> str:
         """Create or overwrite a file."""
         validated_path = self._validate_path(path)
@@ -399,7 +503,7 @@ class MemoryTool(Tool):
 
         with db_session() as conn:
             repo = MemoriesRepository(conn)
-            doc = repo.get_by_path(self.user_id, self.tool_id, validated_path)
+            doc = repo.get_by_path(self.user_id, self.tool_id, validated_path, for_update=True)
 
             if not doc or not doc.get("content"):
                 return f"Error: File not found: {validated_path}"
@@ -434,7 +538,7 @@ class MemoryTool(Tool):
 
         with db_session() as conn:
             repo = MemoriesRepository(conn)
-            doc = repo.get_by_path(self.user_id, self.tool_id, validated_path)
+            doc = repo.get_by_path(self.user_id, self.tool_id, validated_path, for_update=True)
 
             if not doc or not doc.get("content"):
                 return f"Error: File not found: {validated_path}"

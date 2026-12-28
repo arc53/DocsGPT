@@ -316,6 +316,25 @@ class ToolScriptConfig(BaseModel):
     enabled: Optional[StrictBool] = None
 
 
+class MemoryConfig(BaseModel):
+    """What an agent does with its Memory tool by itself (``docsgpt.memory``); each switch is independent.
+
+    The two automatic writers call a model in the background, so they are off
+    until someone turns them on. ``search`` only offers the tool one more
+    read action, so it is on. An agent saved before this block existed reads
+    as the defaults.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    #: Review a finished turn in the background and save what is worth keeping.
+    update_after_conversation: StrictBool = False
+    #: Keep the original messages a compression is about to summarize, and save from them in the background.
+    save_before_compression: StrictBool = False
+    #: Offer the ``memory_search`` action.
+    search: StrictBool = True
+
+
 class AgentConfig(BaseModel):
     """Per-agent behavior contract stored in ``agents.config``."""
 
@@ -331,6 +350,9 @@ class AgentConfig(BaseModel):
     # Conversation analytics (``docsgpt.analytics``): the owner's labelling
     # choices, not policy, so ``_policy_changed`` leaves them out.
     analytics: AnalyticsConfig = AnalyticsConfig()
+    # What the agent does with its Memory tool by itself. Behaviour, not
+    # policy: ``_policy_changed`` leaves it out too.
+    memory: MemoryConfig = MemoryConfig()
     # Browser origins that may call the agent with its API key. While
     # ``restrict_origins`` is on, a keyed request must come from one of these
     # or a trusted origin (``docsgpt/api/agent_origins.py``); turning it off
@@ -489,6 +511,7 @@ class AgentConfig(BaseModel):
                 guardrails=GuardrailsConfig.parse(raw.get("guardrails")),
                 api_write_allowlist=allowlist.api_write_allowlist,
                 analytics=AnalyticsConfig.parse(raw.get("analytics")),
+                memory=memory_config_of(raw),
                 restrict_origins="restrict_origins" in raw and _salvage_flag(raw["restrict_origins"]),
                 allowed_origins=_salvage_origins(raw.get("allowed_origins")),
                 context_window_limit=context_window_limit_of(raw),
@@ -577,6 +600,26 @@ def unattended_approvals_of(raw: Optional[dict]) -> Optional[UnattendedApprovals
         return UnattendedApprovals.model_validate(raw["unattended_approvals"])
     except Exception:
         return None
+
+
+def memory_config_of(raw: Optional[dict]) -> MemoryConfig:
+    """The memory switches in a stored ``agents.config``, without validating the rest.
+
+    Read switch by switch: a value that is no boolean falls back to its own
+    default, and leaves the other switches as they were saved.
+
+    Args:
+        raw: The agent's stored ``config``.
+
+    Returns:
+        The switches; the defaults when none are stored.
+    """
+    block = raw.get("memory") if isinstance(raw, dict) else None
+    if not isinstance(block, dict):
+        return MemoryConfig()
+    return MemoryConfig(
+        **{key: block[key] for key in MemoryConfig.model_fields if isinstance(block.get(key), bool)}
+    )
 
 
 def tool_search_of(raw: Optional[dict]) -> Optional[ToolSearchConfig]:

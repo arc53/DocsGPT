@@ -146,6 +146,7 @@ import GuardrailsSection, {
 } from './components/GuardrailsSection';
 import AnalyticsSection from './components/AnalyticsSection';
 import ContextLimitRows from './components/ContextLimitRows';
+import MemoryRows from './components/MemoryRows';
 import TurnLimitRows from './components/TurnLimitRows';
 import UnattendedApprovalsRow from './components/UnattendedApprovalsRow';
 import {
@@ -155,6 +156,7 @@ import {
 } from './unattendedApprovals';
 import { askPersonWorkspace } from './workflow/askPersonConfig';
 import { analyticsOf, configToSave } from './analyticsConfig';
+import { memoryOf } from './memoryConfig';
 import {
   isContextLimitInvalid,
   isHistoryLimitInvalid,
@@ -340,6 +342,7 @@ function agentSavePayload(agent: Agent, jsonSchemaText: string) {
     config: {
       ...(agent.config ?? {}),
       analytics: analyticsOf(agent.config?.analytics),
+      memory: memoryOf(agent.config?.memory),
       context_window_limit: agent.config?.context_window_limit ?? null,
       history_token_limit: agent.config?.history_token_limit ?? null,
       max_tool_rounds: agent.config?.max_tool_rounds ?? null,
@@ -3233,6 +3236,18 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                             }
                           />
                         )}
+                        <MemoryRows
+                          value={agent.config?.memory}
+                          hasMemoryTool={selectedTools.some(
+                            (tool) => tool.name === 'memory',
+                          )}
+                          onChange={(memory) =>
+                            setAgent((prev) => ({
+                              ...prev,
+                              config: { ...(prev.config ?? {}), memory },
+                            }))
+                          }
+                        />
                         <DraftedSettingRow
                           label={t('agents.form.advanced.tokenLimiting')}
                           description={t(

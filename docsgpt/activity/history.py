@@ -1,6 +1,6 @@
 """The Activity › History list: finished runs of every kind, newest first.
 
-Six sources are folded into one row shape with one status vocabulary
+Seven sources are folded into one row shape with one status vocabulary
 (``success``, ``failed``, ``timeout``, ``skipped``, ``cancelled``; a request
 has ``answered``, ``expired`` or ``cancelled``; a webhook run still waiting
 for an answer is ``waiting``):
@@ -20,6 +20,8 @@ for an answer is ``waiting``):
 - **request**: ``person_requests`` that closed (answered, expired or
   cancelled), for each person asked and for the starter, while they are in
   its workspace. Its run and chat are named only to the starter.
+- **memory**: ``memory_updates`` (what an agent saved to its memory by itself)
+  that changed a file or failed. One that found nothing worth saving is not listed.
 
 A workflow run that waited for answers says for how long in all
 (``waited_ms``); one that ended because its request expired or was
@@ -53,7 +55,7 @@ from docsgpt.storage.db.base_repository import like_escape, row_to_dict
 from docsgpt.storage.db.repositories.person_requests import answerable_sql, team_member_sql
 from docsgpt.storage.db.repositories.workflow_runs import run_reach_sql
 
-KINDS = ("schedule", "webhook", "workflow", "job", "monitor", "request")
+KINDS = ("schedule", "webhook", "workflow", "job", "monitor", "request", "memory")
 STATUSES = ("success", "failed", "timeout", "skipped", "cancelled", "answered", "expired", "denied")
 
 #: Kinds whose row is one workflow run, which may have waited for answers.
@@ -298,6 +300,26 @@ _REQUEST = f"""
       AND {team_member_sql("pr", ":user_id")}
 """
 
+_MEMORY = f"""
+    SELECT 'memory' AS kind, m.id::text AS id, NULL::text AS title,
+           m.agent_id::text AS agent_id, a.name AS agent_name,
+           m.conversation_id::text AS conversation_id, c.name AS conversation_name,
+           m.trigger AS trigger,
+           CASE m.status WHEN 'completed' THEN 'success' ELSE 'failed' END AS status,
+           m.finished_at AS at,
+           (EXTRACT(EPOCH FROM (m.finished_at - COALESCE(m.started_at, m.created_at))) * 1000)::bigint AS duration_ms,
+           NULL::bigint AS tokens,
+           NULL::text AS schedule_id, NULL::text AS trace_id, NULL::text AS workflow_run_id,
+           m.error AS error_type, NULL::text AS error,
+           (CASE WHEN c.id IS NOT NULL THEN c.team_id::text ELSE {owner_team_sql("a.user_id")} END) AS ws_team
+    FROM memory_updates m
+    LEFT JOIN agents a ON a.id = m.agent_id
+    LEFT JOIN conversations c ON c.id = m.conversation_id
+    WHERE m.user_id = :user_id
+      AND (m.status = 'failed' OR (m.status = 'completed' AND m.changes <> '[]'::jsonb))
+      AND m.finished_at > now() - make_interval(days => :days)
+"""
+
 _PARTS = {
     "schedule": _SCHEDULE,
     "webhook": _WEBHOOK,
@@ -305,7 +327,42 @@ _PARTS = {
     "job": _JOB,
     "monitor": _MONITOR,
     "request": _REQUEST,
+    "memory": _MEMORY,
 }
+
+
+def _memory_changes(conn: Connection, user_id: str, ids: List[str]) -> Dict[str, List[Dict[str, Any]]]:
+    """What the memory updates on one page saved.
+
+    Args:
+        conn: A read-only connection.
+        user_id: The reader, whose updates and memories these are.
+        ids: The page's update ids.
+
+    Returns:
+        ``{update id: [{path, action, text}]}``. ``text`` is None once the file no longer says it: a memory
+        the user corrected or deleted is not shown again here.
+    """
+    if not ids:
+        return {}
+    rows = conn.execute(
+        text(
+            """
+            SELECT m.id::text, change ->> 'path', change ->> 'action',
+                   CASE WHEN position(change ->> 'text' IN f.content) > 0 THEN change ->> 'text' END
+            FROM memory_updates m
+            CROSS JOIN LATERAL jsonb_array_elements(m.changes) WITH ORDINALITY AS e(change, position)
+            LEFT JOIN memories f ON f.user_id = m.user_id AND f.tool_id = m.tool_id AND f.path = change ->> 'path'
+            WHERE m.id = ANY(CAST(:ids AS uuid[])) AND m.user_id = :user_id
+            ORDER BY m.id, e.position
+            """
+        ),
+        {"ids": ids, "user_id": user_id},
+    ).fetchall()
+    out: Dict[str, List[Dict[str, Any]]] = {update_id: [] for update_id in ids}
+    for update_id, path, action, saved in rows:
+        out[update_id].append({"path": path, "action": action, "text": saved})
+    return out
 
 
 def _request_details(conn: Connection, user_id: str, ids: List[str]) -> Dict[str, Dict[str, Any]]:
@@ -486,9 +543,10 @@ def list_history(
     Returns:
         ``{runs, has_more}``. ``duration_ms`` and ``tokens`` are None when the
         source doesn't record them. Every row also carries ``waited_ms`` (a
-        workflow or webhook run's total wait for answers, else None) and
+        workflow or webhook run's total wait for answers, else None),
         ``request`` (a request row's details, see ``_request_details``, else
-        None).
+        None) and ``memory_changes`` (what a memory row saved, see
+        ``_memory_changes``, else None).
 
     Raises:
         ValueError: For an unknown ``kind`` or ``status``.
@@ -530,6 +588,7 @@ def list_history(
     page = rows[:limit]
     labels = tool_labels(conn, user_id, [r["title"] for r in page if r.get("kind") == "job"])
     requests = _request_details(conn, user_id, [r["id"] for r in page if r.get("kind") == "request"])
+    memory = _memory_changes(conn, user_id, [r["id"] for r in page if r.get("kind") == "memory"])
     waited = _waited(
         conn, [r["workflow_run_id"] for r in page if r.get("kind") in _WAITING_KINDS and r.get("workflow_run_id")]
     )
@@ -541,6 +600,7 @@ def list_history(
         row.pop("ws_team", None)
         if row.get("kind") == "job" and row.get("title") in labels:
             row["title"] = labels[row["title"]]
+        row["memory_changes"] = memory.get(row["id"]) if row.get("kind") == "memory" else None
         row["request"] = requests.get(row["id"]) if row.get("kind") == "request" else None
         row["waited_ms"] = (
             waited.get(row.get("workflow_run_id") or "") if row.get("kind") in _WAITING_KINDS else None

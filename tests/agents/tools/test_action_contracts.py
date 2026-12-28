@@ -47,6 +47,7 @@ READ_ONLY = {
     "internal_search.list_files",
     "internal_search.list_documents",
     "internal_search.read_document",
+    "memory.memory_search",
     "memory.memory_view",
     "monitor.monitor_list",
     "notes.note_view",

@@ -1,5 +1,6 @@
 import ScheduleStatusBadge from '../agents/schedules/StatusBadge';
 import {
+  Brain,
   CalendarClock,
   Radar,
   SquareTerminal,
@@ -36,6 +37,7 @@ import {
   TableRow,
 } from '@/components/ui/table';
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group';
+import { cn } from '@/lib/utils';
 
 import RunDetailDrawer from '../agents/schedules/RunDetailDrawer';
 import type { ScheduleRun } from '../agents/types/schedule';
@@ -73,6 +75,7 @@ const KIND_ICON: Record<HistoryKind, LucideIcon> = {
   job: SquareTerminal,
   monitor: Radar,
   request: UserCheck,
+  memory: Brain,
 };
 
 const KIND_FILTERS = [
@@ -83,6 +86,7 @@ const KIND_FILTERS = [
   'request',
   'job',
   'monitor',
+  'memory',
 ] as const;
 const STATUS_FILTERS = [
   'all',
@@ -383,9 +387,26 @@ export default function History() {
 
   /**
    * The muted line under a row's title: who answered a request and their
-   * comment, or that nobody did; how long a run waited for answers.
+   * comment, or that nobody did; how long a run waited for answers; which
+   * memory files an agent changed, and why it could not.
    */
   const subline = (run: HistoryRun): string | null => {
+    if (run.kind === 'memory') {
+      const saved = (run.memory_changes ?? []).map((change) => {
+        const file = t(`activity.history.memory.${change.action}`, {
+          ...NO_ESCAPE,
+          path: change.path,
+        });
+        return change.text ? `${file}: ${change.text}` : file;
+      });
+      if (run.status === 'failed')
+        saved.push(
+          t(`activity.history.memory.errors.${run.error_type}`, {
+            defaultValue: t('activity.history.memory.errors.model_failed'),
+          }),
+        );
+      return saved.join(' · ') || null;
+    }
     const request = run.request;
     if (run.kind === 'request' && request) {
       if (run.status === 'answered' && request.answer) {
@@ -470,7 +491,13 @@ export default function History() {
           </span>
           {below && (
             <span
-              className="text-muted-foreground line-clamp-1 text-xs font-normal"
+              className={cn(
+                'text-muted-foreground text-xs font-normal',
+                // What was saved is the row's point, so more of it shows.
+                run.kind === 'memory'
+                  ? 'line-clamp-4 wrap-anywhere'
+                  : 'line-clamp-1',
+              )}
               title={below}
             >
               {below}
@@ -627,7 +654,9 @@ export default function History() {
                   <TableHeader>
                     {t('activity.history.columns.when')}
                   </TableHeader>
-                  <TableHeader>{t('activity.history.columns.run')}</TableHeader>
+                  <TableHeader minWidth="min-w-48">
+                    {t('activity.history.columns.run')}
+                  </TableHeader>
                   <TableHeader>
                     {t('activity.history.columns.owner')}
                   </TableHeader>

@@ -39,7 +39,7 @@ class _FakeMemoriesRepo:
             }
         return self._store[key]
 
-    def get_by_path(self, user_id, tool_id, path):
+    def get_by_path(self, user_id, tool_id, path, *, for_update=False):
         return self._store.get((user_id, tool_id, path))
 
     def list_by_prefix(self, user_id, tool_id, prefix):

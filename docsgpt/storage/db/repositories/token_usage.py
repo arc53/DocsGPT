@@ -430,7 +430,7 @@ class TokenUsageRepository:
     # Token usage written outside a user-initiated request (conversation
     # title generation, history compression, RAG question condensing,
     # provider fallback). Mirrors the exclusion list in ``count_in_range``.
-    SIDE_CHANNEL_SOURCES = ("title", "compression", "rag_condense", "fallback")
+    SIDE_CHANNEL_SOURCES = ("title", "compression", "rag_condense", "fallback", "memory")
 
     # Run-level roll-ups that duplicate per-call rows. The scheduler worker
     # used to insert one ``source='schedule'`` row summing a run's tokens,

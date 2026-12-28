@@ -117,9 +117,10 @@
         "when": "日時"
       },
       "empty": "完了した実行はまだありません",
-      "emptyHint": "スケジュール、Webhook、ワークフロー、バックグラウンドジョブ、モニターの実行は、完了するとここに表示されます。",
+      "emptyHint": "スケジュール、Webhook、ワークフロー、バックグラウンドジョブ、モニター、メモリー更新の実行は、完了するとここに表示されます。",
       "kind": {
         "job": "バックグラウンド",
+        "memory": "メモリー",
         "monitor": "モニター",
         "request": "依頼",
         "schedule": "スケジュール",
@@ -130,6 +131,7 @@
       "kindFilters": {
         "all": "すべて",
         "job": "バックグラウンド",
+        "memory": "メモリー",
         "monitor": "モニター通知",
         "request": "依頼",
         "schedule": "スケジュール",
@@ -139,12 +141,24 @@
       "label": "履歴",
       "loadError": "履歴を読み込めませんでした",
       "loadMore": "さらに読み込む",
+      "memory": {
+        "created": "{{path}} を作成",
+        "errors": {
+          "interrupted": "中断が多すぎました",
+          "invalid_output": "モデルの回答が使用できない形式でした",
+          "limit_reached": "利用上限に達しました",
+          "model_failed": "モデルに接続できませんでした",
+          "no_model": "バックグラウンドタスクに使えるモデルがありません",
+          "no_payer": "この処理の支払い元がありません"
+        },
+        "updated": "{{path}} を更新"
+      },
       "noAnswerIn": "{{time}} 回答なし",
       "noMatches": "この条件に一致する実行はありません",
       "periodFilter": "期間",
       "period_one": "過去 {{formatted}} 日",
       "period_other": "過去 {{formatted}} 日",
-      "retention": "既定では、スケジュール実行は90日、Webhook 実行は30日、バックグラウンドジョブとモニター通知は7日間保存されます。ワークフローの実行は一覧に残り、トレースは30日間保存されます。",
+      "retention": "既定では、スケジュール実行は90日、Webhook 実行は30日、バックグラウンドジョブとモニター通知は7日間保存されます。ワークフローの実行は一覧に残り、トレースは30日間保存されます。メモリーの更新は90日間表示されます。",
       "runLoadError": "実行を開けませんでした。もう一度お試しください。",
       "search": "実行を検索",
       "status": {
@@ -169,10 +183,11 @@
         "skipped": "スキップ",
         "success": "成功"
       },
-      "subtitle": "スケジュール、Webhook、ワークフロー、バックグラウンドジョブ、モニターの完了した実行です。詳細な技術ログは「設定 › ログ」にあります。",
+      "subtitle": "スケジュール、Webhook、ワークフロー、バックグラウンドジョブ、モニター、メモリー更新の完了した実行です。詳細な技術ログは「設定 › ログ」にあります。",
       "trigger": {
         "approval": "承認リンク",
         "chat": "チャット",
+        "compression": "要約の前",
         "cron": "スケジュール",
         "manual": "手動",
         "monitor": "変更を検出",
@@ -181,6 +196,7 @@
         "step": "ワークフローのステップ",
         "tool": "ツールの承認",
         "trigger": "Webhook リンク",
+        "turn": "回答の完了",
         "webhook": "Webhook"
       },
       "waited": "回答を {{time}} 待機",
@@ -192,6 +208,7 @@
       "code": "コード実行",
       "ingest": "ナレッジ",
       "job": "バックグラウンドジョブ",
+      "memory": "メモリーの更新",
       "schedule": "スケジュール実行",
       "webhook": "Webhook 実行",
       "workflow": "ワークフロー"
@@ -256,6 +273,11 @@
       "fromChat": "{{name}} から",
       "label": "現在",
       "loadError": "アクティビティを読み込めませんでした",
+      "memory": {
+        "queued": "開始待ち",
+        "retrying": "失敗しました。まもなく再試行します",
+        "saving": "重要な内容を保存中"
+      },
       "needsYou": "対応待ち",
       "nothingPlanned": "今後24時間に実行予定のものはありません",
       "nothingRunning": "実行中のものはありません",
@@ -393,6 +415,15 @@
         "jsonSchema": "JSON応答スキーマ",
         "jsonSchemaDescription": "構造化された出力形式を適用するためのJSONスキーマを定義します",
         "limitRange": "{{min, number}}～{{max, number}} トークンの範囲で入力してください。",
+        "memory": {
+          "beforeCompression": "要約の前にメモリーを保存",
+          "beforeCompressionDescription": "長い会話が要約される直前に元のメッセージを保持し、後で必要になる内容を保存します。追加のトークンを使用します。",
+          "needsTool": "これらのメモリー設定は、エージェントに「Memory」ツールを追加すると有効になります。",
+          "search": "メモリーを検索",
+          "searchDescription": "ファイルを一つずつ開く代わりに、関連するメモリーをエージェントが検索できるようにします。",
+          "update": "回答のたびにメモリーを更新",
+          "updateDescription": "回答が終わるとバックグラウンドで会話を見直し、新しい事実、訂正、好みを保存します。追加のトークンを使用します。保存した内容は「アクティビティ」に表示されます。"
+        },
         "origins": {
           "add": "追加",
           "description": "一覧にあるウェブサイトと、このインスタンスが信頼するサイトだけが、API キーでこのエージェントを呼び出せます",
@@ -1966,6 +1997,7 @@
       "memoryRead": "メモリから {{path}} を読み込み中…",
       "memoryRename": "メモリの {{path}} の名前を変更中…",
       "memorySave": "{{path}} をメモリに保存中…",
+      "memorySearch": "メモリを検索中…",
       "noteDelete": "メモを削除中…",
       "noteRead": "メモを読み込み中…",
       "noteUpdate": "メモを更新中…",
@@ -2048,6 +2080,7 @@
       "memoryRead": "メモリから {{path}} を読み込み済み",
       "memoryRename": "メモリの {{path}} の名前を変更済み",
       "memorySave": "{{path}} をメモリに保存済み",
+      "memorySearch": "メモリを検索済み",
       "noteDelete": "メモを削除済み",
       "noteRead": "メモを読み込み済み",
       "noteUpdate": "メモを更新済み",

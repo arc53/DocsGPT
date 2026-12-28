@@ -344,6 +344,7 @@ def gen_token_usage(func):
         # ``BaseLLM._execute_with_fallback`` maps it to ``max_tokens``; a call
         # that bypasses it must still never hand it to a provider SDK.
         kwargs.pop("_output_tokens_wanted", None)
+        kwargs.pop("_skip_cache", None)
         call_usage = {"prompt_tokens": 0, "generated_tokens": 0}
         call_usage["prompt_tokens"] += _count_call_prompt(
             messages, tools, usage_attachments, dispatch, kwargs
@@ -403,6 +404,7 @@ def stream_token_usage(func):
         # ``BaseLLM._execute_with_fallback`` maps it to ``max_tokens``; a call
         # that bypasses it must still never hand it to a provider SDK.
         kwargs.pop("_output_tokens_wanted", None)
+        kwargs.pop("_skip_cache", None)
         call_usage = {"prompt_tokens": 0, "generated_tokens": 0}
         call_usage["prompt_tokens"] += _count_call_prompt(
             messages, tools, usage_attachments, dispatch, kwargs

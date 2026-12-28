@@ -224,6 +224,107 @@ class TestSavedArguments:
         assert "Acme pays in euros." in prompt
 
 
+class TestABareTool:
+    """``{{ tools.memory }}`` prints what can be read as is; it never searches without a query."""
+
+    ERROR = "Error: query is required."
+
+    @staticmethod
+    def _memory(db) -> str:
+        tool_id = _tool(db, memory.MemoryTool)
+        MemoriesRepository(db).upsert(OWNER, tool_id, "/clients.txt", "Acme pays in euros.")
+        return tool_id
+
+    @staticmethod
+    def _save_query(db, tool_id: str, query: str) -> None:
+        repo = UserToolsRepository(db)
+        actions = repo.get_any(tool_id, OWNER)["actions"]
+        search = next(action for action in actions if action["name"] == "memory_search")
+        search["parameters"]["properties"]["query"]["value"] = query
+        repo.update(tool_id, OWNER, {"actions": actions})
+
+    @pytest.mark.parametrize("by_key", [False, True], ids=["owner", "api_key"])
+    @pytest.mark.parametrize("prompt", [
+        "{{ tools.memory }}", "{{ tools['TOOL_ID'] }}", "{% if tools.memory %}{{ tools.memory }}{% endif %}",
+    ], ids=["bare", "by_id", "if"])
+    def test_memory_lists_its_files_and_searches_nothing(self, db, ran, prompt, by_key):
+        tool_id = self._memory(db)
+        rendered = _rendered(_chat(_agent(db, prompt.replace("TOOL_ID", tool_id), tool_id), by_key))
+
+        assert "clients.txt" in rendered
+        assert "Error" not in rendered and "memory_search" not in rendered
+        assert ran == ["memory_view"]
+
+    def test_the_default_memory_of_an_agentless_chat(self, db, ran, monkeypatch):
+        MemoriesRepository(db).upsert(OWNER, default_tool_id("memory"), "/tone.txt", "Be brief.")
+        processor = stream_processor.StreamProcessor({"question": "q"}, {"sub": OWNER})
+        processor._configure_agent()
+        monkeypatch.setattr(processor, "_get_prompt_content", lambda: "{{ tools.memory }}")
+
+        rendered = _rendered(processor)
+        assert "tone.txt" in rendered and "Error" not in rendered
+        assert ran == ["memory_view"]
+
+    def test_next_to_another_tool(self, db, ran):
+        agent = _agent(db, "{{ tools.memory }}|{{ tools.notes }}", self._memory(db), _notes_tool(db))
+
+        listing, note = _rendered(_chat(agent)).split("|")
+        assert "clients.txt" in listing and "Error" not in listing
+        assert NOTE in note
+        assert sorted(ran) == ["memory_view", "note_view"]
+
+    def test_a_search_with_a_saved_query_runs(self, db, ran):
+        tool_id = self._memory(db)
+        self._save_query(db, tool_id, "euros")
+
+        assert "Acme pays in euros." in _rendered(_chat(_agent(db, "{{ tools.memory }}", tool_id)))
+        assert sorted(ran) == ["memory_search", "memory_view"]
+
+    def test_naming_the_search_runs_it(self, db, ran):
+        """Asked for by name, it says what is missing; with a query saved on it, it prints what it finds."""
+        tool_id = self._memory(db)
+        agent = _agent(db, "{{ tools.memory.memory_search }}", tool_id)
+        assert _rendered(_chat(agent)) == self.ERROR
+
+        self._save_query(db, tool_id, "euros")
+        assert "Acme pays in euros." in _rendered(_chat(agent))
+        assert ran == ["memory_search", "memory_search"]
+
+    def test_an_agent_with_search_off_never_searches(self, db, ran):
+        tool_id = self._memory(db)
+        self._save_query(db, tool_id, "euros")
+        agent = _agent(db, "[{{ tools.memory.memory_search }}]{{ tools.memory }}", tool_id)
+        AgentsRepository(db).update(str(agent["id"]), OWNER, {"config": {"memory": {"search": False}}})
+
+        rendered = _rendered(_chat(AgentsRepository(db).get_by_id(str(agent["id"]))))
+        assert rendered.startswith("[]") and "clients.txt" in rendered and "Acme" not in rendered
+        assert ran == ["memory_view"]
+
+    def test_the_model_still_calls_the_search_itself(self, db):
+        """What a prompt prints and what the model calls are apart: the call needs a query, and works with one."""
+        tool_id = self._memory(db)
+        processor = _chat(_agent(db, "{{ tools.memory }}", tool_id))
+        assert self.ERROR not in _rendered(processor)
+
+        tool = memory.MemoryTool({"tool_id": tool_id}, OWNER)
+        search = next(a for a in tool.get_actions_metadata() if a["name"] == "memory_search")
+        assert search["parameters"]["required"] == ["query"]
+        assert "Acme pays in euros." in tool.execute_action("memory_search", query="euros")
+        for missing in ({}, {"query": ""}, {"query": "   "}, {"query": None}):
+            assert tool.execute_action("memory_search", **missing) == self.ERROR
+
+    def test_only_an_action_marked_so_waits_for_its_input(self, db, monkeypatch):
+        """Any other read still runs without a value for its required parameter, as it did before the mark."""
+        from docsgpt.agents.prompt_tools import prompt_tool_values
+        from docsgpt.agents.tools.read_webpage import ReadWebpageTool
+
+        monkeypatch.setattr(ReadWebpageTool, "execute_action", lambda self, action_name, **kwargs: f"ran {kwargs}")
+        row = {"id": "t1", "name": "read_webpage", "actions": [{"name": "read_webpage", "active": True}]}
+        run = SimpleNamespace(get_tools=lambda: {"0": row})
+        values = prompt_tool_values(run, "{{ tools.read_webpage }}", OWNER)
+        assert values["read_webpage"] == {"read_webpage": "ran {}"}
+
+
 class TestFailures:
     BOTH = "{{ tools.memory.memory_view }}|{{ tools.notes.note_view }}"
 

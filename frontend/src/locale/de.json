@@ -117,9 +117,10 @@
         "when": "Wann"
       },
       "empty": "Noch keine abgeschlossenen Ausführungen",
-      "emptyHint": "Ausführungen deiner Zeitpläne, Webhooks, Workflows, Hintergrundaufträge und Monitore erscheinen hier, sobald sie fertig sind.",
+      "emptyHint": "Ausführungen deiner Zeitpläne, Webhooks, Workflows, Hintergrundaufträge, Monitore und Gedächtnis-Aktualisierungen erscheinen hier, sobald sie fertig sind.",
       "kind": {
         "job": "Hintergrund",
+        "memory": "Gedächtnis",
         "monitor": "Monitor",
         "request": "Anfrage",
         "schedule": "Zeitplan",
@@ -130,6 +131,7 @@
       "kindFilters": {
         "all": "Alle",
         "job": "Hintergrund",
+        "memory": "Gedächtnis",
         "monitor": "Monitor-Weckrufe",
         "request": "Anfragen",
         "schedule": "Zeitpläne",
@@ -139,12 +141,24 @@
       "label": "Verlauf",
       "loadError": "Der Verlauf konnte nicht geladen werden",
       "loadMore": "Mehr laden",
+      "memory": {
+        "created": "{{path}} erstellt",
+        "errors": {
+          "interrupted": "Sie wurde zu oft unterbrochen",
+          "invalid_output": "Das Modell gab eine unbrauchbare Antwort",
+          "limit_reached": "Das Nutzungslimit wurde erreicht",
+          "model_failed": "Das Modell war nicht erreichbar",
+          "no_model": "Für Hintergrundaufgaben ist kein Modell verfügbar",
+          "no_payer": "Niemand bezahlt für diese Arbeit"
+        },
+        "updated": "{{path}} aktualisiert"
+      },
       "noAnswerIn": "Keine Antwort in {{time}}",
       "noMatches": "Keine Ausführungen passen zu diesen Filtern",
       "periodFilter": "Zeitraum",
       "period_one": "Letzter {{formatted}} Tag",
       "period_other": "Letzte {{formatted}} Tage",
-      "retention": "Standardmäßig werden geplante Ausführungen 90 Tage aufbewahrt, Webhook-Ausführungen 30 und Hintergrundaufträge und Monitor-Weckrufe 7. Workflow-Ausführungen bleiben in der Liste, ihr Trace wird 30 Tage aufbewahrt.",
+      "retention": "Standardmäßig werden geplante Ausführungen 90 Tage aufbewahrt, Webhook-Ausführungen 30 und Hintergrundaufträge und Monitor-Weckrufe 7. Workflow-Ausführungen bleiben in der Liste, ihr Trace wird 30 Tage aufbewahrt. Gedächtnis-Aktualisierungen bleiben 90 Tage in der Liste.",
       "runLoadError": "Der Lauf konnte nicht geöffnet werden. Versuche es erneut.",
       "search": "Ausführungen durchsuchen",
       "status": {
@@ -169,10 +183,11 @@
         "skipped": "Übersprungen",
         "success": "Erfolgreich"
       },
-      "subtitle": "Abgeschlossene Ausführungen deiner Zeitpläne, Webhooks, Workflows, Hintergrundaufträge und Monitore. Einstellungen › Protokolle enthält das vollständige technische Protokoll.",
+      "subtitle": "Abgeschlossene Ausführungen deiner Zeitpläne, Webhooks, Workflows, Hintergrundaufträge, Monitore und Gedächtnis-Aktualisierungen. Einstellungen › Protokolle enthält das vollständige technische Protokoll.",
       "trigger": {
         "approval": "Freigabe-Link",
         "chat": "Chat",
+        "compression": "Vor einer Zusammenfassung",
         "cron": "Zeitplan",
         "manual": "Manuell",
         "monitor": "Änderung erkannt",
@@ -181,6 +196,7 @@
         "step": "Workflow-Schritt",
         "tool": "Tool-Freigabe",
         "trigger": "Webhook-Link",
+        "turn": "Fertige Antwort",
         "webhook": "Webhook"
       },
       "waited": "hat {{time}} auf eine Antwort gewartet",
@@ -192,6 +208,7 @@
       "code": "Codeausführung",
       "ingest": "Wissen",
       "job": "Hintergrundauftrag",
+      "memory": "Gedächtnis-Aktualisierung",
       "schedule": "Geplante Ausführung",
       "webhook": "Webhook-Ausführung",
       "workflow": "Workflow"
@@ -256,6 +273,11 @@
       "fromChat": "Aus {{name}}",
       "label": "Jetzt",
       "loadError": "Deine Aktivität konnte nicht geladen werden",
+      "memory": {
+        "queued": "wartet auf den Start",
+        "retrying": "fehlgeschlagen, neuer Versuch in Kürze",
+        "saving": "speichert Wichtiges"
+      },
       "needsYou": "Braucht dich",
       "nothingPlanned": "In den nächsten 24 Stunden läuft nichts",
       "nothingRunning": "Gerade läuft nichts",
@@ -394,6 +416,15 @@
         "jsonSchema": "JSON-Antwortschema",
         "jsonSchemaDescription": "Definiere ein JSON-Schema, um ein strukturiertes Ausgabeformat zu erzwingen",
         "limitRange": "Gib {{min, number}} bis {{max, number}} Tokens ein.",
+        "memory": {
+          "beforeCompression": "Vor dem Zusammenfassen speichern",
+          "beforeCompressionDescription": "Bevor eine lange Unterhaltung zusammengefasst wird, werden die ursprünglichen Nachrichten aufbewahrt und das später Benötigte gespeichert. Verbraucht zusätzliche Tokens.",
+          "needsTool": "Diese Gedächtnis-Einstellungen wirken erst, wenn der Agent das Tool „Memory“ hat.",
+          "search": "Gedächtnis durchsuchen",
+          "searchDescription": "Der Agent kann sein Gedächtnis nach Relevantem durchsuchen, statt Dateien einzeln zu öffnen.",
+          "update": "Gedächtnis nach jeder Antwort aktualisieren",
+          "updateDescription": "Prüft die Unterhaltung im Hintergrund, sobald eine Antwort fertig ist, und speichert neue Fakten, Korrekturen und Vorlieben. Verbraucht zusätzliche Tokens. Unter „Aktivität“ steht, was gespeichert wurde."
+        },
         "origins": {
           "add": "Hinzufügen",
           "description": "Nur die aufgeführten Websites und die Websites, denen diese Instanz vertraut, können diesen Agenten mit seinem API-Schlüssel aufrufen",
@@ -1982,6 +2013,7 @@
       "memoryRead": "Lese {{path}} aus dem Gedächtnis…",
       "memoryRename": "Benenne {{path}} im Gedächtnis um…",
       "memorySave": "Speichere {{path}} im Gedächtnis…",
+      "memorySearch": "Durchsuche das Gedächtnis…",
       "noteDelete": "Lösche die Notiz…",
       "noteRead": "Lese die Notiz…",
       "noteUpdate": "Aktualisiere die Notiz…",
@@ -2064,6 +2096,7 @@
       "memoryRead": "{{path}} aus dem Gedächtnis gelesen",
       "memoryRename": "{{path}} im Gedächtnis umbenannt",
       "memorySave": "{{path}} im Gedächtnis gespeichert",
+      "memorySearch": "Gedächtnis durchsucht",
       "noteDelete": "Notiz gelöscht",
       "noteRead": "Notiz gelesen",
       "noteUpdate": "Notiz aktualisiert",

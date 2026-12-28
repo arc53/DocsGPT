@@ -824,6 +824,58 @@ memories_table = Table(
     UniqueConstraint("user_id", "tool_id", "path", name="memories_user_tool_path_uidx"),
 )
 
+# --- Automatic memory updates (migration 0078) -------------------------------
+# The queue and the record of the background memory writers (``docsgpt/memory``):
+# the original text to read (``source``, emptied once finished), the lease and
+# retries, and the memory files each update created or changed.
+memory_updates_table = Table(
+    "memory_updates",
+    metadata,
+    Column("id", UUID(as_uuid=True), primary_key=True, server_default=func.gen_random_uuid()),
+    Column("user_id", Text, nullable=False),
+    Column("agent_id", UUID(as_uuid=True), ForeignKey("agents.id", ondelete="CASCADE"), nullable=False),
+    # As ``memories.tool_id``: no FK, a default tool's id has no row.
+    Column("tool_id", UUID(as_uuid=True), nullable=False),
+    Column("conversation_id", UUID(as_uuid=True), ForeignKey("conversations.id", ondelete="CASCADE")),
+    Column("message_ids", ARRAY(Text), nullable=False, server_default="{}"),
+    Column("trigger", Text, nullable=False),
+    Column("dedupe_key", Text, nullable=False),
+    Column("source", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("next_part", Integer, nullable=False, server_default="0"),
+    Column("status", Text, nullable=False, server_default="pending"),
+    Column("attempts", Integer, nullable=False, server_default="0"),
+    Column("run_after", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("lease_token", UUID(as_uuid=True)),
+    Column("lease_until", DateTime(timezone=True)),
+    Column("changes", JSONB, nullable=False, server_default=text("'[]'::jsonb")),
+    Column("error", Text),
+    Column("payer_id", Text),
+    Column("run_kind", Text),
+    Column("team_id", UUID(as_uuid=True)),
+    Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
+    Column("started_at", DateTime(timezone=True)),
+    Column("finished_at", DateTime(timezone=True)),
+    CheckConstraint("trigger IN ('turn', 'compression')", name="memory_updates_trigger_chk"),
+    CheckConstraint(
+        "status IN ('pending', 'processing', 'completed', 'failed')", name="memory_updates_status_chk"
+    ),
+    UniqueConstraint("dedupe_key", name="memory_updates_dedupe_uidx"),
+)
+
+Index(
+    "memory_updates_open_idx",
+    memory_updates_table.c.run_after,
+    postgresql_where=text("status IN ('pending', 'processing')"),
+)
+Index(
+    "memory_updates_scope_idx",
+    memory_updates_table.c.user_id,
+    memory_updates_table.c.tool_id,
+    memory_updates_table.c.created_at,
+)
+Index("memory_updates_conversation_idx", memory_updates_table.c.conversation_id)
+Index("memory_updates_agent_idx", memory_updates_table.c.agent_id)
+
 # Authoritative storage for an LLM-editable wiki source (config.kind="wiki").
 # Source-scoped (team-shareable) unlike per-user ``memories``; the vector store
 # is a derived index re-embedded per page (``embed_status`` tracks freshness).

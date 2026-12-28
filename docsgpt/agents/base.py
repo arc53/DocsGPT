@@ -55,10 +55,12 @@ from docsgpt.llm.tool_images import IMAGES_KEY, reads_images, replayed_result, s
 from docsgpt.guardrails.config import DEFAULT_BLOCK_MESSAGE as GUARDRAIL_DEFAULT_MESSAGE
 from docsgpt.guardrails.config import (
     GuardrailControl,
+    MemoryConfig,
     ToolScriptConfig,
     context_window_limit_of,
     max_search_calls_of,
     max_tool_rounds_of,
+    memory_config_of,
     tool_script_of,
     tool_search_of,
     turn_deadline_seconds_of,
@@ -490,6 +492,8 @@ class BaseAgent(ABC):
         self.max_tool_rounds = max_tool_rounds_of(agent_config)
         self.turn_deadline_seconds = turn_deadline_seconds_of(agent_config)
         self.max_search_calls = max_search_calls_of(agent_config)
+        # What the agent does with its Memory tool by itself (``config.memory``, ``docsgpt.memory``).
+        self.memory_config = memory_config_of(agent_config)
         # The agent's cap on the context a request fills (``get_context_budget``).
         # Callers without the agent's config (workflow nodes, a resumed turn)
         # pass it on explicitly.
@@ -3175,7 +3179,7 @@ class BaseAgent(ABC):
             recorded), ``context_window_limit``, ``history_bound``,
             ``excluded_failed``, ``history_start``, ``history_snapshot``, ``questions`` (whether the
             turn offers questions), ``questions_asked``, ``script_calls``,
-            ``search_calls``, ``tool_script`` and ``loop_limits`` (the agent's
+            ``search_calls``, ``tool_script``, ``memory`` and ``loop_limits`` (the agent's
             own ``max_tool_rounds``, ``turn_deadline_seconds`` and
             ``max_search_calls``, None when it sets none); all JSON-safe.
         """
@@ -3203,6 +3207,7 @@ class BaseAgent(ABC):
         backup_models = getattr(self.llm, "_backup_models", None)
         executor = getattr(self, "tool_executor", None)
         script_config = getattr(self, "tool_script_config", None)
+        memory_config = getattr(self, "memory_config", None)
         return {
             "attachments": files,
             "last_compression_at": _epoch_text(getattr(self, "last_compression_at", None)),
@@ -3238,6 +3243,10 @@ class BaseAgent(ABC):
             # The agent's own ``tool_script`` choice: the resume has no stored config to read it from.
             "tool_script": (
                 script_config.model_dump(mode="json") if isinstance(script_config, ToolScriptConfig) else None
+            ),
+            # Its memory switches, so the rest of the turn is remembered as its start would have been.
+            "memory": (
+                memory_config.model_dump(mode="json") if isinstance(memory_config, MemoryConfig) else None
             ),
         }
 

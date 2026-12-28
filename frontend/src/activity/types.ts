@@ -9,7 +9,14 @@ import type {
 } from '../personRequests/types';
 
 export type RunningKind =
-  'chat' | 'api' | 'job' | 'schedule' | 'workflow' | 'webhook' | 'ingest';
+  | 'chat'
+  | 'api'
+  | 'job'
+  | 'schedule'
+  | 'workflow'
+  | 'webhook'
+  | 'ingest'
+  | 'memory';
 
 /** Where a running workflow is (`workflow_runs.progress`). */
 export type WorkflowProgress = {
@@ -55,6 +62,8 @@ export type RunningItem = {
   progress?: number | null;
   output_tail?: string | null;
   cancel_requested?: boolean;
+  /** memory: its last try failed, and it runs again soon. */
+  retrying?: boolean;
   /** schedule */
   run_id?: string;
   schedule_id?: string;

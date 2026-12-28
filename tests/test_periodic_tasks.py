@@ -147,6 +147,8 @@ class TestBeatSchedule:
             "cleanup-traces": (tasks + "cleanup_traces", timedelta(hours=24), (), {}),
             "cleanup-request-logs": (tasks + "cleanup_request_logs", timedelta(hours=24), (), {}),
             "cleanup-orphan-memories": (tasks + "cleanup_orphan_memories", timedelta(hours=24), (), {}),
+            "sweep-memory-updates": (tasks + "sweep_memory_updates", timedelta(seconds=60), (), {"expires": 60}),
+            "cleanup-memory-updates": (tasks + "cleanup_memory_updates", timedelta(hours=24), (), {}),
             "dispatch-scheduled-runs": (tasks + "dispatch_scheduled_runs", timedelta(seconds=30), (), {}),
             "cleanup-schedule-runs": (tasks + "cleanup_schedule_runs", timedelta(hours=24), (), {}),
             "sse-connections-gauge": (tasks + "sse_connections_gauge_task", timedelta(seconds=60), (), {}),
@@ -213,7 +215,7 @@ class TestBeatSchedule:
 
         assert not ANALYTICS_ONLY & set(schedule)
         assert "cleanup-conversation-labels" in schedule
-        assert len(schedule) == 28
+        assert len(schedule) == 30
 
     def test_every_entry_names_a_registered_task(self, monkeypatch):
         """Entries name tasks as strings, so a renamed task would otherwise only fail when beat sends it."""
@@ -274,7 +276,7 @@ class TestScheduleReachesEveryProcess:
 
         assert seen["imported_app"] is False
         assert seen["imported_tasks"] is False
-        assert len(seen["names"]) == (31 if analytics else 28)
+        assert len(seen["names"]) == (33 if analytics else 30)
         assert ANALYTICS_ONLY <= set(seen["names"]) if analytics else not ANALYTICS_ONLY & set(seen["names"])
         assert {name for name, queue in seen["queues"].items() if queue != "docsgpt"} == (
             (ANALYTICS_ONLY if analytics else set()) | INGEST_LANE

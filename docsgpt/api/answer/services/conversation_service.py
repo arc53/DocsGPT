@@ -17,6 +17,8 @@ from docsgpt import tracing
 from docsgpt.activity.flags import cancel_streams
 from docsgpt.core.settings import settings
 from docsgpt.events.publisher import publish_user_event
+from docsgpt.memory.capture import announce, queue_turn
+from docsgpt.memory.settings import MemoryScope
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.conversation_unread import ConversationUnreadRepository
@@ -502,6 +504,7 @@ class ConversationService:
         async_title_generation: bool = False,
         mark_unread_when_away: bool = False,
         claim: Optional[tuple[str, str]] = None,
+        memory_scope: Optional[MemoryScope] = None,
     ) -> MessageUpdateOutcome:
         """Commit the response and tool_call confirms in one transaction.
 
@@ -518,6 +521,11 @@ class ConversationService:
 
         ``claim``: the claim on the paused turn this answer resumed. Nothing is
         saved once another request has it.
+
+        ``memory_scope``: the turn ended by itself and its agent reviews
+        finished turns for its memory (``docsgpt.memory``). The review is
+        queued in this transaction and runs on the worker; it can neither
+        delay nor undo the save.
 
         Raises:
             ContinuationNotPendingError: The claim is gone.
@@ -561,6 +569,7 @@ class ConversationService:
         # terminated prior to completion". Only on success — a late failure
         # must never overwrite the reconciler's failure with a different one.
         reclaim = status == "complete"
+        memory_update = None
         with db_session() as conn:
             if claim is not None and not PendingToolStateRepository(conn).holds_claim(*claim, message_id):
                 from docsgpt.api.answer.services.continuation_service import (
@@ -582,6 +591,8 @@ class ConversationService:
                 )
                 return outcome
             repo.confirm_executed_tool_calls(message_id)
+            if memory_scope is not None and status == "complete":
+                memory_update = queue_turn(conn, memory_scope, message_id)
             # Activity marks a chat failed while it is unread; a Stop or a
             # dropped connection (New Chat, a reload) is the user's own doing.
             failed = status == "failed" and merged_metadata.get("error_code") not in _USER_ENDED_CODES
@@ -591,6 +602,8 @@ class ConversationService:
                 if failed or finished
                 else None
             )
+        if memory_update is not None:
+            announce(memory_update)
         # Outside the txn: whether the owner is watching is a Redis read.
         if landed_chat is not None:
             from docsgpt.notifications.notify import mark_unread_unless_watching

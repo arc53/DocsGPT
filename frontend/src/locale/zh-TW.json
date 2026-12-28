@@ -117,9 +117,10 @@
         "when": "時間"
       },
       "empty": "還沒有已完成的執行",
-      "emptyHint": "你的排程、Webhook、工作流程、背景工作和監控的執行完成後會顯示在這裡。",
+      "emptyHint": "你的排程、Webhook、工作流程、背景工作、監控和記憶更新的執行完成後會顯示在這裡。",
       "kind": {
         "job": "背景",
+        "memory": "記憶",
         "monitor": "監控",
         "request": "請求",
         "schedule": "排程",
@@ -130,6 +131,7 @@
       "kindFilters": {
         "all": "全部",
         "job": "背景",
+        "memory": "記憶",
         "monitor": "監控喚醒",
         "request": "請求",
         "schedule": "排程",
@@ -139,12 +141,24 @@
       "label": "歷史",
       "loadError": "無法載入歷史",
       "loadMore": "載入更多",
+      "memory": {
+        "created": "已建立 {{path}}",
+        "errors": {
+          "interrupted": "中斷次數過多",
+          "invalid_output": "模型的回答無法使用",
+          "limit_reached": "已達用量上限",
+          "model_failed": "無法連線到模型",
+          "no_model": "沒有可用於背景工作的模型",
+          "no_payer": "沒有人為此工作付費"
+        },
+        "updated": "已更新 {{path}}"
+      },
       "noAnswerIn": "{{time}}內無人回答",
       "noMatches": "沒有符合這些篩選條件的執行",
       "periodFilter": "時間範圍",
       "period_one": "最近 {{formatted}} 天",
       "period_other": "最近 {{formatted}} 天",
-      "retention": "預設情況下，排程執行保留 90 天，Webhook 執行保留 30 天，背景工作和監控喚醒保留 7 天。工作流程執行會持續列出，其追蹤保留 30 天。",
+      "retention": "預設情況下，排程執行保留 90 天，Webhook 執行保留 30 天，背景工作和監控喚醒保留 7 天。工作流程執行會持續列出，其追蹤保留 30 天。記憶更新保留 90 天。",
       "runLoadError": "無法開啟此次執行。請重試。",
       "search": "搜尋執行",
       "status": {
@@ -169,10 +183,11 @@
         "skipped": "已略過",
         "success": "成功"
       },
-      "subtitle": "你的排程、Webhook、工作流程、背景工作和監控已完成的執行。完整的技術記錄在「設定 › 記錄」中。",
+      "subtitle": "你的排程、Webhook、工作流程、背景工作、監控和記憶更新已完成的執行。完整的技術記錄在「設定 › 記錄」中。",
       "trigger": {
         "approval": "核准連結",
         "chat": "聊天",
+        "compression": "摘要之前",
         "cron": "排程",
         "manual": "手動",
         "monitor": "發現變化",
@@ -181,6 +196,7 @@
         "step": "工作流程步驟",
         "tool": "工具核准",
         "trigger": "Webhook 連結",
+        "turn": "回答完成",
         "webhook": "Webhook"
       },
       "waited": "等待回答 {{time}}",
@@ -192,6 +208,7 @@
       "code": "程式碼執行",
       "ingest": "知識",
       "job": "背景工作",
+      "memory": "記憶更新",
       "schedule": "排程執行",
       "webhook": "Webhook 執行",
       "workflow": "工作流程"
@@ -256,6 +273,11 @@
       "fromChat": "來自 {{name}}",
       "label": "目前",
       "loadError": "無法載入你的活動",
+      "memory": {
+        "queued": "等待開始",
+        "retrying": "失敗，稍後重試",
+        "saving": "正在儲存重要內容"
+      },
       "needsYou": "需要你處理",
       "nothingPlanned": "未來 24 小時沒有排定執行的內容",
       "nothingRunning": "沒有正在執行的內容",
@@ -393,6 +415,15 @@
         "jsonSchema": "JSON回應架構",
         "jsonSchemaDescription": "定義JSON架構以強制執行結構化輸出格式",
         "limitRange": "請輸入 {{min, number}} 到 {{max, number}} 之間的 token 數。",
+        "memory": {
+          "beforeCompression": "摘要前儲存記憶",
+          "beforeCompressionDescription": "長對話即將被摘要時，保留原始訊息，並儲存之後需要的內容。會消耗額外的 token。",
+          "needsTool": "代理擁有「Memory」工具後，這些記憶設定才會生效。",
+          "search": "搜尋記憶",
+          "searchDescription": "讓代理搜尋相關記憶，而不必逐一開啟檔案。",
+          "update": "每次回答後更新記憶",
+          "updateDescription": "回答完成後在背景回顧對話，儲存新的事實、更正和偏好。會消耗額外的 token。儲存的內容可在「活動」中查看。"
+        },
         "origins": {
           "add": "新增",
           "description": "只有列出的網站和此執行個體信任的網站可以使用此代理的 API 金鑰呼叫它",
@@ -1966,6 +1997,7 @@
       "memoryRead": "正在從記憶讀取 {{path}}…",
       "memoryRename": "正在重新命名記憶中的 {{path}}…",
       "memorySave": "正在將 {{path}} 儲存到記憶…",
+      "memorySearch": "正在搜尋記憶…",
       "noteDelete": "正在刪除筆記…",
       "noteRead": "正在閱讀筆記…",
       "noteUpdate": "正在更新筆記…",
@@ -2048,6 +2080,7 @@
       "memoryRead": "已從記憶讀取 {{path}}",
       "memoryRename": "已重新命名記憶中的 {{path}}",
       "memorySave": "已將 {{path}} 儲存到記憶",
+      "memorySearch": "已搜尋記憶",
       "noteDelete": "已刪除筆記",
       "noteRead": "已閱讀筆記",
       "noteUpdate": "已更新筆記",

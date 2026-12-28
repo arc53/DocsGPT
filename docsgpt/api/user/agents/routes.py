@@ -13,7 +13,7 @@ from docsgpt.analytics.config import STORED_CONTEXT, AnalyticsConfigError
 from docsgpt.api import api
 from docsgpt.api.audit import record_event
 from docsgpt.api.pat.rules import filter_listing, mask_agent_key, may_see_agent_keys, missing_scope_response
-from docsgpt.guardrails.config import AgentConfig, GuardrailsConfig
+from docsgpt.guardrails.config import AgentConfig, GuardrailsConfig, memory_config_of
 from docsgpt.api.user.base import (
     copy_agent_image_for_user,
     handle_image_upload,
@@ -420,18 +420,23 @@ def _denied(err: AccessDenied):
     return make_response(jsonify({"success": False, "message": err.message}), err.status)
 
 
+#: ``agents.config`` keys an editor may change without ``edit_policy``.
+_NON_POLICY_CONFIG = frozenset({"analytics", "memory"})
+
+
 def _policy_changed(existing: dict, update_fields: dict) -> bool:
     """True when ``update_fields`` changes any guardrail or quota value.
 
     ``config.analytics`` (topics, tags, the digest) is the owner's labelling
-    choice, not policy, so it is left out of the comparison.
+    choice and ``config.memory`` is what the agent does with its Memory tool:
+    neither is policy, so both are left out of the comparison.
     """
     for key in POLICY_FIELDS:
         if key not in update_fields:
             continue
         new, old = update_fields[key], existing.get(key)
         if key == "config":
-            if _without_analytics(new) != _without_analytics(old) or _drops_controls(new, old):
+            if _policy_config(new) != _policy_config(old) or _drops_controls(new, old):
                 return True
         elif key.startswith("limited_"):
             if bool(new) != bool(old):
@@ -441,8 +446,8 @@ def _policy_changed(existing: dict, update_fields: dict) -> bool:
     return False
 
 
-def _without_analytics(config) -> dict:
-    """``config`` normalized, without its ``analytics`` key.
+def _policy_config(config) -> dict:
+    """``config`` normalized, without the keys that are not policy (:data:`_NON_POLICY_CONFIG`).
 
     Both sides are read through ``AgentConfig.parse`` so a stored config that was
     never normalized (``{}`` on a workflow or an older agent) compares equal to the
@@ -452,10 +457,10 @@ def _without_analytics(config) -> dict:
         config: A stored or inbound ``config`` value, or ``None``.
 
     Returns:
-        The normalized config without ``analytics``.
+        The normalized config without those keys.
     """
     normalized = AgentConfig.parse(config if isinstance(config, dict) else None).model_dump(mode="json")
-    return {key: value for key, value in normalized.items() if key != "analytics"}
+    return {key: value for key, value in normalized.items() if key not in _NON_POLICY_CONFIG}
 
 
 def _controls(config) -> set:
@@ -804,6 +809,9 @@ def normalize_agent_config(raw, stored: Optional[dict] = None) -> Optional[dict]
     saved may keep its stored count (``STORED_CONTEXT``), so an unrelated save
     such as a rename still goes through.
 
+    A memory switch an update leaves out keeps its stored value, so a client
+    that knows only some of them (or none) never turns another one back.
+
     Args:
         raw: The ``config`` value from the request (dict, JSON string, or None).
         stored: The agent's stored config on an update; None on a create.
@@ -824,6 +832,8 @@ def normalize_agent_config(raw, stored: Optional[dict] = None) -> Optional[dict]
             raise ValueError("config must be a JSON object")
     if not isinstance(raw, dict):
         raise ValueError("config must be a JSON object")
+    if isinstance(stored, dict) and isinstance(raw.get("memory", {}), dict):
+        raw = {**raw, "memory": {**memory_config_of(stored).model_dump(), **raw.get("memory", {})}}
     context = {STORED_CONTEXT: stored.get("analytics")} if isinstance(stored, dict) else None
     # Guardrails sent back as stored are not validated again: a control that
     # stopped validating since (its check turned off by the operator) would

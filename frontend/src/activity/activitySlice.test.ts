@@ -377,6 +377,18 @@ describe('activitySlice', () => {
       expect(await after(job('completed'))).toBe(1);
     });
 
+    it('follows an automatic memory update, and reloads the other pages at its end', async () => {
+      const memory = (status: string): SSEEvent =>
+        ({
+          id: 'e',
+          type: 'memory.updated',
+          payload: { conversation_id: 'c2', status },
+        }) as SSEEvent;
+      expect(await after(memory('pending'), memory('processing'))).toBe(0);
+      expect(await after(memory('completed'))).toBe(1);
+      expect(await after(memory('failed'))).toBe(1);
+    });
+
     it('refetches on a request made, and reloads the other pages once one closes', async () => {
       const request = (type: string): SSEEvent =>
         ({

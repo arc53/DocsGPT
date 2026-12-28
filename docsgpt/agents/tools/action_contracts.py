@@ -6,8 +6,10 @@ Neither is sent in the function-calling tool definitions:
   ``execute_action`` value (parsed when the tool answers in JSON text), an MCP tool's structured content
   (its ``outputSchema``), an API action's 2xx response body.
 - ``annotations``: ``{"readOnlyHint": bool}``, the MCP tool annotation.
+- ``needsInput``: a read that says nothing without its required parameters, such as a search without a query,
+  so a prompt that only names the tool (``{{ tools.memory }}``) does not run it without them.
 
-Code-defined tools declare both in ``action_contracts`` on the class, read from there and never stored on
+Code-defined tools declare them in ``action_contracts`` on the class, read from there and never stored on
 their rows, and their marks are taken as declared. MCP and API tools carry them on the stored action, which
 a server or a client wrote, so their read-only marks are held to the action's name or HTTP method.
 """
@@ -34,6 +36,7 @@ logger = logging.getLogger(__name__)
 RETURNS = "returns"
 ANNOTATIONS = "annotations"
 READ_ONLY_HINT = "readOnlyHint"
+NEEDS_INPUT = "needsInput"
 # Tools whose actions come from their stored config (an MCP server, an imported API), not from code.
 CONFIG_DEFINED_TOOLS = frozenset({"mcp_tool", "api_tool"})
 # FastMCP wraps a non-object return as ``{"result": ...}`` and marks the schema (and the result's meta) so.
@@ -93,9 +96,13 @@ def scalar(
     return schema
 
 
-def contract(returns: Optional[Mapping[str, Any]] = None, *, read_only: bool) -> Dict[str, Any]:
-    """One action's ``returns`` and ``annotations``."""
+def contract(
+    returns: Optional[Mapping[str, Any]] = None, *, read_only: bool, needs_input: bool = False
+) -> Dict[str, Any]:
+    """One action's ``returns`` and ``annotations``, and its ``needsInput`` mark when it has one."""
     out: Dict[str, Any] = {ANNOTATIONS: {READ_ONLY_HINT: bool(read_only)}}
+    if needs_input:
+        out[NEEDS_INPUT] = True
     if returns is not None:
         out[RETURNS] = copy.deepcopy(dict(returns))
     return out
@@ -190,6 +197,11 @@ def is_read_only(tool_name: str, action: Mapping[str, Any]) -> bool:
     declared = _declared_access(tool_name)
     access = declared.get(name, declared.get(name.removeprefix(_COLLISION_PREFIX)))
     return access == ACCESS_READ
+
+
+def needs_input(tool_name: str, action: Mapping[str, Any]) -> bool:
+    """Whether ``action`` says nothing without its required parameters, as its tool's code declares."""
+    return tool_name not in CONFIG_DEFINED_TOOLS and _own(tool_name, action).get(NEEDS_INPUT) is True
 
 
 @dataclass(frozen=True)

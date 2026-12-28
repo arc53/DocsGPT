@@ -58,6 +58,7 @@ describe('dispatchSSEEvent', () => {
     'schedule.cancelled',
     'schedule.completed',
     'job.updated',
+    'memory.updated',
     'conversation.continued',
     'notification.created',
   ])('treats %s as a known envelope (no debug noise)', (type) => {

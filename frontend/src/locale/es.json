@@ -124,9 +124,10 @@
         "when": "Cuándo"
       },
       "empty": "Aún no hay ejecuciones terminadas",
-      "emptyHint": "Las ejecuciones de tus programaciones, webhooks, flujos, tareas en segundo plano y monitores aparecen aquí al terminar.",
+      "emptyHint": "Las ejecuciones de tus programaciones, webhooks, flujos, tareas en segundo plano, monitores y actualizaciones de memoria aparecen aquí al terminar.",
       "kind": {
         "job": "Segundo plano",
+        "memory": "Memoria",
         "monitor": "Monitor",
         "request": "Solicitud",
         "schedule": "Programación",
@@ -137,6 +138,7 @@
       "kindFilters": {
         "all": "Todo",
         "job": "Segundo plano",
+        "memory": "Memoria",
         "monitor": "Avisos de monitores",
         "request": "Solicitudes",
         "schedule": "Programaciones",
@@ -146,13 +148,25 @@
       "label": "Historial",
       "loadError": "No se pudo cargar el historial",
       "loadMore": "Cargar más",
+      "memory": {
+        "created": "Se creó {{path}}",
+        "errors": {
+          "interrupted": "Se interrumpió demasiadas veces",
+          "invalid_output": "El modelo dio una respuesta inservible",
+          "limit_reached": "Se alcanzó el límite de uso",
+          "model_failed": "No se pudo contactar con el modelo",
+          "no_model": "No hay ningún modelo disponible para tareas en segundo plano",
+          "no_payer": "Nadie paga este trabajo"
+        },
+        "updated": "Se actualizó {{path}}"
+      },
       "noAnswerIn": "Sin respuesta en {{time}}",
       "noMatches": "Ninguna ejecución coincide con estos filtros",
       "periodFilter": "Periodo",
       "period_many": "Últimos {{formatted}} días",
       "period_one": "Último {{formatted}} día",
       "period_other": "Últimos {{formatted}} días",
-      "retention": "Por defecto, las ejecuciones programadas se guardan 90 días, las ejecuciones por webhook 30, y las tareas en segundo plano y los avisos de monitores 7. Las ejecuciones de flujos siguen en la lista y su traza se guarda 30 días.",
+      "retention": "Por defecto, las ejecuciones programadas se guardan 90 días, las ejecuciones por webhook 30, y las tareas en segundo plano y los avisos de monitores 7. Las ejecuciones de flujos siguen en la lista y su traza se guarda 30 días. Las actualizaciones de memoria se listan durante 90 días.",
       "runLoadError": "No se pudo abrir la ejecución. Inténtalo de nuevo.",
       "search": "Buscar ejecuciones",
       "status": {
@@ -177,10 +191,11 @@
         "skipped": "Omitidas",
         "success": "Correctas"
       },
-      "subtitle": "Ejecuciones terminadas de tus programaciones, webhooks, flujos de trabajo, tareas en segundo plano y monitores. Ajustes › Registros guarda el registro técnico completo.",
+      "subtitle": "Ejecuciones terminadas de tus programaciones, webhooks, flujos de trabajo, tareas en segundo plano, monitores y actualizaciones de memoria. Ajustes › Registros guarda el registro técnico completo.",
       "trigger": {
         "approval": "Enlace de aprobación",
         "chat": "Chat",
+        "compression": "Antes de un resumen",
         "cron": "Programación",
         "manual": "Manual",
         "monitor": "Cambio detectado",
@@ -189,6 +204,7 @@
         "step": "Paso de flujo de trabajo",
         "tool": "Aprobación de herramienta",
         "trigger": "Enlace de webhook",
+        "turn": "Respuesta terminada",
         "webhook": "Webhook"
       },
       "waited": "esperó {{time}} una respuesta",
@@ -200,6 +216,7 @@
       "code": "Ejecución de código",
       "ingest": "Conocimiento",
       "job": "Tarea en segundo plano",
+      "memory": "Actualización de memoria",
       "schedule": "Ejecución programada",
       "webhook": "Ejecución por webhook",
       "workflow": "Flujo de trabajo"
@@ -268,6 +285,11 @@
       "fromChat": "De {{name}}",
       "label": "Ahora",
       "loadError": "No se pudo cargar tu actividad",
+      "memory": {
+        "queued": "en espera",
+        "retrying": "falló, se reintentará pronto",
+        "saving": "guardando lo importante"
+      },
       "needsYou": "Te necesita",
       "nothingPlanned": "Nada se ejecuta en las próximas 24 horas",
       "nothingRunning": "No se está ejecutando nada",
@@ -412,6 +434,15 @@
         "jsonSchema": "Esquema de respuesta JSON",
         "jsonSchemaDescription": "Define un esquema JSON para aplicar formato de salida estructurado",
         "limitRange": "Introduce entre {{min, number}} y {{max, number}} tokens.",
+        "memory": {
+          "beforeCompression": "Guardar recuerdos antes de resumir",
+          "beforeCompressionDescription": "Cuando una conversación larga está a punto de resumirse, conserva los mensajes originales y guarda lo que hará falta después. Consume tokens adicionales.",
+          "needsTool": "Estos ajustes de memoria se aplican cuando el agente tiene la herramienta Memory.",
+          "search": "Buscar en la memoria",
+          "searchDescription": "Permite al agente buscar lo relevante en su memoria en lugar de abrir los archivos uno a uno.",
+          "update": "Actualizar la memoria tras cada respuesta",
+          "updateDescription": "Al terminar una respuesta, revisa la conversación en segundo plano y guarda datos nuevos, correcciones y preferencias. Consume tokens adicionales. Actividad muestra lo que se guardó."
+        },
         "origins": {
           "add": "Añadir",
           "description": "Solo los sitios web de la lista, y los sitios en los que confía esta instancia, pueden llamar a este agente con su clave de API",
@@ -2037,6 +2068,7 @@
       "memoryRead": "Leyendo {{path}} de la memoria…",
       "memoryRename": "Renombrando {{path}} en la memoria…",
       "memorySave": "Guardando {{path}} en la memoria…",
+      "memorySearch": "Buscando en la memoria…",
       "noteDelete": "Eliminando la nota…",
       "noteRead": "Leyendo la nota…",
       "noteUpdate": "Actualizando la nota…",
@@ -2119,6 +2151,7 @@
       "memoryRead": "Leído {{path}} de la memoria",
       "memoryRename": "Renombrado {{path}} en la memoria",
       "memorySave": "Guardado {{path}} en la memoria",
+      "memorySearch": "Buscado en la memoria",
       "noteDelete": "Nota eliminada",
       "noteRead": "Nota leída",
       "noteUpdate": "Nota actualizada",

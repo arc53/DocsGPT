@@ -486,6 +486,20 @@
       }
     }
   },
+  "memory.memory_search": {
+    "type": "object",
+    "required": [
+      "query"
+    ],
+    "properties": {
+      "query": {
+        "type": "string"
+      },
+      "limit": {
+        "type": "integer"
+      }
+    }
+  },
   "memory.memory_str_replace": {
     "type": "object",
     "required": [

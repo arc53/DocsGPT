@@ -124,9 +124,10 @@
         "when": "Quand"
       },
       "empty": "Aucune exécution terminée pour l’instant",
-      "emptyHint": "Les exécutions de vos planifications, webhooks, workflows, tâches en arrière-plan et moniteurs apparaissent ici une fois terminées.",
+      "emptyHint": "Les exécutions de vos planifications, webhooks, workflows, tâches en arrière-plan, moniteurs et mises à jour de la mémoire apparaissent ici une fois terminées.",
       "kind": {
         "job": "Arrière-plan",
+        "memory": "Mémoire",
         "monitor": "Moniteur",
         "request": "Demande",
         "schedule": "Planification",
@@ -137,6 +138,7 @@
       "kindFilters": {
         "all": "Tout",
         "job": "Arrière-plan",
+        "memory": "Mémoire",
         "monitor": "Réveils de moniteur",
         "request": "Demandes",
         "schedule": "Planifications",
@@ -146,13 +148,25 @@
       "label": "Historique",
       "loadError": "Impossible de charger l’historique",
       "loadMore": "Charger plus",
+      "memory": {
+        "created": "{{path}} créé",
+        "errors": {
+          "interrupted": "Elle a été interrompue trop de fois",
+          "invalid_output": "Le modèle a donné une réponse inutilisable",
+          "limit_reached": "La limite d’utilisation est atteinte",
+          "model_failed": "Le modèle est injoignable",
+          "no_model": "Aucun modèle n’est disponible pour les tâches en arrière-plan",
+          "no_payer": "Personne ne paie ce travail"
+        },
+        "updated": "{{path}} mis à jour"
+      },
       "noAnswerIn": "Aucune réponse en {{time}}",
       "noMatches": "Aucune exécution ne correspond à ces filtres",
       "periodFilter": "Période",
       "period_many": "{{formatted}} derniers jours",
       "period_one": "Dernier jour",
       "period_other": "{{formatted}} derniers jours",
-      "retention": "Par défaut, les exécutions planifiées sont conservées 90 jours, les exécutions de webhook 30 jours, et les tâches en arrière-plan et réveils de moniteur 7 jours. Les exécutions de workflow restent listées, et leur trace est conservée 30 jours.",
+      "retention": "Par défaut, les exécutions planifiées sont conservées 90 jours, les exécutions de webhook 30 jours, et les tâches en arrière-plan et réveils de moniteur 7 jours. Les exécutions de workflow restent listées, et leur trace est conservée 30 jours. Les mises à jour de la mémoire restent listées 90 jours.",
       "runLoadError": "Impossible d’ouvrir l’exécution. Réessayez.",
       "search": "Rechercher des exécutions",
       "status": {
@@ -177,10 +191,11 @@
         "skipped": "Ignorée",
         "success": "Réussie"
       },
-      "subtitle": "Exécutions terminées de vos planifications, webhooks, workflows, tâches en arrière-plan et moniteurs. Paramètres › Journaux conserve le journal technique complet.",
+      "subtitle": "Exécutions terminées de vos planifications, webhooks, workflows, tâches en arrière-plan, moniteurs et mises à jour de la mémoire. Paramètres › Journaux conserve le journal technique complet.",
       "trigger": {
         "approval": "Lien d’approbation",
         "chat": "Conversation",
+        "compression": "Avant un résumé",
         "cron": "Planification",
         "manual": "Exécution manuelle",
         "monitor": "Changement détecté",
@@ -189,6 +204,7 @@
         "step": "Étape de workflow",
         "tool": "Approbation d’outil",
         "trigger": "Lien webhook",
+        "turn": "Réponse terminée",
         "webhook": "Webhook"
       },
       "waited": "a attendu une réponse pendant {{time}}",
@@ -200,6 +216,7 @@
       "code": "Exécution de code",
       "ingest": "Connaissances",
       "job": "Tâche en arrière-plan",
+      "memory": "Mise à jour de la mémoire",
       "schedule": "Exécution planifiée",
       "webhook": "Exécution webhook",
       "workflow": "Workflow"
@@ -268,6 +285,11 @@
       "fromChat": "Depuis {{name}}",
       "label": "Maintenant",
       "loadError": "Impossible de charger votre activité",
+      "memory": {
+        "queued": "en attente de démarrage",
+        "retrying": "échec, nouvel essai sous peu",
+        "saving": "enregistre l’essentiel"
+      },
       "needsYou": "Action requise",
       "nothingPlanned": "Rien n’est prévu dans les prochaines 24 heures",
       "nothingRunning": "Rien n’est en cours",
@@ -412,6 +434,15 @@
         "jsonSchema": "Schéma de réponse JSON",
         "jsonSchemaDescription": "Définissez un schéma JSON pour imposer un format de sortie structuré",
         "limitRange": "Saisissez entre {{min, number}} et {{max, number}} jetons.",
+        "memory": {
+          "beforeCompression": "Enregistrer avant de résumer",
+          "beforeCompressionDescription": "Quand une longue conversation est sur le point d’être résumée, conserve les messages d’origine et enregistre ce qui servira plus tard. Consomme des tokens supplémentaires.",
+          "needsTool": "Ces réglages de mémoire s’appliquent une fois que l’agent dispose de l’outil Memory.",
+          "search": "Rechercher dans la mémoire",
+          "searchDescription": "Permet à l’agent de chercher ce qui est pertinent dans sa mémoire au lieu d’ouvrir les fichiers un par un.",
+          "update": "Mettre à jour la mémoire après chaque réponse",
+          "updateDescription": "Une fois la réponse terminée, relit la conversation en arrière-plan et enregistre les nouveaux faits, corrections et préférences. Consomme des tokens supplémentaires. Activité montre ce qui a été enregistré."
+        },
         "origins": {
           "add": "Ajouter",
           "description": "Seuls les sites listés, et les sites auxquels cette instance fait confiance, peuvent appeler cet agent avec sa clé API",
@@ -2037,6 +2068,7 @@
       "memoryRead": "Lecture de {{path}} dans la mémoire…",
       "memoryRename": "Renommage de {{path}} dans la mémoire…",
       "memorySave": "Enregistrement de {{path}} dans la mémoire…",
+      "memorySearch": "Recherche dans la mémoire…",
       "noteDelete": "Suppression de la note…",
       "noteRead": "Lecture de la note…",
       "noteUpdate": "Mise à jour de la note…",
@@ -2119,6 +2151,7 @@
       "memoryRead": "{{path}} lu dans la mémoire",
       "memoryRename": "{{path}} renommé dans la mémoire",
       "memorySave": "{{path}} enregistré dans la mémoire",
+      "memorySearch": "Mémoire parcourue",
       "noteDelete": "Note supprimée",
       "noteRead": "Note lue",
       "noteUpdate": "Note mise à jour",

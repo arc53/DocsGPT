@@ -117,9 +117,10 @@
         "when": "When"
       },
       "empty": "No finished runs yet",
-      "emptyHint": "Runs of your schedules, webhooks, workflows, background jobs and monitors show up here when they finish.",
+      "emptyHint": "Runs of your schedules, webhooks, workflows, background jobs, monitors and memory updates show up here when they finish.",
       "kind": {
         "job": "Background",
+        "memory": "Memory",
         "monitor": "Monitor",
         "request": "Request",
         "schedule": "Schedule",
@@ -130,6 +131,7 @@
       "kindFilters": {
         "all": "All",
         "job": "Background",
+        "memory": "Memory",
         "monitor": "Monitor wakes",
         "request": "Requests",
         "schedule": "Schedules",
@@ -139,12 +141,24 @@
       "label": "History",
       "loadError": "Couldn't load the history",
       "loadMore": "Load more",
+      "memory": {
+        "created": "Created {{path}}",
+        "errors": {
+          "interrupted": "It was interrupted too many times",
+          "invalid_output": "The model gave an unusable answer",
+          "limit_reached": "The usage limit was reached",
+          "model_failed": "The model could not be reached",
+          "no_model": "No model is available for background tasks",
+          "no_payer": "Nobody pays for this work"
+        },
+        "updated": "Updated {{path}}"
+      },
       "noAnswerIn": "No answer in {{time}}",
       "noMatches": "No runs match these filters",
       "periodFilter": "Period",
       "period_one": "Last {{formatted}} day",
       "period_other": "Last {{formatted}} days",
-      "retention": "By default, scheduled runs are kept for 90 days, webhook runs for 30, and background jobs and monitor wakes for 7. Workflow runs stay listed, and their trace is kept for 30 days.",
+      "retention": "By default, scheduled runs are kept for 90 days, webhook runs for 30, and background jobs and monitor wakes for 7. Workflow runs stay listed, and their trace is kept for 30 days. Memory updates are listed for 90 days.",
       "runLoadError": "Couldn't open the run. Try again.",
       "search": "Search runs",
       "status": {
@@ -169,10 +183,11 @@
         "skipped": "Skipped",
         "success": "Succeeded"
       },
-      "subtitle": "Finished runs of your schedules, webhooks, workflows, background jobs and monitors. Settings › Logs keeps the full technical log.",
+      "subtitle": "Finished runs of your schedules, webhooks, workflows, background jobs, monitors and memory updates. Settings › Logs keeps the full technical log.",
       "trigger": {
         "approval": "Approval link",
         "chat": "Chat",
+        "compression": "Before a summary",
         "cron": "Schedule",
         "manual": "Run now",
         "monitor": "Change found",
@@ -181,6 +196,7 @@
         "step": "Workflow step",
         "tool": "Tool approval",
         "trigger": "Webhook link",
+        "turn": "Finished answer",
         "webhook": "Webhook"
       },
       "waited": "waited {{time}} for an answer",
@@ -192,6 +208,7 @@
       "code": "Code execution",
       "ingest": "Knowledge",
       "job": "Background job",
+      "memory": "Memory update",
       "schedule": "Scheduled run",
       "webhook": "Webhook run",
       "workflow": "Workflow"
@@ -256,6 +273,11 @@
       "fromChat": "From {{name}}",
       "label": "Now",
       "loadError": "Couldn't load your activity",
+      "memory": {
+        "queued": "waiting to start",
+        "retrying": "failed, trying again soon",
+        "saving": "saving what matters"
+      },
       "needsYou": "Needs you",
       "nothingPlanned": "Nothing runs in the next 24 hours",
       "nothingRunning": "Nothing is running",
@@ -415,6 +437,15 @@
         "jsonSchema": "JSON response schema",
         "jsonSchemaDescription": "Define a JSON schema to enforce structured output format",
         "limitRange": "Enter {{min, number}} to {{max, number}} tokens.",
+        "memory": {
+          "beforeCompression": "Save memories before summarizing",
+          "beforeCompressionDescription": "When a long conversation is about to be summarized, keeps the original messages and saves what will be needed later. Uses extra tokens.",
+          "needsTool": "These memory settings take effect once the agent has the Memory tool.",
+          "search": "Search memories",
+          "searchDescription": "Lets the agent search its memories for what is relevant instead of opening files one by one.",
+          "update": "Update memory after each answer",
+          "updateDescription": "Reviews the conversation in the background once an answer is finished, and saves new facts, corrections and preferences. Uses extra tokens. Activity shows what was saved."
+        },
         "origins": {
           "add": "Add",
           "description": "Only the listed websites, and the sites this instance trusts, can call this agent with its API key",
@@ -2003,6 +2034,7 @@
       "memoryRead": "Reading {{path}} from memory…",
       "memoryRename": "Renaming {{path}} in memory…",
       "memorySave": "Saving {{path}} to memory…",
+      "memorySearch": "Searching memory…",
       "noteDelete": "Deleting the note…",
       "noteRead": "Reading the note…",
       "noteUpdate": "Updating the note…",
@@ -2085,6 +2117,7 @@
       "memoryRead": "Read {{path}} from memory",
       "memoryRename": "Renamed {{path}} in memory",
       "memorySave": "Saved {{path}} to memory",
+      "memorySearch": "Searched memory",
       "noteDelete": "Deleted the note",
       "noteRead": "Read the note",
       "noteUpdate": "Updated the note",

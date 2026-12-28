@@ -9,7 +9,13 @@ import type {
 } from '../personRequests/types';
 
 export type HistoryKind =
-  'schedule' | 'webhook' | 'workflow' | 'job' | 'monitor' | 'request';
+  | 'schedule'
+  | 'webhook'
+  | 'workflow'
+  | 'job'
+  | 'monitor'
+  | 'request'
+  | 'memory';
 
 /**
  * A run's; `answered` is a request's. `expired` is a request's, or a run's
@@ -45,6 +51,14 @@ export type HistoryRequest = {
   you: { asked: boolean; is_starter: boolean };
 };
 
+/** One memory file an automatic update created or changed. */
+export type MemoryChange = {
+  path: string;
+  action: 'created' | 'updated';
+  /** The start of what it saved; null once the file no longer says it. */
+  text: string | null;
+};
+
 export type HistoryRun = {
   kind: HistoryKind;
   id: string;
@@ -69,6 +83,8 @@ export type HistoryRun = {
   waited_ms?: number | null;
   /** A request row's details; null on a run. */
   request?: HistoryRequest | null;
+  /** What a memory row saved; null on any other. */
+  memory_changes?: MemoryChange[] | null;
 };
 
 export type HistoryPage = { runs: HistoryRun[]; has_more: boolean };

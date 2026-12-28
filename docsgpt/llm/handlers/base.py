@@ -1,4 +1,6 @@
 import copy
+import functools
+import itertools
 import json
 import logging
 import time
@@ -1972,6 +1974,92 @@ class LLMHandler(ABC):
         agent._compression_exhausted = True
         return False, None
 
+    @staticmethod
+    def _memory_scope(agent):
+        """Whose memory this turn's text is kept for before a compression; None keeps nothing."""
+        from docsgpt.memory.settings import agent_memory_config, run_scope
+
+        if not agent_memory_config(agent).save_before_compression:
+            return None
+        executor = getattr(agent, "tool_executor", None)
+        return run_scope(
+            user_id=getattr(executor, "user", None),
+            agent_id=getattr(executor, "agent_id", None),
+            external_caller=getattr(executor, "external_caller", False) is True,
+            public_link_caller=getattr(executor, "public_link_caller", False) is True,
+            headless=getattr(executor, "headless", False) is True,
+        )
+
+    @staticmethod
+    def _newly_summarized_rows(agent, conversation: Dict, last_index: int) -> List[Dict]:
+        """The saved turns a compression summarizes for the first time.
+
+        Args:
+            agent: The agent running the turn, which knows the failed turns it left out.
+            conversation: The saved conversation.
+            last_index: The last turn the new summary covers.
+        """
+        from docsgpt.api.answer.services.compression.types import (
+            is_compression_summary_row,
+            latest_usable_compression_point,
+        )
+
+        point = latest_usable_compression_point(
+            (conversation.get("compression_metadata") or {}).get("compression_points")
+        )
+        try:
+            first = max(int(point.get("query_index")) + 1, 0) if point else 0
+        except (TypeError, ValueError):
+            first = 0
+        left_out = {str(i) for i in getattr(agent, "excluded_failed", None) or []}
+        return [
+            row
+            for row in (conversation.get("queries") or [])[first : last_index + 1]
+            if not is_compression_summary_row(row) and str(row.get("id") or "") not in left_out
+        ]
+
+    def _keep_for_memory(
+        self,
+        agent,
+        rows: Callable[[], List[Dict]],
+        summarized: Optional[Dict],
+        turn: Optional[Dict],
+    ) -> None:
+        """Keep the original text a compression inside a turn is about to summarize, for the agent's memory.
+
+        Never raises: the compression goes on without it.
+
+        Args:
+            agent: The agent running the turn.
+            rows: Gives the earlier turns in the range, with their ids when
+                they are saved. Called only when the agent keeps them.
+            summarized: The conversation built from the turn's messages. Its
+                part from the current turn on (the tool work so far) is not saved anywhere yet.
+            turn: The current turn's message, which the stub stands for.
+        """
+        try:
+            scope = self._memory_scope(agent)
+            if scope is None:
+                return
+            from docsgpt.agents.attachment_context import strip_attachment_blocks
+            from docsgpt.memory.capture import capture_messages
+
+            queries = (summarized or {}).get("queries") or []
+            start = next((i for i, q in enumerate(queries) if q.get("prompt") == CURRENT_TURN_STUB), len(queries))
+            current = [dict(q) for q in queries[start:]]
+            if current:
+                current[0]["prompt"] = strip_attachment_blocks(
+                    self._extract_text_from_content((turn or {}).get("content"))
+                )
+            if not any(q.get("tool_calls") or q.get("response") for q in current):
+                # Only the question: the turn itself keeps it word for word.
+                current = []
+            capture_messages(
+                scope, [*rows(), *current], conversation_id=getattr(agent, "conversation_id", None)
+            )
+        except Exception:
+            logger.exception("Keeping the original messages before compression failed; compressing anyway")
+
     def _perform_mid_execution_compression(
         self, agent, messages: List[Dict]
     ) -> tuple[bool, Optional[List[Dict]]]:
@@ -2056,6 +2144,12 @@ class LLMHandler(ABC):
                         "turn, which is never summarized"
                     )
                     return False, None
+                self._keep_for_memory(
+                    agent,
+                    functools.partial(self._newly_summarized_rows, agent, conversation, persist_query_index),
+                    conversation_from_msgs,
+                    turn,
+                )
                 if conversation_from_msgs:
                     conversation = self._carry_current_summary(
                         conversation_from_msgs, agent
@@ -2164,6 +2258,7 @@ class LLMHandler(ABC):
             from docsgpt.api.answer.services.compression.service import (
                 CompressionService,
             )
+            from docsgpt.api.answer.services.compression.types import NO_SNAPSHOT
             from docsgpt.core.model_utils import (
                 get_api_key_for_provider,
                 get_provider_from_model_id,
@@ -2184,6 +2279,18 @@ class LLMHandler(ABC):
                     "which is never summarized"
                 )
                 return False, None
+            # No saved rows to take the earlier turns from: they are kept as
+            # replayed, unless they open with what a share link showed.
+            replayed = conversation["queries"]
+            shared = getattr(agent, "history_snapshot", None) not in (None, NO_SNAPSHOT)
+            self._keep_for_memory(
+                agent,
+                lambda: []
+                if shared
+                else list(itertools.takewhile(lambda q: q.get("prompt") != CURRENT_TURN_STUB, replayed)),
+                conversation,
+                turn,
+            )
             # The summary already in play must survive this compression too.
             conversation = self._carry_current_summary(conversation, agent)
 

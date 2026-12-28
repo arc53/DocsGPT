@@ -38,6 +38,7 @@ from docsgpt.guardrails.types import (
     Stage as GuardrailStage,
     resolve_tool_result,
 )
+from docsgpt.memory.settings import apply_search_setting
 from docsgpt.monitors import secret_refs
 from docsgpt.security.encryption import decrypt_tool_credentials
 from docsgpt.storage.db import request_memo
@@ -1273,7 +1274,12 @@ class ToolExecutor:
 
         holder = {**(self.tool_holder or {}), "user_id": self.tool_owner or self.user}
         with db_readonly() as conn:
-            return resolve_holder_tools(conn, "workflow", holder, tool_ids, headless=self.headless)
+            tools = resolve_holder_tools(conn, "workflow", holder, tool_ids, headless=self.headless)
+            if self.agent_id and any(tool.get("name") == "memory" for tool in tools.values()):
+                # The workflow agent's own memory search switch holds for its nodes.
+                agent = AgentsRepository(conn).get_by_id(str(self.agent_id))
+                tools = apply_search_setting(tools, (agent or {}).get("config"))
+            return tools
 
     def _get_tools_by_api_key(self, api_key: str) -> Dict[str, Dict]:
         """Resolve an agent's toolset — exactly ``agents.tools``, no defaults."""
@@ -1303,10 +1309,11 @@ class ToolExecutor:
 
         holder = dict(agent_data)
         holder["user_id"] = agent_data.get("user_id") or agent_data.get("user")
-        return resolve_holder_tools(
+        tools = resolve_holder_tools(
             conn, "agent", holder, agent_data.get("tools") or [], headless=self.headless,
             tools_repo=UserToolsRepository(conn),
         )
+        return apply_search_setting(tools, agent_data.get("config"))
 
     def _get_user_tools(self, user: str = "local") -> Dict[str, Dict]:
         """Resolve an agentless chat's toolset: the workspace's stored tools plus defaults.
