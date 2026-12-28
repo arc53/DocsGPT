@@ -110,6 +110,15 @@ it('shows a moved slider before it goes with one question', async () => {
   ]);
 });
 
+it('has the slider back when the question was refused', async () => {
+  await render();
+  await move();
+  await send('Why?');
+  expect(shown()).toBeUndefined();
+  await act(async () => sent('fetchAnswer')[0].onRefused());
+  expect(shown()).toContain('Days late 12');
+});
+
 it('sends the results the visual showed with its slider, and never alone', async () => {
   await render();
   await show();

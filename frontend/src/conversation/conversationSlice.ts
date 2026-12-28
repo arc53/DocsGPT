@@ -511,6 +511,8 @@ type FetchAnswerArgs = {
   indx?: number;
   attachmentIds?: string[];
   skipPauseExpiresAt?: string;
+  /** Told when the server refused the skip, so nothing was sent. */
+  onRefused?: () => void;
 };
 
 export const fetchAnswer = createAsyncThunk<Answer, FetchAnswerArgs>(
@@ -1054,6 +1056,7 @@ async function answerQuestion(
           dispatch(addAttachment(file));
         }
       }
+      arg.onRefused?.();
       dispatch(conversationSlice.actions.setStatus('failed'));
       dispatch(
         conversationSlice.actions.raiseError({

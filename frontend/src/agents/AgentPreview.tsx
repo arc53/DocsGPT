@@ -19,6 +19,7 @@ import {
   pendingQuestionCall,
   type QuestionAction,
 } from '../conversation/questionCall';
+import { composerSubmitTarget } from '../conversation/turnSubmission';
 import { selectSelectedAgent } from '../preferences/preferenceSlice';
 import { AppDispatch } from '../store';
 import {
@@ -67,20 +68,12 @@ export default function AgentPreview() {
   );
 
   const handleQuestion = useCallback(
-    ({
-      question,
-      isRetry = false,
-      index = undefined,
-    }: {
-      question: string;
-      isRetry?: boolean;
-      index?: number;
-    }) => {
+    ({ question, index }: { question: string; index?: number }) => {
       const trimmedQuestion = question.trim();
       if (trimmedQuestion === '') return;
 
       if (index !== undefined) {
-        if (!isRetry) dispatch(resendQuery({ index, prompt: trimmedQuestion }));
+        dispatch(resendQuery({ index, prompt: trimmedQuestion }));
         handleFetchAnswer({ question: trimmedQuestion, index });
       } else if (getSendReadiness(attachments).state !== 'ready') {
         // A starter bypasses MessageInput's submit gate: with files still
@@ -88,13 +81,11 @@ export default function AgentPreview() {
         // question into the composer, where the armed-send banner takes over.
         setQueuedQuestion(trimmedQuestion);
       } else {
-        if (!isRetry) {
-          const newQuery: Query = {
-            prompt: trimmedQuestion,
-            sliderValues: takeSliders(),
-          };
-          dispatch(addQuery(newQuery));
-        }
+        const newQuery: Query = {
+          prompt: trimmedQuestion,
+          sliderValues: takeSliders(),
+        };
+        dispatch(addQuery(newQuery));
         handleFetchAnswer({ question: trimmedQuestion, index: undefined });
       }
     },
@@ -119,35 +110,26 @@ export default function AgentPreview() {
     indx?: number,
   ) => {
     if (updated === true && question !== undefined && indx !== undefined) {
-      handleQuestion({
-        question,
-        index: indx,
-        isRetry: false,
-      });
+      handleQuestion({ question, index: indx });
     } else if (question && status !== 'loading') {
       const currentInput = question.trim();
-      if (answeringQuestion) {
-        handleQuestionAction(waitingQuestion.call_id, {
-          answer: currentInput,
-        });
-      } else if (lastQueryReturnedErr && queries.length > 0) {
-        const lastQueryIndex = queries.length - 1;
+      const target = composerSubmitTarget({
+        question: currentInput,
+        queries,
+        lastQueryReturnedErr,
+        composerFileCount: sendableAttachments.length,
+      });
+      if (target.kind === 'answer') {
+        handleQuestionAction(target.callId, { answer: currentInput });
+      } else if (target.kind === 'retry') {
         const sliderValues = takeSliders();
-        if (sliderValues)
+        if (sliderValues || !target.samePrompt)
           dispatch(
-            updateQuery({ index: lastQueryIndex, query: { sliderValues } }),
+            updateQuery({ index: target.index, query: { sliderValues } }),
           );
-        handleQuestion({
-          question: currentInput,
-          isRetry: true,
-          index: lastQueryIndex,
-        });
+        handleQuestion({ question: currentInput, index: target.index });
       } else {
-        handleQuestion({
-          question: currentInput,
-          isRetry: false,
-          index: undefined,
-        });
+        handleQuestion({ question: currentInput });
       }
     }
   };

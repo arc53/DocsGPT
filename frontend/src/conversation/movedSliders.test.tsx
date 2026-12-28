@@ -114,3 +114,21 @@ it('forgets a visual that is gone, or all of them', () => {
   show('b', '1');
   expect(shown()).toEqual([]);
 });
+
+it('brings back what a question took that was not sent', () => {
+  move('a', 1, '5');
+  show('a', '1');
+  const before = shown();
+  act(() => void sliders.take());
+  expect(shown()).toEqual([]);
+  act(() => sliders.restore());
+  expect(shown()).toEqual(before);
+});
+
+it('keeps what was moved since over what an unsent question took', () => {
+  move('a', 1, '5');
+  act(() => void sliders.take());
+  move('a', 1, '6');
+  act(() => sliders.restore());
+  expect(shown()).toEqual([['a', 'slider 1', '6']]);
+});

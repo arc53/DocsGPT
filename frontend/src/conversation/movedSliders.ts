@@ -1,4 +1,4 @@
-import { createContext, useCallback, useMemo, useState } from 'react';
+import { createContext, useCallback, useMemo, useRef, useState } from 'react';
 
 import type { SliderValue } from './conversationModels';
 
@@ -75,10 +75,17 @@ export function useMovedSliders() {
     [known],
   );
   const clear = useCallback(() => setKnown([]), []);
+  const taken = useRef<Known[]>([]);
   /** The values for the question that is sent now; the next one starts anew. */
   const take = useCallback(() => {
+    taken.current = known;
     clear();
     return values.length ? values : undefined;
-  }, [values, clear]);
-  return { values, report, clear, take };
+  }, [known, values, clear]);
+  /** Has them back when that question was refused, unless more was moved. */
+  const restore = useCallback(
+    () => setKnown((known) => (known.length ? known : taken.current)),
+    [],
+  );
+  return { values, report, clear, take, restore };
 }

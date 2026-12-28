@@ -145,7 +145,7 @@ export default function Conversation() {
   const [lastQueryReturnedErr, setLastQueryReturnedErr] =
     useState<boolean>(false);
   const sliders = useMovedSliders();
-  const takeSliders = sliders.take;
+  const { take: takeSliders, restore: restoreSliders } = sliders;
 
   // The chat the URL moved to, until it has been applied: while it loads.
   // Not set by a sidebar click, which applies the chat before the URL
@@ -363,10 +363,12 @@ export default function Conversation() {
       question,
       index,
       attachmentIds,
+      onRefused,
     }: {
       question: string;
       index?: number;
       attachmentIds?: string[];
+      onRefused?: () => void;
     }) => {
       dispatch(
         fetchAnswer({
@@ -374,6 +376,7 @@ export default function Conversation() {
           indx: index,
           attachmentIds,
           skipPauseExpiresAt,
+          onRefused,
         }),
       );
     },
@@ -445,6 +448,7 @@ export default function Conversation() {
           question: trimmedQuestion,
           index,
           attachmentIds: filesAttached.map((f) => f.id),
+          onRefused: restoreSliders,
         });
         // Clears the sent files and drops any failed ones, which never
         // hold a send (nothing is pending here, so nothing else remains).
@@ -459,6 +463,7 @@ export default function Conversation() {
       queries,
       needsModel,
       takeSliders,
+      restoreSliders,
     ],
   );
 
