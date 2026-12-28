@@ -31,6 +31,8 @@ const resultsIn = (known: Known[]) => known.filter(({ value }) => value.result);
 /** The sliders moved since the last question and their results, for the next. */
 export function useMovedSliders() {
   const [known, setKnown] = useState<Known[]>([]);
+  /** What the last question took, until it is known to be sent. */
+  const taken = useRef<Known[]>([]);
   const report = useMemo<SliderReport>(() => {
     const change = (slider: MovedSlider, isMoved: boolean) =>
       setKnown((known) => {
@@ -59,12 +61,13 @@ export function useMovedSliders() {
             ...results.map((value) => ({ visualId, value })),
           ];
         }),
-      drop: (visualId) =>
+      drop: (visualId) => {
+        const isOther = (item: Known) => !isOf(visualId)(item);
+        taken.current = taken.current.filter(isOther);
         setKnown((known) =>
-          known.some(isOf(visualId))
-            ? known.filter((item) => !isOf(visualId)(item))
-            : known,
-        ),
+          known.every(isOther) ? known : known.filter(isOther),
+        );
+      },
     };
   }, []);
   const values = useMemo(
@@ -74,12 +77,14 @@ export function useMovedSliders() {
       ),
     [known],
   );
-  const clear = useCallback(() => setKnown([]), []);
-  const taken = useRef<Known[]>([]);
+  const clear = useCallback(() => {
+    taken.current = [];
+    setKnown([]);
+  }, []);
   /** The values for the question that is sent now; the next one starts anew. */
   const take = useCallback(() => {
-    taken.current = known;
     clear();
+    taken.current = known;
     return values.length ? values : undefined;
   }, [known, values, clear]);
   /** Has them back when that question was refused, unless more was moved. */

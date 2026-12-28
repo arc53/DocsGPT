@@ -132,3 +132,14 @@ it('keeps what was moved since over what an unsent question took', () => {
   act(() => sliders.restore());
   expect(shown()).toEqual([['a', 'slider 1', '6']]);
 });
+
+it.each([
+  ['the reader took away', () => sliders.clear()],
+  ['a visual that is gone had', () => sliders.report.drop('a')],
+])('does not bring back what %s since', (_, forget) => {
+  move('a', 1, '5');
+  act(() => void sliders.take());
+  act(forget);
+  act(() => sliders.restore());
+  expect(shown()).toEqual([]);
+});
