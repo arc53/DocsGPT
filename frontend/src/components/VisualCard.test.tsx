@@ -147,6 +147,13 @@ describe('VisualCard', () => {
     expect(dialog().dataset.state).toBe('open');
   });
 
+  it('has its buttons on a layer of their own, over a drawing that scrolls', async () => {
+    await render();
+    const pill = container.querySelector('.rounded-full.border')!;
+    expect(pill.className).toContain('will-change-transform');
+    expect(slot().className).toContain('isolate');
+  });
+
   it('does nothing more when it goes away on its way out', async () => {
     await render();
     await open();

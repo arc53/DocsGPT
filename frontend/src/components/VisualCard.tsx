@@ -225,7 +225,7 @@ export default function VisualCard({
       // No margins above and below: the 8px a drawing keeps free around it are
       // the distance that the other parts of an answer have.
       className={cn(
-        'group/visual relative min-h-10 min-w-0 [overflow-anchor:none]',
+        'group/visual relative isolate min-h-10 min-w-0 [overflow-anchor:none]',
         className,
       )}
     >
@@ -307,9 +307,10 @@ export default function VisualCard({
           {!expanded && isReady && (
             // A slider's value stands in the same corner, so they are gone
             // while the reader moves it, and a finger reaches what is there.
+            // A layer of its own: Safari on a phone paints it under a drawing that scrolls.
             <div
               className={cn(
-                'bg-background absolute top-1 right-2 z-20 flex rounded-full border opacity-0 shadow-xs transition-opacity hover:opacity-100 has-focus-visible:opacity-100 has-data-[state=open]:opacity-100 motion-reduce:transition-none',
+                'bg-background absolute top-1 right-2 z-20 flex rounded-full border opacity-0 shadow-xs transition-opacity will-change-transform hover:opacity-100 has-focus-visible:opacity-100 has-data-[state=open]:opacity-100 motion-reduce:transition-none',
                 inUse
                   ? 'pointer-coarse:pointer-events-none'
                   : 'group-hover/visual:opacity-100 pointer-coarse:opacity-100',
