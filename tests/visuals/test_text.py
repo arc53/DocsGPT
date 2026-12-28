@@ -57,6 +57,10 @@ def test_a_table_a_browser_would_take_apart(html, broken):
     assert has_broken_table(html) is broken
 
 
+#: Seconds. A page that is read again and again takes minutes; a slow machine that counts coverage takes 2.
+SOON = 5
+
+
 @pytest.mark.unit
 class TestLimits:
     def test_blocks_rows_and_cells_are_cut(self):
@@ -81,7 +85,7 @@ class TestLimits:
         start = time.process_time()
         with pytest.raises(PageTooComplex):
             visual_blocks(html)
-        assert time.process_time() - start < 1
+        assert time.process_time() - start < SOON
 
     @pytest.mark.parametrize("html", [
         "<" * 262_144,
@@ -110,7 +114,7 @@ class TestLimits:
     def test_hostile_text_takes_no_longer_than_plain_text(self, html):
         start = time.process_time()
         visual_blocks(html)
-        assert time.process_time() - start < 1
+        assert time.process_time() - start < SOON
 
 
 @pytest.mark.unit
