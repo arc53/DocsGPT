@@ -390,6 +390,28 @@ class TestStartupHeapIsFrozenBeforeTheFork:
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("given, built_with", [(0, None), (3, 3)])
+def test_a_task_limit_of_zero_is_no_limit(given, built_with):
+    """``celery worker`` reads CELERY_WORKER_MAX_TASKS_PER_CHILD as its own option, and its pool refuses 0."""
+    from celery.signals import worker_init
+
+    from docsgpt import celery_init
+
+    # Only this handler: the others record that the test process is a worker.
+    handler = getattr(celery_init, "_zero_means_no_task_limit", None)
+    receivers = [entry for entry in worker_init.receivers if entry[1]() is handler]
+    built = []
+    worker_class = celery_init.celery.WorkController
+    with (
+        patch.object(worker_init, "receivers", receivers),
+        patch.object(worker_class.Blueprint, "apply", lambda _, worker, **__: built.append(worker.max_tasks_per_child)),
+    ):
+        worker_class(max_tasks_per_child=given)
+
+    assert built == [built_with]
+
+
+@pytest.mark.unit
 class TestInWorker:
     """Whether code runs inside a worker must not depend on which thread asks.
 
