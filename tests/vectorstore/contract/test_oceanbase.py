@@ -10,6 +10,24 @@ from tests.vectorstore.contract.conftest import Backend, CountingEmbeddings
 
 @pytest.mark.integration
 @pytest.mark.parametrize("backend", ["oceanbase"], indirect=True)
+def test_interrupted_purge_keeps_committed_batches(backend: Backend) -> None:
+    """A retry deletes only the remaining rows, even with the same chunk ID in another source."""
+    store, other = backend.make("doomed"), backend.make("kept")
+    store.add_texts(["chunk"] * 5, ids=["a", "b", "c", "d", "e"])
+    other.add_texts(["keep"], ids=["a"])
+    with patch.object(store._db, "begin", side_effect=[store._db.begin(), RuntimeError("interrupted")]):
+        with pytest.raises(RuntimeError, match="interrupted"):
+            store.purge_index(batch_size=2)
+
+    reopened = backend.make("doomed")
+    assert reopened.count_chunks() == 3
+    assert reopened.purge_index(batch_size=2) == 3
+    assert reopened.count_chunks() == 0
+    assert other.count_chunks() == 1
+
+
+@pytest.mark.integration
+@pytest.mark.parametrize("backend", ["oceanbase"], indirect=True)
 def test_dimension_survives_source_deletion(backend: Backend, embeddings: CountingEmbeddings) -> None:
     """Read the real VECTOR(n) declaration even after deleting all the original source's rows."""
     source = backend.make("original")
@@ -41,6 +59,7 @@ def test_switch_table_for_new_dimension(backend: Backend, embeddings: CountingEm
             with patch.object(embeddings, "vector", return_value=[1.0] * 1536):
                 assert replacement.get_chunks() == []
                 assert replacement.count_chunks() == 0
+                assert replacement.purge_index() == 0
                 replacement.add_texts(["new corpus"], ids=["same-id"])
                 assert replacement.count_chunks() == 1
                 assert replacement.search("query")[0].page_content == "new corpus"

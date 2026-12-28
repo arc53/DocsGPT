@@ -7,7 +7,7 @@ from unittest.mock import Mock, patch
 import pytest
 from sqlalchemy import JSON, create_engine
 from sqlalchemy.dialects import mysql
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from docsgpt.core.settings.retrieval import RetrievalSettings
 from docsgpt.vectorstore import oceanbase
@@ -86,6 +86,63 @@ def test_checkpoint_counts_only_this_source_without_scanning(
         store.add_texts(["one", "two"])
         assert store.has_expected_rows(["one", "two"])
         assert not store.has_expected_rows(["one"])
+
+
+@pytest.mark.parametrize("last_batch", [0, 17])
+def test_delete_index_commits_each_batch(
+    stores: tuple[Callable[[str], OceanBaseStore], Mock], last_batch: int
+) -> None:
+    """Stop on a short or empty batch, including sources with exactly 5,000 chunks."""
+    make, _ = stores
+    store = make("team's source")
+    with patch.object(store._db, "begin") as begin:
+        conn = begin.return_value.__enter__.return_value
+        conn.execute.side_effect = [SimpleNamespace(rowcount=n) for n in (5_000, last_batch)]
+        store.delete_index()
+
+    assert begin.call_count == conn.execute.call_count == 2
+    for call in conn.execute.call_args_list:
+        # SQLite ignores MySQL's DELETE LIMIT, so check the SQL sent to OceanBase.
+        compiled = call.args[0].compile(dialect=mysql.dialect())
+        assert str(compiled).endswith(" LIMIT 5000")
+        assert list(compiled.params.values()) == ["team's source"]
+
+
+def test_purge_reduces_the_batch_after_a_query_timeout(
+    stores: tuple[Callable[[str], OceanBaseStore], Mock],
+) -> None:
+    """Keep the smaller limit for the remaining batches and count only committed rows."""
+    make, _ = stores
+    store = make("source")
+    timeout = OperationalError(None, None, Exception(4012, "query timeout"))
+    with patch.object(store._db, "begin") as begin:
+        conn = begin.return_value.__enter__.return_value
+        conn.execute.side_effect = [
+            SimpleNamespace(rowcount=5_000),
+            timeout,
+            SimpleNamespace(rowcount=2_500),
+            SimpleNamespace(rowcount=1),
+        ]
+        assert store.purge_index(batch_size=5_000) == 7_501
+
+    assert begin.call_count == 4
+    conn.rollback.assert_called_once()
+    for call, limit in zip(conn.execute.call_args_list, [5_000, 5_000, 2_500, 2_500], strict=True):
+        assert str(call.args[0].compile(dialect=mysql.dialect())).endswith(f" LIMIT {limit}")
+
+
+@pytest.mark.parametrize(("code", "size"), [(4012, 1), (1142, 5_000)])
+def test_purge_propagates_other_errors_and_single_row_timeouts(
+    stores: tuple[Callable[[str], OceanBaseStore], Mock], code: int, size: int
+) -> None:
+    """A failed delete must not loop indefinitely or report a successful purge."""
+    make, _ = stores
+    store = make("source")
+    with patch.object(store._db, "begin") as begin:
+        conn = begin.return_value.__enter__.return_value
+        conn.execute.side_effect = [OperationalError(None, None, Exception(code, "delete failed"))]
+        with pytest.raises(OperationalError, match="delete failed"):
+            store.purge_index(batch_size=size)
 
 
 def test_source_scoped_mutations(stores):

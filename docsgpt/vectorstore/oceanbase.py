@@ -24,7 +24,7 @@ from sqlalchemy import (
     text,
 )
 from sqlalchemy.engine import Engine, make_url
-from sqlalchemy.exc import ArgumentError
+from sqlalchemy.exc import ArgumentError, OperationalError
 
 from docsgpt.core.optional_deps import require
 from docsgpt.core.settings import settings
@@ -326,4 +326,33 @@ class OceanBaseStore(BaseVectorStore):
 
     def delete_index(self) -> None:
         """Clear this source while retaining other sources and the shared indexes."""
-        self._delete()
+        self.purge_index(batch_size=5_000)
+
+    def purge_index(self, batch_size: int = 1000) -> int:
+        """Delete this source in short transactions to avoid OceanBase's statement timeout.
+
+        Args:
+            batch_size: Maximum number of chunks to delete in one transaction.
+
+        Returns:
+            The number of chunks deleted by this call.
+        """
+        if self._table_dimension() is None:
+            return 0
+        size = max(1, int(batch_size))
+        stmt = self._table.delete().where(self._scope())
+        total = 0
+        while True:
+            with self._db.begin() as conn:
+                try:
+                    deleted = conn.execute(stmt.with_dialect_options(mysql_limit=size)).rowcount
+                except OperationalError as exc:
+                    # A full-text index can make even 5,000 rows exceed ob_query_timeout.
+                    if size == 1 or exc.orig.args[:1] != (4012,):
+                        raise
+                    conn.rollback()
+                    size //= 2
+                    continue
+            total += deleted
+            if deleted < size:
+                return total
