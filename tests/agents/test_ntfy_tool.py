@@ -1,5 +1,6 @@
 """Tests for docsgpt/agents/tools/ntfy.py"""
 
+from email.header import decode_header, make_header
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -84,6 +85,21 @@ class TestNtfyExecuteAction:
         headers = mock_pinned_request.call_args[1]["headers"]
         assert headers["X-Title"] == "Warning"
         assert headers["X-Priority"] == "5"
+
+    @pytest.mark.parametrize(
+        "title", ["\U0001f6a8 Disk full", "R\u00e9sum\u00e9 ready", "\u5b8c\u4e86", "\u5b8c\u4e86" * 60]
+    )
+    @patch("docsgpt.agents.tools.ntfy.pinned_request")
+    def test_non_ascii_title_is_sent_as_an_encoded_word(self, mock_pinned_request, tool, title):
+        mock_pinned_request.return_value = MagicMock(status_code=200)
+
+        tool.execute_action("ntfy_send_message", message="alert", topic="alerts", title=title)
+
+        header = mock_pinned_request.call_args[1]["headers"]["X-Title"]
+        # http.client writes headers as Latin-1 and ntfy reads them as UTF-8, so only ASCII is safe.
+        assert header.isascii()
+        assert "\n" not in header
+        assert str(make_header(decode_header(header))) == title
 
     @patch("docsgpt.agents.tools.ntfy.pinned_request")
     def test_auth_header_with_token(self, mock_pinned_request, tool):
