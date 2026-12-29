@@ -638,3 +638,10 @@ def test_parse_file_preamble_before_first_header_has_no_none_label():
     assert not any("None" in chunk for chunk in result)
     assert result[0] == "Intro text here."
     assert result[1] == "\n\nTitle - Chunk 1\nBody text."
+
+
+def test_rst_to_tups_without_headers_keeps_words_apart(rst_parser):
+    """Lines of a file with no headers must not run into each other."""
+    tups = rst_parser.rst_to_tups("Hello\nworld\n\nSecond paragraph\n")
+
+    assert tups == [(None, "Hello\nworld\n\nSecond paragraph")]
