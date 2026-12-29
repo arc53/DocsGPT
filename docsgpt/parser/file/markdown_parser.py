@@ -74,19 +74,18 @@ def _header_text(line: str) -> str:
     return _ATX_MARKS.sub("", line).strip()
 
 
-# A link's target up to its closing parenthesis: an address that may hold pairs of
-# parentheses, and an optional title. Escaped ones do not count. The repeats are
-# possessive: an address can be a whole embedded image, and a repeat that can step
-# back takes memory for each character.
-_ADDRESS = r"(?:[^\s()\\\0]++|\\[^\s\0])*+"
-_LINK_TARGET = (
-    rf"[ \t]*+{_ADDRESS}(?:\({_ADDRESS}\){_ADDRESS})*+"
+# The parts of a link's target. The repeats are possessive: an address can be a whole
+# embedded image, and a repeat that can step back takes memory for each character.
+_ADDRESS_PART = re.compile(r"(?:[^\s()\\\0]++|\\[^\s\0])*+")
+_TITLE_AND_END = re.compile(
     r"(?:[ \t]++(?:\"(?:[^\"\\\n\0]++|\\[^\n\0])*+\"|'(?:[^'\\\n\0]++|\\[^\n\0])*+'"
-    r"|\((?:[^()\\\n\0]++|\\[^\n\0])*+\)))?[ \t]*\)"
+    r"|\((?:[^()\\\n\0]++|\\[^\n\0])*+\)))?[ \t]*+\)"
 )
-# Any other target ends at the first ")", but does not reach into inline code, which is blanked out with NULs.
-_LINK = re.compile(rf"\[(.*?)\]\((?:{_LINK_TARGET}|[^)\n\0]*+\))")
-_LINK_TARGET_END = re.compile(_LINK_TARGET)
+_SPACES = re.compile(r"[ \t]*+")
+# How deep the parentheses in an address may nest, so that unclosed ones are not read over and over.
+_MAX_ADDRESS_DEPTH = 32
+_LOOSE_TARGET_STOP = re.compile(r"[)\n\0]|\Z")
+_LINK_TOKEN = re.compile(r"[\[\]\n]")
 _BACKTICKS = re.compile(r"`+")
 _NOT_NEWLINE = re.compile(r"[^\n]")
 # What decides where inline code starts: a run of backticks, or a link, whose target is not searched for code.
@@ -98,6 +97,34 @@ _ATX_HEADING = re.compile(r" {0,3}#{1,6}(?: |$)")
 _THEMATIC_BREAK = re.compile(r" {0,3}([-*_])(?: *\1){2,} *$")
 _SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+) *$")
 _QUOTE = 0
+
+
+def _link_target_end(text: str, start: int) -> Optional[int]:
+    """Find the end of a link's target: an address and an optional title.
+
+    The address may hold pairs of parentheses. Escaped ones do not count.
+
+    Args:
+        text: The Markdown.
+        start: Where the target starts, after its opening parenthesis.
+
+    Returns:
+        The position after the closing parenthesis, or None if this is not a valid target.
+    """
+    position = _SPACES.match(text, start).end()
+    depth = 0
+    while True:
+        position = _ADDRESS_PART.match(text, position).end()
+        mark = text[position:position + 1]
+        if mark == "(" and depth < _MAX_ADDRESS_DEPTH:
+            depth += 1
+        elif mark == ")" and depth:
+            depth -= 1
+        else:
+            break
+        position += 1
+    end = None if depth else _TITLE_AND_END.match(text, position)
+    return end.end() if end else None
 
 
 def _mask_inline_code(paragraph: str) -> str:
@@ -132,9 +159,7 @@ def _mask_inline_code(paragraph: str) -> str:
             copied = position
         elif token.group()[0] == "]":
             if in_label:
-                target = _LINK_TARGET_END.match(paragraph, position)
-                if target:
-                    position = target.end()
+                position = _link_target_end(paragraph, position) or position
             in_label = False
         else:
             in_label = token.group() == "["
@@ -403,7 +428,8 @@ class MarkdownParser(BaseParser):
         """Replace each link with its label, leaving code as it is written.
 
         Code such as ``handlers[name](event)`` has the shape of a link, so links
-        are looked for in a copy with the code blanked out.
+        are looked for in a copy with the code blanked out. A target that is not
+        valid ends at the first ")", but does not reach into inline code.
 
         Args:
             content: The Markdown.
@@ -413,12 +439,35 @@ class MarkdownParser(BaseParser):
         """
         if "](" not in content:
             return content
+        masked = _mask_code(content)
+        cuts: List[Tuple[int, int]] = []
+        open_brackets: List[int] = []
+        position = loose_stop = 0
+        while token := _LINK_TOKEN.search(masked, position):
+            start, position = token.span()
+            if token.group() == "[":
+                open_brackets.append(start)
+            elif token.group() == "\n":
+                open_brackets.clear()
+            elif open_brackets:
+                bracket = open_brackets.pop()
+                if not masked.startswith("(", position):
+                    continue
+                end = _link_target_end(masked, position + 1)
+                if end is None:
+                    if loose_stop <= position:
+                        loose_stop = _LOOSE_TARGET_STOP.search(masked, position).start()
+                    if not masked.startswith(")", loose_stop):
+                        continue
+                    end = loose_stop + 1
+                cuts += [(bracket, bracket + 1), (start, end)]
+                position = end
         out: List[str] = []
-        position = 0
-        for match in _LINK.finditer(_mask_code(content)):
-            out += [content[position:match.start()], content[match.start(1):match.end(1)]]
-            position = match.end()
-        return "".join(out) + content[position:]
+        copied = 0
+        for start, end in sorted(cuts):
+            out.append(content[copied:start])
+            copied = end
+        return "".join(out) + content[copied:]
 
     def _init_parser(self) -> Dict:
         """Initialize the parser with the config."""

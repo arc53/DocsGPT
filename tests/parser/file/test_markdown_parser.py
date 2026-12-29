@@ -1,3 +1,4 @@
+import time
 import tracemalloc
 from pathlib import Path
 from unittest.mock import mock_open, patch
@@ -333,6 +334,12 @@ def test_markdown_remove_hyperlinks_leaves_code_alone(code: str) -> None:
         ("See [Foo](https://en.wikipedia.org/wiki/Foo_(bar)) now (or later).", "See Foo now (or later)."),
         ('[a](u "x) y") and [b](v (title)) end', "a and b end"),
         ("[a](u_(v) and [b](w)", "a and b"),
+        ("[a](u_(v_(w))) end", "a end"),
+        ('[a](u_(v_(w)) "t") end', "a end"),
+        ("[a](u `b`) and [c](v)", "[a](u `b`) and c"),
+        ("- [ ] see [a](u)", "- [ ] see a"),
+        ("[1] and [a [b] c](u)", "[1] and a [b] c"),
+        ("[![logo](x.png)](u) end", "!logo end"),
         ("[a](u\\()suffix)", "asuffix)"),
         ("[a](u\\()`x[i](y)`)", "a`x[i](y)`)"),
         ("[a](u\\)_(v)) end", "a end"),
@@ -353,6 +360,8 @@ def test_markdown_remove_hyperlinks_leaves_code_alone(code: str) -> None:
         "after-list-fence", "list-paragraph", "wrapped-paragraph", "indented-block-after-list", "crlf",
         "backtick-in-link-title", "code-between-links", "parentheses-in-address",
         "parentheses-in-title", "unpaired-parenthesis-in-address",
+        "nested-parentheses-in-address", "nested-parentheses-before-title", "link-after-code-in-parentheses",
+        "link-in-task-list", "brackets-in-label", "linked-image",
         "escaped-parenthesis", "escaped-parenthesis-before-code", "escaped-and-paired-parentheses",
         "escaped-quote-in-title", "backslash-before-end", "spaces-around-address", "escaped-backtick", "stray-backtick-in-heading",
         "stray-backtick-in-setext-heading", "stray-backtick-in-list-item", "stray-backtick-before-quote",
@@ -378,6 +387,30 @@ def test_markdown_remove_hyperlinks_needs_little_memory_for_a_long_target(target
         tracemalloc.stop()
     assert cleaned == "!logo end"
     assert peak < 10 * len(content)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "[" * 60_000 + "[text](u `x`)",
+        "[a](" * 20_000 + "`x`",
+        "[a](x" * 20_000 + ")",
+        "[a](" + "(" * 100_000,
+        "[a](u 't" * 50_000,
+    ],
+    ids=["brackets", "targets-before-code", "one-closed-target", "parentheses", "titles"],
+)
+def test_markdown_remove_hyperlinks_reads_unfinished_links_once(content: str) -> None:
+    started = time.process_time()
+    MarkdownParser().remove_hyperlinks(content)
+    assert time.process_time() - started < 5
+
+
+def test_markdown_parse_file_cleans_a_link_after_code_in_parentheses(tmp_path: Path) -> None:
+    path = tmp_path / "guide.md"
+    path.write_text("# Guide\n\n[text](u `hello`) and [guide](v)\n", encoding="utf-8")
+    text = "".join(MarkdownParser().parse_file(path))
+    assert "[text](u `hello`) and guide" in text
 
 
 def test_markdown_parse_file_keeps_code_that_looks_like_a_link(tmp_path: Path) -> None:
