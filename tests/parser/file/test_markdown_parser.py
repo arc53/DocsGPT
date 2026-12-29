@@ -290,11 +290,17 @@ def test_markdown_without_headings_keeps_line_breaks_at_chunk_boundaries() -> No
         "Call ``funcs[`0`](x)`` here.",
         "Wrapped `code\nfuncs[0](x)` here.",
         "[0] is `funcs[0](x)`.",
+        "Path C:\\\\`funcs[0](x)` ok.",
+        "- item\n\n      x[i](y)",
+        "1. item\n\n   - nested\n\n\t\t x[i](y)",
+        "> Example:\n>\n>     x[i](y)",
+        "> - ```\n>   x[i](y)\n>\n>   x[i](y)",
     ],
     ids=[
         "backtick-fence", "handler-call", "tilde-fence", "fence-in-longer-fence", "unclosed-fence", "fence-in-list",
         "fence-on-list-marker", "fence-in-quote", "indented-block", "tab-indented-block", "inline", "double-backtick",
-        "wrapped-inline", "bracket-before-inline",
+        "wrapped-inline", "bracket-before-inline", "after-escaped-backslash", "indented-block-in-list",
+        "indented-block-in-nested-list", "indented-block-in-quote", "fence-in-list-in-quote",
     ],
 )
 def test_markdown_remove_hyperlinks_leaves_code_alone(code: str) -> None:
@@ -316,10 +322,23 @@ def test_markdown_remove_hyperlinks_leaves_code_alone(code: str) -> None:
         ("text\n    wrapped [a](u)", "text\n    wrapped a"),
         ("- item\n\ntext\n\n    x[i](y)\n\n[a](u)", "- item\n\ntext\n\n    x[i](y)\n\na"),
         ("```\r\nx[i](y)\r\n```\r\n[a](u)\r\n", "```\r\nx[i](y)\r\n```\r\na\r\n"),
+        ('[a](u "Use ` here") and `code` (tail)', "a and `code` (tail)"),
+        ("[a](u) `x[i](y)` [b](v)", "a `x[i](y)` b"),
+        ("an escaped \\` and [a](u) and `", "an escaped \\` and a and `"),
+        ("# Title `\nSee [a](u) and `x`.", "# Title `\nSee a and `x`."),
+        ("Title `\n---\nSee [a](u) and `x`.", "Title `\n---\nSee a and `x`."),
+        ("- one `\n- [a](u) and `x`", "- one `\n- a and `x`"),
+        ("text `\n> [a](u) and `x`", "text `\n> a and `x`"),
+        ("> > ```\n> > x[i](y)\n>\n> See [a](u).", "> > ```\n> > x[i](y)\n>\n> See a."),
+        ("- - ```\n    x[i](y)\n  See [a](u).", "- - ```\n    x[i](y)\n  See a."),
+        ("- item\n\n  - nested\n\n    more [a](u)", "- item\n\n  - nested\n\n    more a"),
     ],
     ids=[
         "two-links", "code-label", "stray-backtick", "stray-backtick-before-paragraph", "after-fence",
         "after-list-fence", "list-paragraph", "wrapped-paragraph", "indented-block-after-list", "crlf",
+        "backtick-in-link-title", "code-between-links", "escaped-backtick", "stray-backtick-in-heading",
+        "stray-backtick-in-setext-heading", "stray-backtick-in-list-item", "stray-backtick-before-quote",
+        "after-fence-in-inner-quote", "after-fence-in-inner-list", "nested-list-paragraph",
     ],
 )
 def test_markdown_remove_hyperlinks_still_cleans_prose(content: str, expected: str) -> None:

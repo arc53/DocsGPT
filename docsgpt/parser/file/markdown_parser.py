@@ -77,47 +77,118 @@ def _header_text(line: str) -> str:
 _LINK = re.compile(r"\[(.*?)\]\((.*?)\)")
 _BACKTICKS = re.compile(r"`+")
 _NOT_NEWLINE = re.compile(r"[^\n]")
-_INDENTED = re.compile(r"^(?: {4}| {0,3}\t)")
-_LIST_ITEM = re.compile(r"^ {0,3}(?:[-*+]|\d{1,9}[.)])[ \t]")
-# What may stand before a fence inside a list item or a block quote.
-_CONTAINER_PREFIX = re.compile(r"^(?:[ \t>]|(?:[-*+]|\d{1,9}[.)])[ \t]+)*")
+# What decides where inline code starts: a run of backticks, or a link, whose target is not searched for code.
+_INLINE_TOKEN = re.compile(r"`+|\[|\n|\]\(")
+# Block markers, read after the containers (quotes and list items) a line stands in.
+_QUOTE_MARK = re.compile(r" {0,3}> ?")
+_ITEM_MARK = re.compile(r" {0,3}(?:[-*+]|(\d{1,9})[.)])(?= |$)")
+_ATX_HEADING = re.compile(r" {0,3}#{1,6}(?: |$)")
+_THEMATIC_BREAK = re.compile(r" {0,3}([-*_])(?: *\1){2,} *$")
+_SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+) *$")
+_QUOTE = 0
 
 
 def _mask_inline_code(paragraph: str) -> str:
     """Blank out the inline code of one paragraph, keeping its length and line breaks.
 
     As in CommonMark, a code span runs from a run of backticks to the next run
-    of the same length. A run without a partner is literal text.
+    of the same length. A run without a partner is literal text, and so is one
+    after an odd number of backslashes or inside a link's target or title.
     """
-    runs = list(_BACKTICKS.finditer(paragraph))
-    partner: Dict[int, int] = {}
+    span_end: Dict[int, int] = {}
     last_of_length: Dict[int, int] = {}
-    for index in range(len(runs) - 1, -1, -1):
-        length = len(runs[index].group())
+    for run in reversed(list(_BACKTICKS.finditer(paragraph))):
+        length = len(run.group())
         if length in last_of_length:
-            partner[index] = last_of_length[length]
-        last_of_length[length] = index
+            span_end[run.start()] = last_of_length[length]
+        last_of_length[length] = run.end()
 
     out: List[str] = []
-    position = index = 0
-    while index < len(runs):
-        start = runs[index].start()
-        if index not in partner or paragraph[start - 1:start] == "\\":
-            index += 1
-            continue
-        end = runs[partner[index]].end()
-        out += [paragraph[position:start], _NOT_NEWLINE.sub(" ", paragraph[start:end])]
-        position = end
-        index = partner[index] + 1
-    return "".join(out) + paragraph[position:]
+    copied = position = 0
+    in_label = False
+    while token := _INLINE_TOKEN.search(paragraph, position):
+        start, position = token.span()
+        if token.group()[0] == "`":
+            before = start
+            while before and paragraph[before - 1] == "\\":
+                before -= 1
+            if start not in span_end or (start - before) % 2:
+                continue
+            position = span_end[start]
+            out += [paragraph[copied:start], _NOT_NEWLINE.sub(" ", paragraph[start:position])]
+            copied = position
+        elif token.group()[0] == "]":
+            if in_label:
+                target_end = paragraph.find(")", position)
+                line_end = paragraph.find("\n", position)
+                if target_end != -1 and (line_end == -1 or target_end < line_end):
+                    position = target_end + 1
+            in_label = False
+        else:
+            in_label = token.group() == "["
+    return "".join(out) + paragraph[copied:]
+
+
+def _continue_containers(line: str, containers: List[int]) -> Tuple[int, str]:
+    """Match a line against the open containers.
+
+    Args:
+        line: The line, with tabs expanded.
+        containers: The open containers, outermost first: ``_QUOTE``, or the
+            width of a list item's marker, which its other lines are indented by.
+
+    Returns:
+        How many of the containers the line continues, and the rest of the line.
+    """
+    for count, container in enumerate(containers):
+        if container == _QUOTE:
+            mark = _QUOTE_MARK.match(line)
+            if not mark:
+                return count, line
+            line = line[mark.end():]
+        elif not line.strip() or line.startswith(" " * container):
+            line = line[container:]
+        else:
+            return count, line
+    return len(containers), line
+
+
+def _open_containers(line: str, in_paragraph: bool) -> Tuple[List[int], str]:
+    """Read the quotes and list items that start on a line.
+
+    Args:
+        line: The line after the containers it continues.
+        in_paragraph: Whether it would interrupt a paragraph. Only a list item
+            with text can, and a numbered one only when it starts at 1.
+
+    Returns:
+        The new containers, as in ``_continue_containers``, and the rest of the line.
+    """
+    opened: List[int] = []
+    while True:
+        quote = _QUOTE_MARK.match(line)
+        item = None if quote or _THEMATIC_BREAK.match(line) else _ITEM_MARK.match(line)
+        if quote:
+            opened.append(_QUOTE)
+            line = line[quote.end():]
+        elif item:
+            text = line[item.end():]
+            if in_paragraph and not opened and (not text.strip() or int(item.group(1) or 1) != 1):
+                return opened, line
+            spaces = len(text) - len(text.lstrip(" "))
+            # Five or more spaces are one, then indented code.
+            spaces = spaces if text.strip() and spaces <= 4 else 1
+            opened.append(item.end() + spaces)
+            line = text[spaces:]
+        else:
+            return opened, line
 
 
 def _mask_code(text: str) -> str:
     """Blank out code in Markdown, so a pattern meant for prose cannot match inside it.
 
-    Covers fenced blocks (also in list items and block quotes), indented blocks
-    and inline code. An indented line under a list item is read as the item's
-    text, because that is where a list continues its paragraphs.
+    Covers fenced blocks, indented blocks and inline code, also in list items
+    and block quotes.
 
     Args:
         text: The Markdown.
@@ -128,12 +199,8 @@ def _mask_code(text: str) -> str:
     """
     out: List[str] = []
     paragraph: List[str] = []
+    containers: List[int] = []
     open_fence: Optional[str] = None
-    # Whether the open fence stands inside a list item or a block quote.
-    nested = False
-    in_list = False
-    # An indented block cannot interrupt a paragraph: it needs a blank line, or code, before it.
-    may_indent = True
 
     def flush() -> None:
         if paragraph:
@@ -141,36 +208,31 @@ def _mask_code(text: str) -> str:
             paragraph.clear()
 
     for line in text.split("\n"):
-        blank = not line.strip()
-        if open_fence is not None and nested and not blank and line[0] not in " \t>":
-            # The list item or quote ended, and an unclosed fence ends with it.
-            open_fence = None
-        was_fenced = open_fence is not None
-        if was_fenced:
-            open_fence = MarkdownParser._next_fence_state(line.lstrip(" \t>") if nested else line, open_fence)
-        else:
-            if not blank and _LIST_ITEM.match(line):
-                in_list = True
-            elif not blank and may_indent and not line[0].isspace():
-                in_list = False
-            if not in_list and may_indent and not blank and _INDENTED.match(line):
-                flush()
-                out.append(" " * len(line))
-                continue
-            prefix = _CONTAINER_PREFIX.match(line).group()
-            open_fence = MarkdownParser._next_fence_state(line[len(prefix):], None)
-            nested = len(prefix) > 3 or bool(prefix.strip())
-        if was_fenced or open_fence is not None:
-            flush()
+        kept, rest = _continue_containers(line.rstrip("\r").expandtabs(4), containers)
+        ended = kept < len(containers)
+        if open_fence is not None and not ended:
+            open_fence = MarkdownParser._next_fence_state(rest, open_fence)
             out.append(" " * len(line))
-            may_indent = True
-        elif blank:
+            continue
+        # A fence that was not closed ends with the list item or quote it stands in.
+        opened, rest = _open_containers(rest, bool(paragraph) and not ended)
+        open_fence = MarkdownParser._next_fence_state(rest, None)
+        one_line = bool(
+            _ATX_HEADING.match(rest) or _THEMATIC_BREAK.match(rest)
+            or (paragraph and _SETEXT_UNDERLINE.match(rest))
+        )
+        if opened or open_fence is not None or one_line or not rest.strip():
             flush()
-            out.append(line)
-            may_indent = True
+        if not paragraph:
+            # Otherwise the line belongs to the open paragraph, even without its container's marker.
+            containers = containers[:kept] + opened
+        if open_fence is not None or (not paragraph and rest.startswith("    ")):
+            # An indented block cannot interrupt a paragraph.
+            out.append(" " * len(line))
         else:
             paragraph.append(line)
-            may_indent = False
+            if one_line or not rest.strip():
+                flush()
     flush()
     return "\n".join(out)
 
