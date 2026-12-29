@@ -277,7 +277,13 @@ class RetrievalConfig(BaseModel):
     exposure: str = "prefetch"  # prefetch | agentic_tool | prefetch_and_tool (D11)
     chunks: int = 6  # final top-k
     score_threshold: Optional[float] = None  # applied where the store reports cosine (score_kind)
-    rephrase_query: bool = True  # toggle ClassicRAG._rephrase_query side-call
+    # Whether a follow-up is searched with its conversation's context. False
+    # searches it exactly as typed.
+    rephrase_query: bool = True
+    # Where that context comes from: ``model`` has the chat's model rewrite the
+    # follow-up as a standalone query; ``previous_question`` puts the previous
+    # question in front of it, which costs no model call.
+    rephrase_with: Literal["model", "previous_question"] = "model"
     show_links: bool = True  # synced sources: citations and the agent get each file's link in its service
     reranker: Optional[dict] = None  # None = relevance off; else RerankerConfig dict
     prescreen: Optional[dict] = None  # None = off; else PreScreenConfig dict (D12)
@@ -357,6 +363,19 @@ class RetrievalConfig(BaseModel):
                 raise ValueError(RELEVANCE_OR_PRESCREEN)
             self.reranker = RerankerConfig.model_validate(self.reranker).model_dump()
         return self
+
+    @model_serializer(mode="wrap")
+    def _dump(self, handler: Any) -> dict:
+        """Dump the settings without ``rephrase_with`` while that is the default.
+
+        Left out for the reason ``SourceConfig`` leaves ``parsing`` out: a
+        worker from before the key would read a config that names it as an
+        empty one.
+        """
+        data = handler(self)
+        if self.rephrase_with == "model":
+            data.pop("rephrase_with", None)
+        return data
 
     def prescreen_config(self) -> Optional[PreScreenConfig]:
         """Return the parsed ``PreScreenConfig`` or None (lenient read)."""

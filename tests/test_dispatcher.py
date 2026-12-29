@@ -917,6 +917,11 @@ class TestPrescreenScope:
         ]
         assert list(d._groups[0]["retrievals"]) == ["b"]
 
+    def test_a_follow_up_setting_alone_is_an_override(self, _patch_llm_creator):
+        sources = [{"id": "a", "retrieval": RetrievalConfig(rephrase_with="previous_question")}]
+        d = Dispatcher(source={"question": "q", "active_docs": ["a"]}, sources=sources)
+        assert d._groups[0]["retrievals"]["a"].rephrase_with == "previous_question"
+
 
 @pytest.mark.unit
 class TestDispatcherCountsTheKnowledgeName:

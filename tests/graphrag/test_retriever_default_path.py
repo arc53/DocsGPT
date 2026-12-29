@@ -8,6 +8,8 @@ and checks each per-source option actually switches its stage off.
 
 from __future__ import annotations
 
+import pytest
+
 from docsgpt.retriever.graph_rag import GraphRAGRetriever
 from docsgpt.storage.db.source_config import RetrievalConfig
 
@@ -213,6 +215,27 @@ class TestFusionKeys:
 
 
 class TestPerSourceOptions:
+    @pytest.mark.parametrize("settings, searched", [
+        ({}, "rewritten"),
+        ({"a": {"rephrase_query": False}, "b": {"rephrase_query": False}}, "typed"),
+        ({"a": {"rephrase_with": "previous_question"}, "b": {"rephrase_with": "previous_question"}}, "joined"),
+        # One query serves every graph source, so sources that disagree get the default.
+        ({"a": {"rephrase_query": False}}, "rewritten"),
+        ({"a": {"rephrase_with": "previous_question"}, "b": {"rephrase_query": False}}, "rewritten"),
+    ])
+    def test_the_follow_up_setting_picks_the_query(self, settings, searched):
+        from types import SimpleNamespace
+
+        by_choice = {(True, "model"): "rewritten", (True, "previous_question"): "joined"}
+        retriever = object.__new__(GraphRAGRetriever)
+        retriever.vectorstores = ["a", "b"]
+        retriever.per_source_retrieval = {key: RetrievalConfig(**value) for key, value in settings.items()}
+        retriever._classic = SimpleNamespace(
+            _get_rephrased_question=lambda: "rewritten",
+            question_for=lambda cfg: by_choice.get((cfg.rephrase_query, cfg.rephrase_with), "typed"),
+        )
+        assert retriever._search_question() == searched
+
     def test_passage_walk_can_be_switched_off(self):
         store = _Store()
         retriever = _retriever(
