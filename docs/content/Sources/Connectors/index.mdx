@@ -352,6 +352,8 @@ The presets are remote MCP servers that need no server settings. Those that sign
 
 <McpPresetTable />
 
+<a id="posthog-ai-data-processing"></a>
+
 PostHog is an OAuth preset for querying analytics, insights, feature flags, experiments and other PostHog data. Connect it by signing in to your PostHog account; no API key or manual server setup is needed. It provides separate `exec-read` and `exec-write` tools: reads run without approval, while changes ask for approval. Some tools require **AI data processing** to be enabled in your PostHog organization.
 
 Alpha Vantage gives agents read-only market data: stock quotes and history, company fundamentals and earnings, forex, crypto, commodities, economic indicators (CPI, GDP, unemployment, Treasury yields), technical indicators and news sentiment. Its server has 133 tools, more than some models take in one request (OpenAI's limit is 128), so 22 core tools start on and the rest start **Off**; `TOOL_CALL` still reaches any of them, and you can turn more on per action. Alpha Vantage accepts sign-ins only from DocsGPT cloud and `localhost`. A self-hosted instance on its own domain gets `invalid_redirect_uri` at sign-in; add it as a custom MCP connector instead, with your [free API key](https://www.alphavantage.co/support/#api-key) in the URL: `https://mcp.alphavantage.co/mcp?apikey=<KEY>`. The free tier allows 25 requests a day.
@@ -423,6 +425,7 @@ The first three groups hold for every connector. A service with a page of its ow
 
 **Tools**
 
+- Some PostHog tools require **AI data processing** to be enabled in your organization (see [PostHog connector details](#posthog-ai-data-processing)).
 - Each action of a connection's tool is **Allow**, **Ask first** or **Off**. Reads start on **Allow** and writes on **Ask first** (Alpha Vantage starts all but its 22 core actions **Off**), and an action counts as a write unless its name, its hints or its HTTP method show that it only reads.
 - A member who uses someone else's account through a shared tool is always asked before a write action, whatever the owner chose (see [Sharing a tool with a team](#sharing-a-tool-with-a-team)).
 - An agent called with its API key, from the widget or from its public link takes a write action on its owner's accounts or saved credentials only when the owner allows that action in **Access details**, because nobody can approve there (see [Agents used through an API key](#agents-used-through-an-api-key)).
