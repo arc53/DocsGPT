@@ -1,0 +1,14 @@
+key: mcp:atomicmail
+name: Atomic Mail
+description: Search email and read messages in an agent inbox. Enable replies separately.
+icon: atomicmail
+category: messaging
+mcp_url: https://mcp.atomicmail.ai/mcp
+auth_kind: mcp_oauth
+capabilities: [read, write]
+docs_url: https://docs.atomicmail.ai/mcp-remote
+default_actions:
+  - list_agents
+  - read_inbox
+  - search_messages
+  - read_message

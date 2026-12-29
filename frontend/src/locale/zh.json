@@ -4029,6 +4029,7 @@
         "mcp_airtable": "搜索、读取和更新 Airtable 数据库中的记录。",
         "mcp_alphavantage": "查询股票报价、基本面数据、外汇、加密货币、经济指标和市场新闻。",
         "mcp_atlassian": "搜索和更新 Jira 问题与 Confluence 页面。",
+        "mcp_atomicmail": "搜索和阅读智能体收件箱中的邮件。回复功能需单独启用。",
         "mcp_calcom": "读取和管理您的 Cal.com 预约、活动类型、可用时间和日程安排。",
         "mcp_canva": "处理 Canva 设计，导出并使用品牌模板。",
         "mcp_clickup": "搜索、读取和更新 ClickUp 任务、文档与列表，并添加评论。",

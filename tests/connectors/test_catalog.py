@@ -201,6 +201,20 @@ class TestPresets:
         assert definition.capabilities == ("read", "write")
         assert definition.docs_url == "https://resend.com/docs/knowledge-base/mcp-server"
 
+    def test_atomic_mail_starts_with_inbox_reads_only(self):
+        definition = catalog.get_definition("mcp:atomicmail")
+
+        assert definition.category == "messaging"
+        assert definition.mcp_url == "https://mcp.atomicmail.ai/mcp"
+        assert definition.auth_kind == "mcp_oauth"
+        assert definition.capabilities == ("read", "write")
+        assert set(definition.default_actions) == {
+            "list_agents",
+            "read_inbox",
+            "search_messages",
+            "read_message",
+        }
+
     def test_presets_load_from_yaml(self, tmp_path, monkeypatch):
         (tmp_path / "example.yaml").write_text(
             "key: mcp:example\n"

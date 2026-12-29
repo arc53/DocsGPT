@@ -4219,6 +4219,7 @@
         "mcp_airtable": "Busca, lee y actualiza registros en bases de Airtable.",
         "mcp_alphavantage": "Consulta cotizaciones de acciones, datos fundamentales, divisas, criptomonedas, indicadores económicos y noticias del mercado.",
         "mcp_atlassian": "Busca y actualiza incidencias de Jira y páginas de Confluence.",
+        "mcp_atomicmail": "Busca y lee correos en la bandeja de entrada de un agente. Activa las respuestas por separado.",
         "mcp_calcom": "Lee y gestiona tus reservas, tipos de eventos, disponibilidad y horarios de Cal.com.",
         "mcp_canva": "Trabaje con diseños de Canva, exporte y utilice plantillas de marca.",
         "mcp_clickup": "Busca, lee y actualiza tareas, documentos y listas de ClickUp, y añade comentarios.",
