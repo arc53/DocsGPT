@@ -12,6 +12,7 @@ from docsgpt.agents import unattended_approvals
 from docsgpt.agents.unattended_approvals import asking_setting
 from docsgpt.agents.cannot_complete import cannot_complete_reason, drop_cannot_complete_marker
 from docsgpt.agents.prompt_tools import prompt_tool_values
+from docsgpt.agents.search_scout import scout_documents, scouts
 from docsgpt.agents.tool_executor import ToolExecutor
 from docsgpt.api.answer.segments import merge_tool_calls, separated
 from docsgpt.api.answer.services.prompt_renderer import (
@@ -39,7 +40,7 @@ from docsgpt.connectors.attribution import client_sources
 from docsgpt.core.run_budget import StreamCancelled, is_budget_exhausted
 from docsgpt.decisions import record as decision_record
 from docsgpt.llm.deadlines import interruptible
-from docsgpt.guardrails.config import AgentConfig, context_window_limit_of
+from docsgpt.guardrails.config import AgentConfig, context_window_limit_of, search_model_of
 from docsgpt.quotas.agent_limits import AgentLimitExceededError, agent_limit_exceeded, has_agent_limit
 from docsgpt.quotas.payer import billed_to, current_run_billing, published_access_payer
 from docsgpt.quotas.run_limits import RunLimitReached, RunLimits, limits_stop
@@ -497,9 +498,12 @@ def _run_agent_headless(
     # research agents search on demand through internal_search, classic
     # agents pre-fetch, and ``agentic_tool`` sources are searched either way
     # (``prefetch_and_tool`` ones are pre-fetched and searched).
-    use = plan_source_use(agent_type, per_source_list(per_source, AGENTIC_TOOL))
+    # With a search model every source is searched up front, and the passages it chose are given.
+    search_model = search_model_of(agent_config.get("config"))
+    use = plan_source_use(agent_type, per_source_list(per_source, AGENTIC_TOOL), search_model)
     retrieved_docs: List[Dict[str, Any]] = []
     search_outcome: Optional[SearchOutcome] = None
+    documents_scouted = False
     prefetch_sources = per_source_list(per_source, use.exposure)
     resumed_state: Optional[Dict[str, Any]] = (tool_resume or {}).get("state") if tool_resume else None
     if resumed_state is not None:
@@ -532,6 +536,24 @@ def _run_agent_headless(
         try:
             docs = retriever.search(retrieval_query or query)
             search_outcome = search_outcome_of(retriever, source_ids)
+            if scouts(agent_type, search_model) and (docs or search_outcome.answered):
+                report = scout_documents(
+                    retrieval_query or query,
+                    docs,
+                    search_model=search_model,
+                    search_config={
+                        **{key: retriever_kwargs[key] for key in (
+                            "source", "chunks", "doc_token_limit", "model_id", "model_user_id", "user_api_key",
+                            "agent_id", "decoded_token",
+                        )},
+                        "sources": prefetch_sources,
+                        "retriever_name": retriever_kind,
+                        "source_owner_id": owner,
+                    },
+                    chat_history=chat_history,
+                )
+                if report is not None:
+                    docs, documents_scouted = report.documents, report.finished
             if docs:
                 retrieved_docs = docs
         except Exception as exc:
@@ -615,6 +637,7 @@ def _run_agent_headless(
         # attached: an agent that searches on demand had no search yet.
         "sources_were_searched": bool(search_outcome and search_outcome.searched),
         "search_outcome": search_outcome,
+        "documents_scouted": documents_scouted,
         "decoded_token": decoded_token,
         "attachments": [],
         "json_schema": json_schema,

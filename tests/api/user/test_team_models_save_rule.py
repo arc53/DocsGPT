@@ -219,6 +219,40 @@ class TestEditorOfSomeonesPersonalWorkflow:
         assert any("which the workflow's owner doesn't have" in e for e in body["errors"])
 
 
+class TestSearchModel:
+    """``config.search_model`` runs as the agent's owner too, so the same rule holds for it."""
+
+    def test_a_team_agent_cant_search_with_a_persons_model(self, pg_conn):
+        tid, _ = _team(pg_conn)
+        mine = _custom_model(pg_conn, EDITOR)
+        _refused(_create(pg_conn, EDITOR, tid, config={"search_model": mine}), PERSONAL_ONLY, [mine])
+        created = _create(pg_conn, EDITOR, tid)
+        assert _status(created) in (200, 201), _json(created)
+        _refused(
+            _update(pg_conn, EDITOR, _json(created)["id"], config={"search_model": mine}), PERSONAL_ONLY, [mine],
+        )
+
+    def test_a_team_agent_searches_with_the_teams_model(self, pg_conn):
+        tid, _ = _team(pg_conn)
+        ours = _team_model(pg_conn, tid)
+        created = _create(pg_conn, EDITOR, tid, config={"search_model": ours})
+        assert _status(created) in (200, 201), _json(created)
+        row = AgentsRepository(pg_conn).get_by_id(_json(created)["id"])
+        assert row["config"]["search_model"] == ours
+
+    def test_an_adopted_template_drops_one_the_workspace_cant_run(self, pg_conn):
+        tid, _ = _team(pg_conn)
+        theirs, ours = _team_model(pg_conn, _other_team(pg_conn)), _team_model(pg_conn, tid)
+        for model, kept in ((theirs, None), (ours, ours)):
+            template = _template(pg_conn)
+            AgentsRepository(pg_conn).update(
+                template, "__system__", {"config": {"search_model": model, "max_tool_rounds": 7}},
+            )
+            row = _adopt(pg_conn, EDITOR, template, tid)
+            assert row["config"].get("search_model") == kept
+            assert row["config"]["max_tool_rounds"] == 7
+
+
 class TestAdoptingATemplate:
     def test_a_team_keeps_its_own_model_and_drops_another_teams(self, pg_conn):
         tid, _ = _team(pg_conn)

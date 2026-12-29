@@ -13,6 +13,7 @@ from docsgpt.guardrails.config import (
     AgentConfig,
     max_search_calls_of,
     max_tool_rounds_of,
+    search_model_of,
     turn_deadline_seconds_of,
 )
 from docsgpt.llm.handlers import base as handler_base
@@ -255,8 +256,21 @@ class TestConfig:
         assert bare.turn_deadline_seconds is None
         assert bare.max_search_calls is None
 
+    def test_the_search_model(self):
+        assert AgentConfig().search_model is None
+        assert AgentConfig.model_validate({"search_model": " fast "}).search_model == "fast"
+        assert AgentConfig.model_validate({"search_model": " "}).search_model is None
+        for bad in ("x" * 201, 5):
+            with pytest.raises(ValidationError):
+                AgentConfig.model_validate({"search_model": bad})
+            assert search_model_of({"search_model": bad}) is None
+        assert search_model_of({"search_model": "fast", "bogus": 1}) == "fast"
+        assert search_model_of(None) is None
+        assert AgentConfig.parse({"search_model": "fast", "bogus": 1}).search_model == "fast"
+
     def test_settings_defaults(self):
         fields = AgentSettings.model_fields
+        assert fields["SEARCH_MODEL_TIMEOUT_SECONDS"].default == 15
         assert fields["AGENT_TURN_DEADLINE_SECONDS"].default == 0
         assert fields["INTERNAL_SEARCH_TIMEOUT_SECONDS"].default == 60
         assert fields["INTERNAL_SEARCH_MAX_CALLS"].default == 20
@@ -283,6 +297,23 @@ class TestRoundCap:
         assert llm.tools_seen[-1] is None
         assert all(t is not None for t in llm.tools_seen[:-1])
         assert llm.messages_seen[-1][-1] == {"role": "user", "content": _FINALIZE_INSTRUCTION}
+
+    @pytest.mark.parametrize("attrs, calls", [
+        ({"documents_scouted": True, "only_searches": True}, 1),
+        ({"documents_scouted": True, "only_searches": True, "max_tool_rounds": 3}, 3),
+        ({"documents_scouted": True, "only_searches": False}, 4),
+        ({"documents_scouted": False, "only_searches": True}, 4),
+    ])
+    def test_one_round_of_searching_after_the_search_model(self, monkeypatch, streaming, attrs, calls):
+        monkeypatch.setattr(settings, "MAX_TOOL_ITERATIONS", 4)
+        rounds = _rounds(40)
+        llm = _SeqLLM(_script(rounds[1:], streaming))
+        agent, executed = _agent(llm, **attrs)
+
+        _, answer = _run(llm, agent, rounds[0], streaming)
+
+        assert answer == "final answer"
+        assert len(executed) == calls and llm.tools_seen[-1] is None
 
     def test_setting_applies_without_an_agent_cap(self, monkeypatch, streaming):
         monkeypatch.setattr(settings, "MAX_TOOL_ITERATIONS", 4)

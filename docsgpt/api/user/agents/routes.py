@@ -13,7 +13,7 @@ from docsgpt.analytics.config import STORED_CONTEXT, AnalyticsConfigError
 from docsgpt.api import api
 from docsgpt.api.audit import record_event
 from docsgpt.api.pat.rules import filter_listing, mask_agent_key, may_see_agent_keys, missing_scope_response
-from docsgpt.guardrails.config import AgentConfig, GuardrailsConfig
+from docsgpt.guardrails.config import AgentConfig, GuardrailsConfig, search_model_of
 from docsgpt.api.user.base import (
     copy_agent_image_for_user,
     handle_image_upload,
@@ -489,7 +489,7 @@ def _custom_model_refusal(conn, owner_id: str, data: dict, graph: Optional[dict]
     Args:
         conn: Open database connection.
         owner_id: The agent's owner.
-        data: The request body (``default_model_id``, ``models``).
+        data: The request body (``default_model_id``, ``models``, ``config.search_model``).
         graph: The inline ``workflow_graph``, or None.
         user: The caller, for the log line.
 
@@ -503,6 +503,8 @@ def _custom_model_refusal(conn, owner_id: str, data: dict, graph: Optional[dict]
         model_ids.append(data["default_model_id"])
     if isinstance(data.get("models"), list):
         model_ids += [m for m in data["models"] if isinstance(m, str)]
+    if search_model := search_model_of(data.get("config")):
+        model_ids.append(search_model)
     if graph:
         model_ids += graph_model_ids(graph.get("nodes"))
     refusal = custom_model_refusal(conn, owner_id, model_ids)
@@ -3028,7 +3030,8 @@ class AdoptAgent(Resource):
                 # The copy runs on its owner's models: a custom model the save
                 # rule refuses (a person's on a team's copy, a team's on a
                 # personal or other team's copy) would fail every run, so it is dropped.
-                named = [create_kwargs.get("default_model_id")] + list(create_kwargs.get("models") or [])
+                search_model = search_model_of(create_kwargs.get("config"))
+                named = [create_kwargs.get("default_model_id"), search_model] + list(create_kwargs.get("models") or [])
                 refused = {str(m).lower() for m in refused_custom_models(conn, owner_id, named)}
                 if refused:
                     if str(create_kwargs.get("default_model_id") or "").lower() in refused:
@@ -3037,6 +3040,8 @@ class AdoptAgent(Resource):
                         create_kwargs["models"] = [
                             m for m in create_kwargs["models"] if str(m).lower() not in refused
                         ]
+                    if search_model and search_model.lower() in refused:
+                        create_kwargs["config"] = {**create_kwargs["config"], "search_model": None}
                 # The adopted agent starts from the admin's default guardrails,
                 # under any the template sets.
                 adopted_config = agent_defaults.seed(conn, create_kwargs.get("config"))
