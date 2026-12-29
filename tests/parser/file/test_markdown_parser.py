@@ -358,6 +358,26 @@ def test_markdown_strips_svg_spanning_chunk_boundary() -> None:
             "```html <!-- info -->",
             "```",
         ),
+        (
+            "  <!-- gone -->```html <!-- info -->",
+            "  ```html <!-- info -->",
+            "```",
+        ),
+        (
+            "  <!-- gone -->```html <!-- info",
+            "  ```html <!-- info",
+            "```",
+        ),
+        (
+            "  <!-- gone\n note -->~~~html <!-- info -->",
+            "  ~~~html <!-- info -->",
+            "~~~",
+        ),
+        (
+            "``<!-- gone -->`html <!-- info -->",
+            "```html <!-- info -->",
+            "```",
+        ),
     ],
 )
 def test_markdown_preserves_comments_in_exposed_fences(
@@ -381,3 +401,38 @@ def test_markdown_preserves_unmatched_comment_inside_exposed_fence() -> None:
     assert MarkdownParser().markdown_to_tups(content) == [
         (None, "```html\n<!-- literal\n```")
     ]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "`<!--`",
+        "``<!-- ` example``",
+        "```<!-- `` example```",
+        "`<!-- literal -->`",
+        "`<!--\nliteral`",
+    ],
+)
+def test_markdown_preserves_inline_comment_openers_before_fenced_examples(code: str) -> None:
+    content = f"Use {code} to open.\n\n```html\n<!-- example -->\n```\n\nAfter <!-- remove -->here.\n"
+    assert MarkdownParser().markdown_to_tups(content) == [
+        (None, f"Use {code} to open.\n\n```html\n<!-- example -->\n```\n\nAfter here.")
+    ]
+
+
+@pytest.mark.parametrize("prefix", ["Unmatched `", r"Escaped \`"])
+def test_markdown_unmatched_or_escaped_backticks_do_not_protect_comments(prefix: str) -> None:
+    content = f"{prefix} <!-- remove -->here."
+    assert MarkdownParser().markdown_to_tups(content) == [(None, f"{prefix} here.")]
+
+
+def test_markdown_inline_backticks_cannot_match_across_fence() -> None:
+    content = "Unmatched ` <!-- remove -->here.\n```html\n`<!-- literal -->`\n```\n"
+    assert MarkdownParser().markdown_to_tups(content) == [
+        (None, "Unmatched ` here.\n```html\n`<!-- literal -->`\n```")
+    ]
+
+
+def test_markdown_escaped_backticks_do_not_open_a_matched_code_span() -> None:
+    content = r"Escaped \` <!-- remove -->here \`."
+    assert MarkdownParser().markdown_to_tups(content) == [(None, r"Escaped \` here \`.")]

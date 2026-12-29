@@ -46,6 +46,9 @@ _HTML_CLOSING_TAG = re.compile(r"</(%s)\s*>" % _HTML_TAG_PATTERN, re.IGNORECASE)
 _FENCE_OPEN = re.compile(r"^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
 _FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t\r]*$")
 
+_COMMENT_OR_BACKTICK = re.compile(r"<!--|`+")
+_BACKTICK_RUN = re.compile(r"`+")
+_FENCE_PREFIX = re.compile(r"^ {0,3}(?:`{3,}|~{3,})")
 
 # The leading hashes and an optional closing run of hashes (CommonMark ATX) are not part of the title.
 # A closing run follows a space or tab, so "C#" keeps its "#".
@@ -57,20 +60,58 @@ def _header_text(line: str) -> str:
     return _ATX_MARKS.sub("", line).strip()
 
 
+def _inline_code_span_ends(text: str) -> Dict[int, int]:
+    """Index the next equal-length backtick run without rescanning suffixes.
+
+    Code spans may span lines but cannot span a paragraph break or a block
+    fence or heading. Mixed-length runs inside a span are literal content.
+    """
+    ends: Dict[int, int] = {}
+    previous: Dict[int, int] = {}
+    offset = 0
+    for line in text.split("\n"):
+        heading = re.match(r"^#+\s", line)
+        if not line.strip() or _FENCE_OPEN.match(line.rstrip("\r")):
+            previous.clear()
+        else:
+            if heading:
+                previous.clear()
+            for match in _BACKTICK_RUN.finditer(line):
+                length = match.end() - match.start()
+                if length in previous:
+                    ends[previous[length]] = offset + match.end()
+                previous[length] = offset + match.start()
+            if heading:
+                previous.clear()
+        offset += len(line) + 1
+    return ends
+
+
 def _strip_comments(text: str) -> str:
-    """Remove complete prose comments while preserving fenced examples.
+    """Remove complete prose comments while preserving code examples.
 
     Track fences on retained logical lines: a removed comment can join
-    physical lines or expose an opening fence. Searches only move forward;
-    an unmatched opener leaves the remaining suffix unchanged.
+    physical lines or expose an opening fence. Match inline code delimiters
+    by run length before stripping comments. Searches move forward; an
+    unmatched comment opener leaves the remaining suffix unchanged.
     """
     if "<!--" not in text:
         return text
 
+    code_ends = _inline_code_span_ends(text) if "`" in text else {}
     out: List[str] = []
     retained: List[str] = []
+    retained_prefix = ""
+    fence_checked = False
     open_fence: Optional[str] = None
     pos = 0
+
+    def retain(fragment: str) -> None:
+        nonlocal retained_prefix
+        retained.append(fragment)
+        if len(retained_prefix) < 6:
+            retained_prefix = (retained_prefix + fragment[:6])[:6]
+
     while pos < len(text):
         newline = text.find("\n", pos)
         end = len(text) if newline == -1 else newline + 1
@@ -83,37 +124,58 @@ def _strip_comments(text: str) -> str:
             continue
 
         while pos < end:
-            # Preserve an opening fence verbatim, even if a preceding
-            # comment exposed it. The bounded prefix avoids rescanning
-            # long lines containing many adjacent comments.
-            prefix = text[pos:min(pos + 6, end)].lstrip(" ")
-            if not retained and prefix.startswith(("```", "~~~")):
-                line = text[pos:end]
+            # Test the retained logical prefix, not only the current physical
+            # line. Probe at most once per logical line to avoid rescanning
+            # long lines with many adjacent comments.
+            prefix = retained_prefix + text[pos:min(pos + 6, end)]
+            if not fence_checked and _FENCE_PREFIX.match(prefix):
+                fence_checked = True
+                line = "".join(retained) + text[pos:end]
                 if MarkdownParser._next_fence_state(line.rstrip("\r\n"), None):
-                    retained.append(line)
+                    retain(text[pos:end])
                     pos = end
                     break
 
-            opener = text.find("<!--", pos, end)
-            if opener == -1:
-                retained.append(text[pos:end])
+            token = _COMMENT_OR_BACKTICK.search(text, pos, end)
+            if token is None:
+                retain(text[pos:end])
                 pos = end
                 break
-            closer = text.find("-->", opener + 4)
+
+            if token.group().startswith("`"):
+                # An escaped backtick cannot open a code span. Backslashes
+                # inside matched spans are literal, so the closer needs no
+                # escape check.
+                start = token.start()
+                escape = start
+                while escape > 0 and text[escape - 1] == "\\":
+                    escape -= 1
+                close = code_ends.get(start)
+                if close is not None and (start - escape) % 2 == 0:
+                    retain(text[pos:close])
+                    pos = close
+                else:
+                    retain(text[pos:token.end()])
+                    pos = token.end()
+                continue
+
+            closer = text.find("-->", token.end())
             if closer == -1:
                 return "".join(out + retained) + text[pos:]
-            if opener > pos:
-                retained.append(text[pos:opener])
+            if token.start() > pos:
+                retain(text[pos:token.start()])
             pos = closer + 3
 
-        # A multiline comment consumed the newline; the retained prefix
-        # and the suffix after the comment belong to the same logical line.
+        # Comments or code spans can consume physical newlines. Continue from
+        # their end without losing the prefix of the retained logical line.
         if pos > end:
             continue
         line = "".join(retained)
         out.append(line)
         open_fence = MarkdownParser._next_fence_state(line.rstrip("\r\n"), None)
         retained.clear()
+        retained_prefix = ""
+        fence_checked = False
 
     return "".join(out + retained)
 
