@@ -625,11 +625,13 @@ class InternalSearchTool(Tool):
         registry = self.config.get("citation_registry")
         # ``[n]`` is the answer's n-th source, or without an answer to number them the last result's n-th hit.
         shown = registry if isinstance(registry, list) else self._last_shown
-        entries = given if isinstance(given, (list, tuple, set)) else [] if given is None else [given]
+        # An empty value is a filter left out; entries that are all blank are a filter that means nothing.
+        entries = given if isinstance(given, (list, tuple, set)) else [] if given in (None, "") else [given]
+        named = [entry for entry in dict.fromkeys(str(value).strip() for value in entries) if entry]
+        if entries and not named:
+            unknown.append("(blank)")
         lookups = 0
-        for entry in dict.fromkeys(str(value).strip() for value in entries):
-            if not entry:
-                continue
+        for entry in named:
             try:
                 ids[str(uuid.UUID(entry))] = None
                 continue

@@ -198,6 +198,16 @@ class TestInternalSearchToolSearch:
         )
         assert "Looking up 'manual.pdf' failed; the others given were searched." in beside
 
+    @pytest.mark.parametrize("given, searched", [
+        (None, True), ("", True), ([], True), (" ", False), ([""], False), ([" ", ""], False),
+    ])
+    def test_blank_doc_ids_do_not_widen_the_search(self, given, searched):
+        tool = _make_tool()
+        tool._retriever = Mock(search=Mock(return_value=[{"text": "t", "title": "a"}]), last_filter_after=())
+        result = tool.execute_action("search", query="q", doc_ids=given)
+        assert tool._retriever.search.called is searched
+        assert searched or result.startswith("No document of these sources is '(blank)', so nothing was searched.")
+
     def test_a_number_means_the_latest_result_when_no_answer_numbers_them(self, monkeypatch):
         """Without a citation registry each result counts from 1 again, so ``[1]`` is the last one shown."""
         a, b, c, d = (f"0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3{n}" for n in "abcd")
