@@ -326,6 +326,113 @@ describe('SourceConfigModal: read scanned pages and images', () => {
     expect(onReingest).toHaveBeenCalledWith(upload, { removeManual: false });
   });
 
+  it('offers no rebuild while the store could not be checked, and words the refused save', async () => {
+    const change = { indexed: 'unknown', configured: 'faiss' };
+    updateSourceConfig.mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({
+        success: false,
+        code: 'vector_store_unchecked',
+        message: 'English',
+        vector_store_mismatch: change,
+      }),
+    });
+    await render(doc({ type: 'local', vector_store_mismatch: change }));
+    expect(document.body.textContent).toContain(
+      'settings.sources.storeChange.uncheckedHelp',
+    );
+    expect(document.body.textContent).not.toContain(
+      'settings.sources.storeChange.instructions',
+    );
+    await act(async () =>
+      document.body
+        .querySelector<HTMLButtonElement>('#chunking-dup-headers')!
+        .click(),
+    );
+    await act(async () => button('settings.sources.configModal.save')!.click());
+    expect(document.body.textContent).toContain(
+      'settings.connectors.detail.syncRefusedVectorStoreUnchecked',
+    );
+    expect(document.body.textContent).not.toContain('English');
+    expect(button('settings.sources.reingest')).toBeFalsy();
+    expect(onReingest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { hasManual: true, later: false },
+    { hasManual: false, later: false },
+    { hasManual: false, later: true },
+  ])(
+    'a change of vector store waits for confirmation (manual chunks $hasManual, Later $later)',
+    async ({ hasManual, later }) => {
+      const change = { indexed: 'qdrant', configured: 'faiss' };
+      const source = doc({ type: 'local', vector_store_mismatch: change });
+      updateSourceConfig.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          success: true,
+          requires_reingest: true,
+          vector_store_mismatch: change,
+          store_rebuild: 'from-this-save',
+          has_manual_chunks: hasManual,
+          manual_chunks: hasManual ? undefined : { total: 0, unattached: 0 },
+        }),
+      });
+      await render(source);
+      expect(document.body.textContent).toContain(
+        'settings.sources.storeChange.instructions',
+      );
+      const guide = () =>
+        document.body.querySelector<HTMLAnchorElement>(
+          'a[href="https://docs.docsgpt.cloud/Deploying/Vector-Stores#rebuild-a-source-after-changing-stores"]',
+        );
+      expect(guide()?.textContent).toBe('settings.sources.storeChange.guide');
+      await act(async () =>
+        document.body
+          .querySelector<HTMLButtonElement>('#chunking-dup-headers')!
+          .click(),
+      );
+      await act(async () =>
+        button('settings.sources.configModal.save')!.click(),
+      );
+      expect(onReingest).not.toHaveBeenCalled();
+      expect(guide()).not.toBeNull();
+      expect(document.body.textContent).toContain(
+        'settings.sources.storeChange.risks',
+      );
+      expect(document.body.textContent).toContain(
+        'settings.sources.storeChange.confirm',
+      );
+      if (later) {
+        await act(async () =>
+          button('settings.sources.configModal.reingestLater')!.click(),
+        );
+        expect(setModalState).toHaveBeenCalledWith('INACTIVE');
+        expect(onReingest).not.toHaveBeenCalled();
+        return;
+      }
+      const submit = button('settings.sources.reingest')!;
+      expect(submit.disabled).toBe(hasManual);
+      if (hasManual) {
+        expect(document.body.textContent).toContain(
+          'settings.sources.storeChange.omitManual',
+        );
+        await act(async () =>
+          document.body
+            .querySelector<HTMLButtonElement>('#reingest-remove-manual')!
+            .click(),
+        );
+      }
+      expect(submit.disabled).toBe(false);
+      await act(async () => submit.click());
+      expect(onReingest).toHaveBeenCalledWith(source, {
+        removeManual: hasManual,
+        storeRebuild: 'from-this-save',
+      });
+    },
+  );
+
   it('the re-ingest can also remove the chunks added by hand', async () => {
     updateSourceConfig.mockResolvedValue({
       ok: true,
@@ -591,15 +698,25 @@ describe('SourceConfigModal: a save that lands after another source opened', () 
     expect(savedConfigs()).toEqual([writes[1].body]);
   });
 
-  it("skips an earlier save's config when its rename lands while a later save's config is out", async () => {
+  /** Holds A's next rename until the returned function answers it. */
+  const holdRename = () => {
     let answerRename: (value: unknown) => void = () => undefined;
     updateSource.mockReturnValueOnce(
       new Promise((r) => {
         answerRename = r;
       }),
     );
-    const writes = configWrites();
-    // The first save renames A and turns OCR off; its rename is still out.
+    return () =>
+      act(async () =>
+        answerRename({
+          ok: true,
+          status: 200,
+          json: async () => ({ success: true, name: 'A renamed' }),
+        }),
+      );
+  };
+  /** Renames A and turns OCR off, then saves A again with rephrasing on. */
+  const renameAndSaveTwice = async () => {
     await draw('ACTIVE', a);
     await act(async () =>
       setValue(document.body.querySelector('input')!, 'A renamed'),
@@ -610,64 +727,74 @@ describe('SourceConfigModal: a save that lands after another source opened', () 
     await draw('ACTIVE', a);
     await toggle('#retrieval-rephrase');
     await save();
-    expect(writes).toHaveLength(1);
+  };
 
-    // The rename lands before the later config write has answered.
-    await act(async () =>
-      answerRename({
-        ok: true,
-        status: 200,
-        json: async () => ({ success: true, name: 'A renamed' }),
-      }),
-    );
-    await act(async () => writes[0].answer(ok));
+  it("holds a later save's config until an earlier save's rename and config have answered", async () => {
+    const answerRename = holdRename();
+    const writes = configWrites();
+    // The first save's rename is still out: nothing else of A is written.
+    await renameAndSaveTwice();
+    expect(writes).toHaveLength(0);
+
+    await answerRename();
     expect(writes).toHaveLength(1);
-    expect(onSaved.mock.calls.map((call) => call[0])).toEqual([
-      { config: writes[0].body },
-      { name: 'A renamed', description: undefined },
-    ]);
+    expect(writes[0].body).toMatchObject({ parsing: { ocr: 'off' } });
+    await act(async () => writes[0].answer(ok));
+    expect(writes).toHaveLength(2);
+    await act(async () => writes[1].answer(ok));
+    // Written in the order saved, the server ends on the later config, and
+    // so does the list.
+    expect(writes[1].body).not.toEqual(writes[0].body);
+    expect(savedConfigs()).toEqual([writes[0].body, writes[1].body]);
   });
 
-  it('leaves the config to a later save of the source that saved it first, while an earlier one waited on its rename', async () => {
-    let answerRename: (value: unknown) => void = () => undefined;
-    updateSource.mockReturnValueOnce(
-      new Promise((r) => {
-        answerRename = r;
-      }),
-    );
+  it("reports an earlier save's rename and config before a later save's config", async () => {
+    const answerRename = holdRename();
     updateSourceConfig.mockImplementation(async () => ({
       ok: true,
       status: 200,
       json: async () => ({ success: true }),
     }));
+    await renameAndSaveTwice();
+    expect(updateSourceConfig).not.toHaveBeenCalled();
 
-    // The first save renames A and turns OCR off; its rename is still out.
+    await answerRename();
+    expect(updateSourceConfig).toHaveBeenCalledTimes(2);
+    const [earlier, later] = updateSourceConfig.mock.calls.map(
+      (call) => call[1],
+    );
+    expect(onSaved.mock.calls.map((call) => call[0])).toEqual([
+      { name: 'A renamed', description: undefined, config: earlier },
+      { config: later },
+    ]);
+  });
+
+  it("sends a later save's rename only once an earlier save's rename has answered", async () => {
+    const answerRename = holdRename();
+    updateSource.mockResolvedValue({
+      ok: true,
+      status: 200,
+      json: async () => ({ success: true, name: 'A again' }),
+    });
     await draw('ACTIVE', a);
     await act(async () =>
       setValue(document.body.querySelector('input')!, 'A renamed'),
     );
-    await toggle('#parsing-ocr');
     await save();
-    // Closed and opened again, A is saved with rephrasing turned on instead.
     await draw('INACTIVE', null);
     await draw('ACTIVE', a);
-    await toggle('#retrieval-rephrase');
-    await save();
-    expect(updateSourceConfig).toHaveBeenCalledTimes(1);
-    const latest = updateSourceConfig.mock.calls[0][1];
-
-    // The first save's rename lands: its older config is not written.
     await act(async () =>
-      answerRename({
-        ok: true,
-        status: 200,
-        json: async () => ({ success: true, name: 'A renamed' }),
-      }),
+      setValue(document.body.querySelector('input')!, 'A again'),
     );
-    expect(updateSourceConfig).toHaveBeenCalledTimes(1);
-    expect(onSaved.mock.calls.map((call) => call[0])).toEqual([
-      { config: latest },
-      { name: 'A renamed', description: undefined },
+    await save();
+    expect(updateSource).toHaveBeenCalledTimes(1);
+
+    await answerRename();
+    expect(updateSource).toHaveBeenCalledTimes(2);
+    expect(updateSource.mock.calls[1][1]).toEqual({ name: 'A again' });
+    expect(onSaved.mock.calls.map((call) => call[0].name)).toEqual([
+      'A renamed',
+      'A again',
     ]);
   });
 
@@ -736,11 +863,14 @@ describe('SourceConfigModal first section, by kind', () => {
     vi.clearAllMocks();
   });
 
-  const render = async (document: Doc) => {
+  const render = async (
+    document: Doc,
+    state: 'ACTIVE' | 'INACTIVE' = 'ACTIVE',
+  ) => {
     await act(async () => {
       root.render(
         <SourceConfigModal
-          modalState="ACTIVE"
+          modalState={state}
           setModalState={setModalState}
           document={document}
           onReingest={vi.fn()}
@@ -818,6 +948,93 @@ describe('SourceConfigModal first section, by kind', () => {
       expect.objectContaining({ id: 'src-1' }),
     );
     expect(setModalState).toHaveBeenCalledWith('INACTIVE');
+  });
+
+  /** Holds each call of `request` until its answer function is called. */
+  const holdEach = (request: ReturnType<typeof vi.fn>) => {
+    const answers: (() => Promise<void>)[] = [];
+    request.mockImplementation(
+      () =>
+        new Promise((answer) =>
+          answers.push(() =>
+            act(async () =>
+              answer({ ok: true, json: async () => ({ success: true }) }),
+            ),
+          ),
+        ),
+    );
+    return answers;
+  };
+  const saveButton = () => button('settings.sources.configModal.save')!;
+
+  it('sends a later schedule save only once an earlier save of the source has answered', async () => {
+    const answers = holdEach(service.manageSync);
+    const synced = doc({
+      type: 's3',
+      connectionId: 'conn-1',
+      syncFrequency: 'daily',
+    });
+    await render(synced);
+    await pickSchedule('weekly');
+    await act(async () => saveButton().click());
+    // Closed while the save is out, opened again and saved with another
+    // schedule.
+    await render(synced, 'INACTIVE');
+    await render(synced);
+    await pickSchedule('monthly');
+    await act(async () => saveButton().click());
+    expect(service.manageSync).toHaveBeenCalledTimes(1);
+
+    await answers[0]();
+    expect(service.manageSync).toHaveBeenCalledTimes(2);
+    await answers[1]();
+    // Written in the order saved, the server ends on the later schedule,
+    // and so does the list.
+    expect(
+      service.manageSync.mock.calls.map((call) => call[0].sync_frequency),
+    ).toEqual(['weekly', 'monthly']);
+    expect(onSaved.mock.calls.map((call) => call[0])).toEqual([
+      { syncFrequency: 'weekly' },
+      { syncFrequency: 'monthly' },
+    ]);
+  });
+
+  it('sends a later website save only once an earlier save of the source has answered', async () => {
+    const answers = holdEach(service.saveWebsite);
+    const site = doc({
+      website: { hosts: ['docs.x.io'], pages: 9 },
+      syncFrequency: 'weekly',
+    });
+    await render(site);
+    await pickSchedule('daily');
+    await act(async () => button('settings.sources.website.restore')!.click());
+    await act(async () => saveButton().click());
+    await render(site, 'INACTIVE');
+    await render(site);
+    const removes = buttons().filter((b) =>
+      b
+        .getAttribute('aria-label')
+        ?.startsWith('settings.sources.website.removeFromList'),
+    );
+    await act(async () => removes[1].click());
+    await act(async () => saveButton().click());
+    expect(service.saveWebsite).toHaveBeenCalledTimes(1);
+
+    await answers[0]();
+    expect(service.saveWebsite).toHaveBeenCalledTimes(2);
+    await answers[1]();
+    const [earlier, later] = service.saveWebsite.mock.calls.map(
+      (call) => call[0],
+    );
+    expect(earlier.entries).toEqual(WEBSITE.entries);
+    expect(earlier.sync_frequency).toBe('daily');
+    expect(later.entries).toEqual([WEBSITE.entries[0]]);
+    // The second opening still loaded Weekly. Removing a page must leave
+    // the first save's Daily in place, both on the server and in the list.
+    expect(later).not.toHaveProperty('sync_frequency');
+    expect(onSaved.mock.calls.map((call) => call[0])).toEqual([
+      { syncFrequency: 'daily' },
+    ]);
   });
 
   it.each([
@@ -1000,13 +1217,138 @@ describe('SourceConfigModal first section, by kind', () => {
     expect(button('settings.sources.syncNow')).toBeDefined();
   });
 
-  it('a website saves removed entries, restored skips and the schedule', async () => {
+  const respectRobots = () =>
+    document.body.querySelector<HTMLButtonElement>(
+      'button[id$="-respect-robots"]',
+    )!;
+  const website = () =>
+    doc({
+      website: { hosts: ['docs.x.io'], pages: 9 },
+      syncFrequency: 'weekly',
+    });
+
+  it('a website saved before the robots.txt setting shows it off, and saves it on', async () => {
+    await render(website());
+    expect(respectRobots().getAttribute('aria-checked')).toBe('false');
+    expect(document.body.textContent).toContain(
+      'settings.sources.website.respectRobotsHint',
+    );
+    expect(saveButton().disabled).toBe(true);
+    await act(async () => respectRobots().click());
+    await act(async () => saveButton().click());
+    expect(service.saveWebsite).toHaveBeenCalledWith(
+      { source_id: 'src-1', ...WEBSITE, respect_robots: true },
+      null,
+    );
+  });
+
+  const loadWebsite = (
+    config: Record<string, unknown>,
+    site: Record<string, unknown>,
+  ) =>
+    service.getWebsite.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        config: { ...WEBSITE, ...config },
+        sync_frequency: 'weekly',
+        report: { sites: [{ url: 'https://docs.x.io/', ...site }] },
+      }),
+    });
+
+  it('shows a stored robots.txt setting as on', async () => {
+    loadWebsite({ respect_robots: true }, {});
+    await render(website());
+    expect(respectRobots().getAttribute('aria-checked')).toBe('true');
+  });
+
+  const SKIPPED = 'settings.sources.website.robotsSkipped';
+
+  it('says on the site how many addresses robots.txt skipped, beside the page limit', async () => {
+    loadWebsite({}, { robots_skipped: 14, limit_reached: true });
+    await render(website());
+    expect(document.body.textContent).toContain(
+      `settings.sources.website.limitReached · ${SKIPPED}(14)`,
+    );
+  });
+
+  const loadSites = (entries: object[], sites: object[]) =>
+    service.getWebsite.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        config: { ...WEBSITE, entries },
+        sync_frequency: 'weekly',
+        report: { sites },
+      }),
+    });
+  const siteRows = () =>
+    [...document.body.querySelectorAll('[data-slot="list-row"]')]
+      .map((row) => row.textContent ?? '')
+      .filter((text) => text.includes('siteSummary'));
+
+  it.each([
+    ['path_prefix', '/private/', '/public/'],
+    ['max_pages', 5, 100],
+    ['discovery', 'links', 'auto'],
+    ['include_subdomains', true, false],
+    ['sitemap_url', 'https://docs.x.io/a.xml', null],
+  ])(
+    'tells two crawls of one address apart by their %s',
+    async (field, first, second) => {
+      const site = {
+        url: 'https://docs.x.io/',
+        path_prefix: '',
+        include_subdomains: false,
+        discovery: 'auto',
+        sitemap_url: null,
+        max_pages: 100,
+      };
+      const crawls = [
+        { ...site, [field]: first },
+        { ...site, [field]: second },
+      ];
+      loadSites(
+        crawls.map((crawl) => ({ ...crawl, mode: 'site' })),
+        [
+          { ...crawls[0], robots_skipped: 1, limit_reached: false },
+          { ...crawls[1], robots_skipped: 0, limit_reached: true },
+        ],
+      );
+      await render(website());
+      const [one, two] = siteRows();
+      expect(one).toContain(`${SKIPPED}(1)`);
+      expect(one).not.toContain('limitReached');
+      expect(two).not.toContain(SKIPPED);
+      expect(two).toContain('limitReached');
+    },
+  );
+
+  it.each([{ robots_skipped: 0 }, {}])(
+    'says nothing of robots.txt when it skipped none (%o)',
+    async (site) => {
+      loadWebsite({}, site);
+      await render(website());
+      expect(document.body.textContent).toContain('docs.x.io');
+      expect(document.body.textContent).not.toContain(SKIPPED);
+    },
+  );
+
+  it('a website edit leaves a schedule set to Never in another tab alone', async () => {
     await render(
       doc({
         website: { hosts: ['docs.x.io'], pages: 9 },
-        syncFrequency: 'weekly',
+        // The list is stale. The website settings loaded Weekly.
+        syncFrequency: 'daily',
       }),
     );
+    expect(scheduleTrigger()?.textContent).toBe(
+      'settings.sources.syncFrequency.weekly',
+    );
+    // Another tab changes the schedule after this form loads.
+    let stored = 'never';
+    service.saveWebsite.mockImplementationOnce(async (data) => {
+      if ('sync_frequency' in data) stored = data.sync_frequency;
+      return { ok: true };
+    });
     const removeButtons = () =>
       buttons().filter((b) =>
         b
@@ -1025,14 +1367,39 @@ describe('SourceConfigModal first section, by kind', () => {
         entries: [WEBSITE.entries[0]],
         skip: ['https://docs.x.io/Deploying/*'],
         keep_links: false,
-        sync_frequency: 'weekly',
+        respect_robots: false,
+      },
+      null,
+    );
+    expect(stored).toBe('never');
+    expect(onSaved).not.toHaveBeenCalled();
+    expect(service.manageSync).not.toHaveBeenCalled();
+    expect(updateSourceConfig).not.toHaveBeenCalled();
+    expect(setModalState).toHaveBeenCalledWith('INACTIVE');
+  });
+
+  it('saves a deliberate website schedule change against the loaded settings', async () => {
+    await render(
+      doc({
+        website: { hosts: ['docs.x.io'], pages: 9 },
+        syncFrequency: 'never',
+      }),
+    );
+    await pickSchedule('never');
+    await act(async () => saveButton().click());
+    expect(service.saveWebsite).toHaveBeenCalledWith(
+      {
+        source_id: 'src-1',
+        ...WEBSITE,
+        respect_robots: false,
+        sync_frequency: 'never',
       },
       null,
     );
     expect(service.manageSync).not.toHaveBeenCalled();
     expect(updateSourceConfig).not.toHaveBeenCalled();
     expect(onSaved).toHaveBeenCalledWith(
-      { syncFrequency: 'weekly' },
+      { syncFrequency: 'never' },
       expect.objectContaining({ id: 'src-1' }),
     );
     expect(setModalState).toHaveBeenCalledWith('INACTIVE');

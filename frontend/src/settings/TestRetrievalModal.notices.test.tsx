@@ -93,34 +93,50 @@ describe('TestRetrievalModal notices', () => {
     expect(warning?.querySelector('svg')).not.toBeNull();
   });
 
-  it('shows a failed run as a destructive Alert with an icon', async () => {
-    testSourceRetrieval.mockRejectedValue(new Error('network'));
-    render(doc(undefined));
+  it.each(['failed', 'modelUnavailable'])(
+    'explains a %s run in a destructive alert',
+    async (kind) => {
+      if (kind === 'modelUnavailable') {
+        testSourceRetrieval.mockResolvedValue({
+          ok: false,
+          json: async () => ({
+            success: false,
+            code: 'model_unavailable',
+            message: 'English only',
+          }),
+        });
+      } else {
+        testSourceRetrieval.mockRejectedValue(new Error('network'));
+      }
+      render(doc(undefined));
 
-    const input =
-      document.body.querySelector<HTMLInputElement>('input[type="text"]');
-    expect(input).not.toBeNull();
-    const setValue = Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
-      'value',
-    )?.set;
-    act(() => {
-      setValue?.call(input, 'fuel surcharge');
-      input?.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await act(async () => {
-      input?.dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      const input =
+        document.body.querySelector<HTMLInputElement>('input[type="text"]');
+      expect(input).not.toBeNull();
+      const setValue = Object.getOwnPropertyDescriptor(
+        HTMLInputElement.prototype,
+        'value',
+      )?.set;
+      act(() => {
+        setValue?.call(input, 'fuel surcharge');
+        input?.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+      await act(async () => {
+        input?.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+      });
+
+      const error = alerts().find((el) =>
+        el.textContent?.includes(
+          'settings.sources.testRetrieval.errors.' + kind,
+        ),
       );
-    });
-
-    const error = alerts().find((el) =>
-      el.textContent?.includes('settings.sources.testRetrieval.errors.failed'),
-    );
-    expect(error).toBeDefined();
-    expect(error?.className).toContain('text-destructive');
-    expect(error?.querySelector('svg')).not.toBeNull();
-  });
+      expect(error).toBeDefined();
+      expect(error?.className).toContain('text-destructive');
+      expect(error?.querySelector('svg')).not.toBeNull();
+    },
+  );
 
   it('says no chunks in a small text-only EmptyState, not a dashed box', async () => {
     testSourceRetrieval.mockResolvedValue({

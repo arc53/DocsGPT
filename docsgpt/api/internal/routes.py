@@ -13,10 +13,11 @@ from docsgpt.core.paths import home_dir
 from docsgpt.core.settings import settings
 from docsgpt.decisions.backends.http import INTERNAL_ROUTES
 from docsgpt.storage.db.base_repository import looks_like_uuid
-from docsgpt.storage.db import source_defaults
+from docsgpt.storage.db import source_defaults, source_store
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.storage.db.session import db_session
 from docsgpt.storage.db.source_config import SourceConfig
+from docsgpt.storage.db.source_record import SourceOperationalState
 from docsgpt.storage.storage_creator import StorageCreator
 from docsgpt.vectorstore.vector_creator import VectorCreator
 
@@ -121,7 +122,12 @@ def upload_index_files():
         file_name_map = None
 
     storage = StorageCreator.get_storage()
-    store_class = VectorCreator.store_class(settings.VECTOR_STORE)
+    # The worker built the index. During a rolling upgrade the API may
+    # have a different store, and an older worker may send no store at all.
+    worker_store = request.form.get("vector_store")
+    if worker_store and worker_store not in VectorCreator.vectorstores:
+        return {"status": "invalid vector store"}, 400
+    store_class = VectorCreator.store_class(worker_store or settings.VECTOR_STORE)
 
     # A store that builds its index as files (FAISS) uploads them here; the
     # others wrote their chunks as they embedded.
@@ -153,22 +159,35 @@ def upload_index_files():
             update_fields[total] = request.form[total]
     if file_name_map is not None:
         update_fields["file_name_map"] = file_name_map
-    # Only persist ``config`` when supplied so a re-ingest that omits it
-    # doesn't clobber an existing source's config back to ``{}``. Config is
-    # treated as immutable for the ingest dedup window (see upload.py).
-    if config is not None:
-        update_fields["config"] = config
 
     is_sync = request.form.get("operation") == "sync"
-    if is_sync and index_files is not None:
+    confirmation = None
+    if request.form.get("store_rebuild"):
+        try:
+            confirmation = json.loads(request.form["store_rebuild"])
+        except ValueError:
+            return {"status": "invalid store confirmation"}, 400
+        if not is_sync or not worker_store or not isinstance(confirmation, dict):
+            return {"status": "invalid store confirmation"}, 400
+
+    def refusal_for(row: dict | None) -> dict | None:
+        """Check the worker's destination and confirmation again at publication."""
+        if is_sync:
+            refusal = _sync_refusal(source_id, row)
+            if refusal is not None:
+                return refusal
+        if row and not source_store.can_write(row, confirmation, configured=worker_store):
+            return {"status": "skipped", "reason": source_store.refusal_reason(row, configured=worker_store)}
+        return None
+
+    if index_files is not None:
         # Checked before the files are saved: a sync of a source deleted or
         # converted meanwhile must not overwrite its index. The check commits
         # straight away, so no row lock is held while the files upload.
         with db_session() as conn:
-            refusal = _sync_refusal(source_id, _locked_source(SourcesRepository(conn), source_id, user, any_owner=True))
+            refusal = refusal_for(_locked_source(SourcesRepository(conn), source_id, user, any_owner=is_sync))
         if refusal is not None:
             return refusal
-    if index_files is not None:
         # Outside any transaction: a large index takes a while to store, and
         # a settings change (or the Knowledge listing's row lock) would wait
         # on it. Two jobs on one index never save at once: the workers hold
@@ -188,21 +207,21 @@ def upload_index_files():
         # Locked until the write: a settings change waits instead of landing
         # between this read and the update, and a sync re-checks the row here.
         existing = _locked_source(repo, source_id, user, any_owner=is_sync)
+        refusal = refusal_for(existing)
+        if refusal is not None:
+            if index_files is not None and refusal.get("reason") == "gone":
+                # Deleted while the files were stored: nothing will read
+                # or delete them now, so they go too.
+                store_class.delete_index_files(storage, source_id)
+            return refusal
         if is_sync:
-            refusal = _sync_refusal(source_id, existing)
-            if refusal is not None:
-                if index_files is not None and refusal.get("reason") == "gone":
-                    # Deleted while the files were stored: nothing will read
-                    # or delete them now, so they go too.
-                    store_class.delete_index_files(storage, source_id)
-                return refusal
             # The form carries what the source looked like when the sync was
             # queued; name, type, remote_data, schedule and config may have
             # changed since, so a sync writes only what it rebuilt.
             update_fields = {key: update_fields[key] for key in _SYNC_FIELDS if key in update_fields}
             if request.form.get("staged"):
                 update_fields = {key: value for key, value in update_fields.items() if key not in _INDEX_FIELDS}
-            fingerprint = request.form.get("sync_fingerprint")
+            fingerprint = None if request.form.get("staged") else request.form.get("sync_fingerprint")
             stored_remote = existing.get("remote_data")
             if fingerprint is not None and isinstance(stored_remote, dict):
                 # A connector sync's fingerprint of what it read, so the next
@@ -213,9 +232,17 @@ def upload_index_files():
                 if fingerprint:
                     stored_remote["sync_fingerprint"] = fingerprint
                 update_fields["remote_data"] = stored_remote
+        elif existing is not None and config is not None:
+            # A redelivered upload can predate a chunking change or an offer
+            # to rebuild in another store. Check both under the settings lock.
+            state = SourceOperationalState.parse(existing.get("metadata"))
+            if not state.rechunk_pending and not state.store_rebuild:
+                update_fields["config"] = config
         if existing is not None:
             # The row's own owner: a sync's source may have moved to another workspace since it was queued.
             repo.update(str(existing["id"]), existing.get("user_id") or user, update_fields)
+            if worker_store and not request.form.get("staged"):
+                source_store.mark_published(repo, existing, worker_store, confirmation=confirmation)
         else:
             created = repo.create(
                 job_name,
@@ -225,6 +252,7 @@ def upload_index_files():
                 # Every ingest creates its source here: it starts from the
                 # admin's default retrieval settings, under any the request set.
                 config=source_defaults.seed(conn, config),
+                metadata={"vector_store": worker_store} if worker_store and not request.form.get("staged") else None,
                 tokens=tokens,
                 chunk_count=request.form.get("chunk_count"),
                 byte_size=request.form.get("byte_size"),

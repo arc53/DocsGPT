@@ -13,7 +13,9 @@ from datetime import datetime, timedelta, timezone
 from unittest.mock import patch
 
 import pytest
-from sqlalchemy import text
+from flask.testing import FlaskClient
+from sqlalchemy import Connection, text
+from werkzeug.test import TestResponse as ClientResponse
 
 from docsgpt.api.pat.tokens import expand_scopes
 from docsgpt.quotas.windows import window_bounds
@@ -91,10 +93,13 @@ def _spend(conn, user, team_id, tokens, *, kind="chat", agent_id=None, cost=0.0,
     )
 
 
-def _usage(client, tid, user="alice", period=None):
-    query = f"?period={period}" if period else ""
+def _usage(
+    client: FlaskClient, tid: str, user: str = "alice", period: str | None = None, **params: str | int
+) -> ClientResponse:
+    """Request the report with encoded query values so UTC offsets keep their plus sign."""
+    query = {key: value for key, value in {"period": period, **params}.items() if value is not None}
     with _as(user):
-        return client.get(f"/api/teams/{tid}/usage{query}")
+        return client.get(f"/api/teams/{tid}/usage", query_string=query)
 
 
 class TestTotals:
@@ -173,6 +178,128 @@ class TestTotals:
         (row,) = _body(_usage(client, tid))["by_agent"]
         assert row["limit_on"] is True
         assert row["published"] == {"paid_by": {"user_id": "adam", "label": "adam@x.io"}}
+
+
+class TestPaging:
+    """Each list holds LIST_LIMIT rows from its own offset, and says how many rows it has in all."""
+
+    @pytest.fixture
+    def three_each(self, db, monkeypatch):
+        monkeypatch.setattr("docsgpt.api.user.teams.usage.LIST_LIMIT", 2)
+        tid = _team(db)
+        agents = [str(AgentsRepository(db).create(principal_id(tid), f"A{i}", "published")["id"]) for i in range(3)]
+        # By cost, highest first: eddie, vera, adam; agents 0, 1, 2.
+        for user, agent, cost in (("eddie", agents[0], 0.3), ("vera", agents[1], 0.2), ("adam", agents[2], 0.1)):
+            _spend(db, user, tid, 10, agent_id=agent, cost=cost)
+        _spend(db, "alice", tid, 1)  # a fourth person, no agent
+        return tid, agents
+
+    def test_the_first_page_carries_the_true_totals(self, client, db, three_each):
+        tid, agents = three_each
+        body = _body(_usage(client, tid))
+        assert [row["user_id"] for row in body["by_person"]] == ["eddie", "vera"]
+        assert [row["agent_id"] for row in body["by_agent"]] == agents[:2]
+        assert body["by_person_total"] == 4 == body["totals"]["people"]
+        assert body["by_agent_total"] == 3
+
+    def test_an_offset_reads_the_next_rows_of_its_own_list(self, client, db, three_each):
+        tid, agents = three_each
+        people = _body(_usage(client, tid, by_person_offset=2))
+        assert [row["user_id"] for row in people["by_person"]] == ["adam", "alice"]
+        assert [row["agent_id"] for row in people["by_agent"]] == agents[:2]
+        agent_page = _body(_usage(client, tid, by_agent_offset=2))
+        assert [row["agent_id"] for row in agent_page["by_agent"]] == agents[2:]
+        assert agent_page["by_agent_total"] == 3
+        past_the_end = _body(_usage(client, tid, by_person_offset=9))
+        assert past_the_end["by_person"] == [] and past_the_end["by_person_total"] == 4
+
+    def test_show_more_keeps_both_rankings_and_totals_until_refresh(
+        self, client: FlaskClient, db: Connection, three_each: tuple[str, list[str]]
+    ) -> None:
+        """A new top spender between pages must not push a row past either list's offset."""
+        tid, agents = three_each
+        first = _body(_usage(client, tid))
+        cutoff = first["as_of"]
+        _spend(db, "adam", tid, 100, agent_id=agents[2], cost=3.0)
+        extra = str(AgentsRepository(db).create(principal_id(tid), "New", "published")["id"])
+        UsersRepository(db).upsert("new")
+        _spend(db, "new", tid, 20, agent_id=extra, cost=1.0, kind="schedule")
+
+        people = _body(_usage(client, tid, by_person_offset=2, as_of=cutoff))
+        agent_page = _body(_usage(client, tid, by_agent_offset=2, as_of=cutoff))
+        assert [r["user_id"] for r in first["by_person"] + people["by_person"]] == ["eddie", "vera", "adam", "alice"]
+        assert [r["agent_id"] for r in first["by_agent"] + agent_page["by_agent"]] == agents
+        for page in (people, agent_page):
+            assert page["as_of"] == first["as_of"]
+            assert page["period"] == first["period"]
+            assert page["totals"] == first["totals"]
+            assert page["split"] == first["split"]
+            assert page["by_person_total"] == 4
+            assert page["by_agent_total"] == 3
+
+        fresh = _body(_usage(client, tid))
+        assert datetime.fromisoformat(fresh["as_of"]) > datetime.fromisoformat(first["as_of"])
+        assert [r["user_id"] for r in fresh["by_person"]] == ["adam", "new"]
+        assert [r["agent_id"] for r in fresh["by_agent"]] == [agents[2], extra]
+        assert fresh["totals"]["tokens"] == 151
+        assert fresh["by_person_total"] == 5 and fresh["by_agent_total"] == 4
+
+    def test_cutoff_is_exclusive_and_does_not_move_the_period(self, client: FlaskClient, db: Connection) -> None:
+        """The report window remains the full quota period even when spending is cut off early."""
+        tid = _team(db)
+        first = _body(_usage(client, tid))
+        cutoff = datetime.fromisoformat(first["as_of"])
+        assert cutoff.tzinfo == timezone.utc
+        _spend(db, "eddie", tid, 15, when=cutoff - timedelta(microseconds=1))
+        _spend(db, "adam", tid, 20, when=cutoff)
+        page = _body(_usage(client, tid, as_of=cutoff.isoformat().replace("+00:00", "Z")))
+        assert page["totals"]["tokens"] == 15
+        assert page["period"] == first["period"]
+        assert page["as_of"] == first["as_of"]
+
+    @pytest.mark.parametrize("cutoff", ["", "nonsense", "2026-01-10T10:00:00", "0001-01-01T00:00:00+01:00"])
+    def test_invalid_cutoff_is_400(self, client: FlaskClient, db: Connection, cutoff: str) -> None:
+        """Only timestamps with an explicit time zone can identify a report."""
+        tid = _team(db)
+        resp = _usage(client, tid, as_of=cutoff)
+        assert resp.status_code == 400
+        assert _body(resp)["error"] == "invalid_as_of"
+
+    def test_cutoff_cannot_extend_past_now_or_the_period_end(self, client: FlaskClient, db: Connection) -> None:
+        """A client cannot widen a window to include spending outside the requested report."""
+        tid = _team(db)
+        _spend(db, "adam", tid, 15)
+        future = (_now() + timedelta(days=2)).isoformat()
+        current = _body(_usage(client, tid, as_of=future))
+        assert datetime.fromisoformat(current["as_of"]) <= _now()
+        previous = _body(_usage(client, tid, period="previous", as_of=future))
+        assert previous["as_of"] == previous["period"]["end"]
+        assert previous["totals"]["tokens"] == 0
+
+    @pytest.mark.parametrize(
+        "offset", ["-1", "two", "1.5", "²", "2147483648", "99999999999999999999", "1" * 4301, "0" * 4300 + "9" * 11],
+    )
+    def test_a_bad_offset_is_400(self, client, db, offset):
+        tid = _team(db)
+        resp = _usage(client, tid, by_agent_offset=offset)
+        assert resp.status_code == 400
+        assert _body(resp)["error"] == "invalid_offset"
+
+    @pytest.mark.parametrize("offset, start", [("0" * 20 + "2", 2), ("0" * 4301, 0), ("0" * 4300 + "2", 2)])
+    def test_a_zero_padded_offset_reads_as_its_number(self, client, db, three_each, offset, start):
+        """Leading zeros don't count towards the digit cap, however many there are."""
+        tid, agents = three_each
+        agent_page = _body(_usage(client, tid, by_agent_offset=offset))
+        assert [row["agent_id"] for row in agent_page["by_agent"]] == agents[start:start + 2]
+        people = _body(_usage(client, tid, by_person_offset=offset))
+        assert [row["user_id"] for row in people["by_person"]] == ["eddie", "vera", "adam", "alice"][start:start + 2]
+
+    def test_the_largest_offset_reads_an_empty_page(self, client, db):
+        """Offsets stop at 2**31 - 1 (L55): beyond, Postgres' bigint OFFSET would fail instead of a 400."""
+        tid = _team(db)
+        _spend(db, "eddie", tid, 10)
+        body = _body(_usage(client, tid, by_person_offset="2147483647"))
+        assert body["by_person"] == [] and body["by_person_total"] == 1
 
 
 class TestScope:

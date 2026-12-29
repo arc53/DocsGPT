@@ -479,6 +479,19 @@ class TestShareTokenSnapshotScope:
         )
         assert resp.status_code == 200
 
+    def test_share_token_get_names_no_chat_message_or_run(self, _patch_db, flask_app):
+        """A promptable link's page has the agent's key, which could go on with a chat whose id it knows."""
+        from docsgpt.api.user.artifacts.routes import GetArtifact
+
+        conv_id, in_art, _out, _null, token = self._seed(_patch_db)
+        resp = _call(flask_app, GetArtifact, in_art["id"], token=None, query={"share_token": token})
+        artifact = resp.json["artifact"]
+        assert (artifact["conversation_id"], artifact["message_id"], artifact["workflow_run_id"]) == (None, None, None)
+        assert conv_id not in resp.get_data(as_text=True)
+
+        owners = _call(flask_app, GetArtifact, in_art["id"], token={"sub": OWNER})
+        assert owners.json["artifact"]["conversation_id"] == conv_id
+
     def test_share_token_get_out_of_snapshot_403(self, _patch_db, flask_app):
         from docsgpt.api.user.artifacts.routes import GetArtifact
 
@@ -1589,3 +1602,132 @@ class TestPersonalAccessTokenDownload:
 
         assert resp.status_code == 403
         assert resp.json()["error"] == "resource_not_allowed"
+
+
+# ---------------------------------------------------------------------------
+# GET /api/visuals/<id>
+# ---------------------------------------------------------------------------
+
+
+class TestGetVisual:
+    PAGE = "<h2>Fees</h2><table><tr><th>Month<th>Late<tr><td>May<td>3</table><script>draw()</script>"
+    BLOCKS = [
+        {"kind": "text", "text": "Fees"},
+        {"kind": "table", "rows": [
+            [{"text": "Month", "head": True}, {"text": "Late", "head": True}],
+            [{"text": "May", "head": False}, {"text": "3", "head": False}],
+        ]},
+    ]
+
+    @pytest.fixture
+    def shown(self, _patch_db, monkeypatch):
+        """A chat with a visual in each of its two answers, and a link to the first one."""
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "INLINE_VISUALS", "on")
+        conv_id = str(_make_conversation(_patch_db)["id"])
+        ids = [
+            ArtifactsRepository(_patch_db).create_visual(
+                OWNER, conversation_id=conv_id, message_id=str(_make_message(_patch_db, conv_id)["id"]),
+                title="Late fees", html=self.PAGE,
+            )
+            for _ in range(2)
+        ]
+        share = SharedConversationsRepository(_patch_db).create(conv_id, OWNER, first_n_queries=1)
+        return conv_id, *ids, str(share["uuid"])
+
+    def _get(self, flask_app, visual_id, **kwargs):
+        from docsgpt.api.user.artifacts.routes import GetVisual
+
+        return _call(flask_app, GetVisual, visual_id, **kwargs)
+
+    def test_the_owner_gets_the_page(self, shown, flask_app, token_owner):
+        _conv, visual_id, _later, _share = shown
+        resp = self._get(flask_app, visual_id, token=token_owner)
+        assert resp.status_code == 200
+        assert resp.json == {
+            "success": True,
+            "visual": {"id": visual_id, "title": "Late fees", "mode": "on", "html": self.PAGE, "blocks": self.BLOCKS},
+        }
+
+    def test_a_timeline_has_the_title(self, shown, _patch_db, flask_app, token_owner):
+        conv_id = shown[0]
+        visual_id = ArtifactsRepository(_patch_db).create_visual(
+            OWNER, conversation_id=conv_id, message_id=str(_make_message(_patch_db, conv_id)["id"]),
+            title="Damage claim", html="<ol class=steps><li><b>Claim filed</b><small>By day 30</small></ol>",
+        )
+        visual = self._get(flask_app, visual_id, token=token_owner).json["visual"]
+        assert visual["blocks"] == [{"kind": "text", "text": "Damage claim\nClaim filed (By day 30)"}]
+
+    def test_the_admins_choice_counts_at_once(self, shown, _patch_db, flask_app, token_owner):
+        from docsgpt.visuals import mode
+
+        _conv, visual_id, _later, share = shown
+        mode.save(_patch_db, "no_scripts")
+        visual = self._get(flask_app, visual_id, token=token_owner).json["visual"]
+        assert (visual["mode"], visual["html"], visual["blocks"]) == ("no_scripts", self.PAGE, self.BLOCKS)
+
+        mode.save(_patch_db, "off")
+        for reader in ({"token": token_owner}, {"query": {"share_token": share}}):
+            assert self._get(flask_app, visual_id, **reader).json["visual"] == {
+                "id": visual_id, "title": "Late fees", "mode": "off", "html": None,
+                "blocks": self.BLOCKS,
+            }
+
+    def test_a_link_reads_only_the_answers_it_shares(self, shown, flask_app):
+        _conv, visual_id, later, share = shown
+        assert self._get(flask_app, visual_id, query={"share_token": share}).status_code == 200
+        assert self._get(flask_app, later, query={"share_token": share}).status_code == 403
+
+    def test_someone_the_chat_is_shared_with_reads_it(self, shown, _patch_db, flask_app):
+        conv_id, visual_id, _later, _share = shown
+        ConversationsRepository(_patch_db).add_shared_user(conv_id, SHARED_USER)
+        assert self._get(flask_app, visual_id, token={"sub": SHARED_USER}).status_code == 200
+
+    def test_nobody_else_does(self, shown, flask_app):
+        _conv, visual_id, _later, _share = shown
+        links = ({"query": {"share_token": token}} for token in (str(uuid.uuid4()), "no-link"))
+        for reader in ({"token": {"sub": STRANGER}}, {}, *links):
+            resp = self._get(flask_app, visual_id, **reader)
+            assert (resp.status_code, resp.json) == (403, {"success": False, "message": "Forbidden"})
+
+    def test_it_goes_with_its_link_and_with_its_chat(self, shown, _patch_db, flask_app, token_owner):
+        conv_id, visual_id, _later, share = shown
+        SharedConversationsRepository(_patch_db).delete(share)
+        assert self._get(flask_app, visual_id, query={"share_token": share}).status_code == 403
+        ConversationsRepository(_patch_db).delete(conv_id, OWNER)
+        assert self._get(flask_app, visual_id, token=token_owner).status_code == 404
+
+    def test_what_is_no_visual_is_not_found(self, shown, _patch_db, flask_app, token_owner):
+        file = _make_artifact(_patch_db, conversation_id=shown[0])
+        for visual_id in (str(file["id"]), str(uuid.uuid4()), "not-an-id"):
+            resp = self._get(flask_app, visual_id, token=token_owner)
+            assert (resp.status_code, resp.json) == (404, {"success": False, "message": "Visual not found"})
+
+    def test_the_artifact_routes_do_not_know_it(self, shown, flask_app, token_owner):
+        from docsgpt.api.user.artifacts.routes import GetArtifact, GetArtifactVersion, ListArtifacts
+
+        conv_id, visual_id, _later, share = shown
+        for reader in ({"token": token_owner}, {"query": {"share_token": share}}):
+            assert _call(flask_app, GetArtifact, visual_id, **reader).status_code == 404
+            assert _call(flask_app, GetArtifactVersion, visual_id, 1, **reader).status_code == 404
+            assert _call(flask_app, GetArtifact, visual_id, method="delete", **reader).status_code == 404
+            assert _download(visual_id, **reader).status_code == 404
+        for query in ({"conversation_id": conv_id}, {}):
+            assert _call(flask_app, ListArtifacts, token=token_owner, query=query).json["artifacts"] == []
+
+    def test_an_agent_key_reads_it_with_its_chat(self, _patch_db, monkeypatch):
+        """Through the real app: its login hook would refuse the key as an invalid session."""
+        from docsgpt.app import app
+
+        agent = _make_agent(_patch_db, key=AGENT_KEY)
+        conv_id = str(_make_agent_conversation(_patch_db, agent["id"])["id"])
+        visual_id = ArtifactsRepository(_patch_db).create_visual(
+            OWNER, conversation_id=conv_id, message_id=str(_make_message(_patch_db, conv_id)["id"]), title="t",
+            html=self.PAGE,
+        )
+        _wire_api_key(monkeypatch, _patch_db)
+        monkeypatch.setattr("docsgpt.app.handle_auth", lambda _request: {"error": "invalid_token"})
+        for query, status in (({"conversation_id": conv_id}, 200), ({}, 403)):
+            resp = app.test_client().get(f"/api/visuals/{visual_id}", headers=_bearer(), query_string=query)
+            assert resp.status_code == status

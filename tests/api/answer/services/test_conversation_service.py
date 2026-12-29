@@ -574,7 +574,8 @@ class TestFinalizeMessage:
         assert msgs[0]["thought"] == "thought"
         assert msgs[0]["sources"][0]["text"] == "src"
         assert msgs[0]["tool_calls"][0]["result_full"] == "pdfgarbage"
-        assert msgs[0]["metadata"] == {"key": "val"}
+        assert msgs[0]["metadata"]["key"] == "val"
+        assert not any("\x00" in key for key in msgs[0]["metadata"])
 
     def test_finalizes_failed_records_error(self, pg_conn):
         from docsgpt.api.answer.services.conversation_service import (

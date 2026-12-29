@@ -11,12 +11,12 @@ them over.
 from __future__ import annotations
 
 import logging
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from typing import Any, Optional
 
-from flask import jsonify, make_response, request
+from flask import Response, jsonify, make_response, request
 from flask_restx import Resource
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from docsgpt.connectors.catalog import connector_key_for_row
 from docsgpt.core.settings import settings
@@ -60,7 +60,7 @@ def period_bounds(period: str, now: Optional[datetime] = None) -> tuple[datetime
 
     Args:
         period: ``current`` or ``previous``.
-        now: Reference instant, for tests.
+        now: Reference instant for the quota window.
 
     Returns:
         ``(start, end)``, end exclusive.
@@ -254,26 +254,46 @@ def paused_items(conn, team_id: str) -> list[dict]:
     return items
 
 
-def team_usage_body(conn, team_id: str, period: str) -> dict:
+def team_usage_body(
+    conn: Connection,
+    team_id: str,
+    period: str,
+    *,
+    person_offset: int = 0,
+    agent_offset: int = 0,
+    as_of: Optional[datetime] = None,
+) -> dict:
     """The Usage tab's body for one period.
 
     Args:
         conn: Open connection.
         team_id: The team.
         period: ``current`` or ``previous``.
+        person_offset: People skipped before ``by_person``, by cost then tokens (the next page's start).
+        agent_offset: Agents skipped before ``by_agent``, in the same order.
+        as_of: Exclusive spending cutoff from the first page, or None for a fresh report.
 
     Returns:
-        ``{success, period {kind, start, end, current}, totals {tokens, cost, people}, split {chats, runs},
-        by_person [{user_id, label, role, tokens, cost}], by_agent [{agent_id, name, tokens, cost, requests,
-        people, limit_on, published, moved_out, shared_from}], paused [...]}``. ``role`` is None for someone
+        ``{success, as_of, period {kind, start, end, current}, totals {tokens, cost, people}, split {chats, runs},
+        by_person [{user_id, label, role, tokens, cost}], by_person_total, by_agent [{agent_id, name, tokens,
+        cost, requests, people, limit_on, published, moved_out, shared_from}], by_agent_total, paused [...]}``.
+        Each list holds at most ``LIST_LIMIT`` rows from its offset; ``by_person_total`` and ``by_agent_total``
+        count all of its rows. ``role`` is None for someone
         no longer in the team; ``name`` None for an agent that can't be read or has moved out; ``published``
         is ``{paid_by}`` while the team's agent has outside access on, else None; ``moved_out`` is True for
         an agent the team no longer owns, whose spend here stays but whose name, owner and payer now are
         someone else's. ``shared_from`` (``{team_id, name}``) marks another team's agent shared with this
         team, whose members' chats count here: named, never moved out, its payer and limit not shown.
     """
-    start, end = period_bounds(period)
-    usage = TokenUsageRepository(conn).team_usage(team_id, start, end, limit=LIST_LIMIT)
+    now = datetime.now(timezone.utc)
+    start, end = period_bounds(period, now)
+    # Keep the calendar window visible, but exclude later spend from all aggregates and both rankings.
+    cutoff = min(end, now)
+    if as_of is not None:
+        cutoff = min(cutoff, as_of)
+    usage = TokenUsageRepository(conn).team_usage(
+        team_id, start, cutoff, limit=LIST_LIMIT, person_offset=person_offset, agent_offset=agent_offset
+    )
     people = {row["user_id"] for row in usage["by_person"]}
     found = _agents(conn, [row["agent_id"] for row in usage["by_agent"]])
     principal = principal_id(team_id)
@@ -320,6 +340,7 @@ def team_usage_body(conn, team_id: str, period: str) -> dict:
         })
     return {
         "success": True,
+        "as_of": cutoff.isoformat(),
         "period": {
             "kind": settings.QUOTA_PERIOD,
             "start": start.isoformat(),
@@ -329,21 +350,74 @@ def team_usage_body(conn, team_id: str, period: str) -> dict:
         "totals": usage["totals"],
         "split": usage["split"],
         "by_person": by_person,
+        "by_person_total": usage["totals"]["people"],
         "by_agent": by_agent,
+        "by_agent_total": usage["agents"],
         "paused": paused_items(conn, team_id),
     }
 
 
+#: The largest list offset accepted: far past any list, and inside Postgres' bigint OFFSET.
+MAX_OFFSET = 2**31 - 1
+
+
+def _offset(raw: Optional[str]) -> Optional[int]:
+    """A list offset from the query string.
+
+    Args:
+        raw: The query value, if any.
+
+    Returns:
+        0 when absent, None when not a whole number from 0 to ``MAX_OFFSET``.
+    """
+    if raw is None or raw == "":
+        return 0
+    if not (raw.isascii() and raw.isdigit()):
+        return None
+    # Read the digits past any leading zeros: int() refuses over 4300 digits, zeros included.
+    digits = raw.lstrip("0") or "0"
+    if len(digits) > len(str(MAX_OFFSET)):
+        return None
+    value = int(digits)
+    return value if value <= MAX_OFFSET else None
+
+
+def _parse_as_of(raw: str) -> Optional[datetime]:
+    """Read the spending cutoff sent back with a page request.
+
+    Args:
+        raw: The ``as_of`` query parameter.
+
+    Returns:
+        The instant in UTC, or None for an invalid timestamp or a missing time zone.
+    """
+    try:
+        cutoff = datetime.fromisoformat(raw)
+        return cutoff.astimezone(timezone.utc) if cutoff.tzinfo is not None else None
+    except (ValueError, OverflowError):
+        return None
+
+
 @teams_ns.route("/teams/<string:team_id>/usage")
 class TeamUsage(Resource):
-    def get(self, team_id):
+    def get(self, team_id: str) -> Response:
         """What the team workspace spent this period (``?period=previous`` for the one before).
 
         The team's Owner and Admins only: 403 ``workspace_role_required``
         below Admin, 404 outside the team. Lists hold at most 200 rows, by
-        cost then tokens. See :func:`team_usage_body` for the shape.
+        cost then tokens, from ``?by_person_offset=`` and ``?by_agent_offset=``
+        (0 by default), with each list's full count beside it. Pass the first
+        response's ``as_of`` timestamp on later pages of either list to exclude
+        newer spending. Omit it to refresh the report.
+
+        Args:
+            team_id: The team whose usage to report.
+
+        Returns:
+            The report from :func:`team_usage_body`, or an error response.
         """
         period = request.args.get("period") or "current"
+        offsets = {name: _offset(request.args.get(name)) for name in ("by_person_offset", "by_agent_offset")}
         try:
             with db_readonly() as conn:
                 refusal = team_admin_refusal(conn, _current_user(), team_id)
@@ -356,7 +430,35 @@ class TeamUsage(Resource):
                         ),
                         400,
                     )
-                body = team_usage_body(conn, team_id, period)
+                if None in offsets.values():
+                    return make_response(
+                        jsonify(
+                            {
+                                "success": False,
+                                "error": "invalid_offset",
+                                "message": f"by_person_offset and by_agent_offset are whole numbers from 0 to "
+                                           f"{MAX_OFFSET}",
+                            }
+                        ),
+                        400,
+                    )
+                as_of = None
+                if "as_of" in request.args:
+                    as_of = _parse_as_of(request.args["as_of"])
+                    if as_of is None:
+                        return make_response(
+                            jsonify({
+                                "success": False,
+                                "error": "invalid_as_of",
+                                "message": "as_of must be an ISO 8601 timestamp with a time zone",
+                            }),
+                            400,
+                        )
+                body = team_usage_body(
+                    conn, team_id, period,
+                    person_offset=offsets["by_person_offset"], agent_offset=offsets["by_agent_offset"],
+                    as_of=as_of,
+                )
             return make_response(jsonify(body), 200)
         except Exception as err:
             logger.error("Team usage failed: %s", err, exc_info=True)

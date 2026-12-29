@@ -10,6 +10,8 @@ GENERIC_ERROR_MESSAGE = "Please try again later. We apologize for any inconvenie
 
 CONTEXT_LENGTH_EXCEEDED = "context_length_exceeded"
 IMAGE_UNREADABLE = "image_unreadable"
+MODEL_LIMIT = "model_limit"
+MODEL_UNAVAILABLE = "model_unavailable"
 NO_ANSWER = "no_answer"
 SERVER_ERROR = "server_error"
 
@@ -170,7 +172,8 @@ def user_facing_error(
 
     A turn that did not fit the model's window says how big it was, when that
     is known, and what to do; a turn a limit stopped says which limit
-    (:func:`run_limit_error`). Others get the generic message. The
+    (:func:`run_limit_error`); one the model's provider refused with a 429 says
+    that the model is at its limit. Others get the generic message. The
     exception's own text is never used, since provider errors can echo the
     request (a rejected file part comes back as its base64 payload).
 
@@ -188,6 +191,7 @@ def user_facing_error(
     from docsgpt.core.run_budget import is_budget_exhausted
 
     from docsgpt.llm.deadlines import StreamNoAnswerError
+    from docsgpt.llm.llm_creator import ModelNotAvailableError
     from docsgpt.quotas.run_limits import RunLimitReached
 
     # Ahead of the time limit: a stop by a limit also escapes recovery, but says why.
@@ -195,6 +199,12 @@ def user_facing_error(
         return run_limit_error(error)
     if is_budget_exhausted(error):
         return UserFacingError("time_limit", "Stopped: time limit.")
+    if isinstance(error, ModelNotAvailableError):
+        return UserFacingError(
+            MODEL_UNAVAILABLE,
+            "No usable model is selected. Choose an available model or ask an administrator to check the "
+            "agent and default model settings.",
+        )
     if isinstance(error, StreamNoAnswerError):
         return UserFacingError(
             NO_ANSWER,
@@ -205,6 +215,10 @@ def user_facing_error(
     if not is_context_length_error(error) and is_image_rejection_error(error):
         return _rejected_image_error(image_names or ())
     if not is_context_length_error(error):
+        if http_status(error) == 429:
+            return UserFacingError(
+                MODEL_LIMIT, "The model has reached its usage limit. Try again later, or choose another model."
+            )
         return UserFacingError(SERVER_ERROR, GENERIC_ERROR_MESSAGE)
     params: Dict[str, Any] = {}
     if isinstance(error, ContextOverflowError) and error.needed_tokens and error.available_tokens:

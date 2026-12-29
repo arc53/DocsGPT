@@ -107,6 +107,38 @@ describe('WorkflowMiniMap', () => {
     expect(r.waiting.textContent).toContain('activity.history.status.waiting');
   });
 
+  it('uses the builder’s localized model names, including hosted aliases', () => {
+    const modelNames = {
+      alias: 'Reports / EU (hosted DocsGPT)',
+      'local-model': 'Office model',
+    };
+    const models = ['docsgpt-local', 'alias', 'local-model'];
+    act(() => {
+      root.render(
+        <WorkflowMiniMap
+          nodes={models.map((model_id, index) => ({
+            ...node(`Step ${index}`, 'agent', index),
+            data: { model_id },
+          }))}
+          modelNames={modelNames}
+          activeNodeId={null}
+          executionSteps={models.map((_, index) =>
+            step(`Step ${index}`, 'completed'),
+          )}
+        />,
+      );
+    });
+    // A saved hosted id stays labelled even after it leaves the catalogue.
+    expect(container.textContent).toContain(
+      'conversation.models.hostedDocsGPT',
+    );
+    expect(container.textContent).not.toContain('docsgpt-local');
+    for (const label of Object.values(modelNames)) {
+      expect(container.textContent).toContain(label);
+      expect(container.querySelector(`[title="${label}"]`)).not.toBeNull();
+    }
+  });
+
   it('keeps selection independent from failure', () => {
     const r = rows('broken');
     expect(tokens(r.broken)).toEqual(

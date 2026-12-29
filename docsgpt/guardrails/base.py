@@ -95,6 +95,7 @@ class GuardrailCheck(ABC):
     #: True when the check scores each item of an item stage (a retrieved
     #: document, an attached file) on its own, so ``block`` withholds that item.
     #: Such a check is left out of the whole-text pass over the joined items.
+    #: At ``attachment`` every check runs so, whatever this says.
     item_level: ClassVar[bool] = False
     #: Longest match this check can report, in characters. The streaming guard
     #: sizes its withhold window from this, so a check that under-declares it
@@ -134,9 +135,13 @@ class GuardrailCheck(ABC):
         """Inspect each item on its own; one outcome per item, in order. Must not raise.
 
         The default scans them one by one; a check that can score many texts
-        in one call overrides it.
+        in one call overrides it. An item without text (a photo nothing was
+        read from) is *not evaluated*: there was nothing to call clean.
         """
-        return [self.scan(text, stage, context) for text in texts]
+        return [
+            self.scan(text, stage, context) if text.strip() else CheckOutcome.not_evaluated("no text")
+            for text in texts
+        ]
 
     def settled(self, action: Action, verdict: ControlVerdict) -> None:
         """Called after ``scan`` with the verdict the engine reached; a no-op unless a check needs it.

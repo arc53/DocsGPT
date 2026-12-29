@@ -371,6 +371,27 @@ class TestCrossProcessInvalidation:
 
         fake_redis.incr.assert_called_once_with("byom:registry_version:user-1")
 
+    def test_dispatch_does_not_use_a_cached_model_disabled_by_another_worker(self, pg_conn, public_dns):
+        """A pause or scheduled run may outlive the account's right to use a model."""
+        from docsgpt.llm.llm_creator import LLMCreator, ModelNotAvailableError
+
+        repo = UserCustomModelsRepository(pg_conn)
+        model_id = repo.create(
+            user_id="owner", upstream_model_id="m", display_name="Model",
+            base_url="https://api.mistral.ai/v1", api_key_plaintext="key",
+        )["id"]
+        with (
+            patch("docsgpt.storage.db.session.db_readonly", lambda: _yield(pg_conn)),
+            patch("docsgpt.llm.openai.OpenAI") as client,
+        ):
+            assert ModelRegistry().get_model(model_id, user_id="owner").enabled
+            repo.update(model_id, "owner", {"enabled": False})
+            with pytest.raises(ModelNotAvailableError):
+                LLMCreator.create_llm(
+                    "docsgpt", None, None, {"sub": "caller"}, model_id=model_id, model_user_id="owner"
+                )
+            client.assert_not_called()
+
     def test_peer_reloads_when_redis_version_changes(self, pg_conn):
         """Two-process simulation. Peer loads at version=0; another
         process's CRUD bumps the version and updates Postgres; peer's

@@ -34,7 +34,7 @@ logger = logging.getLogger(__name__)
 
 # Bumped whenever the line format changes, so cached line text from an
 # older format is never served.
-FORMAT_VERSION = 1
+FORMAT_VERSION = 2  # Pre-check OCR results may have silently dropped a requested language.
 
 CELL_SEPARATOR = " | "
 

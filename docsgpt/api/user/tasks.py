@@ -228,11 +228,13 @@ def ingest_remote(
 @with_idempotency(
     task_name="reingest_source_task", on_poison=_emit_ingest_poison_event,
 )
-def reingest_source_task(self, source_id, user, idempotency_key=None, actor_id=None):
+def reingest_source_task(self, source_id, user, idempotency_key=None, actor_id=None, store_rebuild=None):
     """Re-ingest a source's stored files; ``actor_id`` (a team editor who asked) hears its events too."""
     from docsgpt.worker import reingest_source_worker
 
-    return reingest_source_worker(self, source_id, user, actor_id=actor_id)
+    return reingest_source_worker(
+        self, source_id, user, actor_id=actor_id, **({"store_rebuild": store_rebuild} if store_rebuild else {}),
+    )
 
 
 @celery.task(**DURABLE_TASK)
@@ -388,6 +390,7 @@ def sync_source(
     idempotency_key=None,
     lock_wait_seconds=None,
     notify_skip=True,
+    store_rebuild=None,
 ):
     """Sync one source; ``actor_id`` (a team editor who asked) hears its events too.
 
@@ -406,6 +409,7 @@ def sync_source(
         connection_id=connection_id,
         actor_id=actor_id,
         notify_skip=notify_skip,
+        **({"store_rebuild": store_rebuild} if store_rebuild else {}),
         **({"lock_wait_seconds": lock_wait_seconds} if lock_wait_seconds is not None else {}),
     )
     return resp
@@ -629,6 +633,7 @@ def ingest_connector_task(
     actor_id=None,
     folder_id=None,
     retry_failed=None,
+    store_rebuild=None,
 ):
     """Ingest or sync a connector source; a new source keeps ``sync_frequency`` (``None`` is "never").
 
@@ -658,6 +663,7 @@ def ingest_connector_task(
         idempotency_key=idempotency_key,
         source_id=source_id,
         actor_id=actor_id,
+        **({"store_rebuild": store_rebuild} if store_rebuild else {}),
         **(
             {"retry_failed": True if retry_failed is None else bool(retry_failed)}
             if operation_mode == "sync" else {}
@@ -1143,49 +1149,32 @@ def cleanup_pending_tool_state(self):
         PendingToolStateRepository,
     )
 
-    engine = get_engine()
-    with engine.begin() as conn:
+    from docsgpt.api.answer.services import continuation_service
+    from docsgpt.background.wake import schedule_pending
+
+    retired = []
+    with get_engine().begin() as conn:
         repo = PendingToolStateRepository(conn)
         reverted = repo.revert_stale_resuming(grace_seconds=600)
-        cleared = repo.cleanup_expired()
-
-    # Reaping the resumable state retires the turn that waited on it: its
-    # message keeps what it did, with the calls it waited on as never run,
-    # and the awaiting-approval prompt is revoked. Without a clearing event
-    # the durable ``tool.approval.required`` envelope replays on reconnect
-    # and the UI toast lingers for a conversation that can no longer be
-    # resumed.
-    from docsgpt.api.answer.services import continuation_service
-
-    for row in cleared:
-        user_id = row.get("user_id")
-        conversation_id = row.get("conversation_id")
-        if not user_id or not conversation_id:
-            continue
-        agent_config = row.get("agent_config") or {}
-        reserved_message_id = (
-            agent_config.get("reserved_message_id")
-            if isinstance(agent_config, dict)
-            else None
-        )
-        if reserved_message_id:
+        for row in repo.lock_for_retirement():
+            reason = "interrupted" if row["status"] == "resuming" else continuation_service.RETIRED_EXPIRED
+            conversation_id, user = str(row["conversation_id"]), str(row["user_id"])
+            # Keep the only surviving copy of a partial answer if retirement
+            # fails. An unrelated pause can still settle on this sweep.
             try:
-                with engine.begin() as conn:
-                    continuation_service.retire_paused_message(
-                        conn, row, continuation_service.RETIRED_EXPIRED
-                    )
+                with conn.begin_nested():
+                    continuation_service.retire_paused_message(conn, row, reason)
+                    repo.delete_state(conversation_id, user)
             except Exception:
-                logger.exception(
-                    "Failed to retire expired continuation message %s",
-                    reserved_message_id,
-                )
-        continuation_service.publish_pause_retired(
-            str(user_id),
-            str(conversation_id),
-            str(reserved_message_id) if reserved_message_id else None,
-            continuation_service.RETIRED_EXPIRED,
-        )
-    return {"deleted": len(cleared), "reverted": reverted}
+                logger.exception("Failed to retire pause for conversation %s", conversation_id)
+                continue
+            message_id = (row["agent_config"] or {}).get("reserved_message_id")
+            retired.append((user, conversation_id, message_id, reason))
+
+    for user, conversation_id, message_id, reason in retired:
+        continuation_service.publish_pause_retired(user, conversation_id, message_id, reason)
+        schedule_pending(conversation_id)
+    return {"deleted": len(retired), "reverted": reverted}
 
 
 @celery.task(bind=True, acks_late=False)
@@ -1515,6 +1504,76 @@ def cleanup_traces(self):
     with engine.begin() as conn:
         deleted = RequestTracesRepository(conn).purge_older_than(ttl_days)
     return {"deleted": deleted, "ttl_days": ttl_days}
+
+
+#: Rows one request-log purge statement deletes. ``user_logs`` has no index on
+#: ``timestamp`` alone and its rows carry large JSONB, so one unbatched DELETE
+#: of a backlog runs into the engine's 30 s ``statement_timeout``.
+_REQUEST_LOGS_PURGE_BATCH = 2_000
+
+#: Batches per table per run, so turning retention on over a years-long
+#: backlog cannot hold a worker for hours; the next daily run carries on.
+_REQUEST_LOGS_PURGE_MAX_BATCHES = 250
+
+
+@celery.task(bind=True, acks_late=False)
+def cleanup_request_logs(self) -> dict:
+    """Delete ``user_logs`` and ``stack_logs`` rows older than ``REQUEST_LOGS_RETENTION_DAYS``.
+
+    Off by default (0 keeps every row). ``token_usage`` and ``tool_call_attempts`` are left alone: quotas, admin
+    reports, stored MCP App views and resumed tool calls read them.
+
+    Each table is purged in batches of ``_REQUEST_LOGS_PURGE_BATCH`` rows, one transaction per batch, up to
+    ``_REQUEST_LOGS_PURGE_MAX_BATCHES`` a run. A failed batch keeps the batches before it and does not stop the
+    other table.
+
+    Returns:
+        The rows deleted per table and the window (with ``failed`` naming any table that raised), or why nothing
+        ran.
+    """
+    from docsgpt.core.settings import settings
+    if not settings.POSTGRES_URI:
+        return {"deleted": 0, "skipped": "POSTGRES_URI not set"}
+    ttl_days = int(settings.REQUEST_LOGS_RETENTION_DAYS)
+    if ttl_days <= 0:
+        return {"deleted": 0, "skipped": "REQUEST_LOGS_RETENTION_DAYS is 0 (keep)"}
+
+    from docsgpt.storage.db.engine import get_engine
+    from docsgpt.storage.db.repositories.stack_logs import StackLogsRepository
+    from docsgpt.storage.db.repositories.user_logs import UserLogsRepository
+
+    engine = get_engine()
+    batch = _REQUEST_LOGS_PURGE_BATCH
+    deleted: Dict[str, int] = {}
+    failed: List[str] = []
+    capped: List[str] = []
+    for table, repo_cls in (("user_logs", UserLogsRepository), ("stack_logs", StackLogsRepository)):
+        deleted[table] = 0
+        try:
+            for _ in range(_REQUEST_LOGS_PURGE_MAX_BATCHES):
+                with engine.begin() as conn:
+                    count = repo_cls(conn).purge_older_than(ttl_days, limit=batch)
+                deleted[table] += count
+                if count < batch:
+                    break
+            else:
+                capped.append(table)
+        except Exception:
+            logger.warning(
+                "request-logs retention: purging %s failed after %d rows", table, deleted[table], exc_info=True
+            )
+            failed.append(table)
+    logger.info(
+        "request-logs retention: deleted %d user_logs and %d stack_logs rows older than %d days%s",
+        deleted["user_logs"],
+        deleted["stack_logs"],
+        ttl_days,
+        f"; the run cap stopped {', '.join(capped)}, the next run continues" if capped else "",
+    )
+    result: Dict[str, Any] = {"deleted": deleted, "ttl_days": ttl_days}
+    if failed:
+        result["failed"] = failed
+    return result
 
 
 @celery.task(bind=True, acks_late=False)

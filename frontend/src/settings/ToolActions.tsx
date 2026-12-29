@@ -1,4 +1,5 @@
 import { ACTIONS } from '@/components/ui/actions';
+import { StatusTag } from '@/components/ui/status-mark';
 import { ChevronRight } from 'lucide-react';
 import { useId, useState, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -49,6 +50,7 @@ function ActionRow({
   open,
   onToggle,
   controls,
+  needsValue,
   children,
 }: {
   action: ToolAction;
@@ -56,8 +58,10 @@ function ActionRow({
   open: boolean;
   onToggle: () => void;
   controls: ReactNode;
+  needsValue: boolean;
   children: ReactNode;
 }) {
+  const { t } = useTranslation();
   const bodyId = useId();
   return (
     <div className="border-border @container w-full min-w-0 rounded-xl border">
@@ -105,6 +109,14 @@ function ActionRow({
                 <InjectionFlagBadge />
               </span>
             )}
+            {needsValue && (
+              <span className="max-w-full [&_span]:whitespace-normal">
+                <StatusTag
+                  level="warning"
+                  label={t('settings.tools.needsValue')}
+                />
+              </span>
+            )}
             {action.description && (
               <span
                 className="text-muted-foreground line-clamp-2 text-sm wrap-anywhere"
@@ -133,12 +145,15 @@ export default function ToolActions<
   canEdit,
   onPermission,
   onDelete,
+  needsValue,
   children,
 }: {
   items: { key: Key; action: A }[];
   canEdit: boolean;
   onPermission: (keys: Key[], permission: ActionPermission) => void;
   onDelete?: (key: Key) => void;
+  /** Whether to tag an action "Needs a value": a value it must send is empty. */
+  needsValue?: (action: A) => boolean;
   children: (action: A, key: Key) => ReactNode;
 }) {
   const { t } = useTranslation();
@@ -209,6 +224,7 @@ export default function ToolActions<
                   rawName={typeof key === 'string' ? key : action.name}
                   open={expanded.has(key)}
                   onToggle={() => toggle(key)}
+                  needsValue={needsValue?.(action) ?? false}
                   controls={
                     (individual || (canEdit && onDelete)) && (
                       <div className="flex flex-wrap items-center justify-between gap-2 pl-7 @lg:pl-0">

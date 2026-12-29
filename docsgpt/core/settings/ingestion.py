@@ -297,10 +297,14 @@ class IngestionSettings(SettingsGroup):
     INGEST_EXCLUDE_TYPES: Annotated[list[str], NoDecode, EnvList(none_is_empty=True)] = Field(
         default=_EXCLUDED_TYPES,
         description=(
-            "File types a connector source leaves out before download, as a JSON list or comma-separated "
+            "File types a connector source leaves out, as a JSON list or comma-separated "
             "entries: a MIME family (video/*), a MIME type (application/zip) or an extension (.exe). The default "
             "covers video, audio, archives (a connector never unpacks one), executables and disk images. A "
-            "matching file is counted under excluded_type, not as a failure, and no sync retries it. none (or "
+            "matching file is counted under excluded_type. S3 checks the extension before downloading and the "
+            "MIME type on the response, except for types S3 clients often guess wrongly: .ts stored as "
+            "video/mp2t, and .docx, .xlsx or .pptx stored as application/zip, are read even when the MIME type "
+            "is on the list. To leave those files out, list the extension. A skipped S3 replacement leaves its "
+            "previous copy searchable. none (or "
             "[]) leaves the choice to each connector's own list of readable types; an empty value keeps the "
             "default."
         ),
@@ -309,11 +313,11 @@ class IngestionSettings(SettingsGroup):
         default=50 * 1024 * 1024,
         ge=0,
         description=(
-            "Largest file a connector source downloads, by the size its provider lists. A bigger one is left "
-            "out before download and counted under file_too_big, not as a failure, and no sync retries it "
-            "until it shrinks. A file with no listed download size is never skipped by size: a Confluence "
-            "page, and a native Google Doc, Sheet or Slides file (Drive lists its storage size, not the size of "
-            "the export that is downloaded). Uploads have their own cap, UPLOAD_MAX_FILE_BYTES. 0 disables."
+            "Largest file a connector source downloads, in bytes. A file listed over the limit is skipped "
+            "before download and counted under file_too_big. S3 also checks the response length and the bytes "
+            "read, even without a listed size. A skipped S3 replacement leaves its previous copy searchable. "
+            "A Confluence page or native Google Doc, Sheet or Slides export has no listed download size and "
+            "is not filtered by size. Uploads have their own cap, UPLOAD_MAX_FILE_BYTES. 0 disables."
         ),
     )
     INGEST_PREFLIGHT_MARGIN: float = Field(

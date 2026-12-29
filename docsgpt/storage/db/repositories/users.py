@@ -28,6 +28,7 @@ from uuid import UUID
 
 from sqlalchemy import Connection, text
 
+from docsgpt.storage.db import request_memo
 from docsgpt.storage.db.base_repository import row_to_dict
 from docsgpt.workspaces.principal import is_principal_id, principal_id, team_of_principal
 
@@ -61,12 +62,15 @@ class UsersRepository:
         Returns:
             The row, with ``kind`` (``user``, ``team`` or ``system``), or ``None``.
         """
-        result = self._conn.execute(
-            text("SELECT * FROM users WHERE user_id = :user_id"),
-            {"user_id": user_id},
-        )
-        row = result.fetchone()
-        return row_to_dict(row) if row is not None else None
+        def load() -> Optional[dict]:
+            result = self._conn.execute(
+                text("SELECT * FROM users WHERE user_id = :user_id"),
+                {"user_id": user_id},
+            )
+            row = result.fetchone()
+            return row_to_dict(row) if row is not None else None
+
+        return request_memo.memoized("users", f"get:{user_id}", load)
 
     def team_principal(self, team_id: str) -> Optional[dict]:
         """The principal row of a team (the ``users`` row that owns its items), or ``None``.
@@ -84,6 +88,7 @@ class UsersRepository:
         row = self.get(user_id)
         return row if row is not None and row.get("kind") == "team" else None
 
+    @request_memo.writes("users")
     def create_team_principal(self, team_id: str) -> dict:
         """Insert a team's principal row if it is missing, and return it.
 
@@ -112,6 +117,7 @@ class UsersRepository:
     # ------------------------------------------------------------------
     # Upsert
     # ------------------------------------------------------------------
+    @request_memo.writes("users")
     def upsert(self, user_id: str, email: Optional[str] = None) -> dict:
         """Ensure a row exists for ``user_id`` and return it.
 
@@ -155,6 +161,7 @@ class UsersRepository:
         )
         return row_to_dict(result.fetchone())
 
+    @request_memo.writes("users")
     def set_email(self, user_id: str, email: Optional[str]) -> None:
         """Set a user's email when provided (targeted update, no full upsert).
 
@@ -269,6 +276,7 @@ class UsersRepository:
     # ------------------------------------------------------------------
     # Combined removal — called when an agent is hard-deleted
     # ------------------------------------------------------------------
+    @request_memo.writes("users")
     def remove_agent_from_all(self, user_id: str, agent_id: str) -> None:
         """Remove ``agent_id`` from BOTH pinned and shared_with_me atomically.
 
@@ -315,6 +323,7 @@ class UsersRepository:
             {"user_id": user_id, "agent_id": agent_id},
         )
 
+    @request_memo.writes("users")
     def set_default_tool_enabled(
         self, user_id: str, tool_name: str, enabled: bool
     ) -> None:
@@ -376,6 +385,7 @@ class UsersRepository:
                 {"user_id": user_id, "tool_name": tool_name},
             )
 
+    @request_memo.writes("users")
     def set_chat_prompt_id(self, user_id: str, prompt_id: str, only_if_unset: bool = False) -> bool:
         """Store the prompt the user's chats use in ``tool_preferences.chat_prompt_id``.
 
@@ -419,6 +429,7 @@ class UsersRepository:
         )
         return result.rowcount > 0
 
+    @request_memo.writes("users")
     def set_task_model_id(self, user_id: str, model_id: Optional[str]) -> None:
         """Store the model the user's DocsGPT jobs run on in ``tool_preferences.task_model_id``.
 
@@ -451,6 +462,7 @@ class UsersRepository:
     # ------------------------------------------------------------------
     # SCIM provisioning
     # ------------------------------------------------------------------
+    @request_memo.writes("users")
     def create(self, user_id: str, active: bool = True) -> Optional[dict]:
         """Insert a new user row; ``None`` means a user with that id already exists.
 
@@ -499,6 +511,7 @@ class UsersRepository:
         row = result.fetchone()
         return row_to_dict(row) if row is not None else None
 
+    @request_memo.writes("users")
     def set_active(self, pk: str, active: bool) -> Optional[dict]:
         """Set ``active`` on the person row with primary-key ``id`` and return the updated row.
 
@@ -597,6 +610,7 @@ class UsersRepository:
     # ------------------------------------------------------------------
     # Private helpers
     # ------------------------------------------------------------------
+    @request_memo.writes("users")
     def _append_to_jsonb_array(self, user_id: str, key: str, agent_id: str) -> None:
         """Idempotent append of ``agent_id`` to ``agent_preferences.<key>``.
 
@@ -631,6 +645,7 @@ class UsersRepository:
             {"user_id": user_id, "agent_id": agent_id},
         )
 
+    @request_memo.writes("users")
     def _remove_from_jsonb_array(
         self, user_id: str, key: str, agent_ids: list[str]
     ) -> None:

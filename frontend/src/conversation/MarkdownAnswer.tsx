@@ -298,9 +298,7 @@ export default function MarkdownAnswer({
               ))}
             </div>
           ) : (
-            <div className="my-4 w-full min-w-full">
-              <MermaidRenderer code={group.content} isLoading={isStreaming} />
-            </div>
+            <MermaidRenderer code={group.content} />
           )}
         </Fragment>
       ))}

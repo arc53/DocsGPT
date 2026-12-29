@@ -24,6 +24,12 @@ const byteByByte = (body: string) => {
 const frames = (...events: object[]) =>
   events.map((event) => `data: ${JSON.stringify(event)}\n\n`).join('');
 
+/** The same events as ``/stream`` frames them, a keepalive in between. */
+const streamFrames = (...events: object[]) =>
+  events
+    .map((event, id) => `id: ${id}\ndata: ${JSON.stringify(event)}\n\n`)
+    .join(': keepalive\n\n');
+
 afterEach(() => {
   vi.restoreAllMocks();
 });
@@ -50,24 +56,23 @@ describe('streams split inside a multibyte character', () => {
 
   it('keeps the text of a shared conversation answer', async () => {
     vi.spyOn(conversationService, 'answerStream').mockResolvedValue(
-      byteByByte(frames({ type: 'answer', answer: TEXT }, { type: 'end' })),
+      byteByByte(
+        streamFrames({ type: 'answer', answer: TEXT }, { type: 'end' }),
+      ),
     );
     const received: Record<string, unknown>[] = [];
-    const failed = vi.fn();
-    handleFetchSharedAnswerStreaming(
+    await handleFetchSharedAnswerStreaming(
       'hi',
       new AbortController().signal,
       'share-key',
-      [],
+      'share-1',
+      null,
       [],
       (event) => received.push(JSON.parse(event.data)),
-    ).catch(failed);
-    await vi.waitFor(() => {
-      expect(failed).not.toHaveBeenCalled();
-      expect(received).toEqual([
-        { type: 'answer', answer: TEXT },
-        { type: 'end' },
-      ]);
-    });
+    );
+    expect(received).toEqual([
+      { type: 'answer', answer: TEXT },
+      { type: 'end' },
+    ]);
   });
 });

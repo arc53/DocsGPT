@@ -81,7 +81,7 @@ class TestConfigureAgent:
     def test_null_columns_from_the_key_path_use_defaults(self):
         sp = StreamProcessor(request_data={"api_key": "share_key"}, decoded_token=None)
         sp._resolve_agent_id = MagicMock(return_value=None)
-        sp._get_agent_key = MagicMock(return_value=(None, False, None))
+        sp._get_agent_key = MagicMock(return_value=(None, False))
         # Bypass _agent_run_data: _configure_agent guards on its own.
         sp._get_data_from_api_key = MagicMock(return_value={**_row(), "_id": "a1", "user": "owner"})
         with patch(f"{SP}.settings") as mock_settings:

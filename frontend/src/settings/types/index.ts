@@ -198,6 +198,9 @@ export type ParameterGroupType = {
       value: string | number;
       filled_by_llm: boolean;
       required?: boolean;
+      // A credential the imported spec requires. `required` follows the
+      // "Filled by" switch; this keeps what the spec asked for.
+      spec_required?: boolean;
       // A saved secret header / query value: the server sends `value: ""`
       // and this flag; an empty value on save keeps the stored one.
       has_value?: boolean;
@@ -429,9 +432,16 @@ export type ConversationInsights = {
   totals: Record<string, InsightLabelTotals>;
   /**
    * Answer status, reaction and sentiment over the period of the same length
-   * before the window. Absent from an older server.
+   * before the window; null once that period starts before the labels the
+   * server keeps (`retention_days`), so there is no change to show. Absent
+   * from an older server.
    */
-  previous?: Record<string, InsightLabelTotals>;
+  previous?: Record<string, InsightLabelTotals> | null;
+  /**
+   * How many days labels are kept (`ANALYTICS_RETENTION_DAYS`): no window
+   * longer than this is offered. Absent from an older server.
+   */
+  retention_days?: number;
   /** Absent from an older server, whose series is in the filter's own unit. */
   bucket_unit?: InsightBucketUnit;
   series: InsightSeriesBucket[];
@@ -459,7 +469,11 @@ export type DocsGapRow = {
   rate: number;
   low: number;
   high: number;
-  previous_expected: number;
+  /**
+   * Expected gaps in the period of the same length before; null once that
+   * period starts before the labels the server keeps (`retention_days`).
+   */
+  previous_expected: number | null;
   examples: DocsGapExample[];
 };
 

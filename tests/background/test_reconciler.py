@@ -110,6 +110,8 @@ class TestCleanup:
 
 class TestRedeliver:
     def test_resumes_undelivered_results_and_stuck_wakes(self, bg_db, conversation, monkeypatch):
+        from unittest.mock import Mock
+
         from docsgpt.background import wake
 
         monkeypatch.setattr(jobs, "_deliver", lambda row: None)
@@ -128,9 +130,14 @@ class TestRedeliver:
         assert [w[0] for w in wakes] == ["pending"]
         assert scheduled == [conversation_id]
 
+        # A failed lookup when a pause ends must leave the queued result for the next sweep.
+        scheduled.clear()
+        with monkeypatch.context() as patch:
+            patch.setattr(wake, "db_readonly", Mock(side_effect=RuntimeError("database unavailable")))
+            wake.schedule_pending(conversation_id)
+        assert scheduled == []
         with bg_db.begin() as conn:
             conn.execute(text("UPDATE conversation_wakes SET created_at = now() - interval '10 minutes'"))
-        scheduled.clear()
         assert reconciler.sweep()["redelivered"] == 1
         assert scheduled == [conversation_id]
 

@@ -12,6 +12,7 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
 
 from docsgpt.api.events.routes import (
     _SSE_LINE_SPLIT,
@@ -388,3 +389,52 @@ class TestTopic:
         list(Topic("user:alice").subscribe(poll_timeout=0.01))
         pubsub.unsubscribe.assert_not_called()
         pubsub.close.assert_called_once()
+
+
+class TestTopicPublishAll:
+    def test_sends_every_payload_in_order_in_one_pipeline(self, monkeypatch):
+        redis = MagicMock()
+        monkeypatch.setattr("docsgpt.streaming.broadcast_channel.get_redis_instance", lambda: redis)
+        Topic("channel:x").publish_all(["a", "b"])
+        redis.pipeline.assert_called_once_with(transaction=False)
+        pipeline = redis.pipeline.return_value
+        assert [call.args for call in pipeline.publish.call_args_list] == [("channel:x", "a"), ("channel:x", "b")]
+        pipeline.execute.assert_called_once_with()
+
+    def test_nothing_to_send_touches_no_redis(self, monkeypatch):
+        accessor = MagicMock()
+        monkeypatch.setattr("docsgpt.streaming.broadcast_channel.get_redis_instance", accessor)
+        Topic("channel:x").publish_all([])
+        accessor.assert_not_called()
+
+    def test_never_raises(self, monkeypatch, caplog):
+        Topic("channel:x").publish_all(["a"])  # no Redis
+        redis = MagicMock()
+        redis.pipeline.return_value.execute.side_effect = RuntimeError("redis down")
+        monkeypatch.setattr("docsgpt.streaming.broadcast_channel.get_redis_instance", lambda: redis)
+        Topic("channel:x").publish_all(["a"])
+        assert "publish_all failed" in caplog.text
+
+    def test_a_failed_pipeline_falls_back_to_single_publishes(self, monkeypatch):
+        redis = MagicMock()
+        redis.pipeline.return_value.execute.side_effect = RuntimeError("connection reset")
+        redis.publish.side_effect = [RuntimeError("connection reset"), 1]
+        monkeypatch.setattr("docsgpt.streaming.broadcast_channel.get_redis_instance", lambda: redis)
+        Topic("channel:x").publish_all(["a", "b"])
+        assert [call.args for call in redis.publish.call_args_list] == [("channel:x", "a"), ("channel:x", "b")]
+
+    def test_a_soft_time_limit_goes_through(self, monkeypatch):
+        redis = MagicMock()
+        redis.pipeline.return_value.execute.side_effect = SoftTimeLimitExceeded()
+        monkeypatch.setattr("docsgpt.streaming.broadcast_channel.get_redis_instance", lambda: redis)
+        with pytest.raises(SoftTimeLimitExceeded):
+            Topic("channel:x").publish_all(["a"])
+
+    def test_a_soft_time_limit_ends_the_single_publishes(self, monkeypatch):
+        redis = MagicMock()
+        redis.pipeline.return_value.execute.side_effect = RuntimeError("connection reset")
+        redis.publish.side_effect = SoftTimeLimitExceeded()
+        monkeypatch.setattr("docsgpt.streaming.broadcast_channel.get_redis_instance", lambda: redis)
+        with pytest.raises(SoftTimeLimitExceeded):
+            Topic("channel:x").publish_all(["a", "b"])
+        redis.publish.assert_called_once_with("channel:x", "a")

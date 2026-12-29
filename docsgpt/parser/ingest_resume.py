@@ -29,22 +29,46 @@ def _chunk_text(doc: Any) -> str:
     return str(getattr(doc, "text", getattr(doc, "page_content", doc)) or "")
 
 
-def chunk_fingerprint(docs: Iterable[Any]) -> str:
-    """Hash a chunk set and the embeddings model, so a resume only continues the same work.
+# Only the digest is persisted. Include the configured destination so that,
+# for example, two Qdrant collections never share an unfinished checkpoint.
+_DESTINATION_FIELDS = {
+    "pgvector": ("PGVECTOR_CONNECTION_STRING", "POSTGRES_URI"),
+    "qdrant": (
+        "QDRANT_COLLECTION_NAME", "QDRANT_LOCATION", "QDRANT_URL", "QDRANT_HOST", "QDRANT_PATH",
+        "QDRANT_PORT", "QDRANT_GRPC_PORT", "QDRANT_PREFER_GRPC", "QDRANT_HTTPS", "QDRANT_PREFIX",
+    ),
+    "milvus": ("MILVUS_URI", "MILVUS_COLLECTION_NAME"),
+    "mongodb": ("MONGO_URI",),
+    "elasticsearch": ("ELASTIC_URL", "ELASTIC_CLOUD_ID", "ELASTIC_INDEX"),
+}
+
+
+def chunk_fingerprint(docs: Iterable[Any], *, index_id: Optional[str] = None) -> str:
+    """Bind a checkpoint to the ordered chunks, their documents, model and destination.
+
+    The same text can move to another file between attempts. Use the sync's
+    stable metadata so a rename resets the checkpoint but a new fetch time
+    does not.
 
     Args:
         docs: The chunks about to be embedded, in order.
+        index_id: The live or staging id used for writes.
 
     Returns:
-        A hex digest that changes when any chunk, their order or count, or
-        ``EMBEDDINGS_NAME`` changes.
+        A digest distinct from previous checkpoints that did not bind file identities.
     """
-    digest = hashlib.sha256()
-    digest.update(str(settings.EMBEDDINGS_NAME or "").encode())
+    from docsgpt.parser.incremental import stable_metadata
+
+    backend = settings.VECTOR_STORE
+    location = [getattr(settings, name) for name in _DESTINATION_FIELDS.get(backend, ())]
+    identity = ["ingest-v3", backend, location, index_id, settings.EMBEDDINGS_NAME]
+    digest = hashlib.sha256(json.dumps(identity, default=str).encode())
     for doc in docs:
         text = _chunk_text(doc).encode("utf-8", "surrogatepass")
-        digest.update(len(text).to_bytes(8, "big"))
-        digest.update(text)
+        metadata = stable_metadata(getattr(doc, "metadata", None))
+        for part in (text, json.dumps(metadata, sort_keys=True, default=str).encode()):
+            digest.update(len(part).to_bytes(8, "big"))
+            digest.update(part)
     return digest.hexdigest()
 
 

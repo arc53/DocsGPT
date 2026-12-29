@@ -51,6 +51,7 @@ import {
   toolCallTitle,
 } from '../utils/streamingStatusUtils';
 import AnswerFlow from './AnswerFlow';
+import AnswerBy from './AnswerBy';
 import ConnectToolCallBar from './ConnectToolCallBar';
 import ConnectorIcon from '../connectors/ConnectorIcon';
 import { connectorIconKey } from '../connectors/i18n';
@@ -70,6 +71,7 @@ import {
   FEEDBACK,
   MESSAGE_TYPE,
   ResearchState,
+  type SliderValue,
   WorkflowProgress,
 } from './conversationModels';
 import type { ChatRequestView } from '../personRequests/chatRequest';
@@ -84,6 +86,8 @@ import SourcesPanel from './SourcesPanel';
 import ToolCallCard from './ToolCallCard';
 import QuestionBlock from './QuestionBlock';
 import type { QuestionAction } from './questionCall';
+import SliderValues from './SliderValues';
+import type { EditConfirmation } from './useConfirmSkip';
 import { shownArguments, ToolCallsType } from './types';
 import { approveAllToolCalls, decideToolCall } from './conversationSlice';
 import { formatCount } from '../utils/dateTimeUtils';
@@ -95,6 +99,8 @@ import {
 } from './heldDecision';
 import type { AppDispatch } from '../store';
 import { useRunArtifacts } from './useRunArtifacts';
+import { hasVisual } from './visualCall';
+import { answerMarkdown, useReadVisual } from './visualPage';
 import { wikiWriteActionKey, wikiWritePath } from './wikiToolCall';
 
 const DisableSourceFE = envVar('VITE_DISABLE_SOURCE_FE') === 'true';
@@ -128,9 +134,11 @@ const ConversationBubble = forwardRef<
     personRequestMode?: 'chat' | 'outside';
     research?: ResearchState;
     retryBtn?: React.ReactElement;
+    /** What stopped an ANSWER half way, shown below the part that is there. */
+    error?: string;
     /**
-     * Why an ERROR turn failed, when the backend says. Its presence marks
-     * ``message`` as curated text for the user rather than a raw exception.
+     * Why the turn failed, when the backend says. Its presence marks the
+     * error as curated text for the user rather than a raw exception.
      */
     errorCode?: string;
     /**
@@ -140,14 +148,21 @@ const ConversationBubble = forwardRef<
     errorAction?: React.ReactNode;
     questionNumber?: number;
     isStreaming?: boolean;
+    /** The model is writing a visual right now. */
+    drawingVisual?: boolean;
     handleUpdatedQuestionSubmission?: (
       updatedquestion?: string,
       updated?: boolean,
       index?: number,
     ) => void;
-    filesAttached?: { id: string; fileName: string }[];
+    editConfirmation?: EditConfirmation;
+    filesAttached?: { id?: string; fileName: string }[];
+    /** The sliders of visuals that went with a question. */
+    sliderValues?: SliderValue[];
     /** A question may be edited (default); see ConversationMessages. */
     canEdit?: boolean;
+    /** A missing selection pauses editing without discarding an open draft. */
+    needsModel?: boolean;
     /**
      * Every artifact in the conversation, for resolving inline links. Refs
      * are conversation-scoped, so a link may point at an earlier turn's file.
@@ -190,13 +205,18 @@ const ConversationBubble = forwardRef<
     personRequestMode = 'chat',
     research,
     retryBtn,
+    error,
     errorCode,
     errorAction,
     questionNumber,
     isStreaming,
+    drawingVisual,
     handleUpdatedQuestionSubmission,
+    editConfirmation,
     filesAttached,
+    sliderValues,
     canEdit = true,
+    needsModel = false,
     conversationArtifacts,
     jobArtifacts,
     onOpenArtifact,
@@ -245,6 +265,8 @@ const ConversationBubble = forwardRef<
   const [isQuestionCollapsed, setIsQuestionCollapsed] = useState(true);
 
   const completedArtifacts = deriveArtifactChips(toolCalls, jobArtifacts);
+  const readVisual = useReadVisual();
+  const showsVisual = hasVisual(toolCalls);
   // Only a view that can open an artifact lists the run's (a shared chat
   // can't, and its reader may not own the run).
   const runArtifacts = useRunArtifacts(
@@ -267,7 +289,15 @@ const ConversationBubble = forwardRef<
     syncArtifactList?.(artifactListKey, artifactCards);
   }, [syncArtifactList, artifactListKey, artifactCards]);
 
-  useOutsideAlerter(editableQueryRef, () => setIsEditClicked(false), [], true);
+  useOutsideAlerter(
+    editableQueryRef,
+    () => {
+      // A click in the model picker or the skip dialog leaves the edit intact.
+      if (!needsModel && !editConfirmation?.open) setIsEditClicked(false);
+    },
+    [],
+    true,
+  );
 
   useEffect(() => {
     if (messageRef.current) {
@@ -276,15 +306,19 @@ const ConversationBubble = forwardRef<
     }
   }, [message]);
 
+  const canSubmitEdit =
+    canEdit &&
+    !needsModel &&
+    !!editInputBox.trim() &&
+    editInputBox.trim() !== (message ?? '').trim();
   const handleEditClick = () => {
-    if (
-      !canEdit ||
-      !editInputBox.trim() ||
-      editInputBox.trim() === (message ?? '').trim()
-    )
-      return;
-    setIsEditClicked(false);
-    handleUpdatedQuestionSubmission?.(editInputBox, true, questionNumber);
+    if (!canSubmitEdit) return;
+    const submit = () => {
+      setIsEditClicked(false);
+      handleUpdatedQuestionSubmission?.(editInputBox, true, questionNumber);
+    };
+    if (editConfirmation) editConfirmation.confirm(submit);
+    else submit();
   };
   // A workflow run that answered only with files: nothing to show until it
   // has one (or its list failed), once it has finished.
@@ -332,6 +366,9 @@ const ConversationBubble = forwardRef<
                 </div>
               ))}
             </div>
+          )}
+          {!!sliderValues?.length && (
+            <SliderValues values={sliderValues} className="mr-5 mb-4 ml-2" />
           )}
           <div ref={ref} className="flex flex-row-reverse justify-items-start">
             {!isEditClicked && (
@@ -382,6 +419,7 @@ const ConversationBubble = forwardRef<
                         label={t('conversation.edit.label')}
                         icon={ACTIONS.edit.icon}
                         variant="ghost-muted"
+                        disabled={needsModel}
                         onClick={() => {
                           setIsEditClicked(true);
                           setEditInputBox(message ?? '');
@@ -428,10 +466,7 @@ const ConversationBubble = forwardRef<
                   place="row"
                   type="button"
                   onClick={handleEditClick}
-                  disabled={
-                    !editInputBox.trim() ||
-                    editInputBox.trim() === (message ?? '').trim()
-                  }
+                  disabled={!canSubmitEdit}
                 >
                   {t('conversation.edit.update')}
                 </Button>
@@ -447,6 +482,7 @@ const ConversationBubble = forwardRef<
       type === 'ERROR' ||
       sources?.length === 0
     );
+    const failure = type === 'ERROR' ? message : error;
     bubble = (
       <div
         ref={ref}
@@ -616,48 +652,14 @@ const ConversationBubble = forwardRef<
             }
           />
         )}
-        {type === 'ERROR' ? (
-          message && (
-            // On the answer's ml-6 text column. Without a code the backend's
-            // error is often a raw provider exception, so it is mono detail
-            // under a readable title; a curated error (it has a code) is
-            // written for the user and reads as prose.
-            // An answer its user stopped is a note: nothing went wrong.
-            <div className="animate-in fade-in slide-in-from-bottom-1.5 mr-5 ml-6 self-stretch duration-260 ease-out motion-reduce:animate-none">
-              <Alert
-                variant={errorCode === 'stopped' ? 'info' : 'destructive'}
-                {...(errorCode === 'stopped' && { role: 'note' })}
-              >
-                <AlertTitle>
-                  {errorCode === 'stopped'
-                    ? t('conversation.stoppedTitle')
-                    : t('conversation.failedTitle')}
-                </AlertTitle>
-                <AlertDescription>
-                  {/* A div, not a <p>: the fix's busy spinner is a block
-                      element. leading-relaxed is what a <p> here gets. */}
-                  <div
-                    className={cn(
-                      'leading-relaxed wrap-break-word whitespace-pre-wrap',
-                      !errorCode && 'font-mono text-xs',
-                    )}
-                  >
-                    {message}
-                    {/* A fix (Add to Knowledge) is a link at the end of
-                        the message, in the Alert's colour. */}
-                    {errorAction && <> {errorAction}</>}
-                  </div>
-                </AlertDescription>
-              </Alert>
-            </div>
-          )
-        ) : (
+        {type === 'ANSWER' && (
           <AnswerFlow
             message={message}
             thought={thought}
             toolCalls={toolCalls}
             segments={segments}
             isStreaming={isStreaming}
+            drawingVisual={drawingVisual}
             // A citation pill jumps to a source card, so an answer whose
             // sources are not shown has nothing to cite.
             sourceCount={showSources ? (sources?.length ?? 0) : 0}
@@ -754,9 +756,50 @@ const ConversationBubble = forwardRef<
             className="mr-5 ml-6"
           />
         )}
+        {failure && (
+          // On the answer's ml-6 text column. Without a code the backend's
+          // error is often a raw provider exception, so it is mono detail
+          // under a readable title; a curated error (it has a code) is
+          // written for the user and reads as prose.
+          // An answer its user stopped is a note: nothing went wrong.
+          <div
+            className={cn(
+              'animate-in fade-in slide-in-from-bottom-1.5 mr-5 ml-6 self-stretch duration-260 ease-out motion-reduce:animate-none',
+              type === 'ANSWER' && 'mt-4',
+            )}
+          >
+            <Alert
+              variant={errorCode === 'stopped' ? 'info' : 'destructive'}
+              {...(errorCode === 'stopped' && { role: 'note' })}
+            >
+              <AlertTitle>
+                {type === 'ANSWER'
+                  ? t('conversation.incompleteTitle')
+                  : errorCode === 'stopped'
+                    ? t('conversation.stoppedTitle')
+                    : t('conversation.failedTitle')}
+              </AlertTitle>
+              <AlertDescription>
+                {/* A div, not a <p>: the fix's busy spinner is a block
+                    element. leading-relaxed is what a <p> here gets. */}
+                <div
+                  className={cn(
+                    'leading-relaxed wrap-break-word whitespace-pre-wrap',
+                    !errorCode && 'font-mono text-xs',
+                  )}
+                >
+                  {failure}
+                  {/* A fix (Add to Knowledge) is a link at the end of
+                      the message, in the Alert's colour. */}
+                  {errorAction && <> {errorAction}</>}
+                </div>
+              </AlertDescription>
+            </Alert>
+          </div>
+        )}
         {/* Not drawn while streaming: an empty row's margins made the end of
             the stream shrink the turn, which jolts the chat scroll. */}
-        {message && (type === 'ERROR' || !isStreaming) && (
+        {(message || showsVisual) && (type === 'ERROR' || !isStreaming) && (
           // ml-4 plus each button's own p-2 puts the first glyph on the answer's
           // ml-6 text column.
           <div className="my-2 ml-4 flex flex-wrap justify-start gap-2">
@@ -766,15 +809,31 @@ const ConversationBubble = forwardRef<
                   {retryBtn}
                 </div>
                 <div className="relative block items-center justify-center">
-                  <CopyButton textToCopy={message} />
+                  <CopyButton textToCopy={message ?? ''} />
                 </div>
               </>
             ) : (
               <>
                 {!isStreaming && (
                   <>
+                    {retryBtn}
                     <div className="relative block items-center justify-center">
-                      <CopyButton textToCopy={message} />
+                      <CopyButton
+                        textToCopy={
+                          showsVisual
+                            ? () =>
+                                answerMarkdown(
+                                  {
+                                    response: message,
+                                    thought,
+                                    tool_calls: toolCalls,
+                                    segments,
+                                  },
+                                  readVisual,
+                                )
+                            : (message ?? '')
+                        }
+                      />
                     </div>
                     {research && message && (
                       <div className="relative block items-center justify-center">
@@ -798,7 +857,7 @@ const ConversationBubble = forwardRef<
                         />
                       </div>
                     )}
-                    {ttsAvailable && (
+                    {ttsAvailable && message && (
                       <div className="relative block items-center justify-center">
                         <SpeakButton text={message} />
                       </div>
@@ -916,8 +975,7 @@ function ToolCallApprovalBar({
   const secretRefs = toolCall.secret_refs ?? [];
   // A call that fills in a link secret is approved one at a time, never as a sticky pattern.
   const offerSticky = isRemoteDevice && secretRefs.length === 0;
-  // The command is auto-approved on the device only once the server has
-  // taken this approval (see submitTurnDecisions), so Undo leaves nothing.
+  // The device learns the command after it completes (see sendToolActions).
   const handleApproveSticky = () => {
     if (!onToolAction) return;
     void dispatch(
@@ -1017,6 +1075,7 @@ function ToolCallApprovalBar({
           )
         }
       >
+        {toolCall.expires_at && <AnswerBy expiresAt={toolCall.expires_at} />}
         {held && undecided > 0 && <WaitingForOthersNote />}
         {secretRefs.length > 0 && (
           <p

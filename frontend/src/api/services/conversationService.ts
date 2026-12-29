@@ -1,6 +1,33 @@
 import apiClient from '../client';
 import endpoints from '../endpoints';
 
+/** The browser's IANA time zone, or undefined when it names none. */
+const browserTimeZone = (): string | undefined => {
+  try {
+    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined;
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * An answer request with the browser's time zone: the prompt's
+ * `{{ system.local_date }}` and `{{ system.local_time }}` read it.
+ */
+const withTimeZone = <T extends object>(data: T): T & { timezone?: string } => {
+  const timezone = browserTimeZone();
+  return timezone ? { ...data, timezone } : data;
+};
+
+/**
+ * A /v1 chat completion with the browser's time zone, as `docsgpt.timezone`
+ * next to the request's other `docsgpt` fields.
+ */
+const withV1TimeZone = <T extends { docsgpt?: object }>(data: T): T => {
+  const timezone = browserTimeZone();
+  return timezone ? { ...data, docsgpt: { ...data.docsgpt, timezone } } : data;
+};
+
 const conversationService = {
   answer: (
     data: any,
@@ -8,7 +35,13 @@ const conversationService = {
     signal: AbortSignal,
     headers: Record<string, string> = {},
   ): Promise<any> =>
-    apiClient.post(endpoints.CONVERSATION.ANSWER, data, token, headers, signal),
+    apiClient.post(
+      endpoints.CONVERSATION.ANSWER,
+      withTimeZone(data),
+      token,
+      headers,
+      signal,
+    ),
   answerStream: (
     data: any,
     token: string | null,
@@ -17,7 +50,7 @@ const conversationService = {
   ): Promise<any> =>
     apiClient.post(
       endpoints.CONVERSATION.ANSWER_STREAMING,
-      data,
+      withTimeZone(data),
       token,
       headers,
       signal,
@@ -28,6 +61,13 @@ const conversationService = {
     apiClient.get(endpoints.CONVERSATION.CONVERSATION(id), token, {}),
   tailMessage: (messageId: string, token: string | null): Promise<any> =>
     apiClient.get(endpoints.CONVERSATION.MESSAGE_TAIL(messageId), token, {}),
+  /** A visual's page, or its text when visuals are off. */
+  getVisual: (
+    id: string,
+    token: string | null,
+    shareToken?: string,
+  ): Promise<Response> =>
+    apiClient.get(endpoints.CONVERSATION.VISUAL(id, shareToken), token, {}),
   getConversations: (
     token: string | null,
     before?: { date: string; id: string },
@@ -63,6 +103,14 @@ const conversationService = {
       token,
       {},
     ),
+  getShareLinks: (conversationId: string, token: string | null): Promise<any> =>
+    apiClient.get(
+      endpoints.CONVERSATION.SHARE_LINKS(conversationId),
+      token,
+      {},
+    ),
+  revokeShareLink: (identifier: string, token: string | null): Promise<any> =>
+    apiClient.delete(endpoints.CONVERSATION.SHARE_LINK(identifier), token),
   getSharedConversation: (
     identifier: string,
     token: string | null,
@@ -83,7 +131,7 @@ const conversationService = {
   ): Promise<any> =>
     apiClient.post(
       endpoints.V1.CHAT_COMPLETIONS,
-      data,
+      withV1TimeZone(data),
       null,
       { Authorization: `Bearer ${agentApiKey}` },
       signal,

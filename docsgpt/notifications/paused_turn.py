@@ -74,10 +74,15 @@ def notify_paused_turn(
     if not user_id or not conversation_id:
         return
     calls = [call for call in pending_tool_calls or [] if isinstance(call, Mapping)]
-    approvals = [call for call in calls if call.get("pause_type") == AWAITING_APPROVAL]
+    waiting = [call for call in calls if call.get("pause_type") == AWAITING_APPROVAL]
+    approvals = [call for call in waiting if not call.get("connection_required")]
     questions = [] if outside_caller else [call for call in calls if call.get("pause_type") == AWAITING_ANSWER]
     if not approvals and not questions:
-        return
+        # A Connect card still needs its owner, but a real decision or
+        # question leads a mixed turn in Activity and in its one notice.
+        approvals = waiting
+        if not approvals:
+            return
     conversation_id = str(conversation_id)
     try:
         chat = _chat_of(conversation_id)
