@@ -31,6 +31,7 @@ from collections import Counter, OrderedDict
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
+from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.retriever.filters import (
     MAX_NAME_WORDS,
     NAME_SEPARATORS,
@@ -243,6 +244,9 @@ def load_rows(
     Returns:
         tuple | None: ``(rows, documents in the source)``; None when the
         catalog is not complete (and ``require_complete``), not a source, or unreadable.
+
+    Raises:
+        Exception: Only an error that ends the run.
     """
     from sqlalchemy import text
 
@@ -316,7 +320,9 @@ def load_rows(
                 ),
                 params,
             ).all()
-    except Exception:
+    except Exception as exc:
+        if is_budget_exhausted(exc):
+            raise
         logger.warning("document catalogue lookup failed for %s", source_id, exc_info=True)
         return None
     rows = [
@@ -666,6 +672,19 @@ def list_documents(
     }
 
 
+def lookup_failed(source_id: str, loaded: Optional[Tuple[List[CatalogueRow], int]]) -> bool:
+    """Whether a source's catalog could not be read, so nothing is known of its documents.
+
+    Args:
+        source_id: The source looked in.
+        loaded: What ``load_rows`` returned for it with ``require_complete=False``.
+
+    Returns:
+        bool: False for an id that names no source: it has no documents.
+    """
+    return loaded is None and _source_uuid(source_id) is not None
+
+
 def resolve_document(source_ids: Sequence[str], file: str, limit: int = 30) -> List[CatalogueRow]:
     """The documents a ``read_document`` call names: an exact file name, title or path first, else every name word.
 
@@ -676,6 +695,9 @@ def resolve_document(source_ids: Sequence[str], file: str, limit: int = 30) -> L
 
     Returns:
         list: The matching rows; several when the name is not unique.
+
+    Raises:
+        RuntimeError: Nothing matched, but a source's catalog could not be read.
     """
     from docsgpt.retriever.filters import normalize_name
 
@@ -686,24 +708,29 @@ def resolve_document(source_ids: Sequence[str], file: str, limit: int = 30) -> L
     # that differ only in separators (``.gitignore``, ``gitignore.md``) or extension come after one written
     # as asked; whatever their length or how many names hold them.
     target = normalize_name(posixpath.splitext(wanted)[0])
+    unread = False
     for lookup in ({"verbatim_name": wanted}, {"exact_name": target} if target else None):
         if lookup is None:
             continue
         exact: List[CatalogueRow] = []
         for source_id in source_ids:
             loaded = load_rows(source_id, limit=limit + 1, require_complete=False, **lookup)
+            unread = unread or lookup_failed(source_id, loaded)
             if loaded:
                 exact += loaded[0]
         if exact:
             return exact[:limit]
     # Else every word of the name, at most a name filter's number of them.
+    rows: List[CatalogueRow] = []
     try:
         flt = DocumentFilter.parse(name_contains=" ".join(wanted[:200].split()[:MAX_NAME_WORDS]))
     except ValueError:
-        return []
-    rows: List[CatalogueRow] = []
-    for source_id in source_ids:
+        flt = None
+    for source_id in source_ids if flt is not None else ():
         loaded = load_rows(source_id, flt, limit=limit + 1, require_complete=False)
+        unread = unread or lookup_failed(source_id, loaded)
         if loaded:
             rows += loaded[0]
+    if not rows and unread:
+        raise RuntimeError("a source's document catalogue could not be read")
     return rows[:limit]

@@ -4,6 +4,7 @@ import threading
 from unittest.mock import Mock, patch
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
 
 from docsgpt.agents.tools.internal_search import (
     InternalSearchTool,
@@ -17,6 +18,7 @@ from tests.retriever.lexical_fakes import FakeLexicalStore, chunk
 pytestmark = pytest.mark.unit
 
 SOURCE = "33333333-3333-3333-3333-333333333333"
+OTHER = "66666666-6666-6666-6666-666666666666"
 DOC = "44444444-4444-4444-4444-444444444444"
 
 
@@ -138,6 +140,35 @@ def _store():
     report = "\n".join(f"Row {n} | housing part {n} | Pass" for n in range(60))
     report = report.replace("Row 30 | housing part 30", "Row 30 | CPU processor SSC339G")
     return FakeLexicalStore([chunk(report, DOC, "MODEL0X_IK10_Report", ordinal=0)])
+
+
+class TestTheCatalogueCannotBeRead:
+    """A lookup that failed is not a document that doesn't exist, and an error that ends the run ends it."""
+
+    CALLS = (
+        ("search", {"query": "q", "doc_ids": ["a.pdf"]}, "Looking up 'a.pdf' failed, so nothing was searched."),
+        ("read_document", {"file": "a.pdf"}, "Reading failed: an internal error occurred."),
+        ("read_document", {"file": DOC}, "Reading failed: an internal error occurred."),
+    )
+
+    @pytest.mark.parametrize("action, kwargs, message", CALLS)
+    def test_it_says_so(self, action, kwargs, message):
+        with patch("docsgpt.storage.db.session.db_readonly", side_effect=RuntimeError("down")):
+            assert _tool().execute_action(action, **kwargs).startswith(message)
+
+    @pytest.mark.parametrize("action, kwargs", [call[:2] for call in CALLS] + [("list_documents", {})])
+    def test_a_run_out_of_time_ends(self, action, kwargs):
+        with patch("docsgpt.storage.db.session.db_readonly", side_effect=SoftTimeLimitExceeded()):
+            with pytest.raises(SoftTimeLimitExceeded):
+                _tool().execute_action(action, **kwargs)
+
+    def test_a_match_in_another_source_is_still_used(self):
+        rows = _rows(1)
+        loads = {SOURCE: None, OTHER: (rows, 1)}
+        with patch.object(catalogue, "load_rows", side_effect=lambda source_id, *args, **kwargs: loads[source_id]):
+            assert catalogue.resolve_document([SOURCE, OTHER], "MODEL0X_IK10_Report.pdf") == rows
+            with pytest.raises(RuntimeError):
+                catalogue.resolve_document([SOURCE], "MODEL0X_IK10_Report.pdf")
 
 
 class TestReadDocument:

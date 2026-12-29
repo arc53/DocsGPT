@@ -651,7 +651,9 @@ class InternalSearchTool(Tool):
             try:
                 # One past the cap tells a name that fills it from one with more.
                 found = [row.id for row in resolve_document(self._source_ids(), entry, limit=MAX_DOC_IDS + 1)]
-            except Exception:
+            except Exception as exc:
+                if is_budget_exhausted(exc):
+                    raise
                 logger.warning("doc_ids lookup by name failed", exc_info=True)
                 failed.append(entry)
                 continue
@@ -719,7 +721,9 @@ class InternalSearchTool(Tool):
                 patterns=self._name_patterns(),
                 offset=offset,
             )
-        except Exception:
+        except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
             logger.error("list_documents failed", exc_info=True)
             return "Listing failed: an internal error occurred."
         if not found["documents"]:
@@ -774,8 +778,12 @@ class InternalSearchTool(Tool):
         return "\n".join(lines)
 
     def _read_target(self, file: str) -> Tuple[List, str]:
-        """The documents a ``read_document`` call names, and why none could be read (``""`` when one can)."""
-        from docsgpt.retriever.catalogue import CatalogueRow, load_rows, resolve_document
+        """The documents a ``read_document`` call names, and why none could be read (``""`` when one can).
+
+        Raises:
+            RuntimeError: None was found, but a source's catalog could not be read.
+        """
+        from docsgpt.retriever.catalogue import CatalogueRow, load_rows, lookup_failed, resolve_document
 
         sources = self._source_ids()
         try:
@@ -783,11 +791,15 @@ class InternalSearchTool(Tool):
         except ValueError:
             doc_id = None
         if doc_id:
+            unread = False
             for source_id in sources:
                 loaded = load_rows(source_id, DocumentFilter(doc_ids=frozenset({doc_id})), require_complete=False)
+                unread = unread or lookup_failed(source_id, loaded)
                 matches = [row for row in (loaded or ([], 0))[0] if row.id == doc_id]
                 if matches:
                     return matches, ""
+            if unread:
+                raise RuntimeError("a source's document catalogue could not be read")
             return [], f"No document of these sources has the id {doc_id}."
         rows: List[CatalogueRow] = resolve_document(sources, file, limit=READ_LIST_MATCHES + 1)
         if not rows:
@@ -824,7 +836,9 @@ class InternalSearchTool(Tool):
         query = kwargs.get("query") if isinstance(kwargs.get("query"), str) else ""
         try:
             rows, reason = self._read_target(file)
-        except Exception:
+        except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
             logger.error("read_document lookup failed", exc_info=True)
             return "Reading failed: an internal error occurred."
         if reason:
@@ -839,7 +853,9 @@ class InternalSearchTool(Tool):
                 chunks = ordered_chunks(read[:READ_MAX_CHUNKS])
                 if chunks:
                     documents.append((row, chunks))
-        except Exception:
+        except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
             logger.error("read_document failed", exc_info=True)
             return "Reading failed: an internal error occurred."
         if not documents:
