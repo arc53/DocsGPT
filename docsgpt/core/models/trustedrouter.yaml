@@ -70,6 +70,8 @@ models:
     display_name: Kimi K3.1 Pro (via TrustedRouter)
     description: Moonshot AI's Kimi K3.1 Pro for long-horizon agentic work
     upstream_model_id: moonshotai/kimi-k3.1-pro
+    # One route's own rates on 2026-12-29, from /v1/models/moonshotai/kimi-k3.1-pro/endpoints.
+    # /v1/models lists the lowest input and the lowest output, which come from two different routes.
     input_cost_per_million: 0.83134
     output_cost_per_million: 4.1567
     cached_input_cost_per_million: 0.098115
