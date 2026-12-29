@@ -1,7 +1,11 @@
+import i18next from 'i18next';
 import { describe, expect, it } from 'vitest';
 
+import '../locale/i18n';
 import {
   canAddToolToOwn,
+  getToolDescription,
+  getToolDisplayName,
   isAgentPickerToolVisible,
   isChatPickerToolVisible,
   isChatToolVisible,
@@ -193,5 +197,35 @@ describe('server-attached tools (check_job)', () => {
     expect(isChatPickerToolVisible({ name: 'scheduler', default: true })).toBe(
       true,
     );
+  });
+});
+
+describe('visuals (show_visual)', () => {
+  const visuals = {
+    name: 'show_visual',
+    displayName: 'Visuals',
+    description: 'Shows charts and small calculators in an answer.',
+    default: true,
+    builtin: true,
+  };
+
+  it('are offered to a chat and an agent, not to a workflow step', () => {
+    expect(isChatPickerToolVisible(visuals)).toBe(true);
+    expect(isAgentPickerToolVisible(visuals)).toBe(true);
+    expect(isWorkflowNodeToolVisible(visuals)).toBe(false);
+  });
+
+  it("are named and described in the reader's language", async () => {
+    await i18next.changeLanguage('de');
+    expect(getToolDisplayName(visuals)).toBe('Grafiken');
+    expect(getToolDescription(visuals)).toBe(
+      'Zeigt Diagramme und kleine Rechner in einer Antwort.',
+    );
+    await i18next.changeLanguage('en');
+    expect(getToolDisplayName(visuals)).toBe(visuals.displayName);
+    expect(getToolDescription(visuals)).toBe(visuals.description);
+    expect(
+      getToolDescription({ name: 'memory', description: 'Remembers' }),
+    ).toBe('Remembers');
   });
 });

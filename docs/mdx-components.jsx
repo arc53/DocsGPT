@@ -1,6 +1,7 @@
 import { Tab as FumadocsTab, Tabs } from 'fumadocs-ui/components/tabs';
 import defaultMdxComponents from 'fumadocs-ui/mdx';
 
+import { Heading } from './components/Heading';
 import { Mermaid } from './components/Mermaid';
 
 /**
@@ -24,6 +25,10 @@ function Steps({ children }) {
   return <div className="fd-steps [&_h3]:fd-step">{children}</div>;
 }
 
+const headings = Object.fromEntries(
+  ['h1', 'h2', 'h3', 'h4', 'h5', 'h6'].map((level) => [level, (props) => <Heading as={level} {...props} />]),
+);
+
 /**
  * The components every page can use without importing them: Fumadocs UI's
  * (Callout, Cards/Card, the code blocks, headings, tables), Tabs/Tab, Steps,
@@ -45,6 +50,7 @@ export function getMDXComponents(components) {
     td: 'td',
     code: 'code',
     ...defaultMdxComponents,
+    ...headings,
     Tab,
     Tabs,
     Steps,

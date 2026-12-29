@@ -8,6 +8,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('./ConversationBubble', () => ({
   default: ({
     message,
+    error,
     retryBtn,
     errorCode,
     errorAction,
@@ -26,6 +27,7 @@ vi.mock('./ConversationBubble', () => ({
     personRequest?: { title: string };
     personRequestMode?: string;
     message?: string;
+    error?: string;
     retryBtn?: React.ReactNode;
     errorCode?: string;
     errorAction?: React.ReactNode;
@@ -43,6 +45,7 @@ vi.mock('./ConversationBubble', () => ({
     >
       {personRequest && <span>{personRequest.title}</span>}
       {message}
+      {error}
       {retryBtn}
       {errorAction}
       {research?.plan?.map((step) => (
@@ -858,6 +861,56 @@ describe('ConversationMessages', () => {
       expect(autoScroll()).toBe(false);
     });
 
+    // A swipe over a frame reaches this page only as a scroll.
+    describe('a scroll with the focus in a frame', () => {
+      const scrollInFrame = (place: string, questionTop = 0) => {
+        const holder = document.createElement('div');
+        holder.innerHTML = `<div ${place}><iframe></iframe></div>`;
+        vi.spyOn(document, 'activeElement', 'get').mockReturnValue(
+          holder.querySelector('iframe'),
+        );
+        vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+          function (this: Element) {
+            const top =
+              this.getAttribute('data-scroll-anchor') === 'true'
+                ? questionTop
+                : 0;
+            return { top, bottom: top, height: 0 } as DOMRect;
+          },
+        );
+        stream('a');
+        container.querySelector<HTMLElement>(
+          '[data-message-scroller-spacer]',
+        )!.style.height = '200px';
+        growByOneRow(200, new Event('scroll', { bubbles: true }), holder);
+      };
+      afterEach(() => {
+        vi.restoreAllMocks();
+      });
+
+      it('releases the pin when the frame is a visual', () => {
+        scrollInFrame('data-visual');
+        expect(autoScroll()).toBe(false);
+      });
+
+      it('is the app’s own when it ends where the question is pinned', () => {
+        scrollInFrame('data-visual', 64);
+        expect(autoScroll()).toBe(true);
+      });
+
+      it('changes nothing in a chat without visuals', () => {
+        scrollInFrame('data-app');
+        expect(autoScroll()).toBe(true);
+      });
+    });
+
+    it('stops following when a visual is pressed', () => {
+      const visual = document.createElement('div');
+      visual.setAttribute('data-visual', '');
+      const click = new MouseEvent('click', { bubbles: true });
+      expect(growByOneRow(0, click, visual).scrollTop).toBe(500);
+    });
+
     it('pins the next question again after a release', () => {
       const viewport = growByOneRow(
         3,
@@ -870,6 +923,37 @@ describe('ConversationMessages', () => {
       });
       stream('a longer answer', 'third');
       expect(viewport.scrollTop).toBe(500);
+    });
+  });
+
+  // Firefox stops anchoring for good after a few corrections in a row, as when
+  // the visuals of a chat that opens get their heights.
+  describe('scroll anchoring as a chat opens', () => {
+    const open = (toolCalls?: Query['tool_calls']) => {
+      render([{ prompt: 'hi', response: 'hello', tool_calls: toolCalls }]);
+      return container.querySelector<HTMLElement>(
+        '[data-slot="message-scroller-viewport"]',
+      )!;
+    };
+    const visual: Query['tool_calls'] = [
+      {
+        tool_name: 'show_visual',
+        action_name: 'show_visual',
+        call_id: 'v',
+        arguments: {},
+        visual: { id: 'v1', title: 'Fees' },
+      },
+    ];
+
+    it('waits for the first gesture in a chat with visuals', () => {
+      const viewport = open(visual);
+      expect(viewport.style.overflowAnchor).toBe('none');
+      viewport.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+      expect(viewport.style.overflowAnchor).toBe('');
+    });
+
+    it('is left alone in any other chat', () => {
+      expect(open().style.overflowAnchor ?? '').toBe('');
     });
   });
 
@@ -1188,6 +1272,81 @@ describe('ConversationMessages', () => {
       ).not.toBeNull();
     });
 
+    const drawn = {
+      call_id: 'v',
+      tool_name: 'show_visual',
+      action_name: 'show_visual',
+      arguments: {},
+      status: 'completed',
+      visual: { id: 'v1', title: 'Fees' },
+    } as const;
+    const waitingStep: Partial<Query> = {
+      tool_calls: [
+        { ...drawn, visual: undefined, status: 'awaiting_approval' },
+      ],
+    };
+    const bubbles = () =>
+      [...container.querySelectorAll<HTMLElement>('[data-type]')]
+        .map((bubble) => bubble.dataset.type)
+        .slice(1);
+
+    it.each([
+      ['connection_lost', cut({ errorCode: 'connection_lost' })],
+      ['time_limit', cut({ errorCode: 'time_limit' })],
+      ['a failed workflow', cut({ workflow_run_id: 'run-1' })],
+      ['model_limit', cut({ errorCode: 'model_limit' })],
+      ['an error without a code', cut()],
+      [
+        'model_limit, with only a chart',
+        cut({ response: '', errorCode: 'model_limit', tool_calls: [drawn] }),
+      ],
+    ])('shows the part and what stopped it as one answer: %s', (_, query) => {
+      render([query]);
+      expect(bubbles()).toEqual(['ANSWER']);
+      expect(
+        container.querySelectorAll('[aria-label="conversation.retry"]'),
+      ).toHaveLength(1);
+    });
+
+    // A visual starts again when its place in the page is new.
+    it.each([
+      ['its text', { response: 'Half an ans' }],
+      ['its visual', { response: '', tool_calls: [drawn] }],
+      ['a step that waits', { ...waitingStep, response: '' }],
+    ])('leaves %s where it is when the error comes', (_, part) => {
+      const { error, ...answer } = cut(part);
+      render([answer]);
+      const bubble = container.querySelector('[data-type="ANSWER"]');
+      expect(bubble).not.toBeNull();
+      render([{ ...answer, error }]);
+      expect(container.querySelector('[data-type="ANSWER"]')).toBe(bubble);
+    });
+
+    it('is a failed answer while only its steps are there', () => {
+      render([
+        cut({
+          response: '',
+          errorCode: 'time_limit',
+          tool_calls: [{ ...drawn, tool_name: 'search', visual: undefined }],
+        }),
+      ]);
+      expect(bubbles()).toEqual(['ANSWER', 'ERROR']);
+    });
+
+    it.each([
+      ['stopped', 'conversation.errors.stoppedPart'],
+      ['client_disconnect', 'conversation.errors.clientDisconnectPart'],
+    ])('does not say that nothing was written: %s', (errorCode, text) => {
+      render([cut({ response: '', errorCode, tool_calls: [drawn] })]);
+      expect(bubbles()).toEqual(['ANSWER']);
+      expect(container.textContent).toContain(text);
+    });
+
+    it('takes an answer of blank lines for none', () => {
+      render([cut({ response: '\n\n' })]);
+      expect(bubbles()).toEqual(['ERROR']);
+    });
+
     it('shows no empty bubble when nothing had arrived', () => {
       render([cut({ response: '', errorCode: 'connection_lost' })]);
       expect(container.textContent).toBe('qBroken.');
@@ -1287,6 +1446,35 @@ describe('ConversationMessages', () => {
       expect(container.textContent).toContain('saved-call');
       expect(container.textContent).not.toContain('Response was terminated');
       expect(container.textContent).toContain('conversation.errors.timeLimit');
+    },
+  );
+
+  it.each(['Here is the chart.', undefined])(
+    'keeps the visual the reader saw above an error that came after it: %s',
+    (response) => {
+      render([
+        {
+          prompt: 'q',
+          response,
+          error: 'x',
+          errorCode: 'server_error',
+          tool_calls: [
+            {
+              call_id: 'drawn',
+              tool_name: 'show_visual',
+              action_name: 'show_visual',
+              arguments: { title: 'Fees' },
+              status: 'completed',
+              visual: { id: 'v1', title: 'Fees' },
+            },
+          ],
+        },
+      ]);
+      expect(container.textContent).toContain('drawn');
+      expect(container.textContent).toContain(response ?? 'drawn');
+      expect(container.textContent).toContain(
+        'conversation.errors.serverError',
+      );
     },
   );
 

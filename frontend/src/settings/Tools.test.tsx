@@ -1,4 +1,5 @@
 import { configureStore } from '@reduxjs/toolkit';
+import i18next from 'i18next';
 import { act, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter, Route, Routes, useLocation } from 'react-router-dom';
@@ -252,6 +253,35 @@ describe('Tools', () => {
     getUserTools.mockImplementation(() => jsonResponse({ tools }));
     await renderTools(root);
   };
+
+  it("names visuals in the reader's language, with a switch and no menu", async () => {
+    const t = vi
+      .spyOn(i18next, 't')
+      .mockImplementation(((key: string) => key) as never);
+    await render([
+      {
+        id: 'visuals',
+        name: 'show_visual',
+        displayName: 'Visuals',
+        description: 'Shows charts',
+        default: true,
+        builtin: true,
+        status: true,
+        in_chat: true,
+      },
+    ]);
+    expect(container.querySelector('h3')?.textContent).toBe(
+      'settings.tools.visuals.name',
+    );
+    expect(container.textContent).toContain(
+      'settings.tools.visuals.description',
+    );
+    expect(
+      container.querySelector('[role="switch"]')?.getAttribute('aria-label'),
+    ).toContain('"toolName":"settings.tools.visuals.name"');
+    expect(container.querySelector('[data-testid="menu"]')).toBeNull();
+    t.mockRestore();
+  });
 
   it('does not request or offer connections when the backend disables them', async () => {
     reduxState.connectors.enabled = false;

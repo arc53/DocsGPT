@@ -51,7 +51,12 @@ class AnthropicLLMHandler(LLMHandler):
 
         stop_reason = getattr(response, "stop_reason", None)
         finish_reason = _STOP_REASON_MAP.get(stop_reason, "stop")
-        if tool_calls:
+        if tool_calls and finish_reason == "length":
+            # The limit ended the answer inside its last block: what the API
+            # could read of a call's input there is not the whole of it.
+            if block_type == "tool_use":
+                tool_calls[-1].arguments = ""
+        elif tool_calls:
             finish_reason = "tool_calls"
         return LLMResponse(
             content="".join(content_parts),

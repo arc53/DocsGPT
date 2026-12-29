@@ -17,6 +17,14 @@ def tool_class(tool_name: str) -> Optional[Type[Tool]]:
     return (own or found or [None])[0]
 
 
+def tool_class_or_base(tool_name: str) -> Type[Tool]:
+    """The class of the tool ``tool_name``, to read its attributes; ``Tool`` with the defaults when it has none."""
+    try:
+        return tool_class(tool_name) or Tool
+    except ImportError:
+        return Tool
+
+
 def accepts_user_id(tool_cls: Type[Tool]) -> bool:
     """Whether ``tool_cls``'s constructor takes a ``user_id`` keyword argument.
 

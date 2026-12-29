@@ -613,11 +613,12 @@ apply to older files and direct API requests. No database migration is needed fo
 
 #### A webhook run that failed inside the agent reports `failed`
 
-A [webhook](/API/webhooks#step-2-poll-for-the-result) run whose model or workflow step reported an error, or that
-needed a tool the run refused, used to end with `"status": "success"` and an empty or partial answer. Its task
-result now has `"status": "failed"`, with `error_type` and `error`, and keeps what the run produced under
-`result`. The task itself still ends `SUCCESS`. A caller that reads `result.status` sees these runs as failed now;
-one that read only `result.result.answer` gets the same answer as before.
+A [webhook](/API/webhooks#step-2-poll-for-the-result) run in which a workflow step failed, a guardrail blocked the
+run, or a tool was refused and the agent gave no answer, used to end with `"status": "success"` and an empty or
+partial answer. Its task result now has `"status": "failed"`, with `error_type` and `error`, and keeps what the run
+produced under `result`; when a guardrail blocked the run, its `answer` is empty. The task itself still ends
+`SUCCESS`. A caller that reads `result.status` sees these runs as failed now; one that read only
+`result.result.answer` gets the same answer as before.
 
 #### A Code node's Timeout above 60 seconds now takes effect
 
@@ -650,6 +651,24 @@ If a published or otherwise runnable agent already has a longer path, you can st
 edits that leave the path as it is, and the builder shows a warning. An edit that changes
 the path must bring it within the limit. The agent can't get a new webhook URL, schedule or
 public link until then.
+
+#### Answers can show visuals
+
+After the upgrade, answers in the web app can hold [visuals](/Using/visuals): charts, small calculators and
+timelines. They are on for chats without an agent. An agent makes none until you select **Visuals** among its
+tools, so your existing agents answer as before.
+
+- To keep answers to text and tables, set `INLINE_VISUALS=off` before you upgrade, or choose **Off** in
+  **Admin → Defaults → Visuals** afterwards. That page needs an [admin](/Deploying/Access-Control#admin-dashboard),
+  which an install without a login or with `AUTH_TYPE=simple_jwt` normally doesn't have: there, set
+  `INLINE_VISUALS` and restart. Your own `DEFAULT_CHAT_TOOLS` list doesn't turn visuals off, unless it is `none`
+  or `[]`.
+- Someone who has turned every default chat tool off gets **Visuals** as a tool all the same, so their questions
+  carry its description and their answers no longer come from the
+  [response cache](/Deploying/DocsGPT-Settings#llm-response-cache). Turning **Visuals** off too, in
+  **Settings → Tools**, brings that back.
+- If a proxy or CDN in front of DocsGPT adds security headers or rewrites HTML, check that it leaves `/api/visual`
+  alone. See [What the network must allow](/Using/visuals#what-the-network-must-allow).
 
 ### Upgrading to 1.3.0
 
@@ -1175,7 +1194,7 @@ Check saved connections before upgrading, and use **Reconnect** to change one. S
 
 MCP and connector actions take their **Read** or **Write** default from the server's `readOnlyHint` and
 `destructiveHint` when the tool is saved or refreshed. These were ignored before, since the MCP SDK renamed
-the fields. After a refresh, an action the server marks as a write starts as **Needs approval**. See
+the fields. After a refresh, an action the server marks as a write starts as **Ask first**. See
 [Read and write actions](/Tools/mcp-tools#read-and-write-actions).
 
 #### The decision model is arc-decide v0.3

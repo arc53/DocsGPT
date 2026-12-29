@@ -787,3 +787,21 @@ The new template-based prompt system provides powerful flexibility while maintai
 - ✅ Easy to debug
 
 Start with simple templates and gradually add complexity as needed.
+
+## Limits
+
+- A prompt is rendered as a template only when it contains both `{{` and `}}`. A prompt with only `{% %}` tags is plain text: DocsGPT wraps it and sends the tags as written.
+- A template prompt gets nothing added: no boundaries, no date and no citation rules unless it includes `{{ source.citation_rules }}`. See [Template syntax](#template-syntax--used-exactly-as-written).
+- Chat and agent prompt templates read six namespaces: `system`, `source`, `passthrough`, `tools`, `artifacts` and `attachments` (a workflow's AI Agent step adds the run's state). A name outside them, or a misspelled one such as `{{ company }}`, renders empty instead of failing.
+- `{{ system.date }}`, `{{ system.time }}` and `{{ system.timestamp }}` are always in UTC. `{{ system.local_date }}` and `{{ system.local_time }}` follow the browser's time zone in the web app and the schedule's in a scheduled run; webhook runs, the turn that follows a background job, the chat widget and API calls that name no `timezone` read UTC there too.
+- The `passthrough` namespace keeps strings, numbers, booleans and `null`: a list or an object sent in `passthrough` doesn't reach the prompt. What is stored with the turn is capped too, and a workflow's steps read those capped values: at most 32 keys, and strings cut to 1,000 characters. See [Security Considerations](#security-considerations).
+- `passthrough` values come from a chat, an API call or the widget. In a scheduled run, a webhook run and the turn that follows a background job, `{{ passthrough.* }}` renders empty.
+- The `attachments` namespace gives a file's name (cut to 255 characters), MIME type and size, never its contents.
+- Named artifact references (`{{ artifacts.<name> }}`) exist only in workflow runs, and `artifacts.artifact(id)` finds only artifacts of the current conversation or workflow run.
+- A template that names a document variable such as `{{ source.content }}`, even in an `{% if %}` or a comment, takes over the documents: the model gets only what the template prints of them. See [Where retrieved documents go](#where-retrieved-documents-go).
+- Tool pre-fetching only reads: `{{ tools.<tool>.<action> }}` renders empty for an action that writes, is switched off or is set to ask first, and for every API tool, MCP server and tool on a connected account. See [Tool Pre-Fetching](#tool-pre-fetching).
+- Tool pre-fetching doesn't run in the steps of a workflow, nor in a scheduled run or a background job's follow-up turn that belongs to someone other than the agent's owner (on a team's agent, every such run): `{{ tools.<tool>.<action> }}` renders empty there.
+- `tool_result` [guardrails](/Agents/guardrails) don't check the tool results that a prompt template prints.
+- A `system_prompt_override` sent through the API is used only when the agent allows it, and then as written: it isn't rendered as a template, so its variables stay as text.
+- A prompt template render stops once it writes more than 4,000,000 characters or takes more than 1,000,000 steps, plus 4 characters and a quarter of a step for each character of the documents and other values it was given. A prompt that passes these caps, or fails to render for any other reason, ends a chat turn with an error and fails a scheduled run, a webhook run or a workflow's AI Agent step.
+- A workflow's AI Agent step sends a plain-text prompt as written, without wrapping it. See [The step's prompt](/Agents/nodes#the-steps-prompt).

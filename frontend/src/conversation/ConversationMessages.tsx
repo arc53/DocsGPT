@@ -38,11 +38,12 @@ import {
   TERMINATED_RESPONSE_PLACEHOLDER,
 } from './conversationModels';
 import { lastShownIndex } from './shownQueries';
-import { CONNECTION_LOST, curatedErrorText } from './curatedError';
+import { curatedErrorText } from './curatedError';
 import WorkspaceMismatchAction from './WorkspaceMismatchAction';
 import StreamingStatusLine from './StreamingStatusLine';
 import { pendingQuestionCall, type QuestionAction } from './questionCall';
 import type { EditConfirmation } from './useConfirmSkip';
+import { hasAnswerPart, isVisualCall } from './visualCall';
 import { cn } from '@/lib/utils';
 
 type ConversationMessagesProps = {
@@ -100,11 +101,6 @@ type ConversationMessagesProps = {
    * the agent preview), where nothing would pick the rest up.
    */
   personRequestMode?: 'chat' | 'outside';
-  /**
-   * Keep the text a failed answer had above its error, whatever the error (a
-   * shared page, which can't read the rest back from the server).
-   */
-  keepsPartialAnswer?: boolean;
 };
 
 export type PromptJump = (index: number) => void;
@@ -128,6 +124,38 @@ const SCROLL_KEYS = new Set([
   'PageUp',
   ' ',
 ]);
+
+// How far below the top the primitive puts a pinned question (its default peek).
+const PIN_PEEK_PX = 64;
+
+/**
+ * Whether the pointer or the focus is in the frame of a visual. Its wheel, touch
+ * and key events never reach this page; only the scroll they cause does.
+ */
+function visualHasInput(vp: HTMLElement): boolean {
+  const active = document.activeElement;
+  return (
+    vp.querySelector('[data-visual] iframe:hover') !== null ||
+    (active?.tagName === 'IFRAME' &&
+      vp.contains(active) &&
+      active.closest('[data-visual]') !== null)
+  );
+}
+
+/** Where the primitive scrolls to when it pins the latest question. */
+function pinnedScrollTop(vp: HTMLElement): number | null {
+  const question = [...vp.querySelectorAll('[data-scroll-anchor="true"]')].at(
+    -1,
+  );
+  const content = vp.querySelector('[data-slot="message-scroller-content"]');
+  if (!question || !content) return null;
+  const top =
+    question.getBoundingClientRect().top -
+    vp.getBoundingClientRect().top +
+    vp.scrollTop;
+  const padding = parseFloat(getComputedStyle(content).paddingTop) || 0;
+  return Math.max(0, top - padding - PIN_PEEK_PX);
+}
 
 /** The pin spacer's rendered height; 0 when the primitive shows none. */
 function spacerHeight(vp: HTMLElement): number {
@@ -254,7 +282,6 @@ export default function ConversationMessages({
   onKnowledgeAdded,
   registerPromptJump,
   personRequestMode = 'chat',
-  keepsPartialAnswer = false,
 }: ConversationMessagesProps) {
   const { t } = useTranslation();
 
@@ -356,22 +383,60 @@ export default function ConversationMessages({
     // leftover spacer holds nothing, as in the follow effect.
     const onToggleClick = (event: MouseEvent) => {
       const target = event.target as Element | null;
-      if (!target?.closest('[aria-expanded]')) return;
+      if (!target?.closest('[aria-expanded], [data-visual]')) return;
       if (isPinned(vp)) return;
       if (contentEndDistance(vp) >= STICK_THRESHOLD_PX) return;
       stickToBottomRef.current = false;
       vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
     };
+    // A swipe over a visual shows up here only as a scroll. While the question
+    // is pinned the primitive scrolls to one place, so a scroll that ends
+    // anywhere else is the reader's: treat it as the wheel it was, or the next
+    // words pull the chat back.
+    const onVisualScroll = () => {
+      if (!isPinned(vp) || !visualHasInput(vp)) return;
+      if (vp.hasAttribute('data-autoscrolling')) return;
+      const pinned = pinnedScrollTop(vp);
+      if (pinned === null || Math.abs(vp.scrollTop - pinned) <= 1) return;
+      vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+    };
+    vp.addEventListener('scroll', onVisualScroll, { passive: true });
     vp.addEventListener('wheel', releasePin, { passive: true });
     vp.addEventListener('touchmove', releasePin, { passive: true });
     vp.addEventListener('keydown', onKeyDown);
     vp.addEventListener('click', onToggleClick, true);
     return () => {
+      vp.removeEventListener('scroll', onVisualScroll);
       vp.removeEventListener('wheel', releasePin);
       vp.removeEventListener('touchmove', releasePin);
       vp.removeEventListener('keydown', onKeyDown);
       vp.removeEventListener('click', onToggleClick, true);
     };
+  }, [hasMessages]);
+
+  // Until the reader scrolls, a chat sits at its end and the primitive holds it
+  // there. Firefox stops scroll anchoring for good after a few corrections in a
+  // row, as when the visuals of a chat that opens get their heights, and the
+  // text then jumped as the reader scrolled up. So with visuals the anchoring
+  // waits for the first gesture.
+  useEffect(() => {
+    const vp = document.querySelector<HTMLElement>(MS_VIEWPORT_SELECTOR);
+    if (!vp || !queries.some((query) => query.tool_calls?.some(isVisualCall)))
+      return;
+    const gestures = ['wheel', 'touchmove', 'keydown', 'pointerdown'];
+    const anchor = () => {
+      vp.style.overflowAnchor = '';
+      vp.removeEventListener('scroll', onScroll);
+      for (const name of gestures) vp.removeEventListener(name, anchor);
+    };
+    const onScroll = () => {
+      if (visualHasInput(vp)) anchor();
+    };
+    vp.style.overflowAnchor = 'none';
+    vp.addEventListener('scroll', onScroll, { passive: true });
+    for (const name of gestures)
+      vp.addEventListener(name, anchor, { passive: true });
+    return anchor;
   }, [hasMessages]);
 
   // While an answer streams, its turn only grows. A row swapped for a shorter
@@ -549,26 +614,47 @@ export default function ConversationMessages({
           ? ''
           : query.response;
       const hasPartialProgress =
-        partialResponse ||
         query.thought ||
         query.tool_calls?.length ||
         query.research ||
         query.workflow_run_id;
+      // With a part of the answer there, its bubble says what stopped it;
+      // steps alone are no answer. Text a guardrail took back is already gone
+      // from the query.
+      const isCutShort = hasAnswerPart(query);
       // A workflow that failed keeps its steps in view: which one failed,
       // and why.
       const showPartial =
+        isCutShort ||
         (query.errorCode === 'time_limit' && hasPartialProgress) ||
-        Boolean(query.workflow_run_id && partialResponse) ||
-        // Text a guardrail took back is already gone from the query.
-        ((keepsPartialAnswer || query.errorCode === CONNECTION_LOST) &&
-          Boolean(partialResponse)) ||
         Boolean(query.workflow?.steps.length) ||
         waitingQuestions ||
         waitingApprovals;
+      const failure = {
+        errorCode: query.errorCode,
+        retryBtn: retryButton,
+        errorAction: knowledgeFiles ? (
+          <AddToKnowledgeAction
+            files={knowledgeFiles}
+            onAdded={() => onKnowledgeAdded?.(index)}
+          />
+        ) : query.errorCode === 'workspace_mismatch' ? (
+          <WorkspaceMismatchAction agentId={agentId} />
+        ) : undefined,
+      };
+      const errorText = curatedErrorText(
+        t,
+        query.error,
+        query.errorCode,
+        query.errorParams,
+        { offersKnowledge: Boolean(knowledgeFiles), hasPart: isCutShort },
+      );
       return (
-        <Fragment key={`${index}-ERROR`}>
+        // The answer keeps its keys, or an error would start its visuals again.
+        <Fragment key={`${index}-ANSWER`}>
           {showPartial ? (
             <ConversationBubble
+              key="answer"
               className={bubbleMargin}
               message={partialResponse}
               type="ANSWER"
@@ -588,31 +674,17 @@ export default function ConversationMessages({
               agentId={agentId}
               messageId={query.messageId}
               isStreaming={false}
+              {...(isCutShort && { error: errorText, ...failure })}
             />
           ) : null}
-          <ConversationBubble
-            className={bubbleMargin}
-            message={curatedErrorText(
-              t,
-              query.error,
-              query.errorCode,
-              query.errorParams,
-              { offersKnowledge: Boolean(knowledgeFiles) },
-            )}
-            type="ERROR"
-            retryBtn={retryButton}
-            errorCode={query.errorCode}
-            errorAction={
-              knowledgeFiles ? (
-                <AddToKnowledgeAction
-                  files={knowledgeFiles}
-                  onAdded={() => onKnowledgeAdded?.(index)}
-                />
-              ) : query.errorCode === 'workspace_mismatch' ? (
-                <WorkspaceMismatchAction agentId={agentId} />
-              ) : undefined
-            }
-          />
+          {!isCutShort && (
+            <ConversationBubble
+              className={bubbleMargin}
+              message={errorText}
+              type="ERROR"
+              {...failure}
+            />
+          )}
         </Fragment>
       );
     }
@@ -645,6 +717,7 @@ export default function ConversationMessages({
             </Alert>
           ) : null}
           <ConversationBubble
+            key="answer"
             className={bubbleMargin}
             message={query.response}
             type={'ANSWER'}
@@ -665,6 +738,7 @@ export default function ConversationMessages({
             onQuestionAction={onQuestionAction}
             feedback={query.feedback}
             isStreaming={isCurrentlyStreaming}
+            drawingVisual={query.drawingVisual}
             agentId={agentId}
             messageId={query.messageId}
             handleFeedback={
@@ -686,7 +760,14 @@ export default function ConversationMessages({
           )}
         >
           <div className="flex max-w-full flex-col flex-wrap items-start self-start lg:flex-nowrap">
-            <StreamingStatusLine className="my-2 ml-6" />
+            <StreamingStatusLine
+              label={
+                query.drawingVisual
+                  ? t('conversation.streamingStatus.drawingVisual')
+                  : undefined
+              }
+              className="my-2 ml-6"
+            />
           </div>
         </div>
       );
@@ -768,6 +849,7 @@ export default function ConversationMessages({
                           index === 0 ? FIRST_QUESTION_BUBBLE_MARGIN_TOP : '',
                         )}
                         message={query.prompt}
+                        sliderValues={query.sliderValues}
                         type="QUESTION"
                         handleUpdatedQuestionSubmission={
                           handleQuestionSubmission

@@ -59,7 +59,7 @@ from docsgpt.core.model_utils import (
     model_is_usable,
     resolve_dispatch_provider,
 )
-from docsgpt.agents.client_capabilities import FORMS, parse_capabilities
+from docsgpt.agents.client_capabilities import FORMS, VISUALS, parse_capabilities
 from docsgpt.agents.prompt_tools import prompt_tool_values
 from docsgpt.agents.tools.ask_user import is_awaiting_answer, offered_questions
 from docsgpt.agents.tools.wiki import apply_resume_caller_rules, outside_edits_allowed
@@ -86,6 +86,8 @@ from docsgpt.utils import (
     calculate_doc_token_budget,
     limit_chat_history,
 )
+from docsgpt.visuals import mode as visuals_mode
+from docsgpt.visuals.pages import with_visual_texts
 from docsgpt.workspaces.context import WORKSPACE_HEADER, WORKSPACE_PARAM, parse_workspace_ref
 from docsgpt.workspaces.principal import canonical_team_id, is_principal_id, principal_id, team_of_principal
 from docsgpt.workspaces.roles import team_role_for
@@ -905,6 +907,27 @@ class StreamProcessor:
     def _client_draws_forms(self) -> bool:
         """Whether the client draws question forms; without them a turn has no ``ask_user``."""
         return FORMS in self.client_capabilities
+
+    def _offers_visuals(self, agent_config: Dict[str, Any]) -> bool:
+        """Whether this turn may show visuals (``show_visual``).
+
+        Only a chat turn of a client that draws them, while the instance has them on: never a new question on
+        a shared page, nor an answer that must be structured output.
+
+        Args:
+            agent_config: The turn's agent. A paused turn saves its ``agent_type`` as the class name.
+
+        Returns:
+            True when an agentless chat gets the tool, and an agent that has it keeps it.
+        """
+        kind = str(agent_config.get("agent_type") or "").strip().lower().removesuffix("agent")
+        return (
+            VISUALS in self.client_capabilities
+            and kind in QUESTION_AGENT_TYPES
+            and not self.share_link_id
+            and not (agent_config.get("json_schema") or agent_config.get("json_object"))
+            and visuals_mode.current() != visuals_mode.OFF
+        )
 
     def initialize(self):
         """Initialize all required components for processing.
@@ -2307,10 +2330,11 @@ class StreamProcessor:
                 conversation = link_conversation(conn, link)
                 if conversation is not None and not chat_link_paused(conn, conversation):
                     self._link_snapshot = snapshot_history(conn, link)
-                    return
-        raise ChatWorkspaceError(
-            404, "share_link_not_found", "This link might be broken, or the shared chat is no longer there."
-        )
+        if self._link_snapshot is None:
+            raise ChatWorkspaceError(
+                404, "share_link_not_found", "This link might be broken, or the shared chat is no longer there."
+            )
+        self._link_snapshot = with_visual_texts(self._link_snapshot, str(link["conversation_id"]))
 
     def _refuse_other_key_conversation(self, owner: Optional[str], agent_id: Optional[str]) -> None:
         """Refuse a key request that names a chat its agent's key may not carry on.
@@ -3020,6 +3044,7 @@ class StreamProcessor:
         )
         # In-chat tools come from the chat's workspace (read by ToolExecutor).
         executor.workspace_team_id = getattr(self, "workspace_team_id", None)
+        executor.offers_visuals = self._offers_visuals(self.agent_config)
         return executor
 
     def _local_timezone(self) -> Optional[str]:
@@ -3384,6 +3409,9 @@ class StreamProcessor:
         if live:
             allowed = AgentConfig.parse(live.get("config")).api_write_allowlist
             tool_executor.api_write_allowlist.intersection_update(allowed)
+        tool_executor.offers_visuals = self._offers_visuals(
+            {**agent_config, "json_schema": json_schema, "json_object": json_object}
+        )
         with run_reader(self._run_reader):
             tools_dict = restore_tools(tool_executor, tools_dict, credentials)
         apply_resume_caller_rules(
@@ -3770,6 +3798,7 @@ class StreamProcessor:
         # the turn without ``ask_user``, as before questions existed.
         if str(agent_type or "").strip().lower() in QUESTION_AGENT_TYPES:
             tool_executor.offers_questions = self._client_draws_forms()
+        tool_executor.offers_visuals = self._offers_visuals(self.agent_config)
         # Pass client-side tools so they get merged in get_tools()
         client_tools = self.data.get("client_tools")
         if client_tools:

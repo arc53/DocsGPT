@@ -94,6 +94,13 @@ class TestParseMessage:
         assert parsed.content == "x"
         assert parsed.finish_reason == "length"
 
+    def test_a_tool_use_block_the_limit_ended_has_no_whole_arguments(self, handler):
+        blocks = [tool_use_block("c1", "a", {"q": "x"}), tool_use_block("c2", "b", {"page": "<svg"})]
+        parsed = handler.parse_response(message(blocks, stop_reason="max_tokens"))
+        assert parsed.finish_reason == "length"
+        assert parsed.requires_tool_call is True
+        assert [c.arguments for c in parsed.tool_calls] == [{"q": "x"}, ""]
+
     def test_raw_response_preserved(self, handler):
         msg = message([text_block("x")])
         assert handler.parse_response(msg).raw_response is msg

@@ -8,7 +8,8 @@ import { Button } from './ui/button';
 import { IconButton, type IconButtonProps } from './ui/icon-button';
 
 type CopyButtonProps = {
-  textToCopy: string;
+  /** The text, or a function that reads it once it is asked for. */
+  textToCopy: string | (() => Promise<string>);
   /** A 32px row control or a text-only Main in a dialog footer. */
   size?: 'sm' | 'lg';
   /** Include the copy label beside the icon. */
@@ -24,6 +25,20 @@ type CopyButtonProps = {
 };
 
 const DEFAULT_COPIED_DURATION = 2000;
+
+/** Starts the write before the text is there: Safari refuses one that waits. */
+const copyOnceRead = async (text: Promise<string>) => {
+  try {
+    const blob = text.then((read) => new Blob([read], { type: 'text/plain' }));
+    await navigator.clipboard.write([
+      new ClipboardItem({ 'text/plain': blob }),
+    ]);
+    return true;
+  } catch {
+    // Not a secure page, or an older browser.
+    return copy(await text);
+  }
+};
 
 export default function CopyButton({
   textToCopy,
@@ -54,7 +69,9 @@ export default function CopyButton({
     copyInFlightRef.current = true;
 
     try {
-      const success = await copy(textToCopy);
+      const success = await (typeof textToCopy === 'string'
+        ? copy(textToCopy)
+        : copyOnceRead(textToCopy()));
       if (success) {
         setIsCopied(true);
 

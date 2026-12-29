@@ -74,6 +74,8 @@ jobs:
               "docsgpt/prompts/fragments/identity.txt",
               "docsgpt/core/models/_defaults.yaml",
               "docsgpt/seed/config/premade_agents.yaml",
+              "docsgpt/visuals/frame_src/inner-frame.js",
+              "docsgpt/visuals/frame_src/visual.css",
           ):
               assert required in names, f"missing from the wheel: {required}"
           for banned in (

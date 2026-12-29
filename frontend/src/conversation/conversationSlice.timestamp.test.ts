@@ -81,6 +81,29 @@ it('merges the saved deadline from the live pause by call id without replacing t
   expect(turn.segments).toHaveLength(2);
 });
 
+it('knows that a visual is being written until the next event', async () => {
+  const store = makeStore();
+  const drawing: unknown[] = [];
+  vi.mocked(handleFetchAnswerSteaming).mockImplementation(
+    async (_q, _signal, _token, _docs, _conv, _prompt, onEvent) => {
+      for (const data of [
+        { type: 'answer', answer: 'By month:' },
+        { type: 'tool_call_started', data: { tool_name: 'todo_list' } },
+        { type: 'tool_call_started', data: { tool_name: 'show_visual' } },
+        { type: 'tool_call', data: { call_id: 'v', tool_name: 'show_visual' } },
+      ]) {
+        onEvent(event(data));
+        drawing.push(store.getState().conversation.queries[0].drawingVisual);
+      }
+      return undefined as never;
+    },
+  );
+  store.dispatch(addQuery({ prompt: 'q' }));
+  await store.dispatch(fetchAnswer({ question: 'q' }));
+  expect(drawing.map(Boolean)).toEqual([false, false, true, false]);
+  expect(store.getState().conversation.queries[0].response).toBe('By month:');
+});
+
 // The answer's timestamp is what a citation compares its document's index
 // time with ("indexed after this answer").
 describe("an answer's timestamp", () => {
