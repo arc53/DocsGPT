@@ -4,7 +4,7 @@ import logging
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from docsgpt.agents.citations import register_citation
 from docsgpt.agents.tools.action_contracts import contract, scalar
@@ -134,6 +134,30 @@ def _named(label: str, source_ids, names: Dict[str, str]) -> str:
     """
     line = named_sources(label, source_ids, names)
     return f" {line}" if line else ""
+
+
+class _NamedDocuments(NamedTuple):
+    """What a call's ``doc_ids`` means (``InternalSearchTool._document_ids``).
+
+    Attributes:
+        ids: The document ids, each once, in the order they were given.
+        unknown: Entries that name no document.
+        failed: Entries whose lookup failed, so whether they name a document is not known.
+        cut: Names with more documents than the filter had room for.
+    """
+
+    ids: List[str]
+    unknown: List[str]
+    failed: List[str]
+    cut: List[str]
+
+    @property
+    def unresolved(self) -> str:
+        """Which entries gave no document and why, as the start of a sentence; ``""`` when all did."""
+        parts = [f"no document of these sources is {_quoted(self.unknown)}"] if self.unknown else []
+        parts += [f"looking up {_quoted(self.failed)} failed"] if self.failed else []
+        text = ", and ".join(parts)
+        return text[:1].upper() + text[1:]
 
 
 def _quoted(entries: List[str]) -> str:
@@ -292,6 +316,8 @@ class InternalSearchTool(Tool):
     def __init__(self, config: Dict):
         self.config = config
         self.retrieved_docs: List[Dict] = []
+        # The hits of the last result that showed any, in the order it numbered them.
+        self._last_shown: List[Dict] = []
         self._retriever = None
         self._directory_structure: Optional[Dict] = None
         self._dir_structure_loaded = False
@@ -444,15 +470,15 @@ class InternalSearchTool(Tool):
 
         if not query:
             return "Error: 'query' parameter is required."
-        doc_ids, unknown, cut = self._document_ids(kwargs.get("doc_ids"))
-        if unknown and not doc_ids:
+        named = self._document_ids(kwargs.get("doc_ids"))
+        if named.unresolved and not named.ids:
             return (
-                f"No document of these sources is {_quoted(unknown)}, so nothing was searched. "
+                f"{named.unresolved}, so nothing was searched. "
                 "Search again without doc_ids, or with name_contains and words of the name."
             )
         try:
             document_filter = DocumentFilter.parse(
-                doc_ids=doc_ids,
+                doc_ids=named.ids,
                 path_prefix=kwargs.get("path_prefix"),
                 date_from=kwargs.get("date_from"),
                 date_to=kwargs.get("date_to"),
@@ -486,12 +512,13 @@ class InternalSearchTool(Tool):
         outcome = getattr(retriever, "last_outcome", None)
         failed = outcome.failed if isinstance(outcome, SearchOutcome) else ()
         note = _filter_note(document_filter, getattr(retriever, "last_filter_after", ()))
-        if unknown:
-            note += f" No document of these sources is {_quoted(unknown)}; the others given were searched."
-        if cut:
+        if named.unresolved:
+            note += f" {named.unresolved}; the others given were searched."
+        if named.cut:
             note += (
-                f" More documents than one search takes ({MAX_DOC_IDS}) are named {_quoted(cut)}, so some of them were "
-                "not searched; give fewer names, or narrow with path_prefix or name_contains instead of doc_ids."
+                f" More documents than one search takes ({MAX_DOC_IDS}) are named {_quoted(named.cut)}, so some of "
+                "them were not searched; give fewer names, or narrow with path_prefix or name_contains instead of "
+                "doc_ids."
             )
         documents, too_broad = _filter_reports(retriever)
         # A source whose name matched too many documents was not searched, so
@@ -543,6 +570,7 @@ class InternalSearchTool(Tool):
         for doc in docs:
             if doc not in self.retrieved_docs:
                 self.retrieved_docs.append(doc)
+        self._last_shown = list(docs)
 
         # Format results for the LLM. Inside an agent the labels come from
         # the answer's shared registry, so ``[n]`` is the n-th source the
@@ -571,8 +599,8 @@ class InternalSearchTool(Tool):
             )
         return result
 
-    def _document_ids(self, given) -> Tuple[List[str], List[str], List[str]]:
-        """The document ids ``doc_ids`` means, and the entries that name no document.
+    def _document_ids(self, given) -> _NamedDocuments:
+        """The document ids ``doc_ids`` means, and what became of the entries that gave none.
 
         A model often sends what a result shows instead of its id: the
         ``[n]`` of a hit, or the file name. Both are read, so the search runs
@@ -582,21 +610,18 @@ class InternalSearchTool(Tool):
             given: The call's ``doc_ids``: ids, hit numbers or names, as a list or one of them.
 
         Returns:
-            tuple: ``(ids, entries that name nothing, names with more documents than the filter had room for)``.
+            _NamedDocuments: More than ``MAX_DOC_IDS`` ids come back as sent, for the filter's own error.
         """
         from docsgpt.retriever.catalogue import resolve_document
 
-        if given is None or given == "":
-            return [], [], []
         ids: Dict[str, None] = {}  # In order, each once.
-        unknown: List[str] = []
-        cut: List[str] = []
-        shown = self.config.get("citation_registry")
-        shown = shown if isinstance(shown, list) else self.retrieved_docs
-        entries = list(given) if isinstance(given, (list, tuple, set)) else [given]
-        # One past the cap, so too many still come back as the filter's own error.
-        for value in entries[: MAX_DOC_IDS + 1]:
-            entry = str(value).strip()
+        unknown, failed, cut = [], [], []
+        registry = self.config.get("citation_registry")
+        # ``[n]`` is the answer's n-th source, or without an answer to number them the last result's n-th hit.
+        shown = registry if isinstance(registry, list) else self._last_shown
+        entries = given if isinstance(given, (list, tuple, set)) else [] if given is None else [given]
+        lookups = 0
+        for entry in dict.fromkeys(str(value).strip() for value in entries):
             if not entry:
                 continue
             try:
@@ -611,21 +636,26 @@ class InternalSearchTool(Tool):
                 if doc_id:
                     ids[str(doc_id)] = None
                     continue
+            lookups += 1
+            if lookups > MAX_DOC_IDS:
+                cut.append(entry)
+                continue
             try:
                 # One past the cap tells a name that fills it from one with more.
                 found = [row.id for row in resolve_document(self._source_ids(), entry, limit=MAX_DOC_IDS + 1)]
             except Exception:
                 logger.warning("doc_ids lookup by name failed", exc_info=True)
-                found = []
+                failed.append(entry)
+                continue
+            if not found:
+                unknown.append(entry)
             # A name that is not unique adds what the filter still has room for.
             new = [doc_id for doc_id in found if doc_id not in ids]
             room = max(0, MAX_DOC_IDS - len(ids))
             ids.update(dict.fromkeys(new[:room]))
             if len(new) > room:
                 cut.append(entry)
-            if not found:
-                unknown.append(entry)
-        return list(ids), unknown, cut
+        return _NamedDocuments(list(ids), unknown, failed, cut)
 
     def _source_ids(self) -> List[str]:
         """The sources this tool searches (``active_docs``)."""
@@ -839,6 +869,8 @@ class InternalSearchTool(Tool):
         if callable(screen):
             entries = screen(entries)
         registry = self.config.get("citation_registry")
+        if entries:
+            self._last_shown = list(entries)
         formatted = []
         for i, entry in enumerate(entries, 1):
             if entry not in self.retrieved_docs:

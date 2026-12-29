@@ -154,6 +154,11 @@ class TestReadDocument:
         assert result.startswith("[1] ") and "SSC339G" in result
         assert tool.retrieved_docs and tool.config["citation_registry"]
 
+    def test_a_number_after_it_means_what_it_showed(self):
+        tool, _ = self._read(_rows(1), file="MODEL0X_IK10_Report.pdf", query="CPU processor")
+        tool.config["citation_registry"] = None
+        assert tool._document_ids("[1]").ids == [DOC]
+
     def test_by_document_id(self):
         _, result = self._read(_rows(1), file=DOC, query="CPU")
         assert "SSC339G" in result

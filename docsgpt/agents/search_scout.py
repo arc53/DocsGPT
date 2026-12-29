@@ -393,7 +393,7 @@ class _Scout:
             message = tool.execute_action("read_document", file=named, query=action["query"])
         else:
             message = tool.execute_action("search", query=query, name_contains=named or None)
-        if tool.retrieved_docs or not named:
+        if tool.retrieved_docs or not named or time.monotonic() >= self._deadline:
             return list(tool.retrieved_docs), "" if tool.retrieved_docs else str(message)
         tool.execute_action("search", query=query)
         return list(tool.retrieved_docs), f"{_line(message)[:300].rstrip('.')}. Every file was searched instead"

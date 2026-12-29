@@ -243,6 +243,13 @@ class TestActions:
         assert len(world.ran) == 2 and world.ran[-1][:2] == ("search", {"query": "weight"})
         assert "No documents found. Every file was searched instead: 1 new passages" in world.llm.prompts[1]
 
+    def test_no_second_search_starts_once_the_time_is_up(self, world):
+        scout = search_scout._Scout("weight", [], "fast", dict(CONFIG), [])
+        action = {"tool": "read", "file": "AB80-spec.pdf", "query": "weight"}
+        scout._deadline = time.monotonic() - 1
+        assert scout._act(action) == ([], "No documents found")
+        assert len(world.ran) == 1
+
     def test_one_step_runs_at_most_max_actions(self, world):
         actions = [{"tool": "search", "query": f"q{n}"} for n in range(search_scout.MAX_ACTIONS + 3)]
         _scout(world, [_doc("d1")], [{"keep": [1], "enough": False, "actions": actions}, {"keep": [1], "enough": True}])
