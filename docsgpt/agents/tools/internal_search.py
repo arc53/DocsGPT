@@ -136,6 +136,12 @@ def _named(label: str, source_ids, names: Dict[str, str]) -> str:
     return f" {line}" if line else ""
 
 
+def _quoted(entries: List[str]) -> str:
+    """``'a', 'b' or 'c'``: the first few entries of a call's ``doc_ids``, each cut to a readable length."""
+    shown = [f"'{entry[:120]}'" for entry in entries[:5]]
+    return shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} or {shown[-1]}"
+
+
 def _filter_note(document_filter: DocumentFilter, filtered_after) -> str:
     """``" <what a filtered result leaves out>"``, or ``""`` when nothing needs saying.
 
@@ -272,7 +278,7 @@ class InternalSearchTool(Tool):
     when and what to search. Supports multiple searches per session.
 
     Search can be narrowed to documents (D28): ``doc_ids`` (the ids hits
-    show), ``name_contains`` (words of the title, file name or path;
+    show; a hit's number or a file name is read too), ``name_contains`` (words of the title, file name or path;
     ``path_filter`` is its old name, still accepted, D43),
     ``date_from``/``date_to`` (origin date) and, when sources have a
     ``directory_structure``, ``path_prefix`` plus the ``list_files`` action
@@ -438,9 +444,15 @@ class InternalSearchTool(Tool):
 
         if not query:
             return "Error: 'query' parameter is required."
+        doc_ids, unknown = self._document_ids(kwargs.get("doc_ids"))
+        if unknown and not doc_ids:
+            return (
+                f"No document of these sources is {_quoted(unknown)}, so nothing was searched. "
+                "Search again without doc_ids, or with name_contains and words of the name."
+            )
         try:
             document_filter = DocumentFilter.parse(
-                doc_ids=kwargs.get("doc_ids"),
+                doc_ids=doc_ids,
                 path_prefix=kwargs.get("path_prefix"),
                 date_from=kwargs.get("date_from"),
                 date_to=kwargs.get("date_to"),
@@ -474,6 +486,8 @@ class InternalSearchTool(Tool):
         outcome = getattr(retriever, "last_outcome", None)
         failed = outcome.failed if isinstance(outcome, SearchOutcome) else ()
         note = _filter_note(document_filter, getattr(retriever, "last_filter_after", ()))
+        if unknown:
+            note += f" No document of these sources is {_quoted(unknown)}; the others given were searched."
         documents, too_broad = _filter_reports(retriever)
         # A source whose name matched too many documents was not searched, so
         # it is never "searched with no match": the too-broad note covers it.
@@ -551,6 +565,55 @@ class InternalSearchTool(Tool):
                 "these results come only from the others." + _named("Could not be searched", failed, names)
             )
         return result
+
+    def _document_ids(self, given) -> Tuple[List[str], List[str]]:
+        """The document ids ``doc_ids`` means, and the entries that name no document.
+
+        A model often sends what a result shows instead of its id: the
+        ``[n]`` of a hit, or the file name. Both are read, so the search runs
+        rather than coming back as an error for the model to try again.
+
+        Args:
+            given: The call's ``doc_ids``: ids, hit numbers or names, as a list or one of them.
+
+        Returns:
+            tuple: ``(ids, unknown entries)``.
+        """
+        from docsgpt.retriever.catalogue import resolve_document
+
+        if given is None or given == "":
+            return [], []
+        ids: List[str] = []
+        unknown: List[str] = []
+        shown = self.config.get("citation_registry")
+        shown = shown if isinstance(shown, list) else self.retrieved_docs
+        entries = list(given) if isinstance(given, (list, tuple, set)) else [given]
+        # One past the cap, so too many still come back as the filter's own error.
+        for value in entries[: MAX_DOC_IDS + 1]:
+            entry = str(value).strip()
+            if not entry:
+                continue
+            try:
+                ids.append(str(uuid.UUID(entry)))
+                continue
+            except ValueError:
+                pass
+            number = entry.strip("[]")
+            if number.isascii() and number.isdigit() and 0 < int(number) <= len(shown):
+                doc_id = shown[int(number) - 1].get("doc_id")
+                if doc_id:
+                    ids.append(str(doc_id))
+                    continue
+            try:
+                found = [row.id for row in resolve_document(self._source_ids(), entry, limit=READ_LIST_MATCHES)]
+            except Exception:
+                logger.warning("doc_ids lookup by name failed", exc_info=True)
+                found = []
+            # A name that is not unique adds what the filter still has room for.
+            ids += found[: max(0, MAX_DOC_IDS - len(ids))]
+            if not found:
+                unknown.append(entry)
+        return list(dict.fromkeys(ids)), unknown
 
     def _source_ids(self) -> List[str]:
         """The sources this tool searches (``active_docs``)."""
@@ -1028,8 +1091,8 @@ def filter_parameters(has_directory_structure: bool) -> Dict[str, Dict]:
             "type": "array",
             "items": {"type": "string"},
             "description": (
-                f"Optional: search only these documents, by the document ids earlier results show "
-                f"(at most {MAX_DOC_IDS})."
+                f"Optional: search only these documents, by the document ids earlier results show, or by "
+                f"their exact file names (at most {MAX_DOC_IDS})."
             ),
             "filled_by_llm": True,
             "required": False,
