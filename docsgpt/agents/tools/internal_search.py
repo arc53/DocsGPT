@@ -9,6 +9,7 @@ from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 from docsgpt.agents.citations import register_citation
 from docsgpt.agents.tools.action_contracts import contract, scalar
 from docsgpt.agents.tools.base import Tool
+from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.core.settings import settings
 from docsgpt.retriever.base import SearchOutcome, named_sources, quote_source_name
 from docsgpt.retriever.dispatcher import Dispatcher, build_dispatcher
@@ -458,7 +459,10 @@ class InternalSearchTool(Tool):
             future = pool.submit(context.run, retriever.search, query)
             try:
                 return future.result(timeout=timeout)
-            except FutureTimeout:
+            except FutureTimeout as exc:
+                if is_budget_exhausted(exc):
+                    # The run's own deadline is a TimeoutError too.
+                    raise
                 logger.warning("internal_search timed out after %ss", timeout)
                 self._retriever = None
                 return None
@@ -498,6 +502,8 @@ class InternalSearchTool(Tool):
             finally:
                 retriever.document_filter = None
         except Exception as e:
+            if is_budget_exhausted(e):
+                raise
             logger.error(f"Internal search failed: {e}", exc_info=True)
             return "Search failed: an internal error occurred."
         if docs is None:

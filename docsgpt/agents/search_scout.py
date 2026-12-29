@@ -250,8 +250,8 @@ class _Scout:
                 self.steps += 1
                 keep = _numbers(reply.get("keep"), len(self.passages))
                 actions = self._new_actions(reply.get("actions"))
-                # Only the model's own word settles it: a reply without one leaves the agent its usual searches.
-                finished = str(reply.get("enough")).strip().lower() == "true"
+                # Only a plain true settles it: any other reply leaves the agent its usual searches.
+                finished = reply.get("enough") is True
                 if finished or not actions or last:
                     break
                 running = [(action, self._submit(pool, self._act, action)) for action in actions]
@@ -344,7 +344,7 @@ class _Scout:
         names = dict.fromkeys(_line(row.name) for row in ranked)
         families = dict.fromkeys(match.group(1).upper() for match in _CODE.finditer(asked))
         for family in families:
-            if len(names) >= MAX_NAMES:
+            if len(names) >= MAX_NAMES or time.monotonic() >= self._deadline:
                 break
             found = list_documents(
                 self.source_ids, flt=DocumentFilter.parse(name_contains=family), limit=MAX_CODE_NAMES,

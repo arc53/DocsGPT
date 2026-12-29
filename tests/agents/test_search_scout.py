@@ -219,7 +219,7 @@ class TestActions:
         assert report.finished is False, "its last word was that something is missing"
 
     @pytest.mark.parametrize("last, finished", [
-        ({"enough": True}, True), ({"enough": "true"}, True), ({"enough": False}, False), ({}, False),
+        ({"enough": True}, True), ({"enough": "true"}, False), ({"enough": False}, False), ({}, False),
     ])
     def test_a_partial_answer_to_an_every_item_question_is_not_finished(self, world, last, finished):
         """The agent is then told nothing was settled, and keeps its own search rounds."""
@@ -302,6 +302,13 @@ class TestWhatTheModelReads:
         _scout(world, [], [{"keep": [], "enough": True}], question="Compare AB1, CD1, EF1 and GH1")
         assert world.llm.prompts[0].split("CONVERSATION:")[0].count(".pdf") == search_scout.MAX_NAMES
         assert "GH" not in [call["name"] for call in world.catalogue.calls], "enough names before the last code"
+
+    def test_the_names_stop_when_the_time_is_up(self, world):
+        listed = world.catalogue = _Catalogue(["AB80-manual.pdf"])
+        scout = search_scout._Scout("AB80 or CD90", [], "fast", dict(CONFIG), [])
+        scout._deadline = time.monotonic() - 1
+        assert scout._file_names() == ["AB80-manual.pdf"]
+        assert [call["name"] for call in listed.calls] == [None], "no lookup by code any more"
 
     def test_a_word_most_files_share_adds_no_names(self, world):
         world.catalogue = _Catalogue([f"ISO-{n}.pdf" for n in range(200)])

@@ -131,6 +131,21 @@ class TestInternalSearchToolSearch:
         assert tool.execute_action("search", query="code", **kwargs) == message
         tool._retriever.search.assert_not_called()
 
+    @pytest.mark.parametrize("seconds", [0, 30])
+    def test_an_error_that_ends_the_run_is_not_a_failed_search(self, monkeypatch, seconds):
+        from docsgpt.core.run_budget import RunDeadlineExceeded
+        from docsgpt.core.settings import settings
+
+        class _Spent(Exception):
+            stops_run = True
+
+        monkeypatch.setattr(settings, "INTERNAL_SEARCH_TIMEOUT_SECONDS", seconds)
+        tool = _make_tool()
+        for error in (RunDeadlineExceeded(), _Spent()):
+            tool._retriever = Mock(search=Mock(side_effect=error))
+            with pytest.raises(type(error)):
+                tool.execute_action("search", query="q")
+
     def test_doc_ids_read_what_a_model_sends_instead_of_an_id(self, monkeypatch):
         doc, hit, named, second = (f"0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3{n}" for n in "abcd")
         library = {"manual.pdf": [named, second], "gone.pdf": []}
