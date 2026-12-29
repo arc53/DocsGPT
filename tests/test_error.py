@@ -135,6 +135,15 @@ class TestUserFacingError:
         assert public.code == "server_error"
         assert public.message == GENERIC_ERROR_MESSAGE
 
+    def test_a_models_limit_is_named_without_echoing_the_provider(self):
+        error = RuntimeError("Too many requests from account org-1")
+        error.status_code = 429
+
+        public = user_facing_error(error)
+
+        assert public.code == "model_limit"
+        assert "limit" in public.message and "org-1" not in public.message
+
     def test_reasoning_that_never_answered_says_so(self):
         from docsgpt.llm.deadlines import StreamNoAnswerError
 

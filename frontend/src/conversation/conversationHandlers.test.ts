@@ -4,6 +4,7 @@ const service = vi.hoisted(() => ({ answerStream: vi.fn(), answer: vi.fn() }));
 vi.mock('../api/services/conversationService', () => ({ default: service }));
 
 import {
+  handleFetchAnswer,
   handleFetchAnswerSteaming,
   handleFetchSharedAnswer,
   handleFetchSharedAnswerStreaming,
@@ -16,7 +17,7 @@ const ended = () =>
     headers: { 'Content-Type': 'text/event-stream' },
   });
 
-describe('stream requests say the app renders question forms', () => {
+describe('stream requests say the app renders question forms and visuals', () => {
   beforeEach(() => {
     service.answerStream.mockReset().mockImplementation(async () => ended());
   });
@@ -33,7 +34,7 @@ describe('stream requests say the app renders question forms', () => {
     );
     expect(service.answerStream.mock.calls[0][0]).toMatchObject({
       question: 'write the deck',
-      capabilities: ['forms'],
+      capabilities: ['forms', 'visuals'],
     });
   });
 
@@ -69,9 +70,47 @@ describe('stream requests say the app renders question forms', () => {
     expect(service.answerStream.mock.calls[0][0]).toEqual({
       conversation_id: 'conv-1',
       tool_actions: [{ call_id: 'ask-1', answer: 'Which quarter? → Q3' }],
-      capabilities: ['forms'],
+      capabilities: ['forms', 'visuals'],
     });
   });
+});
+
+it('a request with live answers off says the app draws visuals, not forms', async () => {
+  service.answer.mockReset().mockResolvedValue(new Response('{"answer":"42"}'));
+  await handleFetchAnswer(
+    'late fees by month',
+    new AbortController().signal,
+    'tok',
+    [],
+    'conv-1',
+    null,
+  );
+  expect(service.answer.mock.calls[0][0].capabilities).toEqual(['visuals']);
+});
+
+it('sends moved sliders with the question, streamed or not', async () => {
+  const slider_values = [
+    { visual: 'Late fee', label: 'Days late', value: '12' },
+  ];
+  service.answer
+    .mockReset()
+    .mockImplementation(async () => new Response('{"answer":"42"}'));
+  service.answerStream.mockReset().mockImplementation(async () => ended());
+  const { signal } = new AbortController();
+  const none = undefined;
+  const ask = (values?: typeof slider_values) => [
+    // prettier-ignore
+    handleFetchAnswer('q', signal, 't', [], null, null, none, none, true, none, none, [], none, values),
+    // prettier-ignore
+    handleFetchAnswerSteaming('q', signal, 't', [], null, null, () => {}, none, none, none, true, none, none, [], none, values),
+  ];
+  await Promise.all([...ask(slider_values), ...ask([]), ...ask()]);
+  for (const { mock } of [service.answer, service.answerStream])
+    expect(mock.calls.map(([payload]) => payload.slider_values)).toEqual([
+      slider_values,
+      undefined,
+      undefined,
+    ]);
 });
 
 describe('questions on a shared page', () => {

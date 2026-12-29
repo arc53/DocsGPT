@@ -50,7 +50,7 @@ class TestSyntheticIds:
             default_tools.settings, "DEFAULT_CHAT_TOOLS", ["memory", "scheduler"]
         )
         ids = default_tools.default_tool_ids()
-        assert set(ids) == {"memory", "scheduler"}
+        assert set(ids) == {"memory", "scheduler", "show_visual"}
 
     def test_default_tool_ids_is_memoized(self, monkeypatch):
         monkeypatch.setattr(
@@ -63,11 +63,11 @@ class TestSyntheticIds:
         monkeypatch.setattr(
             default_tools.settings, "DEFAULT_CHAT_TOOLS", ["memory"]
         )
-        assert set(default_tools.default_tool_ids()) == {"memory"}
+        assert set(default_tools.default_tool_ids()) == {"memory", "show_visual"}
         monkeypatch.setattr(
             default_tools.settings, "DEFAULT_CHAT_TOOLS", ["memory", "read_webpage"]
         )
-        assert set(default_tools.default_tool_ids()) == {"memory", "read_webpage"}
+        assert set(default_tools.default_tool_ids()) == {"memory", "read_webpage", "show_visual"}
 
     def test_is_default_tool_id_recognises_synthetic_ids(self):
         assert default_tools.is_default_tool_id(
@@ -299,7 +299,7 @@ class TestSynthesizedDefaults:
     def test_all_defaults_present_when_nothing_disabled(self):
         rows = default_tools.synthesized_default_tools(None)
         names = {r["name"] for r in rows}
-        assert names == set(default_tools.loaded_default_tools())
+        assert names == set(default_tools.loaded_default_tools()) - {"show_visual"}
 
     def test_opt_out_removes_a_tool(self):
         doc = {"tool_preferences": {"disabled_default_tools": ["read_webpage"]}}

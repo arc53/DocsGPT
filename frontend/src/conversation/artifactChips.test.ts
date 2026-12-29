@@ -188,3 +188,15 @@ describe('a finished job reported by a later reply', () => {
     expect(chips[0].callId).toBe('c1');
   });
 });
+
+it('is no file when the call showed a visual', () => {
+  const visual: ToolCallsType = {
+    tool_name: 'show_visual',
+    action_name: 'show_visual',
+    call_id: 'v',
+    arguments: { title: 'Fees' },
+    status: 'completed',
+    visual: { id: 'v1', title: 'Fees' },
+  };
+  expect(deriveArtifactChips([visual])).toEqual([]);
+});

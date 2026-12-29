@@ -9,6 +9,7 @@ from collections import Counter
 from dataclasses import dataclass
 from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Sequence, Set, Tuple
 
+from docsgpt.agents.default_tools import default_tool_id
 from docsgpt.core.settings import settings
 
 logger = logging.getLogger(__name__)
@@ -38,6 +39,7 @@ CORE_TOOL_IDS = frozenset(
         "graph_search",
         "wiki",
         "think",
+        default_tool_id("show_visual"),
     }
 )
 

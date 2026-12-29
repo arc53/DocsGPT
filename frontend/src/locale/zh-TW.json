@@ -783,6 +783,10 @@
       "upload": {
         "clickToUpload": "點擊上傳",
         "dragAndDrop": " 或拖放"
+      },
+      "visuals": {
+        "elsewhere": "小工具的訪客、機器人和 API 會收到文字和表格。",
+        "notHere": "研究型代理和設定了 JSON 回應架構的代理不會顯示圖形。"
       }
     },
     "guardrailEvents": {
@@ -1785,11 +1789,13 @@
     "errors": {
       "agentUnavailable": "你無法使用此代理。它的連結可能已被關閉或更換，請向擁有者索取目前的連結。",
       "clientDisconnect": "回覆在產生任何內容之前就中斷了。請重試。",
+      "clientDisconnectPart": "回覆中途中斷了。請重試。",
       "contextLength": "此訊息及其附件太大，超出模型的上下文視窗。請傳送更少或更小的檔案。",
       "contextLengthKnowledge": "此訊息及其附件太大，超出模型的上下文視窗。請傳送更少或更小的檔案，或將它們設為聊天可搜尋的知識來源，而不是整個傳送。",
       "contextLengthSized": "此訊息及其附件大約需要 {{needed, number}} 個 token，超出模型可接受的上限（{{available, number}} 個 token）。請傳送更少或更小的檔案。",
       "contextLengthSizedKnowledge": "此訊息及其附件大約需要 {{needed, number}} 個 token，超出模型可接受的上限（{{available, number}} 個 token）。請傳送更少或更小的檔案，或將它們設為聊天可搜尋的知識來源，而不是整個傳送。",
       "conversationNotFound": "此聊天不存在，或您已無權存取。",
+      "modelLimit": "此模型已達使用上限。請稍後再試，或選擇其他模型。",
       "modelUnavailable": "尚未選擇可用的模型。請選擇可用的模型，或聯絡管理員檢查代理程式和預設模型的設定。",
       "noAnswer": "模型一直在推理卻沒有開始回答，因此已停止。請重試，或選擇其他模型。",
       "requestCheckFailed": "無法檢查此聊天是否在等待某人的回答，因此未做任何變更。請重試。",
@@ -1798,6 +1804,7 @@
       "serverError": "請稍後再試。造成不便，敬請見諒。",
       "shareLinkNotFound": "此連結在這裡已失效。請重新載入頁面後再試一次。",
       "stopped": "你在回覆寫出任何內容之前停止了它。請重試以取得回覆。",
+      "stoppedPart": "你停止了此回覆。",
       "timeLimit": "已停止：達到時間限制。目前進度已儲存。",
       "workflowLoopModelUnavailable": "在迴圈「{{loop}}」中處理第 {{item}} 項（共 {{total}} 項）時發生錯誤。步驟「{{step}}」的模型無法使用。請在工作流程編輯器中開啟此步驟，選擇其他模型並儲存工作流程。",
       "workflowModelUnavailable": "步驟「{{step}}」的模型無法使用。請在工作流程編輯器中開啟此步驟，選擇其他模型並儲存工作流程。"
@@ -1810,14 +1817,17 @@
       "removeDislike": "取消倒讚",
       "removeLike": "取消讚"
     },
+    "incompleteTitle": "回覆不完整",
     "inlineSteps": {
       "arguments": "參數",
+      "code": "程式碼",
       "denied": "已被使用者拒絕",
       "failed": "失敗",
       "notRun": "未執行",
       "notRunExpired": "未執行：核准請求已過期。",
       "notRunMovedOn": "未執行：在核准之前，對話已繼續。",
       "response": "回應",
+      "result": "結果",
       "running": "執行中…"
     },
     "loadingAudio": "正在載入音訊",
@@ -1891,6 +1901,11 @@
     "scrollToStart": "捲動到開頭",
     "selectModel": "選擇模型",
     "send": "傳送",
+    "sliderValues": {
+      "label": "滑桿的值",
+      "remove": "移除滑桿的值",
+      "results": "結果"
+    },
     "sources": {
       "forAnswer": "此回答的 {{count}} 個來源",
       "fromConnector": "來自 {{name}}",
@@ -1960,6 +1975,7 @@
       "creatingArtifact": "正在建立 Artifact…",
       "cryptoPrice": "正在查詢 {{symbol}} 的 {{currency}} 價格…",
       "dbSchema": "正在讀取資料庫結構描述…",
+      "drawingVisual": "正在繪製圖形…",
       "generating": "生成中…",
       "memoryDelete": "正在從記憶刪除 {{path}}…",
       "memoryList": "正在列出記憶…",
@@ -2031,6 +2047,8 @@
     },
     "toolChip": {
       "accessingMemory": "已存取記憶",
+      "analyzedFile": "已分析 {{name}}",
+      "analyzedFiles_other": "已分析 {{count}} 個檔案",
       "attachmentsImage": "已檢視圖片 {{ref}}",
       "attachmentsList": "已列出檔案",
       "attachmentsRead": "已讀取 {{ref}}",
@@ -2043,6 +2061,7 @@
       "creatingArtifact": "已建立 Artifact",
       "cryptoPrice": "已查詢 {{symbol}} 的 {{currency}} 價格",
       "dbSchema": "已讀取資料庫結構描述",
+      "drawingVisual": "繪製圖形",
       "memoryDelete": "已從記憶刪除 {{path}}",
       "memoryList": "已列出記憶",
       "memoryRead": "已從記憶讀取 {{path}}",
@@ -2074,6 +2093,28 @@
       "usingTool": "已使用 {{tool}}",
       "wikiList": "已列出 Wiki 頁面",
       "wikiRead": "已閱讀 Wiki 頁面 {{path}}"
+    },
+    "visual": {
+      "again": "再次顯示",
+      "asText": "以下是其文字內容：",
+      "chart": "顯示為圖表",
+      "csv": "下載為 CSV",
+      "failed": "無法繪製此圖形。",
+      "field": "此圖形要求輸入密碼、卡片資料或選擇檔案。該欄位已移除。",
+      "frameTitle": "{{title}}（圖形）",
+      "froze": "此圖形上次導致頁面當掉，因此沒有自動啟動。",
+      "internet": "此圖形需要來自網際網路的內容{{site}}，因此無法繪製。",
+      "left": "此圖形試圖開啟其他頁面，因此已停止。",
+      "more": "圖形的更多操作",
+      "off": "圖形已關閉。",
+      "part": "此圖形的一部分未能正常運作。",
+      "partInternet": "此圖形的一部分需要網際網路{{site}}，因此未顯示。",
+      "png": "下載為 PNG",
+      "reload": "重新載入",
+      "reported": "圖形回報：",
+      "slow": "此圖形拖慢了你的瀏覽器，因此已停止。",
+      "still": "此圖形中的滑桿和按鈕在這裡已停用。",
+      "table": "顯示為表格"
     },
     "voice": {
       "fileFallback": "{{message}} 請改為選取或錄製音訊檔案。",
@@ -2685,17 +2726,10 @@
   "loading": "載入中...",
   "manageAgents": "管理代理",
   "mermaid": {
-    "code": "程式碼",
-    "codeTitle": "Mermaid 程式碼",
-    "decreaseZoom": "縮小",
-    "download": "下載",
     "downloadAs": "下載為 {{format}}",
-    "downloadOptions": "下載選項",
-    "increaseZoom": "放大",
-    "loading": "正在載入圖表...",
-    "renderFailed": "無法繪製圖表：{{message}}",
-    "resetZoom": "重設縮放",
-    "viewCode": "查看程式碼"
+    "showCode": "顯示為程式碼",
+    "showDrawing": "顯示為圖形",
+    "title": "圖表"
   },
   "modals": {
     "addAction": {
@@ -3871,7 +3905,6 @@
           "shareOfMessages_one": "佔 {{formatted}} 則訊息的比例",
           "shareOfMessages_other": "佔 {{formatted}} 則訊息的比例",
           "tone": "情緒",
-          "tooltipItem": "{{name}}：{{value}}",
           "topics": "主題",
           "whyNot": "未完整回答的原因"
         },
@@ -4088,7 +4121,7 @@
         "defaultKey": "管理員必須先設定 ENCRYPTION_SECRET_KEY，才能連線服務。"
       },
       "fieldHints": {
-        "github_access_token": "細部權杖，授予 Contents 和 Metadata 的讀取權限。如要讓代理進行變更，還需授予 Issues 和 Pull requests 的讀寫權限。<link>在 GitHub 上建立權杖</link>",
+        "github_access_token": "細部權杖，授予 Contents 和 Metadata 的讀取權限。如要讓代理進行變更，還需僅針對代理可變更的項目授予讀寫權限：Issues、Pull requests 或 Contents（檔案）。<link>在 GitHub 上建立權杖</link>",
         "mcp_supabase_project_ref": "在 Supabase 控制台的 Project Settings > General 中複製。此連線只能存取該專案。",
         "ntfy_server_url": "設定後，所有訊息和存取權杖都會傳送到此伺服器。留空時，權杖只會傳送到 ntfy.sh。",
         "telegram_chat_id": "訊息只會傳送到此聊天。加入機器人並傳送一則訊息給它，然後用 <link>getUpdates</link> 找到聊天 ID。"
@@ -6423,7 +6456,11 @@
       "urlPlaceholder": "輸入url",
       "useInMyChatsAria": "在我的聊天中使用 {{toolName}}",
       "value": "值",
-      "view": "檢視"
+      "view": "檢視",
+      "visuals": {
+        "description": "在回答中顯示圖表和小型計算機。",
+        "name": "圖形"
+      }
     },
     "usage": {
       "agentsAndWorkflows": "{{agents}}和{{workflows}}正在使用",

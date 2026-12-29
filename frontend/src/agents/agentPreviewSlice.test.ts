@@ -123,6 +123,26 @@ describe('agent preview questions', () => {
     ).toBe('success');
   });
 
+  it('knows that a visual is being written until the next event', async () => {
+    const store = makeStore();
+    const drawing: unknown[] = [];
+    vi.mocked(handleFetchAnswerSteaming).mockImplementation(
+      async (_q, _signal, _token, _docs, _conv, _prompt, onEvent) => {
+        for (const data of [
+          { type: 'tool_call_started', data: { tool_name: 'show_visual' } },
+          { type: 'answer', answer: 'By month:' },
+        ]) {
+          onEvent(event(data));
+          drawing.push(store.getState().agentPreview.queries[0].drawingVisual);
+        }
+        return undefined as never;
+      },
+    );
+    store.dispatch(addQuery({ prompt: 'q' }));
+    await store.dispatch(fetchPreviewAnswer({ question: 'q' }));
+    expect(drawing).toEqual([true, false]);
+  });
+
   const paused = {
     tool_name: 'ask_user',
     action_name: 'ask_user',
@@ -318,7 +338,8 @@ describe.each([
         upload: () => ({ attachments: [] }),
       },
     });
-    store.dispatch(slice.addQuery({ prompt: 'q' }));
+    const sliderValues = [{ visual: 'Fee', label: 'Days', value: '12' }];
+    store.dispatch(slice.addQuery({ prompt: 'q', sliderValues }));
     await store.dispatch(slice.fetchPreviewAnswer({ question: 'q' }));
 
     const [used, unused, position] =
@@ -326,5 +347,6 @@ describe.each([
     expect(used).toHaveBeenCalledOnce();
     expect(unused).not.toHaveBeenCalled();
     expect((used.mock.calls[0] as unknown[])[position]).toBe(modelId);
+    expect((used.mock.calls[0] as unknown[]).at(-1)).toEqual(sliderValues);
   });
 });

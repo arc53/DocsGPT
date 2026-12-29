@@ -90,7 +90,7 @@ Common request body fields:
 | `chunks` | `number` | No | `/api/answer`, `/stream` | Retrieval chunk count, default `6`: a total for the request, split across its sources. Clamped to `0`-`500`; `0` skips retrieval. Ignored when `api_key` or `agent_id` selects an agent (the agent's value is used), and when a source has its own chunk count configured (the source's value wins). |
 | `isNoneDoc` | `boolean` | No | `/api/answer`, `/stream` | Skip document retrieval. |
 | `agent_id` | `string` | No | `/api/answer`, `/stream` | Alternative to `api_key` when using authenticated user context. |
-| `capabilities` | `string[]` | No | `/api/answer`, `/stream` | What your client can render. `["forms"]` lets the assistant ask clarifying questions, which pause the turn so your client can show them. Optional: unknown values are ignored, and without `"forms"` the assistant never asks. See [Clarifying questions](#clarifying-questions). |
+| `capabilities` | `string[]` | No | `/api/answer`, `/stream` | What your client can render. `["forms"]` lets the assistant ask clarifying questions, which pause the turn so your client can show them. Optional: unknown values are ignored, and without `"forms"` the assistant never asks. See [Clarifying questions](#clarifying-questions). `"visuals"` lets it add charts and small calculators, which your client draws itself. See [Visuals](#visuals). |
 
 Fields for `/stream` (`/api/answer` takes them too, except `index`, which it ignores):
 
@@ -199,6 +199,7 @@ Each `data:` frame is JSON with `type`:
 | `thought` | `thought` | Reasoning chunk (model and agent dependent). |
 | `source` | `source` | The retrieved sources and chunks. With [Link to the original files](/Sources/Per-source-configuration#link-to-the-original-files) off, new citations omit `url` and use a path or label for `source` in place of a web address. Reconnecting or resuming a paused answer preserves the citations already sent. |
 | `tool_call` | `data` | One tool call's progress or outcome: `tool_name`, `action_name`, `call_id`, `arguments`, `status` (`pending`, `completed`, `error`, `denied`, `skipped`, `awaiting_approval`, `awaiting_answer` or `requires_client_execution`) and `result` or `error`. A call that made files also has `artifacts` (see [Artifacts](#artifacts)). |
+| `tool_call_started` | `data.tool_name`, `data.action_name` | The model began to write a [visual](#visuals), which can take a while; its `tool_call` follows. This event has no `id:` line, and a reconnect doesn't send it again. |
 | `tool_calls` | `tool_calls` | The completed tool calls of the turn. |
 | `tool_calls_pending` | `data.pending_tool_calls` | The turn paused for approval, a client result or clarifying questions. Each pending call includes the same `expires_at` [deadline](#when-a-pause-ends). |
 | `structured_answer` | `answer`, `structured`, `schema` | Final structured payload (when schema mode is active), sent once the answer is complete. When the answer also has other text, as a workflow that streams several nodes or [several items of a loop](/Agents/nodes#text-from-inside-a-loop) can, or when an error or a pause cuts it, everything arrives as `answer` chunks instead. |
@@ -215,7 +216,7 @@ New event types can be added, so ignore types you don't handle.
 
 Framing:
 
-- When the answer is saved (the normal case), every record carries an `id: <n>` line before its `data:` line. `n` is the event's sequence number within the message; keep the last one you saw to reconnect.
+- When the answer is saved (the normal case), every record except `tool_call_started` carries an `id: <n>` line before its `data:` line. `n` is the event's sequence number within the message; keep the last one you saw to reconnect.
 - While the model is working but has nothing to send, the stream sends keepalive comments (`: keepalive`) every `SSE_KEEPALIVE_SECONDS` (15 by default). SSE clients ignore them; a hand-written parser should skip lines that start with `:`.
 
 ### Reconnecting to an interrupted stream
@@ -490,6 +491,34 @@ Fetch `download_url` with your agent API key in the `Authorization: Bearer` head
 key. The key reads only artifacts of its agent's conversations, and only with the `conversation_id` the URL
 carries. See [Artifacts](/API/openai-compatible#artifacts) on the OpenAI-compatible page for an example and for
 S3 storage.
+
+## Visuals
+
+With `"visuals"` in `capabilities`, an answer can hold [visuals](/Using/visuals): in a chat without an agent, or with
+an agent that has the **Visuals** tool. The tool call of a shown visual has `visual`, with its `id` and `title`.
+
+Read the page with `GET /api/visuals/<id>`. With an agent API key, send the key in the `Authorization: Bearer` header
+and add `?conversation_id=<conversation_id>`; without it the answer is `403`.
+
+```bash
+curl -H "Authorization: Bearer $AGENT_API_KEY" \
+  "http://localhost:7091/api/visuals/<id>?conversation_id=<conversation_id>"
+```
+
+The response's `visual` has the instance's `mode` and the page:
+
+| `mode` | What to show |
+| --- | --- |
+| `on` | `html`, the content of the page's body. |
+| `no_scripts` | `html`, without running its scripts. |
+| `off` | `blocks`. `html` is `null`. |
+
+`blocks` has the page's text and tables in every mode.
+
+<Callout type="warning">
+The model writes `html`, so treat it as code from a stranger: show it only in an `<iframe>` with `sandbox` and
+without `allow-same-origin`, never in your own page.
+</Callout>
 
 ## Search API
 
@@ -824,7 +853,7 @@ Each result includes a `match_field` (`name`, `prompt`, or `response`) and a `ma
 
 **Agent API keys**
 
-- An agent API key reaches one agent, and only through `/api/answer`, `/stream`, `/api/search`, `/api/agent_starters`, attachment uploads and their task status, speech-to-text and text-to-speech, feedback, the artifacts of that agent's conversations, `/v1` and the MCP server. It can't list or read the agent's conversations, change the agent, or delete or restore an artifact.
+- An agent API key reaches one agent, and only through `/api/answer`, `/stream`, `/api/search`, `/api/agent_starters`, attachment uploads and their task status, speech-to-text and text-to-speech, feedback, the artifacts and visuals of that agent's conversations, `/v1` and the MCP server. It can't list or read the agent's conversations, change the agent, or delete or restore an artifact.
 - With authentication on, reconnecting to an interrupted stream (`GET /api/messages/<message_id>/events`) takes a session token or a personal access token; a caller that holds only the agent's API key can't reconnect. See [Reconnecting to an interrupted stream](#reconnecting-to-an-interrupted-stream).
 - **Allowed origins** keeps other websites from using an agent's API key, but it can't stop a server or script that sends any `Origin` it likes, and a restricted key refuses every request that has no origin, such as `curl`. See [Restricting which websites can use the key](#restricting-which-websites-can-use-the-key).
 - A caller with an agent's API key can't approve a write action on the owner's connected accounts or saved credentials: the action is refused unless the owner allows it, and the allowlist holds at most 200 actions. See [Letting API callers make changes](#letting-api-callers-make-changes).

@@ -137,6 +137,29 @@ describe('getToolChipLabel', () => {
     ).toBe('conversation.toolChip.creatingArtifact');
   });
 
+  it('names the files a code run read, once it worked', () => {
+    const label = (files: string[], status: ToolCallsType['status']) =>
+      getToolChipLabel(
+        call({
+          tool_name: 'code_executor',
+          action_name: 'run_code',
+          status,
+          run: { files, output: '' },
+        }),
+        t,
+      );
+    expect(label(['fees.csv'], 'completed')).toBe(
+      'conversation.toolChip.analyzedFile|fees.csv',
+    );
+    expect(label(['a.csv', 'b.csv'], 'completed')).toBe(
+      'conversation.toolChip.analyzedFiles|2',
+    );
+    expect(label([], 'completed')).toBe('conversation.toolChip.runningCode');
+    expect(label(['fees.csv'], 'error')).toBe(
+      'conversation.toolChip.runningCode',
+    );
+  });
+
   it('falls back to the tool and its action for unknown tools', () => {
     expect(
       getToolChipLabel(
@@ -414,6 +437,14 @@ describe('getToolChipLabel for built-in tools', () => {
   const label = (overrides: Partial<ToolCallsType>) =>
     getToolChipLabel(call(overrides), t);
   const chip = 'conversation.toolChip.';
+
+  it('says in plain words that a visual is, or was, being drawn', () => {
+    const visual = { tool_name: 'show_visual', action_name: 'show_visual' };
+    expect(label({ ...visual, status: 'pending' })).toBe(
+      'conversation.streamingStatus.drawingVisual',
+    );
+    expect(label({ ...visual, status: 'error' })).toBe(`${chip}drawingVisual`);
+  });
 
   it('names wiki reads by page', () => {
     expect(

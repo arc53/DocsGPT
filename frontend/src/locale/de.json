@@ -785,6 +785,10 @@
       "upload": {
         "clickToUpload": "Klicken zum Hochladen",
         "dragAndDrop": " oder per Drag & Drop"
+      },
+      "visuals": {
+        "elsewhere": "Besucher im Widget, Bots und die API erhalten Text und Tabellen.",
+        "notHere": "Recherche-Agenten und Agenten mit JSON-Antwortschema zeigen keine Grafiken."
       }
     },
     "guardrailEvents": {
@@ -1798,11 +1802,13 @@
     "errors": {
       "agentUnavailable": "Dieser Agent ist für dich nicht verfügbar. Sein Link wurde vielleicht deaktiviert oder ersetzt: Bitte den Eigentümer um den aktuellen Link.",
       "clientDisconnect": "Die Antwort brach ab, bevor etwas erzeugt wurde. Versuche es erneut.",
+      "clientDisconnectPart": "Die Antwort brach vorzeitig ab. Versuche es erneut.",
       "contextLength": "Diese Nachricht und ihre angehängten Dateien sind zu groß für das Kontextfenster des Modells. Sende weniger oder kleinere Dateien.",
       "contextLengthKnowledge": "Diese Nachricht und ihre angehängten Dateien sind zu groß für das Kontextfenster des Modells. Sende weniger oder kleinere Dateien oder mach daraus eine Wissensquelle, die der Chat durchsuchen kann, statt sie vollständig zu senden.",
       "contextLengthSized": "Diese Nachricht und ihre angehängten Dateien brauchen etwa {{needed, number}} Tokens, mehr als das Modell aufnehmen kann ({{available, number}} Tokens). Sende weniger oder kleinere Dateien.",
       "contextLengthSizedKnowledge": "Diese Nachricht und ihre angehängten Dateien brauchen etwa {{needed, number}} Tokens, mehr als das Modell aufnehmen kann ({{available, number}} Tokens). Sende weniger oder kleinere Dateien oder mach daraus eine Wissensquelle, die der Chat durchsuchen kann, statt sie vollständig zu senden.",
       "conversationNotFound": "Dieser Chat ist nicht vorhanden oder du hast keinen Zugriff mehr darauf.",
+      "modelLimit": "Das Modell hat sein Nutzungslimit erreicht. Versuche es später erneut oder wähle ein anderes Modell.",
       "modelUnavailable": "Es ist kein nutzbares Modell ausgewählt. Wähle ein verfügbares Modell oder bitte einen Administrator, die Einstellungen für den Agenten und das Standardmodell zu prüfen.",
       "noAnswer": "Das Modell hat immer weiter nachgedacht, ohne mit einer Antwort zu beginnen, und wurde deshalb gestoppt. Versuche es erneut oder wähle ein anderes Modell.",
       "requestCheckFailed": "Es ließ sich nicht prüfen, ob dieser Chat auf die Antwort einer Person wartet, daher wurde nichts geändert. Versuche es erneut.",
@@ -1811,6 +1817,7 @@
       "serverError": "Bitte versuche es später erneut. Wir entschuldigen uns für die Unannehmlichkeiten.",
       "shareLinkNotFound": "Dieser Link funktioniert hier nicht mehr. Lade die Seite neu und versuche es erneut.",
       "stopped": "Du hast diese Antwort gestoppt, bevor etwas geschrieben wurde. Versuche es erneut, um eine zu erhalten.",
+      "stoppedPart": "Du hast diese Antwort gestoppt.",
       "timeLimit": "Gestoppt: Zeitlimit erreicht. Der bisherige Fortschritt wurde gespeichert.",
       "workflowLoopModelUnavailable": "In der Schleife „{{loop}}“ ist Element {{item}} von {{total}} fehlgeschlagen. Das Modell für den Schritt „{{step}}“ ist nicht verfügbar. Öffne den Schritt im Workflow-Editor, wähle ein anderes Modell aus und speichere den Workflow.",
       "workflowModelUnavailable": "Das Modell für den Schritt „{{step}}“ ist nicht verfügbar. Öffne den Schritt im Workflow-Editor, wähle ein anderes Modell aus und speichere den Workflow."
@@ -1823,14 +1830,17 @@
       "removeDislike": "„Gefällt mir nicht“ entfernen",
       "removeLike": "„Gefällt mir“ entfernen"
     },
+    "incompleteTitle": "Die Antwort ist nicht vollständig",
     "inlineSteps": {
       "arguments": "Argumente",
+      "code": "Code",
       "denied": "Vom Benutzer abgelehnt",
       "failed": "fehlgeschlagen",
       "notRun": "nicht ausgeführt",
       "notRunExpired": "Nicht ausgeführt: Die Genehmigungsanfrage ist abgelaufen.",
       "notRunMovedOn": "Nicht ausgeführt: Das Gespräch ging weiter, bevor dies genehmigt wurde.",
       "response": "Antwort",
+      "result": "Ergebnis",
       "running": "Läuft…"
     },
     "loadingAudio": "Audio wird geladen",
@@ -1905,6 +1915,11 @@
     "scrollToStart": "Zum Anfang scrollen",
     "selectModel": "Modell auswählen",
     "send": "Senden",
+    "sliderValues": {
+      "label": "Reglerwerte",
+      "remove": "Reglerwerte entfernen",
+      "results": "Ergebnisse"
+    },
     "sources": {
       "forAnswer_one": "{{count}} Quelle für diese Antwort",
       "forAnswer_other": "{{count}} Quellen für diese Antwort",
@@ -1976,6 +1991,7 @@
       "creatingArtifact": "Erstelle ein Artefakt…",
       "cryptoPrice": "Frage {{symbol}}-Kurs in {{currency}} ab…",
       "dbSchema": "Lese das Datenbankschema…",
+      "drawingVisual": "Zeichne eine Grafik…",
       "generating": "Generiere…",
       "memoryDelete": "Lösche {{path}} aus dem Gedächtnis…",
       "memoryList": "Liste das Gedächtnis auf…",
@@ -2047,6 +2063,9 @@
     },
     "toolChip": {
       "accessingMemory": "Auf Gedächtnis zugegriffen",
+      "analyzedFile": "{{name}} ausgewertet",
+      "analyzedFiles_one": "{{count}} Datei ausgewertet",
+      "analyzedFiles_other": "{{count}} Dateien ausgewertet",
       "attachmentsImage": "Bild {{ref}} angesehen",
       "attachmentsList": "Dateien aufgelistet",
       "attachmentsRead": "{{ref}} gelesen",
@@ -2059,6 +2078,7 @@
       "creatingArtifact": "Artefakt erstellt",
       "cryptoPrice": "{{symbol}}-Kurs in {{currency}} abgefragt",
       "dbSchema": "Datenbankschema gelesen",
+      "drawingVisual": "Zeichnen einer Grafik",
       "memoryDelete": "{{path}} aus dem Gedächtnis gelöscht",
       "memoryList": "Gedächtnis aufgelistet",
       "memoryRead": "{{path}} aus dem Gedächtnis gelesen",
@@ -2090,6 +2110,28 @@
       "usingTool": "{{tool}} verwendet",
       "wikiList": "Wiki-Seiten aufgelistet",
       "wikiRead": "Wiki-Seite {{path}} gelesen"
+    },
+    "visual": {
+      "again": "Wieder anzeigen",
+      "asText": "Das steht darin als Text:",
+      "chart": "Als Diagramm anzeigen",
+      "csv": "Als CSV herunterladen",
+      "failed": "Diese Grafik konnte nicht gezeichnet werden.",
+      "field": "Diese Grafik wollte ein Passwort, eine Karte oder eine Datei. Das Feld wurde entfernt.",
+      "frameTitle": "{{title}} (Grafik)",
+      "froze": "Diese Grafik hat die Seite letztes Mal einfrieren lassen und wurde deshalb nicht von selbst gestartet.",
+      "internet": "Diese Grafik braucht etwas aus dem Internet{{site}} und konnte deshalb nicht gezeichnet werden.",
+      "left": "Diese Grafik wollte eine andere Seite öffnen und wurde deshalb angehalten.",
+      "more": "Weitere Aktionen für die Grafik",
+      "off": "Grafiken sind ausgeschaltet.",
+      "part": "Ein Teil dieser Grafik hat nicht funktioniert.",
+      "partInternet": "Ein Teil dieser Grafik braucht das Internet{{site}} und wird nicht angezeigt.",
+      "png": "Als PNG herunterladen",
+      "reload": "Neu laden",
+      "reported": "Meldung der Grafik:",
+      "slow": "Diese Grafik hat deinen Browser verlangsamt und wurde deshalb angehalten.",
+      "still": "Die Regler und Schaltflächen in dieser Grafik sind hier ausgeschaltet.",
+      "table": "Als Tabelle anzeigen"
     },
     "voice": {
       "fileFallback": "{{message}} Wähle stattdessen eine Audiodatei aus oder nimm eine auf.",
@@ -2718,17 +2760,10 @@
   "loading": "Wird geladen...",
   "manageAgents": "Agenten verwalten",
   "mermaid": {
-    "code": "Code",
-    "codeTitle": "Mermaid-Code",
-    "decreaseZoom": "Verkleinern",
-    "download": "Herunterladen",
     "downloadAs": "Als {{format}} herunterladen",
-    "downloadOptions": "Download-Optionen",
-    "increaseZoom": "Vergrößern",
-    "loading": "Diagramm wird geladen...",
-    "renderFailed": "Diagramm konnte nicht dargestellt werden: {{message}}",
-    "resetZoom": "Zoom zurücksetzen",
-    "viewCode": "Code anzeigen"
+    "showCode": "Als Code anzeigen",
+    "showDrawing": "Als Zeichnung anzeigen",
+    "title": "Diagramm"
   },
   "modals": {
     "addAction": {
@@ -3909,7 +3944,6 @@
           "shareOfMessages_one": "Anteil an {{formatted}} Nachricht",
           "shareOfMessages_other": "Anteil an {{formatted}} Nachrichten",
           "tone": "Stimmung",
-          "tooltipItem": "{{name}}: {{value}}",
           "topics": "Themen",
           "whyNot": "Warum nicht vollständig beantwortet"
         },
@@ -4126,7 +4160,7 @@
         "defaultKey": "Ein Admin muss ENCRYPTION_SECRET_KEY setzen, bevor Dienste verbunden werden können."
       },
       "fieldHints": {
-        "github_access_token": "Feingranular, mit Lesezugriff auf „Contents“ und „Metadata“. Für Änderungen durch Agenten außerdem Lese- und Schreibzugriff auf „Issues“ und „Pull requests“. <link>Token auf GitHub erstellen</link>",
+        "github_access_token": "Feingranular, mit Lesezugriff auf „Contents“ und „Metadata“. Für Änderungen durch Agenten außerdem Lese- und Schreibzugriff nur auf das, was sie ändern dürfen: „Issues“, „Pull requests“ oder „Contents“ (Dateien). <link>Token auf GitHub erstellen</link>",
         "mcp_supabase_project_ref": "Kopiere sie in deinem Supabase-Dashboard unter Project Settings > General. Die Verbindung erreicht nur dieses Projekt.",
         "ntfy_server_url": "Wenn gesetzt, gehen alle Nachrichten und das Zugriffstoken an diesen Server. Wenn leer, geht das Token nur an ntfy.sh.",
         "telegram_chat_id": "Nachrichten gehen nur an diesen Chat. Füge den Bot hinzu, sende ihm eine Nachricht und finde die Chat-ID mit <link>getUpdates</link>."
@@ -6472,7 +6506,11 @@
       "urlPlaceholder": "URL eingeben",
       "useInMyChatsAria": "{{toolName}} in meinen Chats verwenden",
       "value": "Wert",
-      "view": "Ansehen"
+      "view": "Ansehen",
+      "visuals": {
+        "description": "Zeigt Diagramme und kleine Rechner in einer Antwort.",
+        "name": "Grafiken"
+      }
     },
     "usage": {
       "agentsAndWorkflows": "Verwendet in: {{agents}} und {{workflows}}",

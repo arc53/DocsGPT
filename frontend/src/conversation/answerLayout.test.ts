@@ -23,8 +23,12 @@ const thought = (value: string): AnswerSegment => ({
   text: value,
 });
 
-const layout = (steps: AnswerSegment[], calls: ToolCallsType[]) =>
-  layoutAnswer(steps, new Map(calls.map((c) => [c.call_id, c])));
+const layout = (
+  steps: AnswerSegment[],
+  calls: ToolCallsType[],
+  isStreaming = false,
+) =>
+  layoutAnswer(steps, new Map(calls.map((c) => [c.call_id, c])), isStreaming);
 
 // A compact picture of the layout: kinds, with a group's entries inline.
 const shape = (items: FlowItem[]) =>
@@ -46,6 +50,43 @@ describe('layoutAnswer', () => {
         ),
       ),
     ).toEqual(['thought', 'group(call,call,call)', 'text']);
+  });
+
+  it('hides a failed visual once the model has drawn it after all', () => {
+    const failed = call('v', { tool_name: 'show_visual', status: 'error' });
+    const drawn = call('w', {
+      tool_name: 'show_visual',
+      visual: { id: 'v1', title: 'Fees' },
+    });
+    expect(layout([tool('v'), tool('w')], [failed, drawn])).toEqual([
+      { kind: 'call', call: drawn, index: 1 },
+    ]);
+    expect(layout([tool('w'), tool('v')], [failed, drawn])).toHaveLength(2);
+  });
+
+  it('hides a visual that the model writes as Mermaid in its reply instead', () => {
+    const moved = call('v', {
+      tool_name: 'show_visual',
+      status: 'error',
+      error_type: 'mermaid_in_reply',
+    });
+    const reply = text('Here it is:\n```mermaid\nflowchart TD\n```');
+    expect(shape(layout([tool('v'), reply], [moved]))).toEqual(['text']);
+
+    // Until it has written it, and never when it hasn't.
+    expect(layout([tool('v')], [moved], true)).toEqual([]);
+    expect(layout([tool('v')], [moved])).toHaveLength(1);
+    expect(layout([tool('v'), text('Here it is.')], [moved])).toHaveLength(2);
+  });
+
+  it('keeps a visual out of the group, and a failed one too', () => {
+    const visual = (id: string, status: ToolCallsType['status']) =>
+      call(id, { tool_name: 'show_visual', status });
+    const drawn = [calls[0], calls[1], visual('v', 'completed'), calls[2]];
+    const failed = [calls[0], calls[1], visual('v', 'error'), calls[2]];
+    const steps = [tool('a'), tool('b'), tool('v'), tool('c')];
+    expect(shape(layout(steps, drawn))).toEqual(Array(4).fill('call'));
+    expect(shape(layout(steps, failed))).toEqual(Array(4).fill('call'));
   });
 
   it('leaves one or two steps as single rows', () => {

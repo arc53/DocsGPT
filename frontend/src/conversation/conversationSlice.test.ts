@@ -89,6 +89,18 @@ describe('applyMessageTail — streaming partial', () => {
     expect(next.queries[0].response).toBe('Hello, par');
   });
 
+  // The lost stream had begun a visual; what is written now, a tail can't tell.
+  it('no longer says that a visual is being drawn', () => {
+    const next = reducer(
+      reducer(
+        undefined,
+        setConversation([{ ...baseQuery, drawingVisual: true }]),
+      ),
+      applyMessageTail({ index: 0, tail: { status: 'streaming' } }),
+    );
+    expect(next.queries[0].drawingVisual).toBeUndefined();
+  });
+
   it('updates response on each successive tail tick', () => {
     let state = seedSlice();
     state = reducer(
@@ -187,7 +199,7 @@ describe('applyMessageTail — streaming partial', () => {
     expect(state.queries[0].error).toBeUndefined();
   });
 
-  it('surfaces failed status as error and clears response', () => {
+  it('surfaces failed status as error and clears the placeholder', () => {
     const state = seedSlice();
     const next = reducer(
       state,
@@ -196,7 +208,7 @@ describe('applyMessageTail — streaming partial', () => {
         tail: {
           message_id: 'm-1',
           status: 'failed',
-          response: 'whatever',
+          response: TERMINATED_RESPONSE_PLACEHOLDER,
           error: 'worker died',
         },
       }),
@@ -371,6 +383,25 @@ describe('fetchAnswer — attachment ids on the wire', () => {
     // Explicit ids (e.g. a retry of an existing turn) must not consume
     // whatever the composer currently holds.
     expect(store.getState().upload.attachments).toHaveLength(1);
+  });
+
+  it('sends the slider values of the question, also when it is asked again', async () => {
+    const store = makeStore();
+    const sliderValues = [{ visual: 'Fee', label: 'Days', value: '12' }];
+    store.dispatch(addQuery({ prompt: 'q', sliderValues }));
+    await store.dispatch(fetchAnswer({ question: 'q' }));
+    store.dispatch(resendQuery({ index: 0, prompt: 'edited' }));
+    await store.dispatch(fetchAnswer({ question: 'edited', indx: 0 }));
+    for (const call of vi.mocked(handleFetchAnswer).mock.calls)
+      expect(call[13]).toEqual(sliderValues);
+    expect(handleFetchAnswer).toHaveBeenCalledTimes(2);
+  });
+
+  it('reads the slider values of a saved question', () => {
+    const slider_values = [{ visual: 'Fee', label: 'Days', value: '12' }];
+    expect(
+      mapServerQueryToClient({ prompt: 'q', slider_values }).sliderValues,
+    ).toEqual(slider_values);
   });
 
   it("sends the composer's picked folders", async () => {
@@ -1561,6 +1592,68 @@ describe('time limit partial answers', () => {
   });
 });
 
+it('keeps the text of an answer that an error stopped half way', () => {
+  const saved = { prompt: 'q', response: 'Half an ans', status: 'failed' };
+  const failure = { error: 'x', error_code: 'model_limit' };
+  const reloaded = mapServerQueryToClient({ ...saved, metadata: failure });
+  const polled = reducer(
+    seedSlice(),
+    applyMessageTail({ index: 0, tail: { ...saved, ...failure } }),
+  ).queries[0];
+  for (const query of [reloaded, polled])
+    expect(query).toMatchObject({
+      response: 'Half an ans',
+      errorCode: 'model_limit',
+    });
+});
+
+it('keeps no answer of blank lines from a failed turn', () => {
+  const saved = { prompt: 'q', response: '\n\n', status: 'failed' };
+  const polled = reducer(
+    seedSlice(),
+    applyMessageTail({ index: 0, tail: { ...saved, error: 'x' } }),
+  ).queries[0];
+  for (const query of [mapServerQueryToClient(saved), polled])
+    expect(query.response).toBeUndefined();
+});
+
+it('keeps the text and order of a failed answer that shows a visual', () => {
+  const saved = {
+    prompt: 'q',
+    response: 'Here is the chart.',
+    status: 'failed',
+    tool_calls: [
+      {
+        call_id: 'drawn',
+        tool_name: 'show_visual',
+        action_name: 'show_visual',
+        arguments: { title: 'Fees' },
+        status: 'completed',
+        visual: { id: 'v1', title: 'Fees' },
+      },
+    ],
+    segments: [
+      { kind: 'text', length: 18 },
+      { kind: 'tool', call_id: 'drawn' },
+    ],
+  };
+  const failure = { error: 'x', error_code: 'server_error' };
+  const reloaded = mapServerQueryToClient({ ...saved, metadata: failure });
+  const polled = reducer(
+    seedSlice(),
+    applyMessageTail({ index: 0, tail: { ...saved, ...failure } }),
+  ).queries[0];
+  for (const query of [reloaded, polled])
+    expect(query).toMatchObject({
+      response: 'Here is the chart.',
+      errorCode: 'server_error',
+      segments: [
+        { kind: 'text', text: 'Here is the chart.' },
+        { kind: 'tool', call_id: 'drawn' },
+      ],
+    });
+});
+
 it('hydrates supporting details and order from a failed time-limit tail', () => {
   const tool = {
     call_id: 'done',
@@ -1727,6 +1820,19 @@ describe('resumeQuestion', () => {
     );
   });
 
+  it('knows that the resumed answer is writing a visual', async () => {
+    vi.mocked(handleSubmitToolActions).mockImplementation(
+      frames([
+        { type: 'tool_call_started', data: { tool_name: 'show_visual' } },
+      ]),
+    );
+    const store = makeStore();
+    await store.dispatch(
+      resumeQuestion({ callId: 'ask-1', action: { skipped: true } }),
+    );
+    expect(store.getState().conversation.queries[0].drawingVisual).toBe(true);
+  });
+
   const waitingCall = (store: ReturnType<typeof makeStore>) =>
     pendingQuestionCall(store.getState().conversation.queries);
 
@@ -1861,7 +1967,7 @@ describe('resumeQuestion', () => {
           json: async () => ({
             status: 'failed',
             tool_calls: calls,
-            response: 'placeholder',
+            response: TERMINATED_RESPONSE_PLACEHOLDER,
             error: 'Generation failed.',
             error_code: 'server_error',
           }),

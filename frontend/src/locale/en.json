@@ -806,6 +806,10 @@
       "upload": {
         "clickToUpload": "Click to upload",
         "dragAndDrop": " or drag and drop"
+      },
+      "visuals": {
+        "elsewhere": "Visitors in the widget, bots and the API get text and tables.",
+        "notHere": "Research agents and agents with a JSON response schema don't show visuals."
       }
     },
     "guardrailEvents": {
@@ -1819,11 +1823,13 @@
     "errors": {
       "agentUnavailable": "This agent isn't available to you. Its link may have been turned off or replaced: ask its owner for the current link.",
       "clientDisconnect": "The response stopped before anything was produced. Try again.",
+      "clientDisconnectPart": "The response stopped before it was finished. Try again.",
       "contextLength": "This message and its attached files are too large for the model's context window. Send fewer or smaller files.",
       "contextLengthKnowledge": "This message and its attached files are too large for the model's context window. Send fewer or smaller files, or make them a Knowledge source the chat can search instead of sending them whole.",
       "contextLengthSized": "This message and its attached files need about {{needed, number}} tokens, more than the model can take ({{available, number}} tokens). Send fewer or smaller files.",
       "contextLengthSizedKnowledge": "This message and its attached files need about {{needed, number}} tokens, more than the model can take ({{available, number}} tokens). Send fewer or smaller files, or make them a Knowledge source the chat can search instead of sending them whole.",
       "conversationNotFound": "This chat isn't there, or you no longer have access to it.",
+      "modelLimit": "The model has reached its usage limit. Try again later, or choose another model.",
       "modelUnavailable": "No usable model is selected. Choose an available model or ask an administrator to check the agent and default model settings.",
       "noAnswer": "The model kept reasoning without starting an answer, so it was stopped. Try again, or choose a different model.",
       "requestCheckFailed": "Couldn't check whether this chat is waiting for a person's answer, so nothing was changed. Try again.",
@@ -1832,6 +1838,7 @@
       "serverError": "Please try again later. We apologize for any inconvenience.",
       "shareLinkNotFound": "This link no longer works here. Reload the page and try again.",
       "stopped": "You stopped this answer before it wrote anything. Try again to get one.",
+      "stoppedPart": "You stopped this answer.",
       "timeLimit": "Stopped: time limit. Progress so far is saved.",
       "workflowLoopModelUnavailable": "Item {{item}} of {{total}} failed in the “{{loop}}” loop. The model for step “{{step}}” is unavailable. Open the step in the workflow builder, choose another model and save the workflow.",
       "workflowModelUnavailable": "The model for step “{{step}}” is unavailable. Open the step in the workflow builder, choose another model and save the workflow."
@@ -1844,14 +1851,17 @@
       "removeDislike": "Remove dislike",
       "removeLike": "Remove like"
     },
+    "incompleteTitle": "The answer isn't complete",
     "inlineSteps": {
       "arguments": "Arguments",
+      "code": "Code",
       "denied": "Denied by user",
       "failed": "failed",
       "notRun": "not run",
       "notRunExpired": "Not run: the approval request expired.",
       "notRunMovedOn": "Not run: the conversation moved on before this was approved.",
       "response": "Response",
+      "result": "Result",
       "running": "Running…"
     },
     "loadingAudio": "Loading audio",
@@ -1926,6 +1936,11 @@
     "scrollToStart": "Scroll to start",
     "selectModel": "Select Model",
     "send": "Send",
+    "sliderValues": {
+      "label": "Slider values",
+      "remove": "Remove slider values",
+      "results": "Results"
+    },
     "sources": {
       "forAnswer_one": "{{count}} source for this answer",
       "forAnswer_other": "{{count}} sources for this answer",
@@ -1997,6 +2012,7 @@
       "creatingArtifact": "Creating an artifact…",
       "cryptoPrice": "Checking the {{symbol}} price in {{currency}}…",
       "dbSchema": "Reading the database schema…",
+      "drawingVisual": "Drawing a visual…",
       "generating": "Generating…",
       "memoryDelete": "Deleting {{path}} from memory…",
       "memoryList": "Listing memory…",
@@ -2068,6 +2084,9 @@
     },
     "toolChip": {
       "accessingMemory": "Accessed memory",
+      "analyzedFile": "Analyzed {{name}}",
+      "analyzedFiles_one": "Analyzed {{count}} file",
+      "analyzedFiles_other": "Analyzed {{count}} files",
       "attachmentsImage": "Viewed image {{ref}}",
       "attachmentsList": "Listed files",
       "attachmentsRead": "Read {{ref}}",
@@ -2080,6 +2099,7 @@
       "creatingArtifact": "Created an artifact",
       "cryptoPrice": "Checked the {{symbol}} price in {{currency}}",
       "dbSchema": "Read the database schema",
+      "drawingVisual": "Drawing a visual",
       "memoryDelete": "Deleted {{path}} from memory",
       "memoryList": "Listed memory",
       "memoryRead": "Read {{path}} from memory",
@@ -2111,6 +2131,28 @@
       "usingTool": "Used {{tool}}",
       "wikiList": "Listed wiki pages",
       "wikiRead": "Read wiki page {{path}}"
+    },
+    "visual": {
+      "again": "Show again",
+      "asText": "Here is what it says as text:",
+      "chart": "Show as chart",
+      "csv": "Download as CSV",
+      "failed": "Couldn't draw this visual.",
+      "field": "This visual asked for a password, a card or a file. That field was removed.",
+      "frameTitle": "{{title}} (visual)",
+      "froze": "This visual froze the page last time, so it didn't start by itself.",
+      "internet": "This visual needs something from the internet{{site}}, so it couldn't be drawn.",
+      "left": "This visual tried to open another page, so it was stopped.",
+      "more": "More actions for the visual",
+      "off": "Visuals are turned off.",
+      "part": "Part of this visual didn't work.",
+      "partInternet": "Part of this visual needs the internet{{site}} and isn't shown.",
+      "png": "Download as PNG",
+      "reload": "Reload",
+      "reported": "The visual reported:",
+      "slow": "This visual was slowing down your browser, so it was stopped.",
+      "still": "The sliders and buttons in this visual are switched off here.",
+      "table": "Show as table"
     },
     "voice": {
       "fileFallback": "{{message}} Choose or record an audio file instead.",
@@ -2739,17 +2781,10 @@
   "loading": "Loading...",
   "manageAgents": "Manage Agents",
   "mermaid": {
-    "code": "Code",
-    "codeTitle": "Mermaid Code",
-    "decreaseZoom": "Decrease zoom",
-    "download": "Download",
     "downloadAs": "Download as {{format}}",
-    "downloadOptions": "Download options",
-    "increaseZoom": "Increase zoom",
-    "loading": "Loading diagram...",
-    "renderFailed": "Failed to render diagram: {{message}}",
-    "resetZoom": "Reset zoom",
-    "viewCode": "View Code"
+    "showCode": "Show as code",
+    "showDrawing": "Show as drawing",
+    "title": "Diagram"
   },
   "modals": {
     "addAction": {
@@ -3930,7 +3965,6 @@
           "shareOfMessages_one": "Share of {{formatted}} message",
           "shareOfMessages_other": "Share of {{formatted}} messages",
           "tone": "Sentiment",
-          "tooltipItem": "{{name}}: {{value}}",
           "topics": "Topics",
           "whyNot": "Why not fully answered"
         },
@@ -4147,7 +4181,7 @@
         "defaultKey": "An admin must set ENCRYPTION_SECRET_KEY before services can be connected."
       },
       "fieldHints": {
-        "github_access_token": "Fine-grained, with read access to Contents and Metadata. For agent changes, also read and write on Issues and Pull requests. <link>Create a token on GitHub</link>",
+        "github_access_token": "Fine-grained, with read access to Contents and Metadata. If agents should make changes, add read and write access only to what they may change: Issues, Pull requests or Contents (files). <link>Create a token on GitHub</link>",
         "mcp_supabase_project_ref": "Copy it from Project Settings > General in your Supabase dashboard. The connection reaches this project only.",
         "ntfy_server_url": "When set, every message and the access token go to this server. When empty, the token goes only to ntfy.sh.",
         "telegram_chat_id": "Messages go only to this chat. Add the bot, send it a message, then find the chat ID with <link>getUpdates</link>."
@@ -6493,7 +6527,11 @@
       "urlPlaceholder": "Enter URL",
       "useInMyChatsAria": "Use {{toolName}} in my chats",
       "value": "Value",
-      "view": "View"
+      "view": "View",
+      "visuals": {
+        "description": "Shows charts and small calculators in an answer.",
+        "name": "Visuals"
+      }
     },
     "usage": {
       "agentsAndWorkflows": "Used by {{agents}} and {{workflows}}",
