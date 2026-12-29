@@ -727,6 +727,42 @@ class TestRepeatedCallReview:
         monkeypatch.setattr(handler_base, "bound_tool_result_for_llm", bound)
         return lambda call: "word " * 2000
 
+    @pytest.mark.parametrize("closes_during_round", [False, True])
+    def test_replayed_api_action_keeps_its_original_budget(
+        self, monkeypatch, streaming, closes_during_round
+    ):
+        result_of = self._offloading(monkeypatch)
+        # Exercise the shared replay logic for an explicitly stable API action
+        # without changing which production tools can be replayed.
+        monkeypatch.setattr(handler_base, "_STABLE_RESULT_TOOLS", frozenset({"api_tool"}))
+        monkeypatch.setattr(settings, "MAX_TOOL_ITERATIONS", 25 if closes_during_round else 2)
+        monkeypatch.setattr(settings, "INTERNAL_SEARCH_MAX_CALLS", 1)
+        tools_dict = {
+            **INTERNAL,
+            "api": {
+                "name": "api_tool", "actions": ["list_items"],
+                "config": {"actions": {"list_items": {"max_result_tokens": 150}}},
+            },
+        }
+        duplicate = ("list_items", {}, "a2")
+        if closes_during_round:
+            # The search budget can close tools only after a call is refused.
+            # Arm it after the duplicate has been inserted into the replay list.
+            first = _round(("list_items", {}, "a1"))
+            second = _round(duplicate, ("search", {"q": "one"}, "b1"), ("search", {"q": "two"}, "b2"))
+        else:
+            first = _round(("list_items", {}, "a1"))
+            second = _round(duplicate)
+        llm = _SeqLLM(_script([second], streaming))
+        agent, executed = _agent(llm, tools_dict=tools_dict, result_of=result_of)
+        _run(llm, agent, first, streaming, tools_dict=tools_dict)
+
+        assert sum(name == "list_items" for name, _ in executed) == 1
+        assert llm.tools_seen[-1] is None
+        repeated = next(m["content"] for m in llm.messages_seen[-1] if m.get("tool_call_id") == "a2")
+        assert "REF:" not in repeated
+        assert "150-token per-result limit" in repeated
+
     def test_an_offloaded_result_is_cut_on_a_final_round(self, monkeypatch, streaming):
         result_of = self._offloading(monkeypatch)
         monkeypatch.setattr(settings, "MAX_TOOL_ITERATIONS", 2)

@@ -6861,6 +6861,8 @@
       "loadError": "Не удалось загрузить инструменты.",
       "manageInConnectors": "Управлять в коннекторах",
       "manageTools": "К инструментам",
+      "maxResultTokens": "Максимум токенов результата",
+      "maxResultTokensDefault": "Использовать общий лимит",
       "mcp": {
         "aTeammate": "участник команды",
         "addServer": "Добавить MCP-сервер",
