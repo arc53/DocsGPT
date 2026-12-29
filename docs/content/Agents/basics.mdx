@@ -176,6 +176,7 @@ With a search model set:
 
 - **Every source is searched before the answer**, whatever its [exposure](/Sources/Per-source-configuration#exposure-prefetch-vs-agentic-tool). Sources offered as a search tool stay available to the agent's model, so it can still look for something that is missing.
 - **The agent's model searches less.** When the search model found what the question asks for, and searching its sources is all the agent's tools do, the agent's model gets one round of searches of its own. A question the search model could cover only in part, an agent with other tools, and an agent with its own **Tool rounds** value keep their usual limit.
+- **Its searches are its own.** They don't count towards the agent's **Knowledge searches** limit, which covers what the agent's model does. The search model's fixed bounds above apply instead.
 - **It never blocks an answer.** The search model has 15 seconds in total (`SEARCH_MODEL_TIMEOUT_SECONDS`). When it runs out of time or fails, the agent answers from what was found by then.
 - **It reads passages and file names** from the agent's sources, the question and the last three turns of the conversation, before the agent's [guardrails](/Agents/guardrails) check retrieved content. Choose a model that may see that content.
 - **Its tokens count towards usage** like the agent's own, listed as **Search model** in the admin usage view.

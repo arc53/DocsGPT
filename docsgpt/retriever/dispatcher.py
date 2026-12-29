@@ -179,9 +179,11 @@ class Dispatcher(BaseRetriever):
         operator has the model enabled) get a group apart from those it does
         not, and each LLM prescreen policy (the settings that change what it
         keeps) groups only the sources that set it, so neither policy ever
-        judges or cuts another source's chunks. Without either the grouping is
-        what it has always been. With no per-source list, a single classic
-        group over ``self.source`` is produced, which no stage judges.
+        judges or cuts another source's chunks. Both judge a chunk against the
+        query it was searched with, so sources they apply to are also kept apart
+        by their follow-up setting. Without either the grouping is what it has
+        always been. With no per-source list, a single classic group over
+        ``self.source`` is produced, which no stage judges.
 
         Each group's ``relevance`` holds its resolved policy: ``mode`` (``off``
         or ``on``), the rollout ``arm``, the pool size ``candidate_k`` and
@@ -255,7 +257,9 @@ class Dispatcher(BaseRetriever):
             if key in _CLASSIC_KEYS:
                 key = "classic"
             mode, arm, reranker = relevance(retrieval)
-            group = grouped.setdefault((key, mode, screened(retrieval)), new_group(key, mode))
+            screen = screened(retrieval)
+            judged_query = retrieval.follow_up if screen is not None or mode != "off" else None
+            group = grouped.setdefault((key, mode, screen, judged_query), new_group(key, mode))
             if doc_id not in group["doc_ids"]:
                 group["doc_ids"].append(doc_id)
                 add(group, doc_id, arm, reranker)
@@ -278,7 +282,7 @@ class Dispatcher(BaseRetriever):
         }
         missing = [doc_id for doc_id in active_docs if doc_id not in grouped_ids]
         if missing:
-            classic_group = grouped.setdefault(("classic", "off", None), new_group("classic", "off"))
+            classic_group = grouped.setdefault(("classic", "off", None, None), new_group("classic", "off"))
             for doc_id in missing:
                 if doc_id not in classic_group["doc_ids"]:
                     classic_group["doc_ids"].append(doc_id)

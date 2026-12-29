@@ -377,6 +377,11 @@ class RetrievalConfig(BaseModel):
             data.pop("rephrase_with", None)
         return data
 
+    @property
+    def follow_up(self) -> str:
+        """How a follow-up is searched: ``as_typed`` with ``rephrase_query`` off, else ``rephrase_with``."""
+        return self.rephrase_with if self.rephrase_query else "as_typed"
+
     def prescreen_config(self) -> Optional[PreScreenConfig]:
         """Return the parsed ``PreScreenConfig`` or None (lenient read)."""
         if not self.prescreen:

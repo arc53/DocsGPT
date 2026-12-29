@@ -183,6 +183,19 @@ class TestInternalSearchToolSearch:
         found, unknown = _make_tool()._document_ids([*ids, "manual"])
         assert len(found) == MAX_DOC_IDS and not unknown
 
+    def test_a_repeated_id_takes_one_place_under_the_cap(self, monkeypatch):
+        import uuid
+
+        from docsgpt.retriever.filters import MAX_DOC_IDS
+
+        named = [str(uuid.uuid4()) for _ in range(2)]
+        monkeypatch.setattr(
+            "docsgpt.retriever.catalogue.resolve_document", lambda *args, **kwargs: [Mock(id=doc) for doc in named],
+        )
+        repeated = str(uuid.uuid4())
+        found, _ = _make_tool()._document_ids([repeated] * (MAX_DOC_IDS - 1) + ["manual"])
+        assert found == [repeated, *named]
+
     def test_too_many_doc_ids_are_still_refused(self):
         import uuid
 

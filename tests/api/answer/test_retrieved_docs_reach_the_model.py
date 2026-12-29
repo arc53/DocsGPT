@@ -283,7 +283,7 @@ class TestSearchModel:
         sp.decoded_token = {"sub": "caller"}
         sp.history = [{"prompt": "earlier", "response": "..."}]
         sp.documents_scouted = False
-        scout = MagicMock(return_value=report)
+        scout = MagicMock(side_effect=[report])
         monkeypatch.setattr("docsgpt.api.answer.services.stream_processor.scout_documents", scout)
         retriever = MagicMock(chunks=2, doc_token_limit=50000, last_outcome=SearchOutcome.of(["src-1"], failed))
         retriever.search.return_value = docs
@@ -321,6 +321,29 @@ class TestSearchModel:
 
         _, found, scout = self._fetch(monkeypatch, ScoutReport(DOCS, True), docs=[])
         assert found == DOCS and scout.call_count == 1
+
+    def test_a_source_it_reached_is_no_longer_reported_unsearched(self, monkeypatch):
+        from docsgpt.agents.search_scout import ScoutReport
+        from docsgpt.retriever.base import SearchOutcome
+
+        found = [{"text": "Clause 12", "source_id": "src-1"}]
+        # The first search of one source failed, another answered.
+        monkeypatch.setattr(SearchOutcome, "answered", ("other",))
+        sp, _, _ = self._fetch(monkeypatch, ScoutReport(found, True), failed=["src-1"])
+        assert sp.search_outcome == SearchOutcome(("src-1",), ())
+
+    def test_a_used_up_limit_keeps_the_prefetch_for_the_agent_to_stop_on(self, monkeypatch):
+        class _Spent(Exception):
+            stops_run = True
+
+        sp, found, _ = self._fetch(monkeypatch, _Spent())
+        assert found == DOCS and sp.documents_scouted is False
+
+    def test_a_run_out_of_time_ends(self, monkeypatch):
+        from docsgpt.core.run_budget import RunDeadlineExceeded
+
+        with pytest.raises(RunDeadlineExceeded):
+            self._fetch(monkeypatch, RunDeadlineExceeded())
 
     @pytest.mark.parametrize("change", [
         {"config": {}}, {"config": None}, {"agent_type": "research"}, {"agent_type": "workflow"},

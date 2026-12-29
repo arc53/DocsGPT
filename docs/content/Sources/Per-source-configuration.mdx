@@ -323,7 +323,7 @@ for an internal search. Choosing **DocsGPT (hosted)** sends that text to the
 
 The screening judges the query retrieval searched with: on a follow-up turn, what the source's [follow-up setting](#follow-up-questions) made of it rather than the raw message.
 
-A prescreen screens only the sources that set it. Sources with the same prescreen settings (`max_keep`, `batch_size` and `model`) are searched and screened together; the other sources are searched in groups of their own, each with its share of the document budget, so a prescreen's `max_keep` never cuts their chunks.
+A prescreen screens only the sources that set it. Sources with the same prescreen settings (`max_keep`, `batch_size` and `model`) and the same [follow-up setting](#follow-up-questions) are searched and screened together; the other sources are searched in groups of their own, each with its share of the document budget, so a prescreen's `max_keep` never cuts their chunks.
 
 ## Relevance
 

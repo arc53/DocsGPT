@@ -12,7 +12,7 @@ from docsgpt.agents import unattended_approvals
 from docsgpt.agents.unattended_approvals import asking_setting
 from docsgpt.agents.cannot_complete import cannot_complete_reason, drop_cannot_complete_marker
 from docsgpt.agents.prompt_tools import prompt_tool_values
-from docsgpt.agents.search_scout import scout_documents, scouts
+from docsgpt.agents.search_scout import outcome_after, scout_documents, scouts
 from docsgpt.agents.tool_executor import ToolExecutor
 from docsgpt.api.answer.segments import merge_tool_calls, separated
 from docsgpt.api.answer.services.prompt_renderer import (
@@ -554,9 +554,12 @@ def _run_agent_headless(
                 )
                 if report is not None:
                     docs, documents_scouted = report.documents, report.finished
+                    search_outcome = outcome_after(search_outcome, report)
             if docs:
                 retrieved_docs = docs
         except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
             logger.warning("Headless retrieve failed: %s", exc)
             # Nothing was searched; the agent says so instead of "nothing found".
             search_outcome = SearchOutcome.of(source_ids, source_ids)

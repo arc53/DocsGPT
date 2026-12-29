@@ -61,9 +61,10 @@ from docsgpt.core.model_utils import (
 )
 from docsgpt.agents.client_capabilities import FORMS, VISUALS, parse_capabilities
 from docsgpt.agents.prompt_tools import prompt_tool_values
-from docsgpt.agents.search_scout import scout_documents, scouts
+from docsgpt.agents.search_scout import outcome_after, scout_documents, scouts
 from docsgpt.agents.tools.ask_user import is_awaiting_answer, offered_questions
 from docsgpt.agents.tools.wiki import apply_resume_caller_rules, outside_edits_allowed
+from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.core.settings import settings
 from docsgpt.guardrails.config import (
     AgentConfig,
@@ -3033,6 +3034,9 @@ class StreamProcessor:
 
             return docs_together, docs
         except Exception as e:
+            if is_budget_exhausted(e) and not getattr(e, "stops_run", False):
+                # The run is out of time: that ends it, rather than leaving it without documents.
+                raise
             logger.error(f"Failed to pre-fetch docs: {str(e)}", exc_info=True)
             return None, None
 
@@ -3057,19 +3061,30 @@ class StreamProcessor:
             # No source could be searched, and the scout would search the same ones.
             return docs
         sources = self._build_per_source_list(exposure=exposure)
-        report = scout_documents(
-            question,
-            docs,
-            search_model=search_model,
-            search_config=self._search_config(
-                source=self.source if exposure is None else self._source_for_docs([entry["id"] for entry in sources]),
-                sources=sources,
-            ),
-            chat_history=self.history,
-        )
+        try:
+            report = scout_documents(
+                question,
+                docs,
+                search_model=search_model,
+                search_config=self._search_config(
+                    source=(
+                        self.source if exposure is None
+                        else self._source_for_docs([entry["id"] for entry in sources])
+                    ),
+                    sources=sources,
+                ),
+                chat_history=self.history,
+            )
+        except Exception as exc:
+            if not getattr(exc, "stops_run", False):
+                raise
+            # A used-up limit: the agent's own first call stops on it too, where the turn can say so.
+            return docs
         if report is None:
             return docs
         self.documents_scouted = report.finished
+        if outcome is not None:
+            self.search_outcome = outcome_after(outcome, report)
         return report.documents
 
     def _search_config(self, **scope: Any) -> Dict[str, Any]:

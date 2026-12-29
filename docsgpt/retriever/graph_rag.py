@@ -305,8 +305,8 @@ class GraphRAGRetriever(BaseRetriever):
         """
         overrides = getattr(self, "per_source_retrieval", None) or {}
         chosen = [overrides.get(source_id) for source_id in getattr(self, "vectorstores", None) or []]
-        choices = {(cfg.rephrase_query, cfg.rephrase_with) if cfg is not None else (True, "model") for cfg in chosen}
-        if len(choices) != 1 or choices == {(True, "model")}:
+        choices = {cfg.follow_up if cfg is not None else "model" for cfg in chosen}
+        if len(choices) != 1 or choices == {"model"}:
             return self._classic._get_rephrased_question()
         return self._classic.question_for(chosen[0])
 

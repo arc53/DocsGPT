@@ -418,7 +418,7 @@
         "searchCallsDescription": "一次回答中搜索智能体知识的最大次数。超过后，智能体根据已找到的内容回答。0 表示不设上限。关闭则使用此实例的设置。",
         "searchCallsRange": "请输入 {{min, number}} 到 {{max, number}} 之间的搜索次数。",
         "searchModel": "搜索模型",
-        "searchModelDescription": "由快速模型先查阅智能体的来源并挑选相关段落，智能体自己的模型只需作答。关闭则由智能体的模型自行搜索。",
+        "searchModelDescription": "由快速模型先查阅智能体的来源并挑选相关段落，减少智能体自己的模型需要进行的搜索。关闭则由智能体的模型自行搜索。",
         "searchModelOff": "关闭",
         "systemPromptOverride": "允许覆盖提示词",
         "systemPromptOverrideDescription": "允许 v1 API 调用者替换此智能体的系统提示词",

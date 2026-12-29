@@ -917,6 +917,23 @@ class TestPrescreenScope:
         ]
         assert list(d._groups[0]["retrievals"]) == ["b"]
 
+    def test_screened_sources_are_judged_by_their_own_follow_up_query(self, _patch_llm_creator):
+        """A screen reads one query per group, so a source searched as typed is not judged by another's joined one."""
+        sources = [
+            {"id": key, "retrieval": RetrievalConfig(prescreen=prescreen, **follow_up)}
+            for key, prescreen, follow_up in (
+                ("typed", {}, {"rephrase_query": False}),
+                ("joined", {}, {"rephrase_with": "previous_question"}),
+                ("typed too", {}, {"rephrase_query": False, "rephrase_with": "previous_question"}),
+                ("plain typed", None, {"rephrase_query": False}),
+                ("plain joined", None, {"rephrase_with": "previous_question"}),
+            )
+        ]
+        d = Dispatcher(source={"question": "q", "active_docs": [s["id"] for s in sources]}, sources=sources)
+        assert [g["doc_ids"] for g in d._groups] == [
+            ["typed", "typed too"], ["joined"], ["plain typed", "plain joined"],
+        ]
+
     def test_a_follow_up_setting_alone_is_an_override(self, _patch_llm_creator):
         sources = [{"id": "a", "retrieval": RetrievalConfig(rephrase_with="previous_question")}]
         d = Dispatcher(source={"question": "q", "active_docs": ["a"]}, sources=sources)

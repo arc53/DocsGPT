@@ -437,7 +437,7 @@
         "searchCallsDescription": "Nombre maximal de recherches dans les connaissances de l’agent par réponse. Au-delà, l’agent répond avec ce qu’il a trouvé. 0 ne fixe aucune limite. Désactivé, le réglage de cette instance s’applique.",
         "searchCallsRange": "Saisissez entre {{min, number}} et {{max, number}} recherches.",
         "searchModel": "Modèle de recherche",
-        "searchModelDescription": "Un modèle rapide qui parcourt d’abord les sources de l’agent et choisit les passages, pour que le modèle de l’agent n’ait plus qu’à répondre. Désactivé, le modèle de l’agent effectue lui-même les recherches.",
+        "searchModelDescription": "Un modèle rapide qui parcourt d’abord les sources de l’agent et choisit les passages, pour que le modèle de l’agent ait moins de recherches à faire. Désactivé, le modèle de l’agent effectue lui-même les recherches.",
         "searchModelOff": "Désactivé",
         "systemPromptOverride": "Autoriser le remplacement du prompt",
         "systemPromptOverrideDescription": "Permettre aux appelants de l’API v1 de remplacer le prompt système de cet agent",

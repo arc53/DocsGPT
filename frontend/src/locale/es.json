@@ -437,7 +437,7 @@
         "searchCallsDescription": "Máximo de búsquedas en el conocimiento del agente en una respuesta. Al superarlo, el agente responde con lo que encontró. 0 no fija ningún límite. Desactivado, se usa el ajuste de esta instancia.",
         "searchCallsRange": "Introduce entre {{min, number}} y {{max, number}} búsquedas.",
         "searchModel": "Modelo de búsqueda",
-        "searchModelDescription": "Un modelo rápido que primero revisa las fuentes del agente y elige los pasajes, para que el modelo del agente solo tenga que responder. Desactivado, el modelo del agente busca por sí mismo.",
+        "searchModelDescription": "Un modelo rápido que primero revisa las fuentes del agente y elige los pasajes, para que el modelo del agente tenga que buscar menos. Desactivado, el modelo del agente busca por sí mismo.",
         "searchModelOff": "Desactivado",
         "systemPromptOverride": "Permitir sobrescribir el prompt",
         "systemPromptOverrideDescription": "Permitir que los llamadores de la API v1 reemplacen el prompt del sistema de este agente",

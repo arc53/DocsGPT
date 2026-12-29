@@ -11,8 +11,17 @@ from unittest.mock import MagicMock
 import pytest
 
 from docsgpt.agents import search_scout
-from docsgpt.agents.search_scout import _action, _json_object, _numbers, scout_documents, scouts
+from docsgpt.agents.search_scout import (
+    ScoutReport,
+    _action,
+    _json_object,
+    _numbers,
+    outcome_after,
+    scout_documents,
+    scouts,
+)
 from docsgpt.core.settings import settings
+from docsgpt.retriever.base import SearchOutcome
 
 MODEL = "fast-model"
 
@@ -161,8 +170,23 @@ class TestActions:
         ], question="Which certificates exist?")
         entry = report.documents[-1]
         assert entry["kind"] == "catalogue" and entry["source_id"] == "src"
-        assert entry["text"].startswith("120 files have 'cert' in their name, the first 100:\nAB0-cert.pdf")
+        assert entry["text"].startswith("120 files have 'cert' in their name, the first 100.\nAB0-cert.pdf")
         assert "FILE LISTS:\n120 files" in world.llm.prompts[1]
+
+    @pytest.mark.parametrize("words, text", [
+        ("cert", "1 files have 'cert' in their name. 1 of the sources can't be listed, so their files are not counted. "
+                 "There are more than are read at once.\nAB1-cert.pdf"),
+        ("warranty", "No file has 'warranty' in its name. 1 of the sources can't be listed, so their files are not "
+                     "counted. There are more than are read at once."),
+    ])
+    def test_a_list_says_what_it_leaves_out(self, world, words, text):
+        listed = _Catalogue(["AB1-cert.pdf"])
+        world.catalogue = lambda ids, **kw: {**listed(ids, **kw), "unavailable": ["other"], "truncated": True}
+        report = _scout(world, [_doc("d1")], [
+            {"keep": [1], "enough": False, "actions": [{"tool": "list", "words": words}]},
+            {"keep": [1], "enough": True},
+        ])
+        assert report.documents[-1]["text"] == text
 
     def test_a_long_list_is_cut_at_a_line(self, world, monkeypatch):
         monkeypatch.setattr(search_scout, "LIST_CHARS", 100)
@@ -193,7 +217,9 @@ class TestActions:
         assert search_scout._LAST_STEP in world.llm.prompts[-1]
         assert report.finished is False, "its last word was that something is missing"
 
-    @pytest.mark.parametrize("last, finished", [({"enough": True}, True), ({"enough": False}, False), ({}, True)])
+    @pytest.mark.parametrize("last, finished", [
+        ({"enough": True}, True), ({"enough": "true"}, True), ({"enough": False}, False), ({}, False),
+    ])
     def test_a_partial_answer_to_an_every_item_question_is_not_finished(self, world, last, finished):
         """The agent is then told nothing was settled, and keeps its own search rounds."""
         report = _scout(world, [_doc("d1"), _doc("d2")], [
@@ -215,6 +241,28 @@ class TestActions:
         assert report.documents[0]["title"] == "spec"
         assert len(world.ran) == 2 and world.ran[-1][:2] == ("search", {"query": "weight"})
         assert "No documents found. Every file was searched instead: 1 new passages" in world.llm.prompts[1]
+
+    def test_one_step_runs_at_most_max_actions(self, world):
+        actions = [{"tool": "search", "query": f"q{n}"} for n in range(search_scout.MAX_ACTIONS + 3)]
+        _scout(world, [_doc("d1")], [{"keep": [1], "enough": False, "actions": actions}, {"keep": [1], "enough": True}])
+        assert len(world.ran) == search_scout.MAX_ACTIONS
+
+    def test_a_list_that_matches_no_file_is_noted_and_not_handed_over(self, world):
+        report = _scout(world, [_doc("d1")], [
+            {"keep": [1], "enough": False, "actions": [{"tool": "list", "words": "warranty"}]},
+            {"keep": [1], "enough": True},
+        ])
+        assert "no file has these words" in world.llm.prompts[1]
+        assert [doc["title"] for doc in report.documents] == ["d1"]
+
+    def test_a_passage_found_twice_is_kept_once(self, world):
+        world.results = {"weight": [_doc("d1"), _doc("empty", " "), _doc("new")]}
+        report = _scout(world, [_doc("d1")], [
+            {"keep": [], "enough": False, "actions": [{"tool": "search", "query": "weight"}]},
+            {"keep": [1, 2, 3], "enough": True},
+        ])
+        assert [doc["title"] for doc in report.documents] == ["d1", "new"]
+        assert "-> 1 new passages" in world.llm.prompts[1]
 
     def test_a_failed_action_does_not_lose_the_others(self, world):
         world.results = {"bad": RuntimeError("store down"), "good": [_doc("g")]}
@@ -240,6 +288,12 @@ class TestWhatTheModelReads:
         assert prompt.endswith("QUESTION:\nHow heavy is the AB80?")
         # The files of the code's family come by name, whatever the question's own ranking gave.
         assert {"query": None, "name": "AB", "limit": search_scout.MAX_CODE_NAMES} in world.catalogue.calls
+
+    def test_the_names_stop_at_their_cap(self, world):
+        world.catalogue = _Catalogue([f"{code}{n}.pdf" for code in ("AB", "CD", "EF", "GH") for n in range(50)])
+        _scout(world, [], [{"keep": [], "enough": True}], question="Compare AB1, CD1, EF1 and GH1")
+        assert world.llm.prompts[0].split("CONVERSATION:")[0].count(".pdf") == search_scout.MAX_NAMES
+        assert "GH" not in [call["name"] for call in world.catalogue.calls], "enough names before the last code"
 
     def test_a_word_most_files_share_adds_no_names(self, world):
         world.catalogue = _Catalogue([f"ISO-{n}.pdf" for n in range(200)])
@@ -290,6 +344,11 @@ class TestFailures:
         assert report.finished is False
         assert [doc["title"] for doc in report.documents] == ["d2", "d1", "spec", "extra"]
 
+    def test_an_empty_reply_settles_nothing(self, world):
+        documents = [_doc(f"d{n}") for n in range(1, 7)]
+        report = _scout(world, documents, [{}])
+        assert report.finished is False and report.documents == documents
+
     def test_a_slow_call_does_not_hold_the_turn(self, world, monkeypatch):
         monkeypatch.setattr(settings, "SEARCH_MODEL_TIMEOUT_SECONDS", 0.05)
         release = threading.Event()
@@ -307,10 +366,24 @@ class TestFailures:
         with pytest.raises(_Spent):
             _scout(world, [_doc("d1")], [_Spent()])
 
+    def test_an_unexpected_failure_keeps_the_first_retrieval(self, world, monkeypatch):
+        monkeypatch.setattr(search_scout, "_source_ids", MagicMock(side_effect=RuntimeError("bad config")))
+        assert _scout(world, [_doc("d1")], []) is None
+
     def test_a_catalogue_failure_leaves_the_names_out(self, world):
         world.catalogue = MagicMock(side_effect=RuntimeError("no catalogue"))
         report = _scout(world, [_doc("d1")], [{"keep": [1], "enough": True}])
         assert report.finished is True and "FILE NAMES (the library's best matches):\n(none)" in world.llm.prompts[0]
+
+
+@pytest.mark.unit
+class TestOutcome:
+    def test_a_source_it_found_passages_in_no_longer_counts_as_failed(self):
+        first = SearchOutcome.of(["a", "b", "c", "d"], ["b", "c", "d"])
+        report = ScoutReport([
+            _doc("x", source_id="a"), _doc("y", source_id="b"), _doc("files", source_id="c", kind="catalogue"),
+        ], True)
+        assert outcome_after(first, report) == SearchOutcome(("a", "b", "c", "d"), ("c", "d"))
 
 
 @pytest.mark.unit

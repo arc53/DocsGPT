@@ -3,7 +3,7 @@
 import datetime
 import json
 import uuid
-from typing import Optional
+from typing import Any, Optional
 
 from flask import current_app, jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
@@ -479,6 +479,23 @@ def _drops_controls(new, old) -> bool:
     return not _controls(old) <= _controls(new)
 
 
+def _config_object(raw: Any) -> Any:
+    """A request's ``config``, decoded when it came as JSON text.
+
+    Args:
+        raw: The ``config`` value from the request.
+
+    Returns:
+        Any: ``raw``, or what its JSON text holds; None when the text isn't JSON.
+    """
+    if not isinstance(raw, str):
+        return raw
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
 def _custom_model_refusal(conn, owner_id: str, data: dict, graph: Optional[dict], user: str):
     """The 400 that refuses a save naming a custom model the agent's owner can't run with, or None.
 
@@ -503,7 +520,7 @@ def _custom_model_refusal(conn, owner_id: str, data: dict, graph: Optional[dict]
         model_ids.append(data["default_model_id"])
     if isinstance(data.get("models"), list):
         model_ids += [m for m in data["models"] if isinstance(m, str)]
-    if search_model := search_model_of(data.get("config")):
+    if search_model := search_model_of(_config_object(data.get("config"))):
         model_ids.append(search_model)
     if graph:
         model_ids += graph_model_ids(graph.get("nodes"))

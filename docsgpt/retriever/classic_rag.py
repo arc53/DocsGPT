@@ -163,9 +163,10 @@ class ClassicRAG(BaseRetriever):
         Returns:
             str: The rewrite, the joined question or the message as typed.
         """
-        if retrieval is not None and not retrieval.rephrase_query:
+        follow_up = retrieval.follow_up if retrieval is not None else "model"
+        if follow_up == "as_typed":
             return self.original_question
-        if retrieval is not None and retrieval.rephrase_with == "previous_question":
+        if follow_up == "previous_question":
             return self._get_joined_question()
         return self._get_rephrased_question()
 

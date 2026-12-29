@@ -418,7 +418,7 @@
         "searchCallsDescription": "一次回答中搜尋代理知識的最大次數。超過後，代理根據已找到的內容回答。0 表示不設上限。關閉則使用此執行個體的設定。",
         "searchCallsRange": "請輸入 {{min, number}} 到 {{max, number}} 之間的搜尋次數。",
         "searchModel": "搜尋模型",
-        "searchModelDescription": "由快速模型先查閱代理的來源並挑選相關段落，代理自己的模型只需作答。關閉則由代理的模型自行搜尋。",
+        "searchModelDescription": "由快速模型先查閱代理的來源並挑選相關段落，減少代理自己的模型需要進行的搜尋。關閉則由代理的模型自行搜尋。",
         "searchModelOff": "關閉",
         "systemPromptOverride": "允許覆蓋提示詞",
         "systemPromptOverrideDescription": "允許 v1 API 呼叫者替換此代理的系統提示詞",

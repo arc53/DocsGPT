@@ -24,6 +24,7 @@ from docsgpt import tracing
 from docsgpt.core.model_utils import model_is_usable
 from docsgpt.core.run_budget import is_budget_exhausted, remaining_seconds
 from docsgpt.core.settings import settings
+from docsgpt.retriever.base import SearchOutcome
 from docsgpt.retriever.labels import FILE_LIST_KIND, is_file_list
 
 logger = logging.getLogger(__name__)
@@ -107,6 +108,20 @@ class ScoutReport(NamedTuple):
 
     documents: List[Dict[str, Any]]
     finished: bool
+
+
+def outcome_after(outcome: SearchOutcome, report: ScoutReport) -> SearchOutcome:
+    """The first retrieval's outcome, without the failures of sources the search model then found passages in.
+
+    Args:
+        outcome: What the first retrieval recorded.
+        report: What the search model left for the agent.
+
+    Returns:
+        SearchOutcome: The outcome that goes with ``report.documents``.
+    """
+    found = {str(doc.get("source_id")) for doc in report.documents if not is_file_list(doc)}
+    return SearchOutcome.of(outcome.searched, [source_id for source_id in outcome.failed if source_id not in found])
 
 
 class _Passage(NamedTuple):
@@ -232,8 +247,9 @@ class _Scout:
                 self.steps += 1
                 keep = _numbers(reply.get("keep"), len(self.passages))
                 actions = self._new_actions(reply.get("actions"))
-                if reply.get("enough") is True or not actions or last:
-                    finished = reply.get("enough") is not False
+                # Only the model's own word settles it: a reply without one leaves the agent its usual searches.
+                finished = str(reply.get("enough")).strip().lower() == "true"
+                if finished or not actions or last:
                     break
                 running = [(action, self._submit(pool, self._act, action)) for action in actions]
                 for action, future in running:
@@ -320,7 +336,9 @@ class _Scout:
 
         previous = _text(self.history[-1].get("prompt")) if self.history else ""
         asked = f"{self.question} {previous[:HISTORY_QUESTION_CHARS]}".strip()
-        names = [row.name for row in list_documents(self.source_ids, query=asked, limit=RANKED_NAMES)["rows"]]
+        ranked = list_documents(self.source_ids, query=asked, limit=RANKED_NAMES)["rows"]
+        # A dict keeps their order and counts each name once.
+        names = dict.fromkeys(_line(row.name) for row in ranked)
         families = dict.fromkeys(match.group(1).upper() for match in _CODE.finditer(asked))
         for family in families:
             if len(names) >= MAX_NAMES:
@@ -329,8 +347,8 @@ class _Scout:
                 self.source_ids, flt=DocumentFilter.parse(name_contains=family), limit=MAX_CODE_NAMES,
             )
             if found["total"] <= MAX_CODE_NAMES:
-                names += [row.name for row in found["rows"]]
-        return [_line(name) for name in dict.fromkeys(names)][:MAX_NAMES]
+                names.update(dict.fromkeys(_line(row.name) for row in found["rows"]))
+        return list(names)[:MAX_NAMES]
 
     # ---- What the model asks for ----
 
@@ -384,10 +402,15 @@ class _Scout:
 
         found = list_documents(self.source_ids, flt=DocumentFilter.parse(name_contains=words), limit=LIST_NAMES)
         total, names = found["total"], [_line(row.name) for row in found["rows"]]
+        notes = ""
+        if found.get("unavailable"):
+            notes += f" {len(found['unavailable'])} of the sources can't be listed, so their files are not counted."
+        if found.get("truncated"):
+            notes += " There are more than are read at once."
         if not names:
-            return ""
+            return f"No file has '{_line(words)}' in its name.{notes}" if notes else ""
         shown = "" if total <= len(names) else f", the first {len(names)}"
-        return f"{total:,} files have '{_line(words)}' in their name{shown}:\n" + "\n".join(names)
+        return f"{total:,} files have '{_line(words)}' in their name{shown}.{notes}\n" + "\n".join(names)
 
     def _record(self, action: Dict[str, str], outcome: Optional[Tuple[List[Dict[str, Any]], str]]) -> None:
         """Keep an action's passages or list, and note for the next step what it gave."""

@@ -583,7 +583,7 @@ class InternalSearchTool(Tool):
 
         if given is None or given == "":
             return [], []
-        ids: List[str] = []
+        ids: Dict[str, None] = {}  # In order, each once.
         unknown: List[str] = []
         shown = self.config.get("citation_registry")
         shown = shown if isinstance(shown, list) else self.retrieved_docs
@@ -594,15 +594,16 @@ class InternalSearchTool(Tool):
             if not entry:
                 continue
             try:
-                ids.append(str(uuid.UUID(entry)))
+                ids[str(uuid.UUID(entry))] = None
                 continue
             except ValueError:
+                # Not an id: a hit's number or a file name, read below.
                 pass
             number = entry.strip("[]")
             if number.isascii() and number.isdigit() and 0 < int(number) <= len(shown):
                 doc_id = shown[int(number) - 1].get("doc_id")
                 if doc_id:
-                    ids.append(str(doc_id))
+                    ids[str(doc_id)] = None
                     continue
             try:
                 found = [row.id for row in resolve_document(self._source_ids(), entry, limit=READ_LIST_MATCHES)]
@@ -610,10 +611,11 @@ class InternalSearchTool(Tool):
                 logger.warning("doc_ids lookup by name failed", exc_info=True)
                 found = []
             # A name that is not unique adds what the filter still has room for.
-            ids += found[: max(0, MAX_DOC_IDS - len(ids))]
+            new = [doc_id for doc_id in found if doc_id not in ids]
+            ids.update(dict.fromkeys(new[: max(0, MAX_DOC_IDS - len(ids))]))
             if not found:
                 unknown.append(entry)
-        return list(dict.fromkeys(ids)), unknown
+        return list(ids), unknown
 
     def _source_ids(self) -> List[str]:
         """The sources this tool searches (``active_docs``)."""

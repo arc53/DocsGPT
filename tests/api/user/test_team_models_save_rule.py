@@ -10,6 +10,7 @@ workspace drops the custom models that workspace can't run.
 
 from __future__ import annotations
 
+import json
 import uuid
 
 import pytest
@@ -228,9 +229,8 @@ class TestSearchModel:
         _refused(_create(pg_conn, EDITOR, tid, config={"search_model": mine}), PERSONAL_ONLY, [mine])
         created = _create(pg_conn, EDITOR, tid)
         assert _status(created) in (200, 201), _json(created)
-        _refused(
-            _update(pg_conn, EDITOR, _json(created)["id"], config={"search_model": mine}), PERSONAL_ONLY, [mine],
-        )
+        for config in ({"search_model": mine}, json.dumps({"search_model": mine})):
+            _refused(_update(pg_conn, EDITOR, _json(created)["id"], config=config), PERSONAL_ONLY, [mine])
 
     def test_a_team_agent_searches_with_the_teams_model(self, pg_conn):
         tid, _ = _team(pg_conn)
