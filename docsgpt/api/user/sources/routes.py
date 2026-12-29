@@ -3,6 +3,7 @@
 import json
 import math
 import uuid
+from contextlib import nullcontext
 from typing import Any, Callable, Dict, List, NamedTuple, Optional
 from urllib.parse import urlparse
 
@@ -40,6 +41,8 @@ from docsgpt.api.user.sources.access import (
     denied_response,
     edit_lock,
     load_source,
+    store_refusal,
+    unchecked_refusal,
 )
 from docsgpt.api.user.base import get_vector_store
 from docsgpt.api.user.sources.chunks import (
@@ -51,10 +54,12 @@ from docsgpt.api.user.sources.chunks import (
     write_manual_mark,
 )
 from docsgpt.api.user.sources.upload import (
+    SourceFilesBusy,
     _claim_task_or_get_cached,
     _read_idempotency_key,
     _release_claim,
     _requested_folder,
+    _source_files_lock,
     connection_paused,
     connector_personal_only,
     creation_workspace,
@@ -76,6 +81,7 @@ from docsgpt.api.user.utils import error_response
 from docsgpt.core.settings import settings
 from docsgpt.graphrag import graphrag_available
 from docsgpt.parser import incremental
+from docsgpt.parser.file.tesseract import public_warning
 from docsgpt.parser.remote.remote_creator import normalize_remote_data
 from docsgpt.parser.remote.website_tree import config_from_legacy, count_pages
 from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
@@ -95,7 +101,7 @@ from docsgpt.storage.db.repositories.wiki_pages import (
     rebuild_wiki_directory_structure,
     wiki_reembed_key,
 )
-from docsgpt.storage.db import source_defaults
+from docsgpt.storage.db import source_defaults, source_store
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig, validation_message
@@ -423,6 +429,31 @@ def _ocr_skipped(row: dict) -> Optional[dict]:
     return {key: stored.get(key) for key in _OCR_SKIPPED_KEYS}
 
 
+def _s3_skipped(row: dict) -> dict:
+    """Return only the S3 skip counts. The detail route pages through the names separately."""
+    if row.get("type") != "s3":
+        return {}
+    stored = _metadata(row).get("s3_skipped")
+    if not isinstance(stored, dict) or not stored.get("files") or _is_wiki(row):
+        # An open source merges a refreshed row into the previous one.
+        return {"s3_skipped": None}
+    return {"s3_skipped": {key: stored.get(key, 0) for key in ("files", "retained")}}
+
+
+def _ocr_language_warning(row: dict) -> Optional[dict]:
+    """Return the affected relative paths and language codes, without internal diagnostics."""
+    stored = _metadata(row).get("ocr_language_warning")
+    warning = public_warning(stored)
+    if not warning or not isinstance(stored.get("files"), list):
+        return None
+    files = [
+        name for name in stored["files"]
+        if isinstance(name, str) and name and not name.startswith(("/", "\\"))
+        and ".." not in name.replace("\\", "/").split("/")
+    ]
+    return {**warning, "files": files} if files else None
+
+
 def _with_access(
     entry: dict,
     access: Optional[str],
@@ -632,6 +663,8 @@ class CombinedJson(Resource):
                     # Partly indexed (its token limit), and files waiting for OCR.
                     "ingest_limit": _ingest_limit(index),
                     "ocr_skipped": _ocr_skipped(index),
+                    **_s3_skipped(index),
+                    "ocr_language_warning": _ocr_language_warning(index),
                     # The caller's own filing: folder_id and its path, top-level folder first.
                     **filing.fields(index["id"]),
                     "created_by": created_by_payload(index, creators),
@@ -685,7 +718,8 @@ class PaginatedSources(Resource):
             "was), ``ingest_limit`` ({state: partial, indexed_files, total_files, skipped_files, "
             "indexed_tokens, limit, at} while files are left out as over the source's token limit; else null) "
             "and ``ocr_skipped`` ({reason: budget | no_payer | off, files, since} while files wait for OCR that "
-            "may not run, or that the source has turned off; else null). ``blank`` is true for a source with no "
+            "may not run, or that the source has turned off; else null). ``ocr_language_warning`` lists the "
+            "affected files and unavailable or unverified Tesseract packs. ``blank`` is true for a source with no "
             "files, which a wiki conversion enables in place (its editors may), not copies. ``kind_counts`` "
             "counts every "
             "kind with the "
@@ -895,6 +929,8 @@ class PaginatedSources(Resource):
                     # Partly indexed (its token limit), and files waiting for OCR.
                     "ingest_limit": _ingest_limit(doc),
                     "ocr_skipped": _ocr_skipped(doc),
+                    **_s3_skipped(doc),
+                    "ocr_language_warning": _ocr_language_warning(doc),
                     "used_by": used_by.get(str(doc["id"])) or empty_usage(),
                     **filing.fields(doc["id"]),
                     "created_by": created_by_payload(doc, creators),
@@ -937,6 +973,9 @@ def delete_source(owner: str, doc: dict, *, actor: Optional[str] = None, raise_b
     waits a few seconds for such a job, and the row goes before the lock is
     released, so a job queued meanwhile finds no source.
 
+    A source with stored files is deleted holding its folder's lock as well:
+    another source may keep its files there, and be deleted at the same time.
+
     Args:
         owner: The source's owner; the row is deleted as them.
         doc: The source row, already authorised for the caller.
@@ -948,18 +987,44 @@ def delete_source(owner: str, doc: dict, *, actor: Optional[str] = None, raise_b
     Raises:
         SourceBusy: With ``raise_busy``, when another job holds the source; nothing was deleted.
     """
+    folder = doc.get("file_path")
     try:
-        with edit_lock(str(doc["id"])):
+        with edit_lock(str(doc["id"])), _source_files_lock(folder) if folder else nullcontext():
             return _delete_source_unlocked(owner, doc, actor=actor)
-    except SourceBusy:
+    except (SourceBusy, SourceFilesBusy) as err:
         if raise_busy:
-            raise
+            raise SourceBusy(str(err)) from err
         current_app.logger.warning(f"Source {doc['id']} is busy; it was not deleted")
         return False
+    except Exception as err:
+        current_app.logger.error(f"Error locking source {doc['id']} for its delete: {err}", exc_info=True)
+        return False
+
+
+def _delete_stored_files(storage, file_path: str) -> None:
+    """Delete a source's stored files: everything in its folder, or its one file.
+
+    Raises:
+        OSError: A file is still stored. The folder is listed again to tell:
+            ``delete_file`` also answers ``False`` for a file already gone.
+    """
+    if storage.is_directory(file_path):
+        for path in storage.list_files(file_path):
+            storage.delete_file(path)
+        left = len(storage.list_files(file_path))
+    else:
+        left = int(storage.delete_file(file_path) is False and storage.file_exists(file_path))
+    if left:
+        raise OSError(f"{left} files of {file_path} could not be removed from storage")
 
 
 def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = None) -> bool:
     """``delete_source``'s work, run holding the source's index lock.
+
+    Files that another source shares (see ``SourcesRepository.shares_file_path``)
+    are kept, and go with the last source that uses them. The caller holds the
+    folder's lock too, so of two such sources deleted at once the second sees
+    the first one gone.
 
     Args:
         owner: The source's owner.
@@ -973,8 +1038,14 @@ def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = Non
     storage = StorageCreator.get_storage()
     resolved_id = str(doc["id"])
     source_id = resolved_id
+    file_path = doc.get("file_path")
+    files_shared = False
 
     try:
+        # Asked first: when it can't be told, nothing is deleted.
+        if file_path:
+            with db_readonly() as conn:
+                files_shared = SourcesRepository(conn).shares_file_path(resolved_id, file_path)
         store_class = VectorCreator.store_class(settings.VECTOR_STORE)
         if store_class.builds_index_files():
             # The stored index files that exist (FAISS: older sources have only the legacy index.pkl).
@@ -988,14 +1059,8 @@ def _delete_source_unlocked(owner: str, doc: dict, *, actor: Optional[str] = Non
             vectorstore.delete_index()
             # And what a rebuild of it left under its staging id.
             discard_staged_index(resolved_id)
-        if "file_path" in doc and doc["file_path"]:
-            file_path = doc["file_path"]
-            if storage.is_directory(file_path):
-                files = storage.list_files(file_path)
-                for f in files:
-                    storage.delete_file(f)
-            else:
-                storage.delete_file(file_path)
+        if file_path and not files_shared:
+            _delete_stored_files(storage, file_path)
     except FileNotFoundError:
         pass
     except Exception as err:
@@ -1208,6 +1273,9 @@ class SyncSource(Resource):
         try:
             with db_readonly() as conn:
                 doc, ra = load_source(conn, source_id, user, "edit")
+                refusal = store_refusal(doc)
+                if refusal is not None:
+                    return refusal
                 refusal = team_connection_sync_refusal(conn, doc, ra.owner_id, user)
         except AccessDenied as err:
             return denied_response(err)
@@ -1373,7 +1441,9 @@ class _Rebuild(NamedTuple):
     queue: Callable[[Optional[str], str], Any]
 
 
-def _remote_rebuild(doc: dict, owner: str, actor: str) -> Optional[_Rebuild] | Response:
+def _remote_rebuild(
+    doc: dict, owner: str, actor: str, *, store_rebuild: dict | None = None,
+) -> Optional[_Rebuild] | Response:
     """How a source with no stored files is rebuilt instead of re-ingested: a sync of its stored config.
 
     Reingest re-reads the files a source keeps in storage; a Website,
@@ -1394,6 +1464,7 @@ def _remote_rebuild(doc: dict, owner: str, actor: str) -> Optional[_Rebuild] | R
         team account is paused, 409 ``connection_paused``); or ``None`` when the
         source has nothing to sync, so the reingest task runs and reports that.
     """
+    options = {"store_rebuild": store_rebuild} if store_rebuild else {}
     source_id = str(doc["id"])
     source_type = doc.get("type") or ""
     if source_type.startswith("connector"):
@@ -1406,7 +1477,7 @@ def _remote_rebuild(doc: dict, owner: str, actor: str) -> Optional[_Rebuild] | R
         return _Rebuild(
             "ingest_connector_task",
             lambda task_id, key: ingest_connector_task.apply_async(
-                kwargs={**connector_kwargs, "idempotency_key": key}, task_id=task_id,
+                kwargs={**connector_kwargs, **options, "idempotency_key": key}, task_id=task_id,
             ),
         )
     source_data = normalize_remote_data(source_type, doc.get("remote_data"))
@@ -1417,6 +1488,7 @@ def _remote_rebuild(doc: dict, owner: str, actor: str) -> Optional[_Rebuild] | R
     if refusal is not None:
         return refusal
     sync_kwargs = {
+        **options,
         "source_data": source_data,
         "job_name": doc.get("name", ""),
         "user": owner,
@@ -1494,9 +1566,13 @@ class ReingestSource(Resource):
         "ReingestSourceModel",
         {
             "source_id": fields.String(required=True, description="Source ID"),
+            "store_rebuild": fields.String(
+                description="Confirm the store change offered by a chunking change in the source config response.",
+            ),
             "remove_manual": fields.Boolean(
                 required=False,
-                description="Also delete the chunks added by hand (kept by default). 409 source_busy while "
+                description="With store_rebuild, agree to leave hand-added chunks in the previous store. "
+                "Otherwise delete chunks added by hand (kept by default). 409 source_busy while "
                 "a sync or an edit holds the source. They go before the reingest is queued, so the answer "
                 "carries manual_chunks_removed, a failure to queue it included. When they can't be removed "
                 "(the index can't be opened or listed) the reingest is queued all the same and keeps the ones "
@@ -1516,7 +1592,11 @@ class ReingestSource(Resource):
         "change. A source with no stored files (Website, crawler, connector) "
         "is synced from its stored config instead; either way the answer is "
         "``{success, task_id}`` and the task's source.ingest events carry that "
-        "task_id. A connector source can be refused with a 409: code "
+        "task_id. A source indexed in another store answers 409 vector_store_mismatch, and one whose store "
+        "can't be checked yet 409 vector_store_unchecked. "
+        "To confirm a full rebuild, pass store_rebuild from a chunking change in the source config response, "
+        "and remove_manual=true if that response said has_manual_chunks. "
+        "A connector source can be refused with a 409: code "
         "connection_missing when its connection was removed, reconnect_needed "
         "when the owner must sign it in again, connection_paused (with paused_for) when a team's account it "
         "reads through is paused. Honours an Idempotency-Key "
@@ -1557,22 +1637,31 @@ class ReingestSource(Resource):
         # the files it was converted from may replace them.
         if _is_wiki(doc):
             return _sync_refusal("A wiki is edited in place and can't be re-ingested.", "wiki")
+        confirmation = None
+        if "store_rebuild" in data:
+            confirmation = {"token": data["store_rebuild"], "remove_manual": data.get("remove_manual") is True}
+        refusal = store_refusal(doc, confirmation)
+        if refusal is not None:
+            return refusal
+        options = {"store_rebuild": confirmation} if confirmation else {}
         rebuild = None
         if not doc.get("file_path"):
             # Nothing stored to read back: a Website, crawler or connector
             # source is rebuilt by syncing it with its stored config.
-            rebuild = _remote_rebuild(doc, owner, user)
+            rebuild = _remote_rebuild(doc, owner, user, **options)
             if isinstance(rebuild, Response):
                 return rebuild
         # One key per request (or per client Idempotency-Key): a key per
         # source would replay the last completed reingest for 24h.
         idempotency_key = reingest_idempotency_key(owner, resolved_source_id, client_key)
-        remove_manual = data.get("remove_manual") is True
+        # A store change never deletes from the destination before the
+        # rebuild. Its manual mark clears only when the new index is live.
+        remove_manual = confirmation is None and data.get("remove_manual") is True
         # A client's repeat is answered with the first request's task, not a
         # second run: a rebuild's key is claimed here, before anything is
         # queued, and so is a reingest's that removes the hand-added chunks,
         # whose repeat must find it before a worker takes the task.
-        claim = bool(client_key) and (rebuild is not None or remove_manual)
+        claim = bool(client_key) and (rebuild is not None or remove_manual or confirmation is not None)
         task_name = rebuild.task_name if rebuild is not None else "reingest_source_task"
         claimed_task_id = None
         cached = None
@@ -1668,6 +1757,7 @@ class ReingestSource(Resource):
             elif claimed_task_id is not None:
                 # Under the claimed id: the worker's lease takes over the route's pending row.
                 task = reingest_source_task.apply_async(kwargs={
+                    **options,
                     "source_id": resolved_source_id,
                     "user": owner,
                     "idempotency_key": idempotency_key,
@@ -1679,6 +1769,7 @@ class ReingestSource(Resource):
                     user=owner,
                     idempotency_key=idempotency_key,
                     actor_id=user,
+                    **options,
                 )
         except Exception as err:
             current_app.logger.error(
@@ -1731,7 +1822,7 @@ def _manual_chunk_counts(doc: dict, structure: Any) -> Optional[Dict[str, int]]:
     if isinstance(state.manual_chunks, list):
         entries: Optional[List[Any]] = state.manual_chunks
     elif state.manual_chunks:
-        entries = _upgrade_manual_mark(doc)
+        entries = None if source_store.mismatch(doc) else _upgrade_manual_mark(doc)
     else:
         entries = []
     return manual_chunk_counts(entries, structure) if entries is not None else None
@@ -1911,7 +2002,12 @@ class SourceConfigResource(Resource):
     @api.doc(
         description="Edit a source's behavior config. Retrieval-time fields "
         "take effect live; chunking changes require an explicit re-ingest "
-        "(surfaced as requires_reingest). A section the body leaves out "
+        "(surfaced as requires_reingest). For a source indexed in another store, a chunking change also "
+        "returns vector_store_mismatch (indexed and configured stores), has_manual_chunks and a store_rebuild "
+        "value to send to POST /api/sources/reingest after confirmation. Saving alone starts no job. While the "
+        "source's store can't be checked, a chunking change is refused with 409 vector_store_unchecked and "
+        "nothing is saved. "
+        "A section the body leaves out "
         "(chunking, retrieval, graph, parsing) keeps its saved value, so a body with "
         "only `retrieval` saves just that. `parsing.ocr` (auto | off) needs no "
         "re-ingest: off keeps the text already extracted, and auto reads the "
@@ -1950,6 +2046,11 @@ class SourceConfigResource(Resource):
                 # Owner or team editor; the write lands as the owner.
                 doc, ra = load_source(conn, source_id, user, "edit")
                 owner = ra.owner_id
+                # Compare and save against the same publication, including
+                # the pending confirmation a newer chunking change replaces.
+                doc = repo.get_for_update(str(doc["id"]), owner)
+                if doc is None:
+                    raise AccessDenied(404, "Source not found")
                 # Ingest-time fields (config.chunking) only take effect after a
                 # re-ingest (D8); compare against the current config to decide.
                 current_config = SourceConfig.parse(doc.get("config"))
@@ -1982,6 +2083,9 @@ class SourceConfigResource(Resource):
                     new_config.chunking.model_dump()
                     != current_config.chunking.model_dump()
                 )
+                refusal = unchecked_refusal(doc) if requires_reingest else None
+                if refusal is not None:
+                    return refusal
                 # OCR turned back on for an upload whose scans were left out
                 # while it was off: nothing syncs an upload, so only a reingest
                 # reads them (them alone: they are stored without a hash).
@@ -1993,6 +2097,7 @@ class SourceConfigResource(Resource):
                 repo.update(
                     str(doc["id"]), owner, {"config": new_config.model_dump()}
                 )
+                offer = source_store.offer_rebuild(repo, doc) if requires_reingest else {}
                 if requires_reingest and doc.get("file_path"):
                     # A reingest of stored files re-embeds only edited ones;
                     # this makes the next one re-chunk them all.
@@ -2017,6 +2122,7 @@ class SourceConfigResource(Resource):
                     "success": True,
                     "config": new_config.model_dump(),
                     "requires_reingest": requires_reingest,
+                    **offer,
                     "reingest_for_ocr": reingest_for_ocr,
                     "warnings": _unsupported_retrieval_warnings(new_config),
                     **(

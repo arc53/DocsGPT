@@ -129,7 +129,11 @@ class TestClassicRAGInit:
     def test_request_id_and_source_stamped_on_rephrase_llm(
         self, _patch_llm_creator
     ):
-        _make_rag(request_id="req-123")
+        _make_rag(
+            source={"question": "where?", "active_docs": ["vs1"]},
+            chat_history=[{"prompt": "hi", "response": "hello"}],
+            request_id="req-123",
+        )
         assert _patch_llm_creator._request_id == "req-123"
         assert _patch_llm_creator._token_usage_source == "rag_condense"
 
@@ -248,6 +252,8 @@ class TestClassicRAGLLMCreatorWiring:
         )
 
         _make_rag(
+            source={"question": "where?", "active_docs": ["vs1"]},
+            chat_history=[{"prompt": "hi", "response": "hello"}],
             model_id="byom-uuid",
             model_user_id="owner",
             decoded_token={"sub": "caller"},
@@ -266,7 +272,10 @@ class TestClassicRAGLLMCreatorWiring:
             "docsgpt.retriever.classic_rag.LLMCreator.create_llm", captured
         )
 
-        _make_rag()  # no model_user_id override
+        _make_rag(
+            source={"question": "where?", "active_docs": ["vs1"]},
+            chat_history=[{"prompt": "hi", "response": "hello"}],
+        )
 
         assert captured.call_args.kwargs["model_user_id"] is None
 
@@ -282,7 +291,9 @@ class TestClassicRAGGetData:
         assert rag._get_data() == []
 
     # A web ``source`` is kept only while its source shows links.
-    @patch("docsgpt.connectors.attribution.connector_labels", return_value={"vs1": {"show_links": True}})
+    @patch(
+        "docsgpt.connectors.attribution.connector_labels_and_names", return_value=({"vs1": {"show_links": True}}, {}),
+    )
     @patch("docsgpt.retriever.classic_rag.VectorCreator")
     @patch("docsgpt.retriever.classic_rag.num_tokens_from_string", return_value=10)
     def test_returns_docs_with_metadata(self, mock_tokens, mock_vc, _links, _patch_llm_creator):
@@ -411,8 +422,7 @@ class TestClassicRAGCountsTheKnowledgeName:
         mock_vc.create_vectorstore.return_value = MagicMock(search=MagicMock(return_value=docs_temp))
 
         rag = _make_rag(source={"question": "q", "active_docs": [self.SOURCE]}, chunks=5, doc_token_limit=150)
-        with patch("docsgpt.connectors.attribution.source_names", return_value={self.SOURCE: name}), \
-                patch("docsgpt.connectors.attribution.connector_labels", return_value={}):
+        with patch("docsgpt.connectors.attribution.connector_labels_and_names", return_value=({}, {self.SOURCE: name})):
             docs = rag._get_data()
 
         counted = sum(len(f"{quote_source_name(d['source_name'])}\n{d['filename']}\n{d['text']}") for d in docs)

@@ -95,6 +95,7 @@ const adminService = {
       pageSize: number;
       teamsQ?: string;
       usersQ?: string;
+      bucket?: string;
     },
   ): Promise<any> => {
     if (!opts) return apiClient.get(endpoints.ADMIN.QUOTAS, token);
@@ -105,6 +106,7 @@ const adminService = {
     });
     if (opts.teamsQ) params.set('teams_q', opts.teamsQ);
     if (opts.usersQ) params.set('users_q', opts.usersQ);
+    if (opts.bucket) params.set('bucket', opts.bucket);
     return apiClient.get(`${endpoints.ADMIN.QUOTAS}?${params}`, token);
   },
   getUserQuota: (userId: string, token: string | null): Promise<any> =>
@@ -153,6 +155,11 @@ const adminService = {
       { task_model_id: taskModelId },
       token,
     ),
+  /** `{success, mode}`: whether answers show visuals (`on`, `no_scripts` or `off`). */
+  getVisualsMode: (token: string | null): Promise<any> =>
+    apiClient.get(endpoints.ADMIN.VISUALS_MODE, token),
+  setVisualsMode: (mode: string, token: string | null): Promise<any> =>
+    apiClient.put(endpoints.ADMIN.VISUALS_MODE, { mode }, token),
   getGuardrails: (token: string | null): Promise<any> =>
     apiClient.get(endpoints.ADMIN.GUARDRAILS, token),
   /** Store `floor` (null for none) and/or `mcp_description_warnings`. */

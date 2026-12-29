@@ -278,12 +278,13 @@ class TestUploadIndex:
         ), patch(
             "docsgpt.worker.requests.post", return_value=mock_response,
         ) as mock_post:
-            upload_index(str(tmp_path), {"source_id": "1"})
+            upload_index(str(tmp_path), {"source_id": "1", "vector_store": "faiss"})
 
         mock_post.assert_called_once()
         kwargs = mock_post.call_args.kwargs
         assert kwargs["headers"]["X-Internal-Key"] == "k"
-        assert kwargs["data"] == {"source_id": "1"}
+        assert kwargs["data"] == {"source_id": "1", "vector_store": "milvus"}
+        assert "files" not in kwargs
 
     @pytest.mark.parametrize(
         "worker_url, expected",
@@ -333,6 +334,7 @@ class TestUploadIndex:
             upload_index(str(tmp_path), {"source_id": "1"})
 
         mock_post.assert_called_once()
+        assert mock_post.call_args.kwargs["data"] == {"source_id": "1", "vector_store": "faiss"}
         files = mock_post.call_args.kwargs["files"]
         assert "file_faiss" in files and "file_pkl" in files
 

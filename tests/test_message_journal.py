@@ -11,6 +11,8 @@ import json
 from unittest.mock import MagicMock, patch
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
+from sqlalchemy.exc import IntegrityError
 
 from docsgpt.streaming.message_journal import (
     BatchedJournalWriter,
@@ -474,7 +476,7 @@ class TestBatchedJournalWriter:
             writer.record(0, "answer", {"text": "a"})
             writer.record(1, "answer", {"text": "b"})
             mock_repo.bulk_record.assert_not_called()
-            assert mock_topic.publish.call_count == 0
+            mock_topic.publish_all.assert_not_called()
             # Third record: triggers a size-based flush.
             writer.record(2, "answer", {"text": "c"})
             mock_repo.bulk_record.assert_called_once()
@@ -484,10 +486,10 @@ class TestBatchedJournalWriter:
             assert len(buffered) == 3
             assert [seq for seq, _, _ in buffered] == [0, 1, 2]
             # Publishes fire after the bulk commit, one per row in order.
-            assert mock_topic.publish.call_count == 3
+            mock_topic.publish_all.assert_called_once()
             published_seqs = [
-                json.loads(call.args[0])["sequence_no"]
-                for call in mock_topic.publish.call_args_list
+                json.loads(wire)["sequence_no"]
+                for wire in mock_topic.publish_all.call_args.args[0]
             ]
             assert published_seqs == [0, 1, 2]
 
@@ -550,6 +552,73 @@ class TestBatchedJournalWriter:
             writer.close()
             assert mock_repo.bulk_record.call_count == 1
 
+    def test_discard_writes_nothing_buffered_or_later(self):
+        """Another stream has the message by then, and the journal is keyed by the message alone."""
+        session_cm, readonly_cm, repo_cls_p, topic_cls_p = self._patch_io()
+        with session_cm, readonly_cm, repo_cls_p as mock_repo_cls, topic_cls_p:
+            writer = BatchedJournalWriter("msg-1", batch_size=100, batch_interval_ms=100_000)
+            writer.record(0, "answer", {"text": "stale"})
+            writer.discard()
+            assert writer.record(1, "error", {"type": "error"}) is False
+            writer.flush()
+            writer.close()
+            mock_repo_cls.return_value.bulk_record.assert_not_called()
+
+    @pytest.mark.parametrize("held_for", [0, 1, 2])
+    def test_every_write_checks_the_claim_first(self, held_for):
+        """The batch, its rows one by one, and a renumbered row: whichever finds the claim gone writes nothing."""
+        session_cm, readonly_cm, repo_cls_p, topic_cls_p = self._patch_io()
+        collision = IntegrityError("insert", {}, Exception("duplicate key"))
+        checks = iter([True] * held_for + [False] * 5)
+        with session_cm, readonly_cm, repo_cls_p as repo_cls, topic_cls_p as topic, patch(
+            "docsgpt.streaming.message_journal.PendingToolStateRepository"
+        ) as claims:
+            claims.return_value.holds_claim.side_effect = lambda *_claim: next(checks)
+            repo = repo_cls.return_value
+            repo.bulk_record.side_effect = repo.record.side_effect = collision
+            repo.latest_sequence_no.return_value = 4
+            writer = BatchedJournalWriter("msg-1", batch_size=100, batch_interval_ms=100_000)
+            writer.fence(("pause-1", "2026-01-01"))
+            writer.record(0, "answer", {"text": "stale"})
+            writer.record(1, "answer", {"text": "stale"})
+            writer.flush()
+
+            assert writer.lost
+            assert repo.bulk_record.call_count + repo.record.call_count == held_for
+            assert writer.record(2, "end", {"type": "end"}) is False
+            writer.close()
+            assert repo.bulk_record.call_count + repo.record.call_count == held_for
+            topic.return_value.publish.assert_not_called()
+            topic.return_value.publish_all.assert_not_called()
+
+    def test_a_lifted_fence_is_not_checked(self):
+        session_cm, readonly_cm, repo_cls_p, topic_cls_p = self._patch_io()
+        with session_cm, readonly_cm, repo_cls_p as repo_cls, topic_cls_p, patch(
+            "docsgpt.streaming.message_journal.PendingToolStateRepository"
+        ) as claims:
+            writer = BatchedJournalWriter("msg-1", batch_size=100, batch_interval_ms=100_000)
+            writer.fence(("pause-1", "2026-01-01"))
+            writer.fence(None)
+            writer.record(0, "answer", {"text": "mine"})
+            writer.flush()
+            claims.return_value.holds_claim.assert_not_called()
+            repo_cls.return_value.bulk_record.assert_called_once()
+
+    @pytest.mark.parametrize("held_for", [0, 1])
+    def test_a_single_event_checks_the_claim_too(self, held_for):
+        session_cm, readonly_cm, repo_cls_p, topic_cls_p = self._patch_io()
+        checks = iter([True] * held_for + [False])
+        with session_cm, readonly_cm, repo_cls_p as repo_cls, topic_cls_p as topic, patch(
+            "docsgpt.streaming.message_journal.PendingToolStateRepository"
+        ) as claims:
+            claims.return_value.holds_claim.side_effect = lambda *_claim: next(checks)
+            repo = repo_cls.return_value
+            repo.record.side_effect = IntegrityError("insert", {}, Exception("duplicate key"))
+            repo.latest_sequence_no.return_value = 4
+            assert record_event("msg-1", 0, "end", {"type": "end"}, claim=("pause-1", "2026-01-01")) is False
+            assert repo.record.call_count == held_for
+            topic.return_value.publish.assert_not_called()
+
     def test_record_after_close_returns_false(self):
         """Writing past ``close()`` must not silently land in a stale
         buffer — return False so the caller's flow surfaces the bug.
@@ -578,7 +647,7 @@ class TestBatchedJournalWriter:
             writer = BatchedJournalWriter("msg-1")
             assert writer.record(0, "answer", ["bad", "list"]) is False
             # Nothing publishes either — the gate fires before the wire.
-            mock_topic.publish.assert_not_called()
+            mock_topic.publish_all.assert_not_called()
 
     def test_bulk_collision_falls_back_to_per_row(self):
         """Bulk INSERT fails with IntegrityError → writer retries each
@@ -644,7 +713,7 @@ class TestBatchedJournalWriter:
             # No per-row fallback: the parent is missing for the whole batch.
             mock_readonly.assert_not_called()
             per_row_repo.record.assert_not_called()
-            mock_topic.publish.assert_not_called()
+            mock_topic.publish_all.assert_not_called()
             # Buffer cleared so close() is a no-op and memory stays bounded.
             assert writer._buffer == []
 
@@ -762,7 +831,7 @@ class TestBatchedJournalWriter:
             writer = BatchedJournalWriter("msg-1", batch_size=100)
             for i in range(5):
                 writer.record(i, "answer", {"text": str(i)})
-            mock_topic.publish.assert_not_called()
+            mock_topic.publish_all.assert_not_called()
 
     def test_flush_publishes_each_buffered_event_after_bulk_insert_in_order(
         self,
@@ -783,14 +852,14 @@ class TestBatchedJournalWriter:
             )
             for i in range(4):
                 writer.record(i, "answer", {"text": str(i)})
-            mock_topic.publish.assert_not_called()
+            mock_topic.publish_all.assert_not_called()
 
             writer.flush()
             mock_repo.bulk_record.assert_called_once()
-            assert mock_topic.publish.call_count == 4
+            mock_topic.publish_all.assert_called_once()
             published_seqs = [
-                json.loads(call.args[0])["sequence_no"]
-                for call in mock_topic.publish.call_args_list
+                json.loads(wire)["sequence_no"]
+                for wire in mock_topic.publish_all.call_args.args[0]
             ]
             assert published_seqs == [0, 1, 2, 3]
 
@@ -814,7 +883,7 @@ class TestBatchedJournalWriter:
             writer.record(1, "answer", {"text": "b"})
 
             mock_repo.bulk_record.assert_called_once()
-            mock_topic.publish.assert_not_called()
+            mock_topic.publish_all.assert_not_called()
 
     def test_flush_per_row_publishes_on_commit_skips_on_persistent_drop(self):
         """IntegrityError-after-retry path: per-row fallback publishes
@@ -893,3 +962,267 @@ class TestBatchedJournalWriter:
             buffered = mock_repo.bulk_record.call_args.args[1]
             assert buffered[0][2] == {"answer": "hello"}
             assert buffered[1][2] == {"nested": {"k": ["ab", "ok"]}}
+
+
+@pytest.mark.unit
+class TestBackgroundWrites:
+    """The stream's thread hands batches to the writer's thread and never waits for them itself."""
+
+    @pytest.fixture()
+    def journal(self, monkeypatch):
+        """The journal on a real thread, over a database whose writes wait for ``release``."""
+        import threading
+        from concurrent.futures import ThreadPoolExecutor
+        from types import SimpleNamespace
+
+        state = SimpleNamespace(
+            batches=[], published=[], threads=set(), started=threading.Event(), release=threading.Event()
+        )
+
+        def bulk_record(message_id, pending):
+            state.threads.add(threading.current_thread())
+            state.started.set()
+            assert state.release.wait(5)
+            state.batches.append([seq for seq, _, _ in pending])
+
+        module = "docsgpt.streaming.message_journal"
+        monkeypatch.setattr(f"{module}.ThreadPoolExecutor", ThreadPoolExecutor)
+        monkeypatch.setattr(f"{module}.db_session", MagicMock())
+        monkeypatch.setattr(f"{module}.MessageEventsRepository", lambda conn: MagicMock(bulk_record=bulk_record))
+        monkeypatch.setattr(
+            f"{module}.Topic",
+            lambda name: MagicMock(
+                publish_all=lambda wires: state.published.extend(json.loads(w)["sequence_no"] for w in wires)
+            ),
+        )
+        yield state
+        state.release.set()
+
+    def test_record_returns_while_the_database_is_still_writing(self, journal):
+        import threading
+
+        writer = BatchedJournalWriter("msg-1", batch_size=2, batch_interval_ms=60_000)
+        for seq in range(5):
+            assert writer.record(seq, "answer", {"answer": str(seq)})
+        assert journal.started.wait(5)
+        assert journal.batches == []
+
+        journal.release.set()
+        writer.close()
+
+        assert [seq for batch in journal.batches for seq in batch] == [0, 1, 2, 3, 4]
+        assert journal.published == [0, 1, 2, 3, 4]
+        assert threading.current_thread() not in journal.threads
+
+    def test_an_event_that_arrives_during_a_write_is_written_without_another_event(self, journal):
+        """The last event before a long tool call must not wait for the call to end."""
+        import time
+
+        writer = BatchedJournalWriter("msg-1", batch_size=2, batch_interval_ms=60_000)
+        writer.record(0, "answer", {})
+        writer.record(1, "answer", {})
+        assert journal.started.wait(5)
+        writer.record(2, "tool_call", {})
+        journal.release.set()
+
+        deadline = time.monotonic() + 5
+        while journal.published != [0, 1, 2] and time.monotonic() < deadline:
+            time.sleep(0.005)
+        assert journal.published == [0, 1, 2]
+        writer.close()
+
+    def test_a_full_buffer_makes_the_stream_wait(self, journal, monkeypatch):
+        import threading
+
+        monkeypatch.setattr("docsgpt.streaming.message_journal.MAX_BUFFERED_EVENTS", 3)
+        writer = BatchedJournalWriter("msg-1", batch_size=1, batch_interval_ms=60_000)
+        writer.record(0, "answer", {})
+        assert journal.started.wait(5)
+
+        def fill():
+            for seq in range(1, 4):
+                writer.record(seq, "answer", {})
+
+        stream = threading.Thread(target=fill)
+        stream.start()
+        stream.join(0.1)
+        assert stream.is_alive()
+
+        journal.release.set()
+        stream.join(5)
+        assert not stream.is_alive()
+        writer.close()
+        assert journal.published == [0, 1, 2, 3]
+
+    def test_start_flush_writes_without_waiting(self, journal):
+        writer = BatchedJournalWriter("msg-1", batch_size=100, batch_interval_ms=60_000)
+        writer.start_flush()  # nothing buffered
+        writer.record(0, "answer", {})
+        writer.start_flush()
+        assert journal.started.wait(5)
+        assert journal.batches == []
+        journal.release.set()
+        writer.flush()
+        assert journal.batches == [[0]]
+
+    def test_without_a_background_the_event_is_written_when_record_returns(self, journal):
+        import threading
+
+        journal.release.set()
+        writer = BatchedJournalWriter("msg-1", batch_size=1, background=False)
+        writer.record(0, "answer", {})
+        assert journal.batches == [[0]]
+        assert journal.threads == {threading.current_thread()}
+
+    def test_writes_itself_when_no_thread_can_be_started(self, journal, monkeypatch):
+        journal.release.set()
+        executor = MagicMock()
+        executor.submit.side_effect = RuntimeError("cannot schedule new futures after shutdown")
+        monkeypatch.setattr("docsgpt.streaming.message_journal.ThreadPoolExecutor", lambda **kwargs: executor)
+        writer = BatchedJournalWriter("msg-1", batch_size=1)
+        writer.record(0, "answer", {})
+        writer.record(1, "answer", {})
+        assert journal.batches == [[0], [1]]
+
+    def test_an_unexpected_error_on_the_thread_does_not_stop_later_writes(self, journal, monkeypatch, caplog):
+        journal.release.set()
+        writer = BatchedJournalWriter("msg-1", batch_size=1)
+        real = writer._write
+        monkeypatch.setattr(writer, "_write", MagicMock(side_effect=ValueError("boom")))
+        writer.record(0, "answer", {})
+        writer.flush()
+        assert "write failed" in caplog.text
+        monkeypatch.setattr(writer, "_write", real)
+        writer.record(1, "answer", {})
+        writer.close()
+        assert journal.batches == [[1]]
+
+
+@pytest.mark.unit
+class TestPublishBatch:
+    def _write(self, topic, **encode):
+        module = "docsgpt.streaming.message_journal"
+        with patch(f"{module}.db_session"), patch(f"{module}.MessageEventsRepository"), patch(
+            f"{module}.Topic", return_value=topic
+        ):
+            writer = BatchedJournalWriter("msg-1", batch_size=10)
+            for seq in range(3):
+                writer.record(seq, "answer", {})
+            if not encode:
+                writer.close()
+                return
+            with patch(f"{module}.encode_pubsub_message", **encode):
+                writer.close()
+
+    def test_a_frame_that_cannot_be_encoded_does_not_drop_the_others(self):
+        topic = MagicMock()
+        self._write(topic, side_effect=["a", TypeError("not serialisable"), "c"])
+        topic.publish_all.assert_called_once_with(["a", "c"])
+
+    def test_a_failed_publish_does_not_raise(self, caplog):
+        self._write(MagicMock(publish_all=MagicMock(side_effect=RuntimeError("redis down"))))
+        assert "publish failed" in caplog.text
+
+
+@pytest.mark.unit
+class TestSoftTimeLimit:
+    """Celery raises the limit once, wherever the task's thread is; a write must not swallow it."""
+
+    @pytest.fixture()
+    def journal(self, monkeypatch):
+        """An in-memory journal; ``interrupt`` names the step that raises the limit, once."""
+        from types import SimpleNamespace
+
+        module = "docsgpt.streaming.message_journal"
+        state = SimpleNamespace(rows={}, published=[], interrupt=None, read_error=None)
+
+        def limit(step):
+            if state.interrupt == step:
+                state.interrupt = None
+                raise SoftTimeLimitExceeded()
+
+        def insert(events):
+            numbers = [seq for seq, _, _ in events]
+            if len(set(numbers)) < len(numbers) or state.rows.keys() & set(numbers):
+                raise IntegrityError("", {}, Exception())
+            state.rows.update({seq: (kind, json.loads(json.dumps(payload))) for seq, kind, payload in events})
+
+        def bulk_record(message_id, events):
+            limit("bulk insert")
+            insert(events)
+            limit("bulk commit")
+
+        def record(message_id, seq, kind, payload):
+            limit(f"insert {seq}")
+            insert([(seq, kind, payload)])
+            limit(f"commit {seq}")
+
+        def read_after(message_id, last):
+            if state.read_error:
+                raise state.read_error
+            return [
+                {"sequence_no": seq, "event_type": kind, "payload": payload}
+                for seq, (kind, payload) in sorted(state.rows.items()) if seq > last
+            ]
+
+        def encode(message_id, seq, kind, payload):
+            limit(f"encode {seq}")
+            return (seq, payload)
+
+        def publish_all(wires):
+            limit("publish")
+            state.published.extend(wires)
+
+        def publish(wire):
+            limit(f"publish {wire[0]}")
+            state.published.append(wire)
+
+        repository = SimpleNamespace(
+            bulk_record=bulk_record, record=record, read_after=read_after,
+            latest_sequence_no=lambda message_id: max(state.rows, default=None),
+        )
+        for session in ("db_session", "db_readonly"):
+            manager = MagicMock()
+            manager.return_value.__exit__.return_value = False
+            monkeypatch.setattr(f"{module}.{session}", manager)
+        monkeypatch.setattr(f"{module}.MessageEventsRepository", lambda conn: repository)
+        monkeypatch.setattr(f"{module}.encode_pubsub_message", encode)
+        monkeypatch.setattr(
+            f"{module}.Topic", lambda name: SimpleNamespace(publish=publish, publish_all=publish_all)
+        )
+        return state
+
+    def _interrupted_write(self, journal, step):
+        journal.interrupt = step
+        writer = BatchedJournalWriter("msg-1", background=False)
+        for seq, text in enumerate(("a", "b")):
+            # A tuple is stored as a list, and still is the same event.
+            writer.record(seq, "answer", {"answer": text, "parts": (seq,)})
+        with pytest.raises(SoftTimeLimitExceeded):
+            writer.flush()
+        assert not writer._writing
+        return writer
+
+    @pytest.mark.parametrize("step", ["bulk insert", "bulk commit", "encode 1", "publish"])
+    def test_the_batch_is_written_and_published_once_more(self, journal, step):
+        writer = self._interrupted_write(journal, step)
+        writer.close()
+        assert [payload["answer"] for _, payload in journal.rows.values()] == ["a", "b"]
+        assert [seq for seq, _ in journal.published] == [0, 1]
+
+    @pytest.mark.parametrize("step", [
+        "insert 0", "insert 1", "commit 1", "insert 2", "commit 2", "encode 1", "publish 1",
+    ])
+    def test_a_renumbered_batch_goes_on_where_it_stopped(self, journal, step):
+        """Another run's event holds number 0, so the batch is written row by row from 1."""
+        journal.rows[0] = ("answer", {"answer": "earlier"})
+        writer = self._interrupted_write(journal, step)
+        writer.close()
+        assert [payload["answer"] for _, payload in journal.rows.values()] == ["earlier", "a", "b"]
+        assert {payload["answer"] for _, payload in journal.published} == {"a", "b"}
+
+    def test_a_batch_that_cannot_be_checked_is_dropped_not_repeated(self, journal):
+        writer = self._interrupted_write(journal, "bulk commit")
+        journal.read_error = RuntimeError("database down")
+        writer.close()
+        assert sorted(journal.rows) == [0, 1]

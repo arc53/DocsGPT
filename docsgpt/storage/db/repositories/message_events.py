@@ -196,10 +196,13 @@ class MessageEventsRepository:
         )
         return int(result.rowcount or 0)
 
-    def reconstruct_partial(self, message_id: str) -> dict:
+    def reconstruct_partial(
+        self, message_id: str, *, since: str | None = None, prior: Mapping[str, Any] | None = None,
+    ) -> dict:
         """Rebuild partial response/thought/sources/tool_calls from journal events.
 
-        ``answer``/``thought`` chunks concat in seq order; ``source``
+        ``answer``/``thought`` chunks concat in seq order, and so does a
+        ``structured_answer``, sent whole when it is all the text; ``source``
         carries the full list at emit time (last-wins). ``tool_calls``
         and per-call ``tool_call`` events are merged by ``call_id`` —
         the most recent event for each call wins, and first-seen order
@@ -207,6 +210,12 @@ class MessageEventsRepository:
         classic agent yields one at end-of-turn even when paused, and
         wiping the overlay there would erase the live awaiting-approval
         entry).
+
+        Args:
+            message_id: The reserved message.
+            since: Replay only events written since this continuation claim.
+                Sequence numbers can restart after journal cleanup.
+            prior: Saved answer, thought, sources and segment order before the claim.
         """
         rows = self._conn.execute(
             text(
@@ -214,15 +223,17 @@ class MessageEventsRepository:
                 SELECT sequence_no, event_type, payload
                 FROM message_events
                 WHERE message_id = CAST(:message_id AS uuid)
+                  AND created_at >= COALESCE(CAST(:since AS timestamptz), '-infinity')
                 ORDER BY sequence_no ASC
                 """
             ),
-            {"message_id": str(message_id)},
+            {"message_id": str(message_id), "since": since},
         ).fetchall()
 
-        response_parts: list[str] = []
-        thought_parts: list[str] = []
-        sources: list = []
+        prior = prior or {}
+        response_parts: list[str] = [prior.get("response") or ""]
+        thought_parts: list[str] = [prior.get("thought") or ""]
+        sources: list = prior.get("sources") or []
         tool_calls: list = []
         # Per-call overlay: maps call_id -> index into ``tool_calls`` so a
         # later event for the same call replaces the earlier one in place
@@ -249,13 +260,14 @@ class MessageEventsRepository:
         # in that order, not with every tool card above the text.
         segment_holder: dict = {}
         segments = AnswerSegments(segment_holder)
+        segments.restore(prior.get("segments"))
 
         for row in rows:
             payload = row.payload
             if not isinstance(payload, dict):
                 continue
             etype = row.event_type
-            if etype == "answer":
+            if etype in ("answer", "structured_answer"):
                 chunk = payload.get("answer")
                 if isinstance(chunk, str):
                     response_parts.append(chunk)
@@ -266,6 +278,8 @@ class MessageEventsRepository:
                     thought_parts.append(chunk)
                     segments.thought(chunk)
             elif etype == "guardrail" and payload.get("retract"):
+                response_parts.clear()
+                thought_parts.clear()
                 segments.reset()
             elif etype == "source":
                 src = payload.get("source")

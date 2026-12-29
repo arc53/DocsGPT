@@ -28,7 +28,7 @@ from __future__ import annotations
 from contextlib import contextmanager
 from typing import Iterator
 
-from sqlalchemy import Connection, text
+from sqlalchemy import Connection
 
 from docsgpt.storage.db.engine import get_engine
 
@@ -44,11 +44,12 @@ def db_session() -> Iterator[Connection]:
 def db_readonly() -> Iterator[Connection]:
     """Read-only connection for handlers that never write.
 
-    The connection is placed into a Postgres ``READ ONLY`` transaction
-    before any caller statement runs, so an accidental ``INSERT`` /
-    ``UPDATE`` / ``DELETE`` from inside the block raises
-    ``InternalError: cannot execute ... in a read-only transaction``
-    instead of silently mutating data.
+    The transaction is opened ``READ ONLY`` (``BEGIN READ ONLY``, through
+    SQLAlchemy's ``postgresql_readonly``, with no statement of its own), so
+    an accidental ``INSERT`` / ``UPDATE`` / ``DELETE`` from inside the block
+    raises ``InternalError: cannot execute ... in a read-only transaction``
+    instead of silently mutating data. SQLAlchemy sets the option back when
+    the connection returns to the pool, so the next borrower writes as usual.
 
     The transaction itself is rolled back on exit — a read-only
     transaction has nothing meaningful to commit, and rolling back avoids
@@ -56,12 +57,9 @@ def db_readonly() -> Iterator[Connection]:
     to the pool.
     """
     with get_engine().connect() as conn:
+        conn = conn.execution_options(postgresql_readonly=True)
         trans = conn.begin()
         try:
-            # Must be the first statement in the txn; psycopg3 + SA both
-            # honor this and Postgres rejects writes for the rest of the
-            # transaction's lifetime.
-            conn.execute(text("SET TRANSACTION READ ONLY"))
             yield conn
         finally:
             trans.rollback()

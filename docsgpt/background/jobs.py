@@ -99,6 +99,9 @@ def create_job(
     if context.continuation:
         # A woken turn's own job: its wake offers no fixed re-run, so a crashing script can't loop.
         external = {**(external or {}), "started_by_continuation": True}
+    if context.model_id:
+        # A poll-only or silent turn can leave no message to look up when the result is judged.
+        external = {**(external or {}), "origin_model_id": context.model_id}
     with db_session() as conn:
         row, created = BackgroundJobsRepository(conn).create(
             user_id=context.user_id,

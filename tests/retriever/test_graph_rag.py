@@ -828,12 +828,13 @@ class TestGraphRAGBatching:
         mock_store_cls.return_value = _single_node_store({"a": 3, "b": 3, "c": 3})
         rag = _multi_source_retriever(["a", "b", "c"], chunks=6)
 
-        with patch("docsgpt.connectors.attribution.connector_labels", return_value={}) as labels, \
-                patch("docsgpt.connectors.attribution.source_names", return_value={"c": "test-1"}) as names:
+        with patch(
+            "docsgpt.connectors.attribution.connector_labels_and_names", return_value=({}, {"c": "test-1"}),
+        ) as lookup:
             docs = rag._get_data()
 
-        labels.assert_called_once_with(["a", "b", "c"])
-        names.assert_called_once_with(["a", "b", "c"])
+        # The labels and the names of every source, in one query.
+        lookup.assert_called_once_with(["a", "b", "c"])
         assert [doc.get("source_name") for doc in docs] == [None, None, "test-1"]
 
     @patch("docsgpt.retriever.graph_rag.num_tokens_from_string", return_value=10)

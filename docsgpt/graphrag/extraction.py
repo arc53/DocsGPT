@@ -36,7 +36,7 @@ from docsgpt import tracing
 from docsgpt.core.model_utils import get_task_model_id
 from docsgpt.graphrag.naming import normalize_entity_name
 from docsgpt.core.settings import settings
-from docsgpt.llm.base import OUTPUT_TOKENS_WANTED, BaseLLM
+from docsgpt.llm.base import OUTPUT_TOKENS_WANTED, BaseLLM, cut_off, responder
 from docsgpt.llm.llm_creator import create_stateless_llm, ModelNotAvailableError
 from docsgpt.quotas.payer import billed_to
 from docsgpt.quotas.run_limits import RunLimits
@@ -125,8 +125,7 @@ def _evidence_quote(quote: Any, text: str) -> Optional[str]:
 def _disabled_in_registry(model_id: str, user: Optional[str]) -> bool:
     """Whether the registry holds ``model_id`` (for ``user``) and it is disabled.
 
-    A model the registry doesn't know is not disabled: it still goes to
-    ``LLM_PROVIDER`` (see :func:`~docsgpt.llm.llm_creator.create_stateless_llm`).
+    An unknown id reaches the dispatch check, which refuses it without substituting another model.
     """
     from docsgpt.core.model_registry import ModelRegistry
 
@@ -152,9 +151,7 @@ def _resolve_extraction_model(config: SourceConfig, user: Optional[str]) -> str:
         The model id to extract with.
 
     Raises:
-        ModelNotAvailableError: No step names a model that can run. Built
-            without a model, the LLM would answer with ``LLM_PROVIDER``'s own
-            (the hosted ``docsgpt`` one, possibly the disabled default).
+        ModelNotAvailableError: No extraction override or task model is available. Stop before dispatch.
     """
     for label, choice in (
         ("the source's extraction model", config.graph.extraction_model),
@@ -351,23 +348,6 @@ def _output_limit(llm, wanted: int) -> Optional[int]:
     return value if isinstance(value, int) and not isinstance(value, bool) and value > 0 else None
 
 
-def _responder(llm):
-    """The instance that gave ``llm``'s latest answer: the fallback, when it did.
-
-    ``BaseLLM.answered_by``'s last entry is the latest call's.
-    """
-    answered = getattr(llm, "answered_by", None)
-    last = answered[-1] if isinstance(answered, list) and answered else None
-    if isinstance(last, dict) and last.get("fallback"):
-        return getattr(llm, "_fallback_llm", None)
-    return llm
-
-
-def _cut_off(llm) -> bool:
-    """Whether ``llm``'s last answer stopped at its output limit, read from the instance that answered."""
-    return getattr(_responder(llm), "_last_finish_reason", None) == "length"
-
-
 def _output_request(llm, wanted: int) -> Dict[str, Any]:
     """The gen kwargs that ask ``llm`` for room for ``wanted`` output tokens.
 
@@ -421,11 +401,11 @@ def _extract_chunk(
                 "Graph extraction call failed for chunk %s: %s", chunk_id, exc
             )
             return None
-        if not _cut_off(llm):
+        if not cut_off(llm):
             break
-        responder = _responder(llm)
-        limit = _output_limit(responder, wanted)
-        higher = _output_limit(responder, EXTRACTION_RETRY_MAX_TOKENS)
+        answered = responder(llm)
+        limit = _output_limit(answered, wanted)
+        higher = _output_limit(answered, EXTRACTION_RETRY_MAX_TOKENS)
         if limit is None or higher is None or higher <= limit:
             logger.warning(
                 "Graph extraction answer for chunk %s was cut off at the output limit (%s).", chunk_id, limit

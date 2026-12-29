@@ -1,4 +1,4 @@
-"""The decision model in the Compose files under ``deployment/``: the opt-in decider sidecar and the vLLM overlay.
+"""The Compose files under ``deployment/``: the opt-in decider sidecar, the vLLM overlay and the tesseract build args.
 
 They are read as YAML, the way Compose sees them before interpolation, so no Docker is needed; where the
 ``docker`` command exists, the standalone file (what ``docsgpt up`` runs) is also resolved by Compose itself.
@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 from pathlib import Path
@@ -23,6 +24,7 @@ STACKS = ("docker-compose.yaml", "docker-compose-hub.yaml", "docker-compose-stan
 OVERLAY = DEPLOYMENT / "optional" / "docker-compose.optional.decide-vllm.yaml"
 EVERY_FILE = [DEPLOYMENT / name for name in (*STACKS, "docker-compose-dev.yaml")] + [OVERLAY]
 CACHE = "decision_models:/app/models/decision"
+DOCKERFILE = DEPLOYMENT.parent / "docsgpt" / "Dockerfile"
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -180,3 +182,97 @@ class TestResolved:
         assert result.returncode != 0 and "set DECISION_KEY in .env" in result.stderr
         alone = _config(tmp_path, DEPLOYMENT / "docker-compose-standalone.yaml", dotenv="INTERNAL_KEY=i\n")
         assert alone.returncode == 0, "the stack alone needs no key"
+
+
+def _dockerfile_arg(name: str) -> str:
+    """The default the image's Dockerfile gives build argument ``name``."""
+    (default,) = re.findall(rf"^ARG {name}=(.*)$", DOCKERFILE.read_text(encoding="utf-8"), re.MULTILINE)
+    return default
+
+
+def _tesseract_step() -> str:
+    """The Dockerfile's tesseract ``RUN`` step as the shell runs it, its continuation lines joined."""
+    lines = DOCKERFILE.read_text(encoding="utf-8").splitlines()
+    start = next(i for i, line in enumerate(lines) if line.startswith("RUN ") and "$INSTALL_TESSERACT" in line)
+    step = []
+    for line in lines[start:]:
+        step.append(line)
+        if not line.endswith("\\"):
+            break
+    return "\n".join(step).removeprefix("RUN ").replace("\\\n", "")
+
+
+def _run_tesseract_step(tmp_path: Path, **build_args: str) -> tuple[subprocess.CompletedProcess, list[list[str]]]:
+    """Run the tesseract step with ``build_args`` over the Dockerfile's defaults, ``apt-get`` and ``rm`` faked.
+
+    Returns:
+        The shell's result and the argument lists ``apt-get`` was called with.
+    """
+    fakes = tmp_path / "bin"
+    fakes.mkdir()
+    calls = tmp_path / "apt-get.calls"
+    (fakes / "apt-get").write_text(f'#!/bin/sh\nprintf "%s\\n" "$*" >> "{calls}"\n', encoding="utf-8")
+    (fakes / "rm").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    for fake in fakes.iterdir():
+        fake.chmod(0o755)
+    args = {name: _dockerfile_arg(name) for name in ("INSTALL_TESSERACT", "TESSERACT_LANGS")}
+    result = subprocess.run(
+        ["sh", "-c", _tesseract_step()], cwd=tmp_path, capture_output=True, text=True, timeout=30,
+        env={"PATH": f"{fakes}{os.pathsep}{os.environ.get('PATH', '')}", **args, **build_args},
+    )
+    recorded = calls.read_text(encoding="utf-8").splitlines() if calls.exists() else []
+    return result, [line.split() for line in recorded]
+
+
+def _installed(calls: list[list[str]]) -> list[str]:
+    (install,) = [call for call in calls if call[:1] == ["install"]]
+    return [arg for arg in install[1:] if not arg.startswith("-")]
+
+
+@pytest.mark.unit
+class TestTesseractBuildArgs:
+    """``INSTALL_TESSERACT`` switches tesseract on; ``TESSERACT_LANGS`` only picks its language packs."""
+
+    def test_tesseract_stays_off_by_default_and_english_is_the_default_language(self):
+        assert _dockerfile_arg("INSTALL_TESSERACT") == "false"
+        assert _dockerfile_arg("TESSERACT_LANGS") == "eng"
+
+    def test_every_service_that_passes_the_switch_passes_the_languages_with_the_dockerfiles_defaults(self):
+        stack = _load(DEPLOYMENT / "docker-compose.yaml")["services"]
+        builds = {name: s["build"].get("args") or {} for name, s in stack.items() if isinstance(s.get("build"), dict)}
+        passing = {name: args for name, args in builds.items() if "INSTALL_TESSERACT" in args}
+        assert set(passing) == {"backend", "worker", "decider"}
+        for name, args in passing.items():
+            assert args["INSTALL_TESSERACT"] == "${INSTALL_TESSERACT:-false}", name
+            assert args["TESSERACT_LANGS"] == f"${{TESSERACT_LANGS:-{_dockerfile_arg('TESSERACT_LANGS')}}}", name
+
+    def test_the_default_build_installs_nothing(self, tmp_path):
+        result, calls = _run_tesseract_step(tmp_path, TESSERACT_LANGS="deu")
+        assert result.returncode == 0, result.stderr
+        assert calls == []
+
+    def test_switched_on_it_installs_what_it_installed_before(self, tmp_path):
+        result, calls = _run_tesseract_step(tmp_path, INSTALL_TESSERACT="true")
+        assert result.returncode == 0, result.stderr
+        assert _installed(calls) == ["tesseract-ocr", "tesseract-ocr-eng"]
+
+    @pytest.mark.parametrize("langs, packages", [
+        ("eng+chi_sim+deu", ["tesseract-ocr-eng", "tesseract-ocr-chi-sim", "tesseract-ocr-deu"]),
+        ("fra", ["tesseract-ocr-fra"]),
+        ("", ["tesseract-ocr-eng"]),
+    ])
+    def test_the_languages_pick_the_packs(self, tmp_path, langs, packages):
+        result, calls = _run_tesseract_step(tmp_path, INSTALL_TESSERACT="true", TESSERACT_LANGS=langs)
+        assert result.returncode == 0, result.stderr
+        assert _installed(calls) == ["tesseract-ocr", *packages]
+
+    @pytest.mark.parametrize("langs", [
+        "eng;touch injected", "eng $(touch injected)", "eng`touch injected`", "eng\ntouch injected",
+        "eng,deu", "eng deu", "eng+", "+eng", "eng++deu", "ENG", "../eng", "*",
+    ])
+    def test_a_bad_value_fails_the_build_before_apt(self, tmp_path, langs):
+        result, calls = _run_tesseract_step(tmp_path, INSTALL_TESSERACT="true", TESSERACT_LANGS=langs)
+        assert result.returncode != 0
+        assert "TESSERACT_LANGS" in result.stderr
+        assert calls == []
+        assert not (tmp_path / "injected").exists()

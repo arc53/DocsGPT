@@ -166,6 +166,22 @@ describe('useReingestSseWaiter', () => {
       { partial: true, files_failed: 2, folders_failed: 1 },
       outcome({ itemsNotDownloaded: 3 }),
     ],
+    [
+      'a Linear cap with no failed downloads',
+      'completed',
+      { loader: 'linear', limited: true },
+      outcome({ warningKeys: ['settings.connectors.linear.limited'] }),
+    ],
+    [
+      'the Linear picks a sync could not confirm',
+      'failed',
+      { reason: 'linear_unconfirmed', picks: ['Engineering', 'Acme'] },
+      outcome({
+        terminal: 'failed',
+        reason: 'linear_unconfirmed',
+        picks: 'Engineering, Acme',
+      }),
+    ],
   ] as const)('carries %s', async (_, type, payload, expected) => {
     mount();
     const wait = startChange('task-a');

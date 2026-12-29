@@ -14,7 +14,8 @@ import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert';
 import { Button } from '../components/ui/button';
 import { LoadingState } from '../components/ui/loading-state';
 import { SectionHeader } from '../components/ui/section-header';
-import { SettingRows } from '../components/ui/setting-row';
+import { SettingRow, SettingRows } from '../components/ui/setting-row';
+import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group';
 import { resetDrafterConfigCache } from '../drafter/useDrafterConfig';
 import type { SourceRetrievalConfig } from '../models/misc';
 import { selectToken } from '../preferences/preferenceSlice';
@@ -80,11 +81,23 @@ type ModelDefaultsBody = {
 /** No instance task model (saved as null): the fallback runs, and shows as the picked one. */
 export const TASK_MODEL_UNSET = '__unset__';
 
-/** The form: the retrieval options, the new-agent guardrails and the task model. */
+/** Whether answers show visuals, and what each choice does. */
+const VISUALS = {
+  on: { label: 'On', effect: 'Charts, sliders and buttons work.' },
+  no_scripts: {
+    label: 'Without scripts',
+    effect: 'Charts show. Sliders and buttons are off.',
+  },
+  off: { label: 'Off', effect: 'Answers use text and tables.' },
+};
+type VisualsMode = keyof typeof VISUALS;
+
+/** The form: the retrieval options, the new-agent guardrails, the task model and visuals. */
 type Values = {
   retrieval: RetrievalOptionsValue;
   agentGuardrails: GuardrailsConfig;
   taskModel: string;
+  visuals: VisualsMode;
 };
 
 const guardrailsOf = (body: AgentDefaultsBody): GuardrailsConfig => ({
@@ -100,10 +113,12 @@ const valuesOf = (
   sources: SourceDefaultsBody,
   agents: AgentDefaultsBody,
   models: ModelDefaultsBody,
+  visuals: { mode: VisualsMode },
 ): Values => ({
   retrieval: configToOptions({ retrieval: sources.retrieval }),
   agentGuardrails: guardrailsOf(agents),
   taskModel: taskModelOf(models),
+  visuals: visuals.mode,
 });
 
 const fmtSeconds = (s: number) => `${s < 10 ? s.toFixed(1) : Math.round(s)} s`;
@@ -156,7 +171,8 @@ export function RelevanceModelNotice({ model }: { model: RelevanceModel }) {
 /**
  * Admin › Defaults: the settings a new source (retrieval) and a new agent
  * (guardrails) start with. They are copied in when the
- * source or agent is created; saving never changes an existing one.
+ * source or agent is created; saving never changes an existing one. The task
+ * model and visuals apply to everything at once.
  */
 export default function Defaults() {
   const token = useSelector(selectToken);
@@ -199,23 +215,26 @@ export default function Defaults() {
     setLoading(true);
     setFailed(false);
     try {
-      const [sourcesRes, agentsRes, modelsRes] = await Promise.all([
+      const [sourcesRes, agentsRes, modelsRes, visualsRes] = await Promise.all([
         adminService.getSourceDefaults(token),
         adminService.getAgentDefaults(token),
         adminService.getModelDefaults(token),
+        adminService.getVisualsMode(token),
       ]);
       const sourcesBody = await sourcesRes.json().catch(() => null);
       const agentsBody = await agentsRes.json().catch(() => null);
       const modelsBody = await modelsRes.json().catch(() => null);
+      const visualsBody = await visualsRes.json().catch(() => null);
       if (
         !sourcesBody?.success ||
         !agentsBody?.success ||
-        !modelsBody?.success
+        !modelsBody?.success ||
+        !visualsBody?.success
       ) {
         setFailed(true);
         return;
       }
-      const values = valuesOf(sourcesBody, agentsBody, modelsBody);
+      const values = valuesOf(sourcesBody, agentsBody, modelsBody, visualsBody);
       setSources(sourcesBody);
       setAgents(agentsBody);
       setModels(modelsBody);
@@ -251,6 +270,7 @@ export default function Defaults() {
     JSON.stringify(value.agentGuardrails) !==
     JSON.stringify(saved.agentGuardrails);
   const taskModelChanged = value.taskModel !== saved.taskModel;
+  const visualsChanged = value.visuals !== saved.visuals;
   // The fallback as an option; null when no model can run.
   const fallbackOption =
     models.models.find((m) => m.id === models.fallback_model_id)?.id ?? null;
@@ -314,6 +334,16 @@ export default function Defaults() {
           (current) => current === submitted,
         );
       }
+      if (visualsChanged) {
+        const submitted = value.visuals;
+        const res = await adminService.setVisualsMode(submitted, token);
+        const body = await res.json().catch(() => ({ success: false }));
+        if (!body?.success) {
+          setSaveError(body?.message || failure);
+          return;
+        }
+        settle('visuals', body.mode, (current) => current === submitted);
+      }
     } catch {
       setSaveError(failure);
     } finally {
@@ -331,7 +361,12 @@ export default function Defaults() {
             onClick={save}
             loading={saving}
             disabled={
-              !(retrievalChanged || agentsChanged || taskModelChanged) || !valid
+              !(
+                retrievalChanged ||
+                agentsChanged ||
+                taskModelChanged ||
+                visualsChanged
+              ) || !valid
             }
             className="w-full @2xl:w-auto"
           >
@@ -435,6 +470,44 @@ export default function Defaults() {
               }
             />
           </SettingRows>
+        </section>
+        <section className="flex flex-col gap-5">
+          <SectionHeader
+            as="h2"
+            title="Visuals"
+            description="Takes effect when you save, in every chat."
+          />
+          <SettingRow
+            as="h3"
+            label="Visuals in answers"
+            description={
+              <span id="defaults-visuals-effect" aria-live="polite">
+                {VISUALS[value.visuals].effect}
+              </span>
+            }
+            stack
+            after={
+              <p className="text-muted-foreground text-xs">
+                Mermaid diagrams always show.
+              </p>
+            }
+          >
+            <ToggleGroup
+              type="single"
+              aria-label="Visuals in answers"
+              aria-describedby="defaults-visuals-effect"
+              value={value.visuals}
+              onValueChange={(mode: VisualsMode | '') =>
+                mode && setValue({ ...value, visuals: mode })
+              }
+            >
+              {Object.entries(VISUALS).map(([mode, { label }]) => (
+                <ToggleGroupItem key={mode} value={mode}>
+                  {label}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
+          </SettingRow>
         </section>
       </div>
     </div>

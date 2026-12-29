@@ -1,8 +1,8 @@
-"""Whether an approved call may still run, read again at the moment it was approved.
+"""Whether an approved call may still run at the moment it was approved.
 
-A paused turn saves its tools (``tools_dict``) and runs an approved call from
-that copy, which can be up to 30 minutes old. What gates the call is read
-again from the stored tool row, and nothing else is rebuilt: the row still
+A chat resume checks its restored live tools against the saved approval,
+then checks again at dispatch. Other continuations check the stored tool
+row against the saved copy: the row still
 exists, the action is not set to Off (``active`` false) and, in an agentless
 chat, the tool is still switched into the person's chats (its own ``status``
 for their own tool, their "In my chats" switch for a shared or team one). An
@@ -18,6 +18,8 @@ from __future__ import annotations
 
 import logging
 from typing import Any, Mapping, Optional
+
+from docsgpt.agents.chat_pause import ChatResume
 
 from docsgpt.agents.default_tools import (
     disabled_default_tools,
@@ -140,6 +142,9 @@ def approved_call_refusal(executor: Any, tools_dict: Mapping[str, Any], pending:
     Returns:
         The reason, worded for the person and the model, or None.
     """
+    resume = getattr(executor, "chat_resume", None)
+    if isinstance(resume, ChatResume):
+        return resume.refusal(executor, tools_dict, pending)
     tool = tools_dict.get(str(pending.get("tool_id"))) if isinstance(tools_dict, Mapping) else None
     if not isinstance(tool, Mapping) or tool.get("client_side"):
         return None

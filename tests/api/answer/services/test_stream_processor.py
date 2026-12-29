@@ -63,7 +63,6 @@ class TestStreamProcessorInitialization:
         assert processor.agent_config == {}
         assert processor.retriever_config == {}
         assert processor.is_shared_usage is False
-        assert processor.shared_token is None
 
     def test_extracts_conversation_id_from_request(self):
         from docsgpt.api.answer.services.stream_processor import StreamProcessor
@@ -142,6 +141,140 @@ class TestStreamProcessorAgentConfiguration:
             == "11111111-1111-1111-1111-111111111111"
         )
         assert processor.agent_config["workflow_owner"] == "user_123"
+
+
+_GRAPH = {"nodes": [], "edges": []}
+_WORKFLOW_AGENT_ROW = {
+    "_id": "agent_1",
+    "prompt_id": "default",
+    "agent_type": "workflow",
+    "key": "agent_key",
+    "user": "owner_1",
+    "workflow_id": "11111111-1111-1111-1111-111111111111",
+}
+
+
+def _configured(monkeypatch, data, token, *, agent_key=None, trace_source="stream", **kwargs):
+    """A processor whose ``_configure_agent`` ran, with the agent lookups faked.
+
+    ``agent_key`` is what ``_get_agent_key`` answers: ``(key, shared)``.
+    """
+    from docsgpt.api.answer.services import stream_processor as sp_module
+    from docsgpt.api.answer.services.stream_processor import StreamProcessor
+
+    monkeypatch.setattr(sp_module, "team_of_principal", lambda _principal: None)
+    monkeypatch.setattr(StreamProcessor, "_chat_workspace", lambda self, *a, **kw: None)
+    monkeypatch.setattr(
+        StreamProcessor, "_get_agent_key", lambda self, *a, **kw: agent_key or (None, False)
+    )
+    monkeypatch.setattr(
+        StreamProcessor, "_get_data_from_api_key", lambda self, *a, **kw: dict(_WORKFLOW_AGENT_ROW)
+    )
+    processor = StreamProcessor(data, token, trace_source=trace_source, **kwargs)
+    processor._configure_agent()
+    return processor
+
+
+@pytest.mark.unit
+class TestBuilderPreviewFlag:
+    """The server alone decides that a run is the builder's Preview."""
+
+    def test_preview_flag_only_for_agentless_embedded_graph(self, monkeypatch):
+        preview = _configured(monkeypatch, {"question": "q", "workflow": dict(_GRAPH)}, {"sub": "user_123"})
+        assert preview.builder_preview is True
+
+        saved_id = {"question": "q", "workflow": dict(_GRAPH), "workflow_id": "11111111-1111-1111-1111-111111111111"}
+        assert _configured(monkeypatch, saved_id, {"sub": "user_123"}).builder_preview is True
+
+        not_preview = {
+            "a chat": ({"question": "q"}, {"sub": "user_123"}, {}),
+            "a graph that is not a dict": ({"question": "q", "workflow": "wf_1"}, {"sub": "user_123"}, {}),
+            "no caller": ({"question": "q", "workflow": dict(_GRAPH)}, None, {}),
+            "a caller with no id": ({"question": "q", "workflow": dict(_GRAPH)}, {"sub": ""}, {}),
+            "an agent": (
+                {"question": "q", "workflow": dict(_GRAPH), "agent_id": "agent_1"},
+                {"sub": "owner_1"},
+                {"agent_key": ("agent_key", False)},
+            ),
+            "a shared agent": (
+                {"question": "q", "workflow": dict(_GRAPH), "agent_id": "agent_1"},
+                {"sub": "visitor"},
+                {"agent_key": ("agent_key", True)},
+            ),
+            "an API key": ({"question": "q", "workflow": dict(_GRAPH), "api_key": "agent_key"}, None, {}),
+            "/v1": (
+                {"question": "q", "workflow": dict(_GRAPH), "api_key": "agent_key"},
+                {"sub": "owner_1"},
+                {"trace_source": "v1", "external_caller": True},
+            ),
+            "/answer": ({"question": "q", "workflow": dict(_GRAPH)}, {"sub": "user_123"}, {"trace_source": "answer"}),
+        }
+        for case, (data, token, kwargs) in not_preview.items():
+            assert _configured(monkeypatch, data, token, **kwargs).builder_preview is False, case
+
+    def test_a_resume_is_never_the_preview(self, monkeypatch):
+        from docsgpt.api.answer.services.stream_processor import StreamProcessor
+
+        processor = StreamProcessor(
+            {"workflow": dict(_GRAPH), "tool_actions": [{"call_id": "c1"}], "conversation_id": _STATIC_OID},
+            {"sub": "user_123"},
+        )
+        assert processor.builder_preview is False
+        assert processor._is_builder_preview() is False
+
+    def test_the_decision_reads_the_request_and_caller_alone(self):
+        from docsgpt.api.answer.services.stream_processor import StreamProcessor
+
+        def decided(data, token=None, **kwargs):
+            return StreamProcessor(data, token or {"sub": "user_123"}, **kwargs)._is_builder_preview()
+
+        graph = {"question": "q", "workflow": dict(_GRAPH)}
+        assert decided(graph) is True
+        assert decided({**graph, "agent_id": "agent_1"}) is False
+        assert decided({**graph, "api_key": "agent_key"}) is False
+        assert decided({"question": "q", "workflow": "wf_1"}) is False
+        assert decided(graph, external_caller=True) is False
+        assert decided(graph, trace_source="v1") is False
+        # The caller the token names when the request arrived, not one a later step swapped in.
+        swapped = StreamProcessor(graph, {"sub": "user_123"})
+        swapped.decoded_token = {"sub": "owner_1"}
+        assert swapped._is_builder_preview() is False
+
+    def test_only_the_preview_tells_the_workflow_agent(self, monkeypatch):
+        from unittest.mock import MagicMock
+
+        from docsgpt.api.answer.services import stream_processor as sp_module
+
+        def built_kwargs(processor):
+            captured = {}
+
+            def create(agent_type, **kwargs):
+                captured.update(kwargs)
+                return MagicMock()
+
+            processor._get_prompt_content = MagicMock(return_value="prompt")
+            processor.prompt_renderer = MagicMock()
+            processor.prompt_renderer.render_prompt.return_value = "rendered"
+            processor.model_id = None
+            monkeypatch.setattr(sp_module, "get_api_key_for_provider", lambda _p: "key")
+            monkeypatch.setattr("docsgpt.llm.llm_creator.LLMCreator.create_llm", MagicMock())
+            monkeypatch.setattr(
+                "docsgpt.llm.handlers.handler_creator.LLMHandlerCreator.create_handler", MagicMock()
+            )
+            monkeypatch.setattr("docsgpt.agents.agent_creator.AgentCreator.create_agent", create)
+            processor.create_agent()
+            return captured
+
+        preview = _configured(monkeypatch, {"question": "q", "workflow": dict(_GRAPH)}, {"sub": "user_123"})
+        assert built_kwargs(preview)["show_prompt_detail"] is True
+
+        agent_run = _configured(
+            monkeypatch,
+            {"question": "q", "agent_id": "agent_1"},
+            {"sub": "owner_1"},
+            agent_key=("agent_key", False),
+        )
+        assert "show_prompt_detail" not in built_kwargs(agent_run)
 
 
 

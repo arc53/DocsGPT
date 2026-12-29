@@ -4,11 +4,12 @@ import logging
 import re
 import uuid
 from collections import Counter, OrderedDict
-from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Tuple
+from typing import Any, Callable, Dict, Iterable, List, Mapping, Optional, Set, Tuple
 
 from sqlalchemy.exc import IntegrityError
 
 from docsgpt.core.run_budget import is_budget_exhausted
+from docsgpt.agents.chat_pause import ChatResume
 from docsgpt.agents.default_tools import (
     BUILTIN_AGENT_TOOLS,
     is_headless_excluded_tool,
@@ -28,8 +29,9 @@ from docsgpt.agents.tool_pins import (
 from docsgpt.agents.questions import QuestionsInvalid, normalize_questions
 from docsgpt.agents.tools import ask_user
 from docsgpt.agents.tools.report_cannot_complete import REPORT_CANNOT_COMPLETE
+from docsgpt.agents.tools.show_visual import CODE_NOTE, SHOW_VISUAL
 from docsgpt.agents.tools.tool_action_parser import ToolActionParser
-from docsgpt.agents.tools.tool_manager import ToolManager
+from docsgpt.agents.tools.tool_manager import ToolManager, tool_class_or_base
 from docsgpt.agents.unattended_approvals import TOO_MANY_WAITING
 from docsgpt.guardrails.types import (
     TOOL_RESULT_BLOCKED_NOTE,
@@ -39,6 +41,7 @@ from docsgpt.guardrails.types import (
 )
 from docsgpt.monitors import secret_refs
 from docsgpt.security.encryption import decrypt_tool_credentials
+from docsgpt.storage.db import request_memo
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.agents import AgentsRepository
 from docsgpt.storage.db.repositories.tool_call_attempts import (
@@ -47,6 +50,7 @@ from docsgpt.storage.db.repositories.tool_call_attempts import (
 from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.session import db_readonly, db_session
+from docsgpt.visuals import pages as visual_pages
 from docsgpt.workspaces.principal import canonical_team_id, is_principal_id, principal_id, team_of_principal
 
 logger = logging.getLogger(__name__)
@@ -745,6 +749,7 @@ def _mark_executed(
     user_id: Optional[str] = None,
     agent_id: Optional[str] = None,
     app_result: Optional[Dict] = None,
+    result_error: bool = False,
 ) -> None:
     """Flip the row to ``executed``. If ``proposed_ok`` is False (the
     proposed write failed earlier), upsert a fresh row in ``executed`` so
@@ -766,6 +771,7 @@ def _mark_executed(
                     artifact_id=artifact_id,
                     user_id=user_id,
                     app_result=app_result,
+                    result_error=result_error,
                 )
                 if updated:
                     return
@@ -782,6 +788,7 @@ def _mark_executed(
                 user_id=user_id,
                 agent_id=(str(agent_id) if agent_id and looks_like_uuid(str(agent_id)) else None),
                 app_result=app_result,
+                result_error=result_error,
             )
     except Exception as exc:
         if is_budget_exhausted(exc):
@@ -971,6 +978,7 @@ class ToolExecutor:
         # Personal. Agent-bound runs ignore it (the agent's tools apply).
         self.workspace_team_id: Optional[str] = None
         self.conversation_id: Optional[str] = None
+        self.model_id: Optional[str] = None
         # Set by the workflow engine for agent nodes so run-scoped tools
         # (artifact_generator / code_executor) address artifacts by the
         # workflow run rather than a conversation.
@@ -1008,6 +1016,8 @@ class ToolExecutor:
         # The agent's output screen for question cards (``BaseAgent._screen_questions``):
         # ``(message, questions)`` in, ``(message, questions, block event)`` out.
         self.question_screen: Optional[Callable[..., Tuple[Optional[str], List[Dict], Optional[Dict]]]] = None
+        # Whether the agent's output controls hold a visual back (``BaseAgent._holds_back_visual``), by its text.
+        self.visual_screen: Optional[Callable[[str], bool]] = None
         # The event that ends the turn when that screen blocked the cards; the
         # LLM handler takes it and emits it instead of the pause.
         self.questions_blocked: Optional[Dict] = None
@@ -1045,6 +1055,10 @@ class ToolExecutor:
         # every call in the foreground.
         self.background = None
         self._name_to_tool: Dict[str, Tuple[str, str]] = {}
+        # Output tokens the turn's tools ask for (``Tool.output_tokens``), by the name the model calls them.
+        self.output_tokens: Dict[str, int] = {}
+        # The tool of each name whose calls are told of when the model begins them (``Tool.announces_start``).
+        self.announced_tools: Dict[str, str] = {}
         # Per-NAME failure counts for invented tool names this turn. After
         # ``UNRESOLVABLE_CALL_LIMIT`` the model is handed a directive message
         # instead of the generic error; this is a prompt-level nudge, not a hard
@@ -1082,6 +1096,7 @@ class ToolExecutor:
         # path), and the call running now: ``monitor`` binds an approval only
         # when the call that creates it was really approved.
         self.approved_call_ids: set = set()
+        self.chat_resume: Optional[ChatResume] = None
         # Who decided a resumed turn's approvals (``tool_decisions.ToolDecider``,
         # set by the resume path); None when nobody decided anything.
         self.tool_decider: Optional[Any] = None
@@ -1099,6 +1114,11 @@ class ToolExecutor:
         # for headless runs, workflow nodes, research steps and every client
         # that doesn't draw forms.
         self.offers_questions = False
+        # The names a model calls ``show_visual`` by, offered or not: those calls hold a page (``without_pages``).
+        self.page_calls: Set[str] = set()
+        # Whether this turn may show visuals (``show_visual``): a chat turn of a client that draws them, while
+        # visuals are on. Off everywhere else, and then ``get_tools`` leaves the tool out.
+        self.offers_visuals = False
         # A question round was asked in this user message (survives a resume
         # through the paused state): a second one is refused.
         self.questions_asked = False
@@ -1166,7 +1186,10 @@ class ToolExecutor:
             tools = self._get_tools_by_agent_id(self.agent_id)
         else:
             tools = self._get_user_tools(self.user or "local")
-        tools = {key: tool for key, tool in tools.items() if not self._held_in_team(tool)}
+        tools = {
+            key: tool for key, tool in tools.items()
+            if not self._held_in_team(tool) and (self.offers_visuals or tool.get("name") != SHOW_VISUAL)
+        }
         if self.client_tools:
             self.merge_client_tools(tools, self.client_tools)
         return tools
@@ -1346,6 +1369,7 @@ class ToolExecutor:
             for default_row in synthesized_default_tools(
                 user_doc,
                 headless=self.headless,
+                visuals=self.offers_visuals,
             ):
                 tools[str(default_row["id"])] = default_row
         return tools
@@ -1507,6 +1531,10 @@ class ToolExecutor:
         # Pass 2: assign LLM-visible names and build mappings
         self._name_to_tool = {}
         self._tool_to_name = {}
+        own_tools = {entry[1] for entry in entries if not entry[4]}
+        classes = {name: tool_class_or_base(name) for name in own_tools}
+        self.output_tokens = {}
+        self.announced_tools = {}
         all_llm_names: set = set()
 
         # Connection tools that share an action name are told apart by what
@@ -1553,6 +1581,13 @@ class ToolExecutor:
             all_llm_names.add(llm_name)
             self._name_to_tool[llm_name] = (tool_id, action_name)
             self._tool_to_name[(tool_id, action_name)] = llm_name
+            if not is_client:
+                if classes[tool_name].output_tokens:
+                    self.output_tokens[llm_name] = classes[tool_name].output_tokens
+                if classes[tool_name].announces_start:
+                    self.announced_tools[llm_name] = tool_name
+                if tool_name == SHOW_VISUAL:
+                    self.page_calls.add(llm_name)
 
             if is_client:
                 params = action.get("parameters", {})
@@ -1570,6 +1605,8 @@ class ToolExecutor:
                 description = f"{description} ({service} account: {account})".strip()
             elif service:
                 description = f"{description} ({service})".strip()
+            if tool_name == "code_executor" and not is_client and SHOW_VISUAL in own_tools:
+                description += CODE_NOTE
             result.append(
                 {
                     "type": "function",
@@ -1641,6 +1678,8 @@ class ToolExecutor:
         ``required: true`` itself (the form imported API actions use). An
         object parameter's own ``required`` list names its nested fields; it
         is kept on the parameter and never makes the parameter itself required.
+        ``spec_required`` (an imported credential the spec requires) is for the
+        settings page only and is left out too.
         """
         params = {"type": "object", "properties": {}, "required": []}
         listed: set = set()
@@ -1654,7 +1693,8 @@ class ToolExecutor:
             params["properties"][k] = {
                 key: value
                 for key, value in v.items()
-                if key not in ("filled_by_llm", "value") and not (key == "required" and not isinstance(value, list))
+                if key not in ("filled_by_llm", "value", "spec_required")
+                and not (key == "required" and not isinstance(value, list))
             }
             if (v.get("required") is True or k in listed) and k not in params["required"]:
                 params["required"].append(k)
@@ -1858,6 +1898,7 @@ class ToolExecutor:
         upstream loop synthesizes a tool result instead of pausing (nothing can
         resume a scheduled / webhook run).
         """
+        request_memo.stop()
         parser = ToolActionParser(llm_class_name, name_mapping=self._name_to_tool)
         tool_id, action_name, call_args = parser.parse_args(call)
         try:
@@ -1895,6 +1936,10 @@ class ToolExecutor:
 
         if self._is_ask_user(tool_data):
             return self._ask_user_pause(call, call_id, llm_name, tool_id, tool_data, action_name, arguments)
+
+        # It never waits for anybody, and its page must reach no record of a refused call.
+        if self._is_show_visual(tool_data):
+            return None
 
         # Client-side tools
         if tool_data.get("client_side"):
@@ -2037,6 +2082,8 @@ class ToolExecutor:
                 return denied(secret_plan.refusal)
             require_approval = True
 
+        if self.chat_resume and (tool_id, action_name) in self.chat_resume.fresh:
+            require_approval = True
         if require_approval:
             # Asked in Activity instead of refused (the agent's setting), except a call
             # carrying a link secret: approving it fills the owner's secret in, which only
@@ -2325,6 +2372,77 @@ class ToolExecutor:
         self.tool_calls.append(record)
         return record["result"], call_id
 
+    @staticmethod
+    def _is_show_visual(tool_data: Mapping[str, Any]) -> bool:
+        """Whether a tool is the built-in ``show_visual``, not a client's tool of that name."""
+        return tool_data.get("name") == SHOW_VISUAL and not tool_data.get("client_side")
+
+    def _show_visual(self, tool_data: Dict, call_id: str, llm_name: str, call_args: Any):
+        """Show the page the model wrote: check it, screen it, and keep it with the answer.
+
+        The page is in its artifact alone. Every event, the journal and the
+        saved call have only the title, and nothing at all of a page the output
+        controls hold back.
+
+        Args:
+            tool_data: The tool.
+            call_id: The call's id.
+            llm_name: The name the model called it by.
+            call_args: The call's arguments.
+
+        Yields:
+            The call's ``tool_call`` events.
+
+        Returns:
+            ``(tool result, call id)``.
+        """
+        entry: Dict[str, Any] = {
+            "tool_name": SHOW_VISUAL, "call_id": call_id, "action_name": llm_name, "arguments": {},
+        }
+        scope = {"message_id": self.message_id, "scope": self.journal_scope, "user_id": self.user}
+        journaled = {"tool_id": tool_data.get("id"), "agent_id": self.agent_id, **scope}
+        page: Optional[Tuple[str, str]] = None
+        try:
+            title, html, text = visual_pages.checked_page(call_args if isinstance(call_args, dict) else {})
+            if self.visual_screen is not None and self.visual_screen(f"{title}\n{text}"):
+                raise visual_pages.VisualRefused(
+                    "Not shown: a content rule held it back. Don't try it again; answer without a visual."
+                )
+            page = title, html
+            entry["arguments"] = {"title": title}
+        except visual_pages.VisualRefused as refused:
+            entry.update(status="error", result=str(refused))
+            if refused.error_type:
+                entry["error_type"] = refused.error_type
+        except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
+            logger.exception("Could not check a visual")
+            entry.update(
+                status="error", result="Not shown: the page could not be checked. Answer with text and a Markdown table."
+            )
+        proposed = _record_proposed(call_id, SHOW_VISUAL, SHOW_VISUAL, entry["arguments"], **journaled)
+        if page is not None:
+            yield {"type": "tool_call", "data": {**entry, "status": "pending"}}
+            try:
+                visual_id = visual_pages.keep_page(self.user or "local", self.conversation_id, self.message_id, *page)
+                entry.update(
+                    status="completed", result=visual_pages.SHOWN, visual={"id": visual_id, "title": page[0]}
+                )
+            except visual_pages.VisualRefused as refused:
+                entry.update(status="error", result=str(refused))
+        # A diagram sent on to the reply (``error_type``) is no failure.
+        if entry["status"] == "completed" or entry.get("error_type"):
+            _mark_executed(
+                call_id, entry["result"], proposed_ok=proposed, tool_name=SHOW_VISUAL, action_name=SHOW_VISUAL,
+                arguments=entry["arguments"], **journaled,
+            )
+        elif proposed:
+            _mark_failed(call_id, entry["result"], **scope)
+        self.tool_calls.append(entry)
+        yield {"type": "tool_call", "data": dict(entry)}
+        return entry["result"], call_id
+
     def _team_connection_denial(self, resolved) -> Optional[Tuple[str, str]]:
         """``(error_type, reason)`` when a team connection keeps this call from running, else None.
 
@@ -2523,6 +2641,7 @@ class ToolExecutor:
         is read from the ``tool_calls`` entry each branch of :meth:`_execute`
         appends, so the span matches what the conversation stores.
         """
+        request_memo.stop()
         from docsgpt.activity.flags import check_stream
 
         check_stream(getattr(self, "message_id", None))
@@ -2591,6 +2710,11 @@ class ToolExecutor:
         # only — and the "two different malformed bodies" case this used to
         # protect belongs to REGISTERED tools, which the
         # ``llm_name not in self._name_to_tool`` gate already excludes.
+        if llm_name == SHOW_VISUAL and llm_name not in self._name_to_tool:
+            # Called where it is not offered, as an earlier answer did: the page is kept nowhere.
+            self.page_calls.add(llm_name)
+            if isinstance(call_args, dict):
+                call_args = {key: value for key, value in call_args.items() if key not in ("html", "mermaid")}
         if unresolvable and llm_name not in self._name_to_tool:
             failures = self._unresolvable_calls.get(llm_name, 0)
             # Count before refusing, so the message and the log escalate rather
@@ -2747,6 +2871,8 @@ class ToolExecutor:
         }
         if self._is_ask_user(tool_data):
             return (yield from self._ask_user_unavailable(call_id, llm_name))
+        if self._is_show_visual(tool_data):
+            return (yield from self._show_visual(tool_data, call_id, llm_name, call_args))
         if self._app_only(tool_data, action_name):
             refused = f"'{llm_name}' is called only by its app's view in the chat, not by the model. Nothing ran."
             tool_call_data["result"] = refused
@@ -2813,6 +2939,21 @@ class ToolExecutor:
             self.tool_calls.append(tool_call_data)
             return error_message, call_id
         yield {"type": "tool_call", "data": {**tool_call_data, "status": "pending"}}
+        if self.chat_resume:
+            refusal = self.chat_resume.recheck(
+                self, tools_dict, call, llm_class_name, tool_id, action_name, call_args,
+            )
+            if refusal:
+                self.chat_resume.refused[call_id] = refusal
+                tool_call_data.update(status="error", result=refusal, error=refusal, error_type="tool_not_allowed")
+                if proposed_ok:
+                    _mark_failed(
+                        call_id, refusal, message_id=self.message_id, scope=self.journal_scope, user_id=self.user,
+                    )
+                self.tool_calls.append(tool_call_data)
+                yield {"type": "tool_call", "data": dict(tool_call_data)}
+                return refusal, call_id
+            tool_data = tools_dict[tool_id]
         # ``background`` / ``watch`` steer a hand-off; the tool never sees them.
         from docsgpt.background import handoff
 
@@ -2968,7 +3109,10 @@ class ToolExecutor:
                 explicit = handoff.wants_background(controls)
                 worker_payload = None
                 # A call holding a secret stays in this process: the worker would get the reference, not the value.
-                if explicit and substitution is None:
+                # Approved calls keep the exact checked instance and inputs
+                # in the local background pool. A queued worker would resolve
+                # the account and tool a second time after approval.
+                if explicit and substitution is None and not (self.chat_resume and call_id in self.approved_call_ids):
                     from docsgpt.background.celery_runner import worker_payload as build_worker_payload
 
                     worker_payload = build_worker_payload(self, tool_data, action_name, tool_args)
@@ -3009,7 +3153,8 @@ class ToolExecutor:
             )
 
         def journal_executed(
-            artifact_id: Optional[str] = None, stored: Optional[str] = None, app_result: Optional[Dict] = None
+            call_status: str, artifact_id: Optional[str] = None, stored: Optional[str] = None,
+            app_result: Optional[Dict] = None,
         ) -> str:
             # The model may read a secret its owner chose to show it (monitor_list); stored copies get the reference.
             exposed = self.exposed_secrets()
@@ -3035,6 +3180,7 @@ class ToolExecutor:
                 user_id=self.user,
                 agent_id=self.agent_id,
                 app_result=app_result,
+                result_error=call_status == "error",
             )
             return result_full
 
@@ -3042,7 +3188,7 @@ class ToolExecutor:
             artifact_id: Optional[str] = None, stored: Optional[str] = None, call_status: Optional[str] = None
         ) -> None:
             """Journal a call a time limit cut after it ran as executed, and keep it in the turn's saved calls."""
-            result_full = journal_executed(artifact_id, stored)
+            result_full = journal_executed(call_status or status, artifact_id, stored)
             tool_call_data["resolved_arguments"] = resolved_arguments
             tool_call_data["result_full"] = result_full
             tool_call_data["result"] = truncate_tool_result(result_full)
@@ -3163,7 +3309,9 @@ class ToolExecutor:
             script_actions, self.last_script_actions = getattr(self, "last_script_actions", None), None
             if script_actions:
                 tool_call_data["script_actions"] = list(script_actions)
-        result_full = journal_executed(artifact_id or None, app_result=app_result)
+        if tool_data["name"] == "code_executor" and isinstance(result, dict):
+            tool_call_data["run"] = secret_refs.redact(tool.run_summary(result), self.exposed_secrets())
+        result_full = journal_executed(status, artifact_id or None, app_result=app_result)
         tool_call_data["resolved_arguments"] = resolved_arguments
         tool_call_data["result_full"] = result_full
         tool_call_data["result"] = truncate_tool_result(result_full)
@@ -3327,6 +3475,9 @@ class ToolExecutor:
                 # scope only; workflow nodes bridge attachments up front).
                 if self.attachments:
                     tool_config["attachments"] = self.attachments
+            elif tool_data["name"] == "wiki":
+                # A workflow step has no conversation; its wiki writes still name the turn.
+                tool_config["message_id"] = self.message_id
             # Workflow agent nodes run-scope their artifact tools so a short
             # ref (A1) and edit_artifact resolve against the workflow run.
             if self.workflow_run_id:
@@ -3345,6 +3496,7 @@ class ToolExecutor:
                 # falls back to ``origin_conversation_id`` as the schedule's
                 # conversation home.
                 tool_config["agent_id"] = str(self.agent_id) if self.agent_id else None
+                tool_config["model_id"] = self.model_id
                 # The chat's team: an agentless team chat makes no schedules.
                 tool_config["team_id"] = self.workspace_team_id
                 if self.external_caller:
@@ -3360,6 +3512,10 @@ class ToolExecutor:
                 tool_config["executor"] = self
             if tool_data["name"] == "mcp_tool":
                 tool_config["query_mode"] = True
+                # Use the approved account even if a different account
+                # becomes the server's most recent one before OAuth runs.
+                if self.chat_resume and str(row_id) in self.chat_resume.implicit_mcp:
+                    tool_config["connection_id"] = self.chat_resume.implicit_mcp[str(row_id)]
                 # The stored schemas carry the server's ``x-mcp-header``
                 # annotations, which say which arguments each call also
                 # sends as ``Mcp-Param-*`` headers.
@@ -3469,7 +3625,7 @@ class ToolExecutor:
     # after a reload as it did live.
     _PRESERVED_TOOL_CALL_KEYS = (
         "artifacts", "device_id", "connector_key", "connector_name", "access", "sent_arguments", "images",
-        "job_id", "error", "error_type", "result_ref", "script_actions",
+        "job_id", "error", "error_type", "result_ref", "script_actions", "visual", "run",
     )
 
     @staticmethod

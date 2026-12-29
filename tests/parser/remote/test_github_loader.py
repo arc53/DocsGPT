@@ -432,10 +432,85 @@ class TestGitHubLoaderNormalizeRepo:
         ("https://github.com/owner/repo/", "owner/repo"),
         ("http://github.com/owner/repo.git/", "owner/repo"),
         ("owner/repo", "owner/repo"),
+        ("https://github.com/owner/repo?tab=readme-ov-file", "owner/repo"),
+        ("https://github.com/owner/repo#readme", "owner/repo"),
+        ("https://github.com/my%2Dorg/Docs%2EGPT", "my-org/Docs.GPT"),
+        ("https://github.com/my%2dorg/Docs%2eGPT%2Egit/wiki", "my-org/Docs.GPT"),
+        ("github.com/owner/repo.git/?tab=files#readme", "owner/repo"),
+        ("owner/repo?next=https://example.com/file", "owner/repo"),
+        ("owner/repo#links/to/examples", "owner/repo"),
+        # Saved sources with extra path segments still read the whole repository.
         ("https://github.com/owner/repo/tree/main/sub", "owner/repo"),
+        ("https://github.com/owner/repo/wiki/Home", "owner/repo"),
+        ("https://github.com/owner/repo.git.git", "owner/repo"),
+        # A clone URL's ".git" before a branch path is not the end of the
+        # address, so the name segment drops it itself.
+        ("https://github.com/owner/repo.git/tree/main", "owner/repo"),
+        ("git@github.com:owner/repo.git", "owner/repo"),
+        ("ssh://git@github.com/owner/repo.git", "owner/repo"),
+        # An SSH address on another host is not a GitHub repository.
+        ("git@gitlab.com:owner/repo.git", ""),
+        ("https://gitlab.com/owner/repo", ""),
+        # A bare host with a port has no owner segment.
+        ("localhost:3000/owner", ""),
+        ("owner", ""),
+        ("", ""),
     ])
     def test_normalizes(self, raw, expected):
         assert GitHubLoader.normalize_repo(raw) == expected
+
+    @pytest.mark.parametrize("raw,expected", [
+        ("https://github.com/owner/repo/tree/main/sub", True),
+        ("https://github.com/owner/repo/tree/dev", True),
+        ("https://github.com/owner/repo/blob/main/README.md", True),
+        ("www.github.com/owner/repo/TREE/main", True),
+        ("owner/repo/blob/main/a.md", True),
+        ("https://github.com/owner/repo.git/tree/main", True),
+        # GitHub serves a percent-encoded route name as the route itself.
+        ("https://github.com/owner/repo/%74ree/main", True),
+        ("https://github.com/owner/repo/%62lob/main/a.md", True),
+        ("https://github.com/owner/repo/%54REE/main", True),
+        # The other routes that name a ref.
+        ("https://github.com/owner/repo/blame/main/a.md", True),
+        ("https://github.com/owner/repo/raw/main/a.md", True),
+        ("https://github.com/owner/repo/commits/main", True),
+        ("https://github.com/owner/repo/edit/main/a.md", True),
+        # A tag, a commit, two refs, an archive of a ref, or a file action at a ref.
+        ("https://github.com/owner/repo/releases/tag/v1", True),
+        ("https://github.com/owner/repo/%72eleases/tag/v1", True),
+        ("https://github.com/owner/repo/commit/1a2b3c4d5e6f7a8b9c0d1e2f3a4b5c6d7e8f9a0b", True),
+        ("https://github.com/owner/repo/compare/a...b", True),
+        ("https://github.com/owner/repo/archive/refs/heads/main.zip", True),
+        ("https://github.com/owner/repo/zipball/main", True),
+        ("https://github.com/owner/repo/find/main", True),
+        ("https://github.com/owner/repo/new/main/docs", True),
+        # Every path past the root, regardless of route spelling or encoding.
+        ("https://github.com/owner/repo/%2574ree/main", True),
+        ("https://github.com/owner/repo/issues/1", True),
+        ("https://github.com/owner/repo/wiki", True),
+        ("https://github.com/owner/repo/wiki/Home#top", True),
+        ("https://github.com/owner/repo/pull/12?diff=split", True),
+        ("https://github.com/owner/repo/tags", True),
+        ("https://github.com/owner/repo/unknown", True),
+        ("https://github.com/owner/repo/.git/", True),
+        ("git@github.com:owner/repo.git/wiki", True),
+        ("ssh://git@github.com/owner/repo.git/wiki", True),
+        ("git@github.com:owner/repo.git", False),
+        ("git@gitlab.com:owner/repo/tree/main", False),
+        ("https://github.com/owner/repo", False),
+        ("https://github.com/owner/repo.git/", False),
+        ("https://github.com/owner/repo?next=/tree/main", False),
+        ("https://github.com/owner/repo.git/#readme/heading", False),
+        ("owner/repo?tab=files/wiki#top", False),
+        ("owner/repo", False),
+        # A repository called "tree" or "blob" names nothing more.
+        ("https://github.com/owner/tree", False),
+        ("https://gitlab.com/owner/repo/tree/main", False),
+        ("", False),
+    ])
+    def test_names_branch_or_path(self, raw, expected):
+        """``normalize_repo`` keeps reducing such an address; the add route refuses it on this answer."""
+        assert GitHubLoader.names_branch_or_path(raw) is expected
 
     def test_rejects_non_repo_url(self):
         """Regression: a pasted website URL used to be concatenated straight

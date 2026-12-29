@@ -25,6 +25,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 from docsgpt.core.settings import settings
 from docsgpt.decisions import record
+from docsgpt.llm.credential_scope import CredentialScopeError
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.retriever.base import BaseRetriever, SearchOutcome, budget_text, search_outcome_of
 from docsgpt.retriever.retriever_creator import RetrieverCreator
 from docsgpt.retriever.stages import build_group_stages
@@ -77,11 +79,11 @@ class Dispatcher(BaseRetriever):
         prompt="",
         chunks=6,
         doc_token_limit=50000,
-        model_id="docsgpt-local",
+        model_id=None,
         user_api_key=None,
         agent_id=None,
-        llm_name=settings.LLM_PROVIDER,
-        api_key=settings.API_KEY,
+        llm_name=None,
+        api_key=None,
         decoded_token=None,
         model_user_id=None,
         request_id=None,
@@ -93,6 +95,7 @@ class Dispatcher(BaseRetriever):
         relevance_feature: Optional[str] = None,
         apply_rollout: bool = True,
         record_candidates: bool = False,
+        require_prescreen_model: bool = False,
     ):
         """Build the dispatcher.
 
@@ -126,12 +129,15 @@ class Dispatcher(BaseRetriever):
             record_candidates: Keep every group's candidates as its stages
                 received them in ``last_candidates``, for the retrieval test's
                 comparison with retriever order.
+            require_prescreen_model: Report an unavailable model to the retrieval
+                tester instead of silently returning unscreened candidates.
         """
         self._usage_source = usage_source
         self._relevance_feature = relevance_feature
         self._rollout_key = conversation_id or request_id
         self._apply_rollout = apply_rollout
         self._record_candidates = record_candidates
+        self._require_prescreen_model = require_prescreen_model
         # After ``search()``: the best relevance any stage scored (None when
         # none did), how many candidates the groups handed their stages and,
         # with ``record_candidates``, those candidates: ``{"doc", "base",
@@ -412,6 +418,8 @@ class Dispatcher(BaseRetriever):
             try:
                 docs = stage(docs, context)
             except Exception as exc:
+                if self._require_prescreen_model and isinstance(exc, (ModelNotAvailableError, CredentialScopeError)):
+                    raise
                 logger.warning("Retrieval stage failed, skipping: %s", exc)
         docs = docs + extras
         if any("_base" in doc and not doc["_base"] and "relevance" not in doc for doc in docs):

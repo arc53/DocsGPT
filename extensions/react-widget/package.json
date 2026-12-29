@@ -35,7 +35,8 @@
     "lint-fix": "eslint ./src --ext .jsx,.js,.ts,.tsx --fix",
     "format": "prettier ./src --write",
     "check": "tsc --noEmit",
-    "ci": "npm run build && npm run lint && npm run check"
+    "test": "node --experimental-strip-types --test tests/*.test.mjs",
+    "ci": "npm test && npm run build && npm run lint && npm run check"
   },
   "dependencies": {
     "dompurify": "^3.4.15",

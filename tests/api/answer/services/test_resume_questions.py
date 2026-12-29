@@ -8,10 +8,13 @@ from unittest.mock import MagicMock
 import pytest
 
 CONV_ID = "00000000-0000-0000-0000-000000000001"
+CLAIM = ("00000000-0000-0000-0000-000000000002", "2026-12-21T12:00:00+00:00")
 
 
 def _state(pause_type: str = "awaiting_answer", **agent_config):
     return {
+        "id": CLAIM[0],
+        "resumed_at": CLAIM[1],
         "messages": [],
         "pending_tool_calls": [{"call_id": "c1", "name": "ask_user", "arguments": {}, "pause_type": pause_type}],
         "tools_dict": {},
@@ -87,7 +90,7 @@ class TestQuestionActions:
         assert raised.value.code == "invalid_tool_actions"
         # Still a ValueError for callers that catch the old error.
         assert isinstance(raised.value, ValueError)
-        service.release_claim.assert_called_once_with(CONV_ID, "alice")
+        service.release_claim.assert_called_once_with(CONV_ID, "alice", CLAIM)
 
     def test_an_empty_answer_to_a_question_is_malformed(self, resume):
         from docsgpt.api.answer.services.continuation_service import InvalidToolActionsError
@@ -99,7 +102,7 @@ class TestQuestionActions:
             sp.resume_from_tool_actions([{"call_id": "c1", "answer": ""}], CONV_ID)
 
         assert raised.value.message == "A question call takes either a non-empty answer or skipped: true."
-        service.release_claim.assert_called_once_with(CONV_ID, "alice")
+        service.release_claim.assert_called_once_with(CONV_ID, "alice", CLAIM)
 
     def test_an_answer_to_an_approval_is_malformed(self, resume):
         from docsgpt.api.answer.services.continuation_service import InvalidToolActionsError
@@ -111,7 +114,7 @@ class TestQuestionActions:
             sp.resume_from_tool_actions([{"call_id": "c1", "answer": "yes"}], CONV_ID)
 
         assert raised.value.message == "Only a question call takes an answer or skipped."
-        service.release_claim.assert_called_once_with(CONV_ID, "alice")
+        service.release_claim.assert_called_once_with(CONV_ID, "alice", CLAIM)
 
 
 class TestRestoredQuestionState:
@@ -164,6 +167,25 @@ class TestRestoredQuestionState:
         sp.resume_from_tool_actions([{"call_id": "c1", "decision": "approved"}], CONV_ID)
 
         assert built["executor"].questions_asked is True
+
+
+class TestRestoredVisuals:
+    @pytest.mark.parametrize("data, mode, offered", [
+        ({"capabilities": ["visuals"]}, "on", True),
+        ({}, "on", False),
+        ({"capabilities": ["visuals"]}, "off", False),
+    ])
+    def test_the_resuming_client_and_the_setting_decide_again(self, resume, monkeypatch, data, mode, offered):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "INLINE_VISUALS", mode)
+        sp, service, built = resume
+        sp.data = data
+        service.claim_state.return_value = _state(pause_type="awaiting_approval")
+
+        sp.resume_from_tool_actions([{"call_id": "c1", "decision": "approved"}], CONV_ID)
+
+        assert built["executor"].offers_visuals is offered
 
 
 class TestNewTurnQuestionMode:

@@ -61,7 +61,12 @@ def resolve_model_rates(model: Optional[str]) -> Optional[ModelRates]:
     # classes import ``docsgpt.usage`` and, through it, this module.
     from docsgpt.core.model_registry import ModelRegistry
 
-    entry = ModelRegistry.get_instance().models.get(str(model)) if model else None
+    if not model:
+        return _unpriced_rates()
+    registry = ModelRegistry.get_instance()
+    entry = registry.models.get(str(model))
+    if entry is None and model == settings.FALLBACK_LLM_NAME:
+        entry = registry.get_global_fallback_model(settings)
     if entry is None:
         return _unpriced_rates()
     caps = entry.capabilities

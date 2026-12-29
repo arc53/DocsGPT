@@ -12,6 +12,17 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 
+@pytest.fixture(autouse=True)
+def _healthy_tesseract(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep converter unit tests independent of the host's Tesseract installation."""
+    from docsgpt.parser.file.tesseract import LanguageSelection
+
+    monkeypatch.setattr(
+        "docsgpt.parser.file.docling_parser.check_languages",
+        lambda languages: LanguageSelection(tuple(languages or ["eng"]), {}),
+    )
+
+
 # =====================================================================
 # DoclingParser - Init
 # =====================================================================
@@ -84,7 +95,7 @@ class TestDoclingParserInitParser:
     def test_init_parser_success(self):
         from docsgpt.parser.file.docling_parser import DoclingParser
 
-        parser = DoclingParser()
+        parser = DoclingParser(ocr_engine="auto")
 
         mock_converter = MagicMock()
         with patch("importlib.util.find_spec", return_value=MagicMock()), \
@@ -133,17 +144,12 @@ class TestOcrEngineSelection:
 
         assert _resolve_ocr_engine("easyocr") == "auto"
 
-    def test_tesseract_without_binary_degrades_to_auto(self, monkeypatch):
-        from docsgpt.parser.file import docling_parser as dp
+    @pytest.mark.parametrize("binary", [None, "/usr/bin/tesseract"])
+    def test_tesseract_never_substitutes_the_auto_engine(self, monkeypatch, binary):
+        from docsgpt.parser.file.docling_parser import _resolve_ocr_engine
 
-        monkeypatch.setattr(dp.shutil, "which", lambda name: None)
-        assert dp._resolve_ocr_engine("tesseract") == "auto"
-
-    def test_tesseract_with_binary_selected(self, monkeypatch):
-        from docsgpt.parser.file import docling_parser as dp
-
-        monkeypatch.setattr(dp.shutil, "which", lambda name: "/usr/bin/tesseract")
-        assert dp._resolve_ocr_engine("tesseract") == "tesseract"
+        monkeypatch.setattr("shutil.which", lambda name: binary)
+        assert _resolve_ocr_engine("tesseract") == "tesseract"
 
     def test_ocrmac_off_darwin_degrades_to_auto(self, monkeypatch):
         from docsgpt.parser.file import docling_parser as dp
@@ -164,30 +170,21 @@ class TestOcrEngineSelection:
 
         assert _build_ocr_options("auto", None, True) is None
 
-    def test_build_tesseract_reads_ocr_langs(self, settings, monkeypatch):
+    def test_build_tesseract_passes_the_verified_selection(self):
         pytest.importorskip("docling")
-        import docsgpt.parser.file.ocr_parser as op
         from docsgpt.parser.file.docling_parser import _build_ocr_options
 
-        # Pack inventory unknown: the resolved list is passed through untouched
-        # (a host with tesseract but no chi_sim pack would otherwise drop it).
-        monkeypatch.setattr(op, "tesseract_languages", lambda: None)
-        monkeypatch.setattr(settings, "OCR_LANGS", "eng+chi_sim")
-        options = _build_ocr_options("tesseract", None, True)
-
+        options = _build_ocr_options("tesseract", ["eng", "chi_sim"], True)
         assert type(options).__name__ == "TesseractCliOcrOptions"
         assert options.lang == ["eng", "chi_sim"]
         assert options.force_full_page_ocr is True
 
-    def test_build_tesseract_explicit_languages_win(self, monkeypatch):
-        pytest.importorskip("docling")
-        import docsgpt.parser.file.ocr_parser as op
+    def test_empty_selection_does_not_enable_an_unrequested_language(self):
         from docsgpt.parser.file.docling_parser import _build_ocr_options
+        from docsgpt.parser.file.ocr_parser import OcrLanguageError
 
-        # Pack inventory unknown: the requested list is passed through untouched.
-        monkeypatch.setattr(op, "tesseract_languages", lambda: None)
-        options = _build_ocr_options("tesseract", ["deu"], False)
-        assert options.lang == ["deu"]
+        with pytest.raises(OcrLanguageError, match="OCR_LANGS"):
+            _build_ocr_options("tesseract", [], False)
 
     def test_build_rapidocr(self):
         pytest.importorskip("docling")
@@ -197,13 +194,17 @@ class TestOcrEngineSelection:
         assert type(options).__name__ == "RapidOcrOptions"
         assert options.lang == ["english"]
 
-    def test_build_import_failure_returns_none(self, monkeypatch):
+    def test_build_import_failure_is_actionable_for_tesseract(self, monkeypatch):
         import sys
 
         from docsgpt.parser.file.docling_parser import _build_ocr_options
 
+        from docsgpt.parser.file.ocr_parser import OcrLanguageError
+
         monkeypatch.setitem(sys.modules, "docling.datamodel.pipeline_options", None)
-        assert _build_ocr_options("tesseract", ["eng"], False) is None
+        with pytest.raises(OcrLanguageError) as error:
+            _build_ocr_options("tesseract", ["eng"], False)
+        assert error.value.warning == {"unverified": ["eng"]}
         assert _build_ocr_options("ocrmac", None, False) is None
 
     def test_build_generic_failure_returns_none(self, monkeypatch):
@@ -360,7 +361,7 @@ class TestDoclingParserParseFile:
     def test_parse_file_success(self):
         from docsgpt.parser.file.docling_parser import DoclingParser
 
-        parser = DoclingParser()
+        parser = DoclingParser(ocr_engine="auto")
 
         mock_converter = MagicMock()
         mock_result = MagicMock()
@@ -1714,32 +1715,40 @@ class TestDoclingOcrPages:
         with pytest.raises(DocumentParseError, match="page 1 of doc.pdf"):
             parser.ocr_pages(pdf, [0])
 
+    @staticmethod
+    def _parser(pages, **kwargs):
+        """A parser whose converter exports ``pages`` by 1-based page number; an exception fails that page."""
+        from docsgpt.parser.file.docling_parser import DoclingPDFParser
 
-@pytest.mark.unit
-class TestTesseractLanguageFilter:
-    def test_uninstalled_packs_are_dropped_with_a_warning(self, monkeypatch, caplog):
-        pytest.importorskip("docling")
-        import docsgpt.parser.file.ocr_parser as op
-        from docsgpt.parser.file.docling_parser import _build_ocr_options
+        def convert(source, page_range=None):
+            page = pages[page_range[0]]
+            if isinstance(page, Exception):
+                raise page
+            result = MagicMock()
+            result.document.export_to_markdown.return_value = page
+            result.document.texts = []
+            return result
 
-        monkeypatch.setattr(op, "tesseract_languages", lambda: frozenset({"eng", "osd"}))
-        with caplog.at_level("WARNING"):
-            options = _build_ocr_options("tesseract", ["eng", "chi_sim"], False)
-        assert options.lang == ["eng"]
-        assert "chi_sim" in caplog.text
+        parser = DoclingPDFParser(ocr_enabled=True, ocr_engine="auto", **kwargs)
+        parser._converter = MagicMock()
+        parser._converter.convert.side_effect = convert
+        return parser
 
-    def test_all_packs_missing_falls_back_to_eng(self, monkeypatch):
-        pytest.importorskip("docling")
-        import docsgpt.parser.file.ocr_parser as op
-        from docsgpt.parser.file.docling_parser import _build_ocr_options
+    def test_a_blank_page_is_empty_and_only_a_failed_one_is_left_out(self, tmp_path):
+        parser = self._parser({1: " \n", 2: "<!-- image -->", 3: RuntimeError("boom"), 4: "page four"})
 
-        monkeypatch.setattr(op, "tesseract_languages", lambda: frozenset({"eng"}))
-        assert _build_ocr_options("tesseract", ["xyz"], False).lang == ["eng"]
+        texts = parser.ocr_pages(tmp_path / "doc.pdf", [0, 1, 2, 3], skip_failed=True)
 
-    def test_unknown_inventory_keeps_the_list(self, monkeypatch):
-        pytest.importorskip("docling")
-        import docsgpt.parser.file.ocr_parser as op
-        from docsgpt.parser.file.docling_parser import _build_ocr_options
+        assert texts == {0: "", 1: "", 3: "page four"}
 
-        monkeypatch.setattr(op, "tesseract_languages", lambda: None)
-        assert _build_ocr_options("tesseract", ["eng", "deu"], False).lang == ["eng", "deu"]
+    def test_anydoc_counts_the_failed_page_and_not_the_blank_one(self, tmp_path, monkeypatch):
+        from docsgpt.parser.file.anydoc_parser import AnydocParser
+
+        monkeypatch.setattr("docsgpt.parser.file.ocr_parser.scanned_page_indices", lambda path: [1, 2])
+        fallback = self._parser({2: "<!-- image -->", 3: RuntimeError("boom")})
+        monkeypatch.setattr(fallback, "_init_parser", lambda: {})
+        parser = AnydocParser(fallback_parser=fallback)
+        pdf = tmp_path / "mixed.pdf"
+
+        assert parser._ocr_scanned_pages(pdf, "text page") == "text page"
+        assert parser.get_file_metadata(pdf)["ocr_pages_failed"] == 1

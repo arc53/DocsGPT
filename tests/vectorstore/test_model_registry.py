@@ -62,6 +62,21 @@ class TestModelFacts:
         assert reg.OPENAI_ADA_002.provider == "openai"
         assert reg.OPENAI_ADA_002.repo is None
 
+    def test_text_embedding_3_small_is_built_in(self):
+        model = reg.resolve("openai_text-embedding-3-small")
+        assert model is not None and model.provider == "openai"
+        assert model.dimension == 1536
+        assert model.api_model == "text-embedding-3-small"
+
+    def test_bare_text_embedding_3_small_stays_unregistered(self):
+        """A remote server may serve any model under this common name, so the width is probed, not assumed."""
+        assert reg.resolve("text-embedding-3-small") is None
+        assert reg.dimension_for("text-embedding-3-small") is None
+        assert reg.max_input_tokens_for("text-embedding-3-small") is None
+
+    def test_openai_models_name_the_model_their_api_takes(self):
+        assert reg.OPENAI_ADA_002.api_model == "text-embedding-ada-002"
+
 
 class TestHelpers:
     def test_dimension_for_known_and_unknown(self):

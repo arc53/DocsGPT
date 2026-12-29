@@ -399,12 +399,9 @@ export default [
     },
   },
   {
-    // Third-party renderers and canvas-positioned nodes take computed
-    // runtime values that Tailwind classes cannot express.
-    files: [
-      'src/components/MermaidRenderer.tsx',
-      'src/agents/workflow/nodes/**',
-    ],
+    // Canvas-positioned nodes take computed runtime values that Tailwind
+    // classes cannot express.
+    files: ['src/agents/workflow/nodes/**'],
     rules: {
       'shadcn/no-inline-styles': 'off',
     },

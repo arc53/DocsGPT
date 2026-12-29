@@ -218,10 +218,20 @@ class TestConversationAudit:
         with _authed(
             _CONVERSATIONS, ConversationsRepository=Mock(return_value=repo)
         ) as recorded:
-            resp = client.get("/api/delete_all_conversations")
+            resp = client.delete("/api/delete_all_conversations")
         assert resp.status_code == 200
         assert recorded[0][0] == "conversation.deleted_all"
         assert recorded[0][3]["deleted"] == 7
+
+    def test_delete_all_is_not_a_get(self, client):
+        repo = Mock()
+        with _authed(
+            _CONVERSATIONS, ConversationsRepository=Mock(return_value=repo)
+        ) as recorded:
+            resp = client.get("/api/delete_all_conversations")
+        assert resp.status_code == 405
+        repo.delete_all_for_user.assert_not_called()
+        assert recorded == []
 
     def test_unknown_conversation_records_nothing(self, client):
         repo = Mock()

@@ -350,7 +350,7 @@ class TestRetrievalStage:
         def score(items):
             for cache_key, text, _ref, hint in items:
                 agent._guardrail_cache[cache_key] = SimpleNamespace(
-                    blocked=(text == parent and not (hint or {}).get("allowed"))
+                    blocked=(text == parent and not (hint or {}).get("allowed")), verdicts=[]
                 )
 
         agent._score_retrieval_items = score

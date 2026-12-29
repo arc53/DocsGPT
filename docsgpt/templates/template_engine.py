@@ -6,6 +6,7 @@ import re
 from collections.abc import Iterator as IteratorABC, MappingView, Sized
 from contextvars import ContextVar
 from dataclasses import dataclass
+from inspect import getattr_static
 from typing import Any, Callable, Dict, Iterable, Iterator, List, Mapping, Optional, Set
 
 from jinja2 import (
@@ -14,7 +15,7 @@ from jinja2 import (
     TemplateSyntaxError,
 )
 from jinja2.compiler import CodeGenerator, Frame, operators, optimizeconst
-from jinja2.exceptions import SecurityError, UndefinedError
+from jinja2.exceptions import SecurityError, TemplateRuntimeError, UndefinedError
 from jinja2.filters import make_attrgetter
 from jinja2.runtime import Context, LoopContext, Undefined
 from jinja2.sandbox import SandboxedEnvironment, SandboxedEscapeFormatter, SandboxedFormatter
@@ -124,8 +125,34 @@ def _sequence_cap() -> int:
     return budget.sequence if budget is not None else MAX_TEMPLATE_SEQUENCE
 
 
-def _refuse(message: str) -> None:
-    raise SecurityError(message)
+#: Why the engine stopped a render (``TemplateLimitError.reason``): it took
+#: too many steps, wrote too much text, built a too-large integer, or built
+#: a string, list or formatted value past the size cap.
+LIMIT_STEPS = "steps"
+LIMIT_OUTPUT = "output"
+LIMIT_INTEGER = "integer"
+LIMIT_SIZE = "size"
+
+
+class TemplateLimitError(SecurityError):
+    """The engine's own refusal of a render past one of its limits.
+
+    A ``SecurityError``, so callers that catch that still do. Its message
+    and ``reason`` are fixed text from this module, never from the render.
+
+    Attributes:
+        reason: Which limit was reached, one of the ``LIMIT_*`` codes.
+    """
+
+    def __init__(self, message: str, reason: str) -> None:
+        """Keep the fixed ``message`` and the ``reason`` code of the limit reached."""
+        super().__init__(message)
+        self.reason = reason
+
+
+def _refuse(message: str, reason: str = LIMIT_SIZE) -> None:
+    """Stop the render with a :class:`TemplateLimitError` naming the limit ``reason``."""
+    raise TemplateLimitError(message, reason)
 
 
 # Exact types ``_size`` answers without an ``isinstance`` against ``Mapping``,
@@ -155,7 +182,7 @@ def _charge(size: int = 0, base: int = 1) -> None:
         return
     budget.taken += base + size // STEP_UNIT
     if budget.taken > budget.steps:
-        _refuse("template took too many steps")
+        _refuse("template took too many steps", LIMIT_STEPS)
 
 
 def _counted_iter(items: Any) -> Iterator[Any]:
@@ -443,7 +470,7 @@ def _bounded_concat(parts: Iterable[str]) -> str:
     for part in parts:
         total += len(part)
         if total > limit:
-            _refuse("template output too long")
+            _refuse("template output too long", LIMIT_OUTPUT)
         texts.append(part)
     return "".join(texts)
 
@@ -460,7 +487,7 @@ def _finalize(value: Any) -> str:
     if budget is not None:
         budget.written += len(text)
         if budget.written > budget.output:
-            _refuse("template wrote too much text")
+            _refuse("template wrote too much text", LIMIT_OUTPUT)
     return text
 
 
@@ -778,7 +805,7 @@ class BoundedSandboxedEnvironment(SandboxedEnvironment):
                 return
         if isinstance(left, int) and isinstance(right, int):
             if left.bit_length() + right.bit_length() > MAX_TEMPLATE_INT_BITS:
-                _refuse("integer too large")
+                _refuse("integer too large", LIMIT_INTEGER)
 
     @staticmethod
     def _check_power(base: Any, exponent: Any) -> None:
@@ -787,13 +814,223 @@ class BoundedSandboxedEnvironment(SandboxedEnvironment):
         if abs(base) <= 1:
             return
         if (abs(base).bit_length() - 1) * exponent > MAX_TEMPLATE_INT_BITS:
-            _refuse("integer too large")
+            _refuse("integer too large", LIMIT_INTEGER)
 
 
 class TemplateRenderError(Exception):
     """Raised when template rendering fails"""
 
     pass
+
+
+@dataclass(frozen=True)
+class RenderDiagnosis:
+    """What a failed render can safely say about itself, taken from the template source.
+
+    Built by :meth:`TemplateEngine.diagnose`. Every field comes from the
+    template's own text or from this module, never from the error's message,
+    which can quote a value the render met (Jinja names the key it looked up,
+    and that key can come from the run).
+
+    Attributes:
+        category: ``syntax`` (the template does not compile), ``unknown_filter``,
+            ``unknown_test``, ``undefined`` (an undefined value was used),
+            ``security`` (the sandbox refused an access), ``limit`` (the
+            engine stopped the render past one of its limits) or ``other``.
+        line: The template line that failed, when known.
+        name: The filter, test or variable path the failure is about, as
+            written in the source; only set when the source names it
+            unambiguously.
+        message: For ``syntax`` only: Jinja's description of the compile
+            error, from compiling the source again, so it can only quote the
+            source.
+        reason: For ``limit`` only: which limit, one of the ``LIMIT_*`` codes.
+        error_type: For ``other`` only: the exception's class name.
+    """
+
+    category: str
+    line: Optional[int]
+    name: Optional[str] = None
+    message: Optional[str] = None
+    reason: Optional[str] = None
+    error_type: Optional[str] = None
+
+
+# Filters that look a value up by a name or attribute given as an argument
+# (``map(attribute=...)``, ``select("test")``): with an argument that is not
+# a constant, the name they look up comes from the run.
+_LOOKUP_FILTERS = frozenset({
+    "groupby", "map", "max", "min", "reject", "rejectattr", "select", "selectattr", "sort", "sum", "unique",
+})
+# Names a template defines for itself without assigning them.
+_IMPLICIT_LOCALS = frozenset({"caller", "kwargs", "loop", "self", "super", "varargs"})
+# Inspect only plain data and never invoke descriptors to diagnose a lookup.
+_PLAIN_VALUES = (str, int, float, bool, type(None), list, tuple, dict)
+_NO_ATTRIBUTE = object()
+
+_PRESENT, _MISSING, _UNKNOWN = "present", "missing", "unknown"
+
+
+def _failing_line(error: BaseException) -> Optional[int]:
+    """The template line of the last frame of ``error``'s traceback that ran template code.
+
+    Jinja rewrites a render error's traceback so template code shows as
+    frames of the file ``<template>`` at the template's own line numbers.
+    """
+    line = None
+    tb = error.__traceback__
+    while tb is not None:
+        if tb.tb_frame.f_code.co_filename == "<template>":
+            line = tb.tb_lineno
+        tb = tb.tb_next
+    return line
+
+
+def _on_line(ast: nodes.Template, line: int) -> List[nodes.Node]:
+    """The template's AST nodes that start on source line ``line``."""
+    return [node for node in ast.find_all(nodes.Node) if getattr(node, "lineno", None) == line]
+
+
+def _has_dynamic_lookup(line_nodes: List[nodes.Node]) -> bool:
+    """Whether a lookup on the line takes its key or name from a value rather than the source."""
+    for node in line_nodes:
+        if isinstance(node, nodes.Getitem) and not isinstance(node.arg, nodes.Const):
+            return True
+        if isinstance(node, nodes.Filter):
+            if node.name == "attr":
+                return True
+            if node.name in _LOOKUP_FILTERS:
+                arguments = list(node.args) + [keyword.value for keyword in node.kwargs]
+                if node.dyn_args is not None or node.dyn_kwargs is not None:
+                    return True
+                if any(not isinstance(argument, nodes.Const) for argument in arguments):
+                    return True
+    return False
+
+
+def _template_locals(ast: nodes.Template) -> Set[str]:
+    """Names bound by assignments, loops, macros, their arguments and imports."""
+    names = set(_IMPLICIT_LOCALS)
+    names.update(node.name for node in ast.find_all(nodes.Name) if node.ctx in ("store", "param"))
+    names.update(node.name for node in ast.find_all(nodes.Macro))
+    for node in ast.find_all(nodes.Import):
+        names.add(node.target)
+    for node in ast.find_all(nodes.FromImport):
+        names.update(name[1] if isinstance(name, tuple) else name for name in node.names)
+    return names
+
+
+@dataclass(frozen=True)
+class _PathPart:
+    """A source name or literal key, with dotted access marked for Jinja's attribute-first lookup."""
+
+    key: Any
+    dotted: bool = False
+
+
+def _static_path(node: nodes.Node) -> Optional[List[_PathPart]]:
+    """Extract the name and each constant lookup, preserving whether it used a dot or brackets."""
+    path: List[_PathPart] = []
+    while isinstance(node, (nodes.Getattr, nodes.Getitem)):
+        if isinstance(node, nodes.Getattr):
+            path.append(_PathPart(node.attr, dotted=True))
+        elif isinstance(node.arg, nodes.Const):
+            path.append(_PathPart(node.arg.value))
+        else:
+            return None
+        node = node.node
+    if not isinstance(node, nodes.Name):
+        return None
+    path.append(_PathPart(node.name))
+    path.reverse()
+    return path
+
+
+def _resolve(path: List[_PathPart], context: Mapping[str, Any]) -> tuple[str, int]:
+    """Follow ``path`` through ``context`` as a render would.
+
+    Args:
+        path: The template's root name followed by its literal lookups.
+        context: The variables supplied to the original render.
+
+    Returns:
+        ``(state, depth)``: ``_PRESENT``; ``_MISSING`` with how many parts of
+        the path exist plus the first missing one; or ``_UNKNOWN`` when the
+        lookup would depend on more than plain data.
+    """
+    root = path[0].key
+    if root not in context:
+        return _MISSING, 1
+    value = context[root]
+    for depth, part in enumerate(path[1:], 2):
+        if not isinstance(value, _PLAIN_VALUES):
+            return _UNKNOWN, depth
+        key = part.key
+        attribute = isinstance(key, str) and getattr_static(value, key, _NO_ATTRIBUTE) is not _NO_ATTRIBUTE
+        if isinstance(value, dict) and key in value and not (part.dotted and attribute):
+            value = value[key]
+        elif isinstance(value, (list, tuple, str)) and isinstance(key, int) and -len(value) <= key < len(value):
+            value = value[key]
+        elif isinstance(key, str) and key.startswith("_"):
+            return _UNKNOWN, depth
+        elif attribute:
+            # A method can be present without the rest of the path being known.
+            # Never call it or follow a same-named data key in its place.
+            return (_PRESENT if depth == len(path) else _UNKNOWN), depth
+        else:
+            return _MISSING, depth
+    return _PRESENT, len(path)
+
+
+def _path_text(path: List[_PathPart]) -> str:
+    """Display a static path, keeping brackets where a dot would select a dictionary method."""
+    text = str(path[0].key)
+    for part in path[1:]:
+        key = part.key
+        use_dot = isinstance(key, str) and key.isidentifier() and (part.dotted or not hasattr({}, key))
+        text += f".{key}" if use_dot else f"[{key!r}]"
+    return text
+
+
+def _missing_reference(
+    ast: nodes.Template, line_nodes: List[nodes.Node], context: Mapping[str, Any], defined: Iterable[str]
+) -> Optional[str]:
+    """The one variable path on the line that the context lacks, or None when that is not certain.
+
+    Every lookup on the line must start from a name and use constant keys;
+    a name the template binds itself, or a value past plain data, makes the
+    answer uncertain.
+    """
+    if _has_dynamic_lookup(line_nodes):
+        return None
+    local_names = _template_locals(ast)
+    lookups = [node for node in line_nodes if isinstance(node, (nodes.Getattr, nodes.Getitem, nodes.Name))]
+    inner = {id(node.node) for node in lookups if isinstance(node, (nodes.Getattr, nodes.Getitem))}
+    missing: Set[str] = set()
+    for node in lookups:
+        if id(node) in inner or (isinstance(node, nodes.Name) and node.ctx != "load"):
+            continue
+        path = _static_path(node)
+        if path is None:
+            # A lookup on something computed (``f().x``), or by a key from
+            # another line: its value is not known here.
+            return None
+        root = path[0].key
+        if root in local_names:
+            return None
+        if root in defined and root not in context:
+            continue
+        state, depth = _resolve(path, context)
+        if state == _UNKNOWN:
+            return None
+        if state == _MISSING:
+            missing.add(_path_text(path[:depth]))
+    return missing.pop() if len(missing) == 1 else None
+
+
+def _unknown_names(line_nodes: List[nodes.Node], kind: type, known: Mapping[str, Any]) -> Set[str]:
+    """The names of the ``kind`` nodes (filters or tests) among ``line_nodes`` that ``known`` lacks."""
+    return {node.name for node in line_nodes if isinstance(node, kind) and node.name not in known}
 
 
 class TemplateEngine:
@@ -846,6 +1083,87 @@ class TemplateEngine:
             error_msg = f"Template rendering failed: {str(e)}"
             logger.error(error_msg)
             raise TemplateRenderError(error_msg) from e
+
+    def diagnose(
+        self, error: BaseException, template_content: str, context: Optional[Mapping[str, Any]] = None
+    ) -> RenderDiagnosis:
+        """Say what went wrong in a failed render, using only the template source.
+
+        Nothing is taken from the error's message: an undefined value's or a
+        refused access's message can quote a key that came from the run. Names
+        come from the parsed source, and only when the source makes them
+        unambiguous; otherwise ``name`` stays None.
+
+        Args:
+            error: The ``TemplateRenderError`` that :meth:`render` raised, or
+                the Jinja error it was raised from.
+            template_content: The template that failed.
+            context: The render's context. Without it an undefined variable
+                is never named.
+
+        Returns:
+            The diagnosis.
+        """
+        if isinstance(error, TemplateRenderError):
+            if error.__cause__ is None:
+                return RenderDiagnosis(category="other", line=None, error_type=type(error).__name__)
+            error = error.__cause__
+        try:
+            ast: Optional[nodes.Template] = self._env.parse(template_content)
+        except Exception:
+            ast = None
+
+        if isinstance(error, TemplateSyntaxError):
+            return self._diagnose_compile_error(error, template_content, ast)
+
+        line = _failing_line(error)
+        line_nodes = _on_line(ast, line) if ast is not None and line is not None else []
+        if isinstance(error, UndefinedError):
+            name = None
+            if ast is not None and line is not None and context is not None:
+                name = _missing_reference(ast, line_nodes, context, self._env.globals)
+            return RenderDiagnosis(category="undefined", line=line, name=name)
+        if isinstance(error, TemplateLimitError):
+            return RenderDiagnosis(category="limit", line=line, reason=error.reason)
+        if isinstance(error, SecurityError):
+            return RenderDiagnosis(category="security", line=line)
+        if type(error) is TemplateRuntimeError and not _has_dynamic_lookup(line_nodes):
+            # A filter or test missing from a block that only runs sometimes
+            # is reported here, when it runs, not when the template compiles.
+            filters = _unknown_names(line_nodes, nodes.Filter, self._env.filters)
+            tests = _unknown_names(line_nodes, nodes.Test, self._env.tests)
+            if len(filters) == 1 and not tests:
+                return RenderDiagnosis(category="unknown_filter", line=line, name=filters.pop())
+            if len(tests) == 1 and not filters:
+                return RenderDiagnosis(category="unknown_test", line=line, name=tests.pop())
+        return RenderDiagnosis(category="other", line=line, error_type=type(error).__name__)
+
+    def _diagnose_compile_error(
+        self, error: TemplateSyntaxError, template_content: str, ast: Optional[nodes.Template]
+    ) -> RenderDiagnosis:
+        """Diagnose a template that does not compile, from compiling it again.
+
+        The message kept is the one this compile raises, so it can only
+        describe the source.
+        """
+        line, message = error.lineno, None
+        try:
+            self._env.from_string(template_content)
+        except TemplateSyntaxError as again:
+            line, message = again.lineno, again.message
+        except Exception:
+            # A failed recompile leaves the original line and any static filter name usable.
+            # Omit the message because only a reproduced syntax error can supply it safely.
+            pass
+        if ast is not None and line is not None:
+            line_nodes = _on_line(ast, line)
+            filters = _unknown_names(line_nodes, nodes.Filter, self._env.filters)
+            tests = _unknown_names(line_nodes, nodes.Test, self._env.tests)
+            if filters or tests:
+                category = "unknown_filter" if filters else "unknown_test"
+                names = filters or tests
+                return RenderDiagnosis(category=category, line=line, name=names.pop() if len(names) == 1 else None)
+        return RenderDiagnosis(category="syntax", line=line, message=message)
 
     def validate_template(self, template_content: str) -> bool:
         """
@@ -927,7 +1245,16 @@ class TemplateEngine:
     def extract_tool_usages(
         self, template_content: str
     ) -> Dict[str, Set[Optional[str]]]:
-        """Extract tool and action references from a template"""
+        """The tools a template names as ``tools.<tool>.<action>``, with dots, brackets or both.
+
+        Args:
+            template_content: Template string to analyze.
+
+        Returns:
+            The named actions by tool name or id; None among them stands for
+            every action (``tools.memory``). Empty for a template that does
+            not parse.
+        """
         if not template_content:
             return {}
         try:
@@ -939,56 +1266,20 @@ class TemplateEngine:
             logger.debug(f"extract_tool_usages - parse error: {type(e).__name__}")
             return {}
 
+        # Only the longest fixed path of a lookup counts: ``tools.memory.view`` must not
+        # also record ``tools.memory``, whose missing action (None) means "run all
+        # actions" downstream.
+        # A method called on the results, as in ``tools.memory.items()``, is no action.
+        called = {id(call.node) for call in ast.find_all(nodes.Call)}
+        lookups = [
+            (node, _static_path(node))
+            for node in ast.find_all((nodes.Getattr, nodes.Getitem)) if id(node) not in called
+        ]
+        inner = {id(node.node) for node, path in lookups if path}
         usages: Dict[str, Set[Optional[str]]] = {}
-
-        def record(path: List[str]) -> None:
-            if not path:
-                return
-            tool_name = path[0]
-            action_name = path[1] if len(path) > 1 else None
-            if not tool_name:
-                return
-            tool_entry = usages.setdefault(tool_name, set())
-            tool_entry.add(action_name)
-
-        # Only record maximal chains: ``tools.memory.view`` must not also
-        # record the intermediate ``tools.memory`` node, whose missing
-        # action (None) means "run all actions" downstream.
-        getattr_nodes = list(ast.find_all(nodes.Getattr))
-        inner_getattrs = {
-            id(n.node) for n in getattr_nodes if isinstance(n.node, nodes.Getattr)
-        }
-        for node in getattr_nodes:
-            if id(node) in inner_getattrs:
+        for node, path in lookups:
+            keys = [part.key for part in path or ()][:3]
+            if id(node) in inner or keys[:1] != ["tools"] or not all(isinstance(key, str) for key in keys):
                 continue
-            path = []
-            current = node
-            while isinstance(current, nodes.Getattr):
-                path.append(current.attr)
-                current = current.node
-            if isinstance(current, nodes.Name) and current.name == "tools":
-                path.reverse()
-                record(path)
-
-        getitem_nodes = list(ast.find_all(nodes.Getitem))
-        inner_getitems = {
-            id(n.node) for n in getitem_nodes if isinstance(n.node, nodes.Getitem)
-        }
-        for node in getitem_nodes:
-            if id(node) in inner_getitems:
-                continue
-            path = []
-            current = node
-            while isinstance(current, nodes.Getitem):
-                key = current.arg
-                if isinstance(key, nodes.Const) and isinstance(key.value, str):
-                    path.append(key.value)
-                else:
-                    path = []
-                    break
-                current = current.node
-            if path and isinstance(current, nodes.Name) and current.name == "tools":
-                path.reverse()
-                record(path)
-
+            usages.setdefault(keys[1], set()).add(keys[2] if len(keys) > 2 else None)
         return usages

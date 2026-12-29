@@ -80,9 +80,38 @@ def _err(message: str, status: int = 400):
     return make_response(jsonify({"success": False, "message": message}), status)
 
 
-def _refuse(status: int, code: str, message: str):
-    """An error response with a machine-readable ``error`` code beside the message."""
-    return make_response(jsonify({"success": False, "error": code, "message": message}), status)
+def _refuse(status: int, code: str, message: str, **extra: Any):
+    """An error response with a machine-readable ``error`` code beside the message.
+
+    Args:
+        status: The HTTP status.
+        code: The stable ``error`` code a client words the refusal from.
+        message: Readable English for API callers.
+        **extra: Fields the client needs to word it (a limit, say).
+
+    Returns:
+        The Flask response.
+    """
+    body = {"success": False, "error": code, "message": message, **extra}
+    return make_response(jsonify(body), status)
+
+
+def _too_frequent(cadence: int, min_interval: int):
+    """Refuses a cron that fires more often than ``SCHEDULE_MIN_INTERVAL``.
+
+    Args:
+        cadence: The cron's smallest gap between runs, in seconds.
+        min_interval: The configured minimum, in seconds.
+
+    Returns:
+        A ``400`` with ``schedule_too_frequent`` and ``min_interval_seconds``.
+    """
+    return _refuse(
+        400,
+        "schedule_too_frequent",
+        f"cadence below minimum interval ({cadence}s < {min_interval}s)",
+        min_interval_seconds=min_interval,
+    )
 
 
 def _safe_route(func: Callable) -> Callable:
@@ -285,12 +314,13 @@ def _require_on_agent(conn, agent_id: str, user_id: str, action: str):
         raise
 
 
-def _refuse_unfinished_agent_graph(conn, agent_id) -> Any:
+def _refuse_unfinished_agent_graph(conn, agent_id, *, new_path: bool = True) -> Any:
     """The 400 that keeps a schedule from running a workflow agent's unfinished graph.
 
     Args:
         conn: Open database connection.
         agent_id: The schedule's agent, or None for an agentless one.
+        new_path: False for Run now, which runs a schedule the agent has once.
 
     Returns:
         The error response, or None when the schedule may run.
@@ -298,7 +328,7 @@ def _refuse_unfinished_agent_graph(conn, agent_id) -> Any:
     if not agent_id:
         return None
     agent = AgentsRepository(conn).get_by_id(str(agent_id))
-    return refuse_unfinished_graph(conn, agent) if agent else None
+    return refuse_unfinished_graph(conn, agent, new_path=new_path) if agent else None
 
 
 def _user_id() -> Optional[str]:
@@ -743,10 +773,7 @@ class AgentSchedules(Resource):
             except ScheduleValidationError as exc:
                 return _err(str(exc))
             if cadence < min_interval:
-                return _err(
-                    "cadence below minimum interval "
-                    f"({cadence}s < {min_interval}s)",
-                )
+                return _too_frequent(cadence, min_interval)
         end_at = None
         if data.get("end_at"):
             try:
@@ -923,6 +950,12 @@ class ScheduleResource(Resource):
                 existing, acting = _schedule_for(conn, schedule_id, user_id)
             except AccessDenied as denied:
                 return _err(denied.message, denied.status)
+            # A one-time task fires at run_at only: a cron would be saved and never used.
+            if "cron" in fields_in and existing.get("trigger_type") != "recurring":
+                return _err(
+                    "cron can only be changed on a recurring schedule; "
+                    "change a one-time task's run_at instead",
+                )
             if "run_at" in data:
                 rescheduled, error = _reschedule_once(
                     existing, data["run_at"], fields_in.get("timezone"),
@@ -944,10 +977,7 @@ class ScheduleResource(Resource):
                         except ScheduleValidationError as exc:
                             return _err(str(exc))
                         if cadence < min_interval:
-                            return _err(
-                                "cadence below minimum interval "
-                                f"({cadence}s < {min_interval}s)",
-                            )
+                            return _too_frequent(cadence, min_interval)
                     try:
                         fields_in["next_run_at"] = next_cron_run(
                             cron_eff, tz_eff, after=datetime.now(timezone.utc),
@@ -1123,7 +1153,7 @@ class ScheduleRunNow(Resource):
                 return _err("schedule not found", 404)
             if schedule.get("status") == "cancelled":
                 return _err("schedule is cancelled", 409)
-            refusal = _refuse_unfinished_agent_graph(conn, schedule.get("agent_id"))
+            refusal = _refuse_unfinished_agent_graph(conn, schedule.get("agent_id"), new_path=False)
             if refusal is not None:
                 return refusal
             if ScheduleRunsRepository(conn).has_active_run(schedule_id):

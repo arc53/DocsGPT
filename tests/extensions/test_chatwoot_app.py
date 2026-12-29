@@ -30,6 +30,12 @@ def _load_app() -> ModuleType:
     return module
 
 
+@pytest.fixture(autouse=True)
+def _no_dotenv(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Keep a developer's extensions/chatwoot/.env out of the tests and out of ``os.environ``."""
+    monkeypatch.setattr("dotenv.load_dotenv", lambda *args, **kwargs: False)
+
+
 @pytest.fixture
 def bridge(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     """Return the bridge module configured with test settings."""
@@ -42,6 +48,8 @@ def bridge(monkeypatch: pytest.MonkeyPatch) -> ModuleType:
     monkeypatch.setattr(module, "chatwoot_allow_unsigned", False)
     monkeypatch.setattr(module, "account_id", None)
     monkeypatch.setattr(module, "assignee_id", None)
+    monkeypatch.setattr(module, "inbox_ids", frozenset())
+    monkeypatch.setattr(module, "fallback_message", "")
     return module
 
 
@@ -74,7 +82,8 @@ def _event(**overrides: object) -> dict:
         "content": "How do I install DocsGPT?",
         "sender": {"id": 7},
         "account": {"id": 1},
-        "conversation": {"id": 42, "labels": [], "meta": {"assignee": None}},
+        "inbox": {"id": 4, "name": "Website"},
+        "conversation": {"id": 42, "inbox_id": 4, "labels": [], "meta": {"assignee": None}},
     }
     event.update(overrides)
     return event
@@ -196,6 +205,105 @@ class TestWebhook:
 
         assert resp.status_code == 200
         assert post.call_count == 2
+
+    def test_inbox_filter_skips_other_inboxes(self, bridge: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(bridge, "inbox_ids", frozenset({"5", "6"}))
+        with patch.object(bridge.requests, "post") as post:
+            resp = self._post(bridge, _event())
+
+        assert resp.status_code == 200
+        assert resp.get_data(as_text=True) == "Not the right inbox"
+        post.assert_not_called()
+
+    def test_inbox_filter_answers_listed_inbox(self, bridge: ModuleType, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(bridge, "inbox_ids", frozenset({"4", "6"}))
+        answer = _response(200, {"answer": "Use pip."})
+        created = _response(200, {"id": 99})
+        with patch.object(bridge.requests, "post", side_effect=[answer, created]) as post:
+            resp = self._post(bridge, _event())
+
+        assert resp.status_code == 200
+        assert post.call_count == 2
+
+    def test_inbox_filter_reads_conversation_inbox_id(
+        self, bridge: ModuleType, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(bridge, "inbox_ids", frozenset({"4"}))
+        event = _event()
+        del event["inbox"]
+        answer = _response(200, {"answer": "Use pip."})
+        created = _response(200, {"id": 99})
+        with patch.object(bridge.requests, "post", side_effect=[answer, created]) as post:
+            resp = self._post(bridge, event)
+
+        assert resp.status_code == 200
+        assert post.call_count == 2
+
+    def test_inbox_filter_skips_payload_without_inbox(
+        self, bridge: ModuleType, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(bridge, "inbox_ids", frozenset({"4"}))
+        event = _event(conversation={"id": 42, "labels": [], "meta": {"assignee": None}})
+        del event["inbox"]
+        with patch.object(bridge.requests, "post") as post:
+            resp = self._post(bridge, event)
+
+        assert resp.status_code == 200
+        post.assert_not_called()
+
+    def test_fallback_message_posted_when_docsgpt_fails(
+        self, bridge: ModuleType, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(bridge, "fallback_message", "Sorry, a person will reply soon.")
+        failed = _response(500, {"error": "boom"})
+        created = _response(200, {"id": 99})
+        with patch.object(bridge.requests, "post", side_effect=[failed, created]) as post:
+            resp = self._post(bridge, _event())
+
+        assert resp.status_code == 502
+        assert post.call_count == 2
+        chatwoot_call = post.call_args_list[1]
+        assert chatwoot_call.args[0] == "http://chatwoot.test/api/v1/accounts/1/conversations/42/messages"
+        assert chatwoot_call.kwargs["json"] == {"content": "Sorry, a person will reply soon."}
+
+    @pytest.mark.parametrize(
+        "docsgpt_result",
+        [requests.ConnectionError("down"), _response(200, {"answer": ""})],
+        ids=["connection-error", "empty-answer"],
+    )
+    def test_fallback_message_posted_on_every_failure_kind(
+        self, bridge: ModuleType, monkeypatch: pytest.MonkeyPatch, docsgpt_result: object
+    ) -> None:
+        monkeypatch.setattr(bridge, "fallback_message", "Sorry, a person will reply soon.")
+        created = _response(200, {"id": 99})
+        with patch.object(bridge.requests, "post", side_effect=[docsgpt_result, created]) as post:
+            resp = self._post(bridge, _event())
+
+        assert resp.status_code == 502
+        assert post.call_args_list[1].kwargs["json"] == {"content": "Sorry, a person will reply soon."}
+
+    def test_fallback_not_posted_when_unset(self, bridge: ModuleType) -> None:
+        with patch.object(bridge.requests, "post", return_value=_response(500, {"error": "boom"})) as post:
+            resp = self._post(bridge, _event())
+
+        assert resp.status_code == 502
+        assert post.call_count == 1
+
+
+class TestOptionalSettingsFromEnv:
+    def test_inbox_ids_parsed_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("inbox_ids", " 4, 7 ,,")
+        assert _load_app().inbox_ids == frozenset({"4", "7"})
+        monkeypatch.setenv("inbox_ids", "")
+        assert _load_app().inbox_ids == frozenset()
+        monkeypatch.delenv("inbox_ids")
+        assert _load_app().inbox_ids == frozenset()
+
+    def test_fallback_message_read_from_env(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("fallback_message", "  We will get back to you.  ")
+        assert _load_app().fallback_message == "We will get back to you."
+        monkeypatch.delenv("fallback_message")
+        assert _load_app().fallback_message == ""
 
 
 class TestAllowUnsigned:

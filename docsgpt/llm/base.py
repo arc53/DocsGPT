@@ -1,6 +1,6 @@
 import logging
 from abc import ABC, abstractmethod
-from typing import Any, Callable, ClassVar, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
+from typing import Any, Callable, ClassVar, Collection, Dict, Iterable, Iterator, List, NamedTuple, Optional, Tuple
 
 import httpx2
 import openai
@@ -15,6 +15,7 @@ from docsgpt.llm.deadlines import (
     StreamNoAnswerError,
     StreamStalledError,
     carries_answer,
+    is_call_started,
     is_thought,
     timed_stream,
 )
@@ -148,6 +149,23 @@ def _with_output_limit(llm: Any, kwargs: Dict, wanted: Optional[int]) -> Dict:
     return mapped
 
 
+def responder(llm: Any) -> Any:
+    """The instance that gave ``llm``'s latest answer: the fallback, when it did.
+
+    ``BaseLLM.answered_by``'s last entry is the latest call's.
+    """
+    answered = getattr(llm, "answered_by", None)
+    last = answered[-1] if isinstance(answered, list) and answered else None
+    if isinstance(last, dict) and last.get("fallback"):
+        return getattr(llm, "_fallback_llm", None)
+    return llm
+
+
+def cut_off(llm: Any) -> bool:
+    """Whether ``llm``'s last answer stopped at its output limit, read from the instance that answered."""
+    return getattr(responder(llm), "_last_finish_reason", None) == "length"
+
+
 def _clear_finish(llm: Any) -> None:
     """Forget the finish signal of ``llm``'s previous streamed call before the next one starts.
 
@@ -178,6 +196,11 @@ class BaseLLM(ABC):
     # instance across unrelated calls: a stateless one never chains them on
     # the provider nor keeps them there (``LLMCreator.create_llm(stateless=)``).
     stateless: bool = False
+
+    # Names of the offered tools whose calls are told of when the model begins
+    # them. An adapter that yields a call only once it is whole yields
+    # ``call_started`` for these first.
+    _announced_tools: Collection[str] = ()
 
     # (json_schema, strict) last passed to ``prepare_structured_output_format``;
     # lets a cross-provider fallback re-prepare the schema in the backup's own
@@ -297,7 +320,7 @@ class BaseLLM(ABC):
         # ``model_user_id`` here too: deployments can configure
         # ``FALLBACK_LLM_NAME`` to a BYOM UUID, and that UUID is owned
         # by the same user the primary model was resolved under.
-        if settings.FALLBACK_LLM_PROVIDER:
+        if settings.FALLBACK_LLM_PROVIDER and settings.FALLBACK_LLM_NAME:
             try:
                 # Unset FALLBACK_LLM_API_KEY means the fallback provider's own
                 # key (API_KEY only when it is LLM_PROVIDER), never the
@@ -309,6 +332,7 @@ class BaseLLM(ABC):
                     user_api_key=getattr(self, "user_api_key", None),
                     decoded_token=self.decoded_token,
                     model_id=settings.FALLBACK_LLM_NAME,
+                    global_fallback=True,
                     agent_id=self.agent_id,
                     model_user_id=self.model_user_id,
                     stateless=self.stateless,
@@ -989,6 +1013,10 @@ class BaseLLM(ABC):
         primary_model = kwargs.get("model")
         try:
             for chunk in self._timed_stream(decorated_method):
+                if is_call_started(chunk):
+                    # No output yet: the call can still be written again from its start.
+                    yield chunk
+                    continue
                 if not chunks_yielded:
                     self._note_answer(self, primary_model)
                 chunks_yielded += 1
@@ -1040,6 +1068,9 @@ class BaseLLM(ABC):
                 )
                 try:
                     for chunk in self._timed_stream(decorated_method):
+                        if is_call_started(chunk):
+                            yield chunk
+                            continue
                         if not chunks_yielded:
                             self._note_answer(self, primary_model)
                         chunks_yielded += 1
@@ -1082,6 +1113,7 @@ class BaseLLM(ABC):
             # The primary may have recorded usage before it failed.
             _check_run_limits()
             self._responding_provider = fallback.provider_name
+            fallback._announced_tools = self._announced_tools
             logger.warning(
                 "Primary LLM failed mid-stream. Falling back to %s. Error: %s",
                 fallback.model_id, provider_failure_text(e),

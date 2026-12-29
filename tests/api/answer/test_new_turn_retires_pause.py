@@ -6,7 +6,10 @@ from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
+from sqlalchemy import Connection
 
+from docsgpt.api.answer.services.continuation_service import ContinuationNotPendingError
+from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
 from tests.api.answer.services.test_abandoned_pause_pg import USER, _paused_turn
 
 
@@ -86,6 +89,45 @@ class TestTheNextTurnSeesTheCallsAsNotRun:
         assert [c["id"] for c in messages[2]["tool_calls"]] == ["call-1", "call-2", "call-3", "call-4", "call-5"]
 
 
+@pytest.mark.parametrize("change", ["same", "successor", "claimed", "missing", "malformed", "null"])
+def test_send_anyway_only_retires_the_displayed_round(pg_conn: Connection, change: str) -> None:
+    """A stale confirmation must stop the send before an edit can truncate the next round."""
+    conv = _paused_turn(pg_conn)["conversation_id"]
+    repo = PendingToolStateRepository(pg_conn)
+    displayed = repo.load_state(conv, USER)
+    sp = _processor(conv)
+    sp.data["skip_pause_expires_at"] = displayed["expires_at"]
+    if change == "successor":
+        # The provider can reuse the call ID and the database reuses the pause row.
+        assert repo.claim_state(conv, USER)
+        successor = repo.save_state(
+            conv, USER, messages=[], pending_tool_calls=displayed["pending_tool_calls"],
+            tools_dict={}, tool_schemas=[], agent_config=displayed["agent_config"], ttl_seconds=3600,
+        )
+        assert successor["id"] == displayed["id"]
+        assert successor["expires_at"] != displayed["expires_at"]
+    elif change == "claimed":
+        assert repo.claim_state(conv, USER)
+    elif change == "missing":
+        assert repo.delete_state(conv, USER)
+    elif change in ("malformed", "null"):
+        sp.data["skip_pause_expires_at"] = "bad-date" if change == "malformed" else None
+
+    before = repo.load_state_any(conv, USER)
+    with _patch_db(pg_conn), patch(
+        "docsgpt.api.answer.services.stream_processor.settings.ENABLE_CONVERSATION_COMPRESSION", False
+    ):
+        if change == "same":
+            sp._load_conversation_history()
+            assert repo.load_state_any(conv, USER) is None
+            assert sp.history[0]["tool_calls"][-1]["result"].startswith("Not run:")
+        else:
+            with pytest.raises(ContinuationNotPendingError):
+                sp._load_conversation_history()
+            assert repo.load_state_any(conv, USER) == before
+            assert sp.history == []
+
+
 class TestOnlyARealNewTurnRetiresThePause:
     @pytest.mark.unit
     def test_a_new_turn_retires_before_reading(self):
@@ -112,6 +154,17 @@ class TestOnlyARealNewTurnRetiresThePause:
             sp._load_conversation_history()
 
         assert sp.history == []
+
+    @pytest.mark.unit
+    def test_confirmed_skip_stops_if_retirement_fails(self) -> None:
+        """Do not proceed with an edit if the server cannot verify the waiting round."""
+        sp = _processor("conv-1")
+        sp.data["skip_pause_expires_at"] = "2026-12-22T00:00:00+00:00"
+        sp.conversation_service = MagicMock()
+        sp.conversation_service.abandon_pending_approval.side_effect = RuntimeError("db blip")
+        with pytest.raises(RuntimeError, match="db blip"):
+            sp._load_conversation_history()
+        sp.conversation_service.get_conversation.assert_not_called()
 
     @pytest.mark.unit
     def test_a_resent_tool_round_does_not_retire_anything(self):

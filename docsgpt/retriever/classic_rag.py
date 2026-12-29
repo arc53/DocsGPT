@@ -1,4 +1,6 @@
+import contextvars
 import logging
+import threading
 from typing import Any, Dict, List, Optional, Tuple
 
 from docsgpt.core.settings import settings
@@ -45,11 +47,11 @@ class ClassicRAG(BaseRetriever):
         prompt="",
         chunks=6,
         doc_token_limit=50000,
-        model_id="docsgpt-local",
+        model_id=None,
         user_api_key=None,
         agent_id=None,
-        llm_name=settings.LLM_PROVIDER,
-        api_key=settings.API_KEY,
+        llm_name=None,
+        api_key=None,
         decoded_token=None,
         model_user_id=None,
         defer_rephrase=False,
@@ -82,23 +84,10 @@ class ClassicRAG(BaseRetriever):
         self.agent_id = agent_id
         self.llm_name = llm_name
         self.api_key = api_key
-        # Forward model_id + model_user_id so LLMCreator resolves BYOM
-        # base_url / api_key / upstream id for the rephrase client.
-        self.llm = LLMCreator.create_llm(
-            self.llm_name,
-            api_key=self.api_key,
-            user_api_key=self.user_api_key,
-            decoded_token=decoded_token,
-            model_id=self.model_id,
-            agent_id=self.agent_id,
-            model_user_id=self.model_user_id,
-            stateless=True,
-        )
-        # Query-rephrase LLM is a side channel — tag it so its rows
-        # land as ``source='rag_condense'`` in cost-attribution, and stamp
-        # the originating request so the rows correlate to it.
-        self.llm._token_usage_source = "rag_condense"
-        self.llm._request_id = request_id
+        # A first turn, an internal search or a retrieval test can run without any chat model.
+        self.llm = None
+        self.decoded_token = decoded_token
+        self.request_id = request_id
 
         if "active_docs" in source and source["active_docs"] is not None:
             if isinstance(source["active_docs"], list):
@@ -123,7 +112,6 @@ class ClassicRAG(BaseRetriever):
         else:
             self.question = self._rephrase_query()
             self._rephrased_question = self.question
-        self.decoded_token = decoded_token
         self._validate_vectorstore_config()
 
     @property
@@ -151,12 +139,16 @@ class ClassicRAG(BaseRetriever):
                 vs_id for vs_id in self.vectorstores if vs_id and vs_id.strip()
             ]
 
-    def _rephrase_query(self):
-        """Rephrase user query with chat history context for better retrieval"""
+    def _rephrase_query(self) -> str:
+        """Rewrite a follow-up with the selected model only when there is history to use.
+
+        Returns:
+            The standalone search query, or the original when no rephrase is possible.
+        """
         if (
             not self.original_question
             or not self.chat_history
-            or self.chat_history == []
+            or not self.model_id
             or self.chunks == 0
             or not self.vectorstores
         ):
@@ -177,7 +169,20 @@ class ClassicRAG(BaseRetriever):
         ]
 
         try:
-            # Send upstream id (resolved by LLMCreator), not registry UUID.
+            if self.llm is None:
+                self.llm = LLMCreator.create_llm(
+                    self.llm_name,
+                    api_key=self.api_key,
+                    user_api_key=self.user_api_key,
+                    decoded_token=self.decoded_token,
+                    model_id=self.model_id,
+                    agent_id=self.agent_id,
+                    model_user_id=self.model_user_id,
+                    stateless=True,
+                )
+                self.llm._token_usage_source = "rag_condense"
+                self.llm._request_id = self.request_id
+            # Send the upstream name resolved from the owner's registry id.
             rephrased_query = self.llm.gen(
                 model=getattr(self.llm, "model_id", None) or self.model_id,
                 messages=messages,
@@ -431,6 +436,46 @@ class ClassicRAG(BaseRetriever):
         """
         return []
 
+    def _release_plans(self, plans: List[Dict[str, Any]]) -> None:
+        """Close the stores a ranking kept in its plan (``plan["_store"]``) once the retrieval is done with them.
+
+        Args:
+            plans: The retrieval's plans.
+        """
+        for plan in plans:
+            plan.pop("hydrate", None)
+            store = plan.pop("_store", None)
+            close = getattr(store, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    logger.debug("closing the store of %s failed", plan.get("id"), exc_info=True)
+
+    def _prefetch_labels_beside(self, source_ids: List[str]) -> Optional[threading.Thread]:
+        """Look the sources' labels up on a thread of its own while the caller searches them.
+
+        The lookup reads the app database only, so it runs on a thread of its
+        own rather than one of the vector store's helper threads, which are
+        kept for reads that hold a vector connection. Its errors are logged by
+        ``prefetch``, which never raises.
+
+        Args:
+            source_ids: The sources about to be searched.
+
+        Returns:
+            threading.Thread | None: The running lookup, for the caller to join.
+        """
+        if not source_ids:
+            return None
+        context = contextvars.copy_context()
+        thread = threading.Thread(
+            target=context.run, args=(self._connector_labels.prefetch, list(source_ids)),
+            name="rag-labels", daemon=True,
+        )
+        thread.start()
+        return thread
+
     def _name_hits(self, docsearch, plan: Dict[str, Any], query_vector: Optional[List[float]]) -> List[Any]:
         """The hits of the documents the question names by a code (D48, automatic name lookup).
 
@@ -524,15 +569,19 @@ class ClassicRAG(BaseRetriever):
             share = max(1, self.candidate_k // len(self.vectorstores))
             for plan in plans:
                 plan["candidate_k"] = max(plan["src_k"], share)
+        # The labels need only the source ids, so they are looked up while the sources are searched.
+        labels = self._prefetch_labels_beside([plan["id"] for plan in plans]) if plans else None
         results = self._fetch_all(plans) if plans else []
+        if labels is not None:
+            labels.join()
         # A source whose plan, store, query embedding or search failed (each
         # already logged) contributes nothing, exactly like one that matched
         # nothing; recorded so the answer can tell the two apart.
         planned = {plan["id"] for plan in plans}
         failed = [vs_id for vs_id in self.vectorstores if vs_id and vs_id not in planned]
         failed += [plan["id"] for plan, result in zip(plans, results) if result is None]
-        # Every searched source's labels in one lookup, not one per source.
-        self._connector_labels.prefetch([plan["id"] for plan, result in zip(plans, results) if result is not None])
+        # Sources whose hits failed to read mid-merge: given back whole, as a source whose search failed.
+        dropped = set()
 
         for plan, result in zip(plans, results):
             if result is None:
@@ -543,6 +592,11 @@ class ClassicRAG(BaseRetriever):
             docs_temp, score_kind = result
             # The leading hits of the documents the question names (D48), marked ``name_match`` below.
             name_hits = plan.get("name_hits", 0)
+            # Hits ranked without their text are read in full before they are used (``HybridRetriever``).
+            hydrate = plan.get("hydrate")
+            # A source whose hits fail to read after some are taken gives back what it took: all of a
+            # source's entries or none, as when its search fails.
+            taken = (len(all_docs), cumulative_tokens, pool_tokens, set(seen_parents)) if hydrate else None
             try:
                 # ``_fetch_candidates`` over-fetches (k >= 20) so a prescreen
                 # stage has candidates to filter; trim back to src_k so
@@ -557,6 +611,10 @@ class ClassicRAG(BaseRetriever):
                     in_pool = pooled and pool_kept < pool_k and pool_tokens < pool_budget
                     if not in_selection and not in_pool:
                         break
+                    if hydrate is not None:
+                        doc = hydrate(position)
+                        if doc is None:
+                            continue
 
                     score = None
                     if isinstance(doc, tuple):
@@ -624,6 +682,12 @@ class ClassicRAG(BaseRetriever):
                     f"Error searching vectorstore {vectorstore_id}: {e}",
                     exc_info=True,
                 )
+                if taken is not None:
+                    del all_docs[taken[0]:]
+                    cumulative_tokens, pool_tokens = taken[1], taken[2]
+                    seen_parents.clear()
+                    seen_parents.update(taken[3])
+                    dropped.add(vectorstore_id)
                 failed.append(vectorstore_id)
                 continue
 
@@ -654,8 +718,15 @@ class ClassicRAG(BaseRetriever):
             )
             all_docs = all_docs[:ceiling]
 
-        searched = [plan for plan, result in zip(plans, results) if result is not None]
-        extras = self._extra_entries(searched, all_docs, token_budget - cumulative_tokens) if searched else []
+        # A source given back whole gets no excerpts or file list either, as one whose search failed.
+        searched = [
+            plan for plan, result in zip(plans, results) if result is not None and plan["id"] not in dropped
+        ]
+        try:
+            extras = self._extra_entries(searched, all_docs, token_budget - cumulative_tokens) if searched else []
+        finally:
+            # Hand back the connections the ranking kept now, not whenever the garbage collector gets to them.
+            self._release_plans(plans)
         if extras:
             if pooled:
                 for entry in extras:

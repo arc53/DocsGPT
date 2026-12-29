@@ -158,7 +158,7 @@ export default function CustomModels() {
       const data = await response.json();
       if (!workspace.isCurrent()) return;
       const transformed = modelService.transformModels(data.models || []);
-      dispatch(setAvailableModels(transformed));
+      dispatch(setAvailableModels(transformed, data.default_model_id ?? null));
     } catch (err) {
       console.error('Failed to refresh global available models:', err);
     }
@@ -392,6 +392,12 @@ export default function CustomModels() {
                         >
                           {model.display_name}
                         </CardTitle>
+                        {model.hosted_docsgpt && (
+                          <StatusTag
+                            level="neutral"
+                            label={t('conversation.models.hostedDocsGPT')}
+                          />
+                        )}
                         {!model.enabled && (
                           <StatusTag
                             level="neutral"

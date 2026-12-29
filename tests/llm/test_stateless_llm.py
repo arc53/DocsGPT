@@ -98,11 +98,19 @@ def test_a_stateful_llm_still_chains(monkeypatch):
 
 
 @pytest.mark.unit
-def test_create_llm_sets_the_flag():
+def test_create_llm_sets_the_flag(monkeypatch):
     from docsgpt.llm.llm_creator import LLMCreator
 
+    from docsgpt.core.model_registry import ModelRegistry
+    from docsgpt.core.model_settings import AvailableModel, ModelProvider
+
+    model = AvailableModel(
+        "local", ModelProvider.OPENAI_COMPATIBLE, "Local", base_url="http://localhost:11434/v1", keyless=True
+    )
+    monkeypatch.setattr(ModelRegistry, "get_dispatch_model", lambda self, model_id, **kw: model)
+
     def build(**kwargs):
-        return LLMCreator.create_llm("openai", api_key="k", user_api_key=None, decoded_token=None, **kwargs)
+        return LLMCreator.create_llm("openai", None, None, None, model_id="local", **kwargs)
 
     assert build(stateless=True).stateless is True
     assert build().stateless is False
@@ -155,11 +163,11 @@ class TestCreateStatelessLLM:
         assert captured["stateless"] is True and captured["user_api_key"] is None
         assert (llm._token_usage_source, llm._request_id) == ("drafter", "drafter:1")
 
-    def test_without_a_user_or_a_known_model_uses_the_default_provider(self, monkeypatch):
-        from docsgpt.core.settings import settings
-        from docsgpt.llm.llm_creator import create_stateless_llm
+    def test_unknown_model_cannot_use_the_hosted_provider(self, monkeypatch):
+        from docsgpt.llm.llm_creator import ModelNotAvailableError, create_stateless_llm
 
-        monkeypatch.setattr(settings, "LLM_PROVIDER", "docsgpt")
-        captured = self._capture(monkeypatch, None)
-        _, provider = create_stateless_llm("mystery", None, source="graph_extraction", request_id=None)
-        assert provider == "docsgpt" and captured["decoded_token"] is None
+        client = MagicMock()
+        monkeypatch.setattr("docsgpt.llm.openai.OpenAI", client)
+        with pytest.raises(ModelNotAvailableError):
+            create_stateless_llm("mystery", None, source="graph_extraction", request_id=None)
+        client.assert_not_called()

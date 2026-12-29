@@ -11,6 +11,7 @@ from docsgpt.core import log_context
 from docsgpt.core.settings import settings
 from celery.signals import (
     before_task_publish,
+    celeryd_after_setup,
     setup_logging,
     task_postrun,
     task_prerun,
@@ -54,6 +55,52 @@ def _dispose_db_engine_on_fork(*args, **kwargs):
     except Exception:
         return
     dispose_engine()
+
+
+@worker_init.connect
+def _write_log_rows_inline(*args, **kwargs):
+    """Write deferred log rows at once in a worker, whose recycled children don't wait for a pool."""
+    from docsgpt.storage.db import deferred
+
+    deferred.write_inline()
+
+
+@worker_init.connect
+def _zero_means_no_task_limit(sender: Any, **kwargs: Any) -> None:
+    """Treat a task limit of 0 as no limit, as the setting documents.
+
+    ``celery worker`` reads ``CELERY_WORKER_MAX_TASKS_PER_CHILD`` from the
+    environment as its own ``--max-tasks-per-child``, past ``celeryconfig``,
+    and the pool refuses to start with 0. ``worker_init`` fires once the
+    options are read and before the pool is built.
+
+    Args:
+        sender: The Celery worker that is starting.
+        **kwargs: The signal's other arguments, unused.
+    """
+    sender.max_tasks_per_child = sender.max_tasks_per_child or None
+
+
+@celeryd_after_setup.connect
+def _share_memory_with_children(instance: Any, **kwargs: Any) -> None:
+    """Freeze the startup heap so forked children keep sharing it.
+
+    A full collection writes to every object it checks, which makes each
+    child copy those pages. ``celeryd_after_setup`` fires once the pool object
+    exists and before the pool or the embedded beat forks, in either order.
+
+    Args:
+        instance: The Celery worker that is starting.
+        **kwargs: The signal's other arguments, unused.
+    """
+    if sys.platform != "linux" or instance.pool_start_method != "fork":
+        return
+
+    from celery.concurrency.prefork import TaskPool
+
+    if isinstance(instance.pool, TaskPool):
+        gc.collect()
+        gc.freeze()
 
 
 @worker_process_init.connect

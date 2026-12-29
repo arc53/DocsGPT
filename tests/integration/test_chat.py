@@ -811,7 +811,7 @@ This is test documentation for integration tests.
             response = self.post("/api/workflows", json=payload, timeout=15)
             if response.status_code in [200, 201]:
                 result = response.json()
-                return result.get("id")
+                return (result.get("data") or result).get("id")
         except Exception:
             pass
 
@@ -855,15 +855,15 @@ This is test documentation for integration tests.
 
         workflow_id = self._create_workflow_with_agentic_node()
         if not workflow_id:
-            self.print_warning("Could not create workflow")
-            self.record_result(test_name, True, "Skipped (workflow creation failed)")
-            return True
+            self.print_error("Could not create workflow")
+            self.record_result(test_name, False, "Workflow creation failed")
+            return False
 
         agent_result = self._create_workflow_agent(workflow_id)
         if not agent_result:
-            self.print_warning("Could not create workflow agent")
-            self.record_result(test_name, True, "Skipped (agent creation failed)")
-            return True
+            self.print_error("Could not create workflow agent")
+            self.record_result(test_name, False, "Agent creation failed")
+            return False
 
         agent_id, _ = agent_result
         self.print_header(f"Testing {test_name}")
@@ -909,6 +909,10 @@ This is test documentation for integration tests.
                         except json_module.JSONDecodeError:
                             pass
 
+            types = {event.get("type") for event in events}
+            if "error" in types or not {"workflow_run", "end"} <= types or not full_response:
+                self.record_result(test_name, False, "The workflow did not stream a complete answer")
+                return False
             self.print_success(f"Received {len(events)} events")
             if full_response:
                 self.print_success(f"Answer preview: {full_response[:100]}...")
@@ -930,15 +934,15 @@ This is test documentation for integration tests.
 
         workflow_id = self._create_workflow_with_agentic_node()
         if not workflow_id:
-            self.print_warning("Could not create workflow")
-            self.record_result(test_name, True, "Skipped (workflow creation failed)")
-            return True
+            self.print_error("Could not create workflow")
+            self.record_result(test_name, False, "Workflow creation failed")
+            return False
 
         agent_result = self._create_workflow_agent(workflow_id)
         if not agent_result:
-            self.print_warning("Could not create workflow agent")
-            self.record_result(test_name, True, "Skipped (agent creation failed)")
-            return True
+            self.print_error("Could not create workflow agent")
+            self.record_result(test_name, False, "Agent creation failed")
+            return False
 
         agent_id, _ = agent_result
         self.print_header(f"Testing {test_name}")
@@ -963,6 +967,9 @@ This is test documentation for integration tests.
 
             result = response.json()
             answer = result.get("answer", "")
+            if result.get("error") or not answer:
+                self.record_result(test_name, False, "The workflow did not return an answer")
+                return False
             self.print_success(f"Answer received: {answer[:100]}...")
             self.record_result(test_name, True, "Success")
             return True

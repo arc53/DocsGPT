@@ -376,19 +376,49 @@ class TestWorkerCap:
 
 @pytest.mark.unit
 class TestLabelsLookedUpOnce:
-    """Each source's connector and knowledge name come from one query each, not one per source."""
+    """Every source's connector and knowledge name come from one query, not one per source."""
 
-    def test_three_sources_cost_one_labels_and_one_names_query(self, _patch_llm_creator):
+    def test_three_sources_cost_one_query(self, _patch_llm_creator):
         embedder = _make_embedder()
         stores = {
             src: _make_store(embedder, [_make_doc(f"hit {src}", source=src)])
             for src in ("a", "b", "c")
         }
 
-        with patch("docsgpt.connectors.attribution.connector_labels", return_value={}) as labels, \
-                patch("docsgpt.connectors.attribution.source_names", return_value={"b": "test-1"}) as names:
+        with patch(
+            "docsgpt.connectors.attribution.connector_labels_and_names", return_value=({}, {"b": "test-1"}),
+        ) as lookup:
             docs = _run(_make_rag(), stores)
 
-        assert labels.call_count == 1 and names.call_count == 1
-        assert sorted(labels.call_args.args[0]) == ["a", "b", "c"]
+        assert lookup.call_count == 1
+        assert sorted(lookup.call_args.args[0]) == ["a", "b", "c"]
         assert [doc.get("source_name") for doc in docs] == [None, "test-1", None]
+
+    def test_the_lookup_runs_beside_the_searches(self, _patch_llm_creator):
+        """It needs only the source ids, so it starts before the searches and they don't wait for it."""
+        import threading
+
+        embedder = _make_embedder()
+        stores = {"a": _make_store(embedder, [_make_doc("hit a", source="a")])}
+        started, searched = threading.Event(), threading.Event()
+
+        def slow_lookup(ids):
+            started.set()
+            # The search finishes while the lookup is still running.
+            assert searched.wait(5)
+            return {}, {"a": "test-1"}
+
+        rag = _make_rag()
+        original = rag._fetch_all
+
+        def fetch_all(plans):
+            assert started.wait(5)
+            try:
+                return original(plans)
+            finally:
+                searched.set()
+
+        rag._fetch_all = fetch_all
+        with patch("docsgpt.connectors.attribution.connector_labels_and_names", side_effect=slow_lookup):
+            docs = _run(rag, stores)
+        assert [doc.get("source_name") for doc in docs] == ["test-1"]

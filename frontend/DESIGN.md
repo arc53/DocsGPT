@@ -30,7 +30,8 @@ escapeValue: false }`, or `/` renders as `&#x2F;`.
 
 ## Colour tokens
 
-Defined in `src/index.css` (`:root` for light, `.dark` for dark) and exposed
+Defined in `src/index.css` (`:root` for light, `.dark` for dark; the class
+`light` gives a part of a dark page the light values) and exposed
 through `@theme inline`, so `bg-`, `text-`, `border-`, `ring-`, `fill-` and
 `stroke-` all accept them, including opacity modifiers such as
 `bg-success/10`. One token class replaces a light + dark pair.
@@ -52,8 +53,9 @@ through `@theme inline`, so `bg-`, `text-`, `border-`, `ring-`, `fill-` and
 | `warning`, `warning-foreground`         | paused, pending review, degraded                                                                                                                             | `text-amber-*`, `text-yellow-*`, `text-orange-*`, `bg-amber-50/100` |
 | `info`, `info-foreground`               | running, informational                                                                                                                                       | `text-blue-*`, `bg-blue-50/100`                                     |
 | `sidebar`, `sidebar-accent`             | the navigation rail and its hover / current-row fill                                                                                                         |                                                                     |
-| `chart-1` to `chart-5`                  | data series only, never UI chrome (see below)                                                                                                                |                                                                     |
-| `answer-surface`                        | every panel under an answer: source cards, View more, the wiki path chip, the code-block and Mermaid headers (`CodeFrame`), the attachment chip, `CodePanel` |                                                                     |
+| `chart-1` to `chart-8`                  | data series only, never UI chrome (see below)                                                                                                                |                                                                     |
+| `chart-other`, `chart-quiet`            | the "Other" series; the bars beside the one that matters (see below)                                                                                         |                                                                     |
+| `answer-surface`                        | every panel under an answer: source cards, View more, the wiki path chip, the code-block headers (`CodeFrame`), the attachment chip, `CodePanel`             |                                                                     |
 
 The shadcn twins are aliases in `src/index.css`, not values of their own:
 `card-foreground`, `popover-foreground` and `accent-foreground` are
@@ -89,21 +91,45 @@ and its hover underline. `ring` and `secondary` keep the lighter #976af3.
 Chart colours are not a separate palette. `chart-1` to `chart-5` alias
 `primary`, `info`, `success`, `warning` and `destructive`, in that order,
 so the charts use the same colours as the rest of the app in both themes.
-A single series uses `chart-1`, the brand colour. When a series has a
+`chart-6`, `chart-7` and `chart-8` are shades of `chart-1`, `chart-3` and
+`chart-2`, for the sixth to eighth name.
+A single series uses `chart-1`, the brand colour. When one bar of it is the
+point, that bar keeps `chart-1` and the rest take `chart-quiet`, a pale
+purple. When a series has a
 meaning, use the token for that meaning, not the next one in order:
 failed tool calls use `destructive`, succeeded ones `success`, pending
 ones `warning`. A series that is neither good nor bad is `muted-foreground`,
 not a status hue: Neutral sentiment, a reply that Moved on and Answer status'
 "Said it didn't know" (declining when the docs have nothing is no failure). Series with no meaning (models, agents, sources) take
-`chart-1` to `chart-5` in order. When there are more than five, the four
-largest keep `chart-1` to `chart-4` and the rest are summed into one
-"Other" series in `chart-5`, so no colour repeats (`settings/foldSeries.ts`).
-`secondary` is never a chart colour. The knowledge graph is the one
-place Other is not `chart-5`: its entity types have no meaning to map, and
-half a graph often folds into Other, so red would read as "these failed".
-There the four largest types take `chart-1` to `chart-4` and Other is
-`muted-foreground` (`foldGraphTypes`, `readGraphPalette` in
-`components/graphViewUtils.ts`).
+`chart-1` to `chart-8` in order. When there are more than eight, the eight
+largest keep a colour and the rest are summed into one "Other" series, last,
+in `chart-other` (`settings/foldSeries.ts`): the grey of `muted-foreground`,
+never red, which would read as "these failed".
+`secondary` is never a chart colour. The knowledge graph gives only its four
+largest types a colour, `chart-1` to `chart-4`, because any two of its dots
+can meet and the shades are too close for that; the rest is the same grey
+(`foldGraphTypes`, `readGraphPalette` in `components/graphViewUtils.ts`).
+The trace waterfall colours its steps by kind with the same tokens, but not
+`chart-5`: red there is a failed step.
+
+Every bar chart is `settings/AnalyticsChart` (Admin usage through
+`admin/UsageChart`, for its short axis numbers), so they all look the same:
+
+- Square bars as wide as their slot allows, with a 2px gap between the parts
+  of a stack. The gap is cut out, so it is the colour of the surface. A part
+  up to 3px high and columns narrower than 4px have none.
+- Lines across only, 1px, `border` at 60%; the zero line is the full
+  `border`. At most six numbers on the axis, in the app font, 12px
+  `muted-foreground`, written with `formatCount`. Dates on the x axis stay
+  level and are thinned out; names (Tool usage) may turn first.
+- The highest column (the highest bar, side by side) has its number above it,
+  12px medium in `foreground`. No other bar has one.
+- The legend is under the title, on the left: 8px dots, `text-xs`
+  `muted-foreground`, each name a toggle for its series. One series has no
+  legend, the title names it.
+- The tooltip lists the whole column, on `popover` with a `border`: the
+  column's name, then a dot, the name and the value at the right for each
+  series that isn't zero. It stands beside the column, not on it.
 
 The status set is `success | warning | destructive | info`. `default` is the
 component's own base tone (brand on a Badge or Button, quiet on a Toast).
@@ -156,7 +182,7 @@ Patterns:
   lighter purple (#b89cf8) in dark. A pressed `IconButton` uses the same tint through
   `pressed`. Use `ToggleChip` for a choice in a wrapping row. That is for one thing
   switched on or off. Picking one value of several (a 7d / 30d / 90d range,
-  a schedule's frequency, a filter row) is a `ToggleGroup`, whose on item has
+  a schedule's weekday, a filter row) is a `ToggleGroup`, whose on item has
   the `outline` look with no hue (see ToggleGroup).
 - Row states: an open or selected list row is `bg-secondary` (ListRow and
   TableRow `selected`, CommandItem `checked`, Logs' open row); hover is
@@ -275,8 +301,8 @@ card, `ghost-destructive-on-accent` for an icon on a destructive row. No
 `text-link`, and no filled or `outline` Button on the tinted box: a purple
 or framed control there reads as a second surface stacked on the notice. A
 way past the problem that isn't a fix goes under the box, in its own row.
-Any other link that takes the colour of what it sits in (the Mermaid dark
-overlay) adds `tone="current"` too.
+Any other link that takes the colour of what it sits in adds
+`tone="current"` too.
 
 #### Which place: size, shape and order
 
@@ -467,6 +493,7 @@ One glyph per verb:
 | Stop a chat      | `Square`     | Delete something stored          | `Trash2`                          |
 | Save draft       | `Save`       | Remove from a row                | `X`                               |
 | Cancel a job     | `CircleX`    | Cancel a monitor                 | `CircleStop`                      |
+| Turn off         | `PowerOff`   |                                  |                                   |
 
 The list lives in code as `ACTIONS` (`ui/actions.tsx`): one entry per verb
 with its `icon`, its `look` (`main`, `secondary` or `quiet`), a `tint` of
@@ -674,11 +701,10 @@ Recipes by role:
 - Tiles are `filled`, `lg` (a folder tile `default`, see Folders), `interactive` only when a
   click navigates (a draft agent is not). The Add tool picker tiles are
   choices: `outline interactive lg` with `asChild` around a `<button>`.
-- Chart panels are `subtle lg` with fixed heights passed as layout; a chart
-  panel inside a modal is `outline` (the modal is already `bg-card`). On
-  Analytics and Insights every one is `settings/insights/ChartPanel` (title,
-  `actions`, `loading`, `error` with `onRetry`, `empty`; see PATTERNS.md ›
-  Monitoring pages).
+- Chart panels are `subtle lg`; a chart panel inside a modal is `outline`
+  (the modal is already `bg-card`). On Analytics, Insights and Admin usage
+  every one is `settings/insights/ChartPanel` (title, `actions`, `loading`,
+  `error` with `onRetry`, `empty`; see PATTERNS.md › Monitoring pages).
 - Form sections (the agent form's panels): see PATTERNS.md › Agent pages.
 - Row boxes inside a form or panel (a guardrail check, the schedule's
   timezone box) are `padding="sm"`, in the panel
@@ -769,11 +795,74 @@ family; never hand-build a `<pre>` in a Card. Text is `font-mono text-xs`
   Typography roles › Markdown), which draws a `CodeFrame`: the bordered frame
   with the language and copy button in a header (the `answer` or `muted`
   surface) over the highlighted source, which keeps its
-  lines (`white-space: pre`) and scrolls sideways inside the frame. The
-  Mermaid diagram uses the same `CodeFrame`.
+  lines (`white-space: pre`) and scrolls sideways inside the frame. A
+  Mermaid fence in an answer is drawn instead, without a frame (see Visuals).
+- **Mermaid drawings** get their look from `mermaidTheme`
+  (`components/mermaidTheme.ts`), which reads the theme tokens: Inter, soft
+  fills with a 1px line, the series colours in the order of the charts, on
+  `background`. A drawing can't set its own theme, font or CSS. A colour it
+  brings becomes the nearest series colour (red stays red, in our red) and the
+  text on it stays `foreground`. Its 14px text never gets smaller than 12px: a
+  wide drawing scrolls sideways. Saved files and the saved-diagram preview are
+  always the light look on white. After a Mermaid update, look at every kind:
+  the CSS in that file names Mermaid's own classes.
 
 Every copy button in the family is the icon-only `CopyButton` at `sm`, drawn
 by the component; never `showText` there.
+
+### Visuals (`components/VisualCard.tsx`)
+
+A visual the model draws (`show_visual`, `conversation/VisualView.tsx`) or a
+Mermaid diagram (`components/MermaidRenderer.tsx`) is part of the answer's
+text: no card, border, header or title of ours, and its text lines up with the
+answer's. `VisualCard` gives both the same place, buttons and large view. A
+visual's look comes from `docsgpt/visuals/frame_src/visual.css`, which gets our
+tokens; a diagram's from `mermaidTheme` (see Code blocks). A diagram that is
+shown as a file (the artifact panel) keeps that panel's frame.
+A drawing wider than its place shrinks until its 14px text is about 10px, if
+all of it fits then. Otherwise it stops at 12px and scrolls, and the side that
+has more fades, as at a visual's wide table. The scrolling box is then a named
+Tab stop for the arrow keys (in the large view always), with its focus ring
+outside the fade.
+
+- **Distance**: no margin above or below. A drawing keeps 8px free around it,
+  which with the text's own `my-2` is the 16px between the answer's parts.
+- **Buttons**: ⋯ and Expand in one bordered pill over the top right corner of
+  the visual (`top-1 right-2`: its end on the text's right edge, its middle on
+  the first line), on hover and on their own `focus-visible`, always on touch.
+  A slider's value stands in that corner, so the pill fades once the reader
+  presses in the visual or moves a slider. It comes back when the pointer goes
+  to the corner or enters the visual again, or after a press outside it (then
+  for at least 3 seconds, whatever the visual says of its sliders); while
+  it is gone a finger reaches what is under it. In a diagram's code view it
+  stands beside the copy button. The menu starts with the other view (Show as
+  table, or Show as code for a diagram), then the downloads.
+- **Expand in place** opens the same running frame or drawing over the page.
+  Below `lg` it is a bottom sheet (see Bottom sheets) as high as the drawing,
+  with the other view as an outline footer button and no X. A strip 44px high
+  across its top moves it, since a frame keeps the touches on it. From `lg` it
+  has a Modal's surface and motion, up to 1176px wide, with the other view and
+  the X in the title's row. The title is `text-xl font-semibold`, and there is
+  none when the drawing has its own: a chart, or a diagram with a title. It is
+  a native `<dialog>`, not a `Modal`: a frame that moves to a portal starts
+  again and loses its state. It takes the focus on itself and closes through
+  `collapse` in `VisualCard`, whatever asked for it.
+- **A diagram in the large view** grows up to twice its size while it fits,
+  and shrinks to fit the height by the same rule as the width in the answer.
+  One that is still taller scrolls, and the bottom edge fades until its end. A
+  wide one keeps the part in its middle when its place changes width. Its
+  labels are filled with the colour under them: `--diagram-ground`, `card` in
+  the large view and `background` in the answer.
+- **While it is written**: "Drawing a visual…" in the answer's waiting line. A
+  diagram appears when its fence is closed, never half drawn or as code. A
+  fence inside a list or a quote stays a code block.
+- **Slider**: only in a visual, `<input type="range">` with the label on its
+  left and the value on its right above a 4px track, `primary` up to the 16px
+  thumb. The app's own numbers stay fields.
+- **When something is wrong**: one muted `text-sm` line in plain words, Retry
+  or Show again beside it, then what the visual says as text and tables (a
+  diagram's code in its `CodeFrame`), then Details with the error. No Alert:
+  the answer itself is fine.
 
 ### SectionHeader (`ui/section-header.tsx`)
 
@@ -1222,7 +1311,9 @@ thumb in both themes (see Elevation).
 `TimePicker` picks a time of day as two `SelectTrigger`s, hours and minutes,
 with a `value`/`onChange` pair in 24-hour `"HH:MM"`. `minuteStep` sets the
 minute list's step (default 1), `ariaLabel` names the group and each select,
-and `showIcon={false}` drops the leading clock. Never a native
+and `showIcon={false}` drops the leading clock. `minutesOnly` keeps only the
+minutes select, after the ":", for a minute past every hour (the schedule
+form's Hourly). Never a native
 `<input type="time">`, which ignores dark mode.
 
 `Calendar` is react-day-picker styled with the theme tokens, its days `ghost`
@@ -1291,7 +1382,7 @@ and its className takes layout only (`shrink-0`, `self-start`, a margin).
 An item's tally is its `count` prop (see Counts).
 
 - **Width.** Pass `fill` when the group is the only control on its row, a
-  form field (a schedule's frequency and weekday, the connect wizard's
+  form field (a schedule's weekday, the connect wizard's
   sign-in method, keep/delete in Remove, a workflow panel's mode): the track
   is `w-full flex-nowrap` and each item `flex-1 min-w-0 px-1`, so the row
   ends where the field under it ends. Everywhere else (toolbars, header
@@ -1367,7 +1458,7 @@ track would only take room. A page keeps its track at any size.
 ### ToggleChip (`ui/toggle-chip.tsx`)
 
 A pressed chip in a wrapping "any of N" row (guardrail stages, PII entities,
-a custom model's capabilities, Mermaid's code view) is `ToggleChip`: Radix
+a custom model's capabilities) is `ToggleChip`: Radix
 Toggle, so it sets `aria-pressed`; the tint means on (`secondary`), off is
 `ghost-muted`, both pills. `size` `xs` (28px, the default, dense panels) or
 `sm` (32px, forms; a leading `Check` on the on chip). Never hand-build it as
@@ -1640,7 +1731,9 @@ Schedules and Pin on a draft), never on `ownership`,
 - An action the role doesn't allow is not rendered. A menu builds its
   options from `can()`, and a ⋯ with no options is not drawn; a footer or
   row left empty goes, with its `Separator`. Never a disabled Save or a
-  disabled menu item for a role.
+  disabled menu item for a role. One exception: the share dialog keeps its
+  Create, `disabled`, under the info note that says who may share, because
+  the rest of the dialog (the chat's links, Revoke) still works for its owner.
 - A control stays visible but `disabled` only when it shows state the caller
   should still see (a switch's on/off, a policy's value). Then the reason is
   on screen (an Alert or a FormField `hint`), never a bare grey control. A
@@ -2454,10 +2547,10 @@ side="right"`); compose SidePanel.
 
 #### Bottom sheets
 
-`SheetContent side="bottom" handle` and the mobile branch of `Modal` share
-`useBottomSheet`, `SheetHandle`, `bg-card`, 18px top corners
-(`rounded-t-2xl`), `shadow-lg` and no top border or X. `max-h-sheet`
-leaves 48px of tappable scrim below the top safe area. Use `pb-safe-0` for
+`SheetContent side="bottom" handle`, the mobile branch of `Modal` and the
+large view of a visual (`VisualCard`) share `useBottomSheet`, `SheetHandle`,
+`bg-card`, 18px top corners (`rounded-t-2xl`), `shadow-lg` and no top border
+or X. `max-h-sheet` leaves 48px of tappable scrim below the top safe area. Use `pb-safe-0` for
 a picker with its own spacing and `pb-safe` for a modal with a footer. Keep
 the safe-area calculations in `index.css`.
 
@@ -2467,6 +2560,9 @@ the safe-area calculations in `index.css`.
 - Set `longForm` on a Modal to open at the cap from the start. This applies
   to MCP servers, custom models, schedules, uploads, access token creation
   and the mapping step of agent import.
+- `fitContent` is for a drawing (`VisualCard`): one stop, as high as the
+  content, which the sheet follows as it grows. Zoomed in, a finger moves the
+  view and not the sheet.
 - Drag the header or handle. When two stops exist the 44px handle is a
   button that toggles them. The list scrolls normally. A downward pull
   starting at its top moves the sheet. A flick moves one stop. A slow
@@ -2482,9 +2578,9 @@ the safe-area calculations in `index.css`.
 Closing a bottom sheet resets iOS Safari's bottom bar. Safari 26 takes the bar's
 colour from a fixed element that appears on the bottom edge, so an open sheet
 turns it `bg-card`, and it never changes back when the sheet goes away or the
-page changes colour. `SheetContent side="bottom"` and `Modal`'s phone sheet
-mount `BottomTintReset` (`ui/bar-tint-reset.ts`), which shows a 6px
-`bg-background` strip on the edge for one painted frame after the sheet
+page changes colour. `SheetContent side="bottom"`, `Modal`'s phone sheet and
+`VisualCard`'s mount `BottomTintReset` (`ui/bar-tint-reset.ts`), which shows
+a 6px `bg-background` strip on the edge for one painted frame after the sheet
 unmounts, and Safari samples the page colour again. `useDarkTheme` calls
 `resetBottomTint()` and `resetTopTint()` (a 16px strip on the top edge) when the
 theme changes. Anything else fixed to the bottom edge that can go away (a
@@ -2513,6 +2609,8 @@ inside a clickable card.
 `menuWidth` sets the panel: `default` (at least 144px, growing with its
 labels), `sm` (128px), `lg` (192px) or `fixed` (160px). `open`/`onOpenChange` make it controlled.
 Where the ⋯ goes in its row: Button › Which place.
+`confirmed` shows a full-contrast tick in place of the dots after a menu action with nothing else to show for it
+(Copy link in the share dialog): the host sets it for 2 seconds with an `sr-only` polite line, as `CopyButton` does.
 
 **The rule is the menu's.** The destructive options at the end get one rule
 above the first of them (Revoke admin and Deactivate share one), drawn by
@@ -2751,7 +2849,8 @@ shows.
   `size="icon-sm"` IconButton (a 32 pill with a "Close" tooltip, like the
   Back beside it) at `top-2 right-2`, labelled `t('close')`; a side panel's
   is the same IconButton in `PanelHeader`'s title row, labelled
-  `t('sidePanel.close')`. Never hand-place another X.
+  `t('sidePanel.close')`, and `VisualCard`'s large view has one like Modal's in
+  its title row. Never hand-place another X.
 - **Disabled**: buttons (Button, Tabs) use
   `disabled:pointer-events-none disabled:opacity-50`, so the pointer passes
   through, and so do targets that act like one: the Dropzone and the Command,
@@ -2761,8 +2860,8 @@ shows.
   `pointer-events-none`, which would hide the cursor.
 - **Elevation**: cards have no shadow; fields and outline buttons
   `shadow-xs`; popovers, menus and select lists `shadow-md`; sheets
-  `shadow-lg`; modals (Modal and DialogContent) `shadow-modal`; toasts
-  `shadow-toast`. The one exception in `ui/` is the Switch thumb, `bg-white
+  `shadow-lg`; modals (Modal, DialogContent and a visual's large view)
+  `shadow-modal`; toasts `shadow-toast`. The one exception in `ui/` is the Switch thumb, `bg-white
 shadow-lg` in both themes: the knob is white on any track, and a white knob
   on a white card needs the lift to read as raised. The off track is
   `bg-input`. Outside `ui/` the only shadows are: the workflow
@@ -2787,8 +2886,7 @@ shadow-lg` in both themes: the knob is white on any track, and a white knob
 
 ## Inline styles
 
-Allowed without comment in `src/components/MermaidRenderer.tsx` and
-`src/agents/workflow/nodes/**` (third-party renderers and canvas
+Allowed without comment in `src/agents/workflow/nodes/**` (canvas
 positions). Elsewhere, prefer a CSS custom property
 (`style={{ '--progress': pct }}` with `w-(--progress)`), written as an object
 literal at the call site (`style={{ '--top': top } as CSSProperties}`): a
@@ -2808,10 +2906,9 @@ list stays reviewable.
 | `components/ui/calendar.tsx`                          | `shadcn/require-static-classes`          | The day button merges `defaultClassNames.day`, which react-day-picker returns from `getDefaultClassNames()` at runtime; no static form exists.                                                                                                                                                                                                                                                                                                                                                  |
 | `navigation/SidebarLevel.tsx`                         | `shadcn/no-arbitrary-values`             | The incoming sidebar panel casts a strong shadow off its left edge while it slides (`shadow-[-12px_0_24px_-6px_rgba(0,0,0,0.45)]`); no scale shadow is horizontal, and the container clips it once the panel comes to rest.                                                                                                                                                                                                                                                                     |
 | `components/MessageInput.tsx`                         | `shadcn/no-restyle`                      | The empty composer's send button is a grey circle (`bg-muted`, `dark:bg-accent`), not a faded brand one; no variant is neutral while disabled, and `secondary` is the brand-tinted pressed state.                                                                                                                                                                                                                                                                                               |
-| `lib/markdown.tsx`                                    | `shadcn/no-inline-styles`                | SyntaxHighlighter's `style` prop is its Prism theme object (`oneLight` / `vscDarkPlus`), picked by theme at runtime. It is not CSS, so no class or custom property can replace it. One disable, in `markdownCode`, which every markdown fence goes through.                                                                                                                                                                                                                                     |
+| `lib/markdown.tsx`                                    | `shadcn/no-inline-styles`                | SyntaxHighlighter's `style` prop is its Prism theme object (`oneLight` / `vscDarkPlus`), picked by theme at runtime. It is not CSS, so no class or custom property can replace it. One disable, in `CodeFence`, which every markdown fence goes through.                                                                                                                                                                                                                                         |
 | `agents/workflow/WorkflowPreview.tsx`                 | `shadcn/no-restyle`                      | The selected row has a ring. Only a failed step has a danger tint. Keep disabled nodes legible and use a named status glyph before the kind icon. |
 | `agents/schedules/ScheduleFormModal.tsx`              | `shadcn/no-restyle`                      | The schedule's name is the dialog's editable title: a `bare` Input with title type (`text-xl font-semibold`), so the dialog passes `hideTitle` (see Modal › Steps). One disable.                                                                                                                                                                                                                                                                                                                |
-| `components/MermaidRenderer.tsx`                      | `shadcn/no-restyle`                      | The zoom − / + buttons sit on the diagram's `bg-black/70` overlay, where ghost's accent hover paints a light square with dark text; they hover to `white/20` with white text instead, in both themes. Two disables.                                                                                                                                                                                                                                                                             |
 | `Navigation.tsx`, `conversation/ConversationTile.tsx` | `shadcn/no-restyle`                      | A sidebar row whose link has sibling buttons (an agent's pin, a conversation's menu and rename Save / Cancel) keeps its fill while the pointer is on a sibling or the menu is open (`group-hover:bg-sidebar-accent`, `bg-sidebar-accent`), and `pr-10` keeps the label clear of the buttons. ConversationTile's `cn(...)` needs a `/* eslint-disable */` … `/* eslint-enable */` pair.                                                                                                          |
 | `admin/Usage.tsx`                                     | `shadcn/no-restyle`                      | The Top users name is a `link inline` Button inside a table cell; it wraps like the cell's text (`font-normal whitespace-normal text-left`), and a user with no email on file keeps the id's mono type (`font-mono text-xs`). One disable.                                                                                                                                                                                                                                                      |
 | `conversation/ConversationBubble.tsx`                 | `shadcn/no-restyle`                      | A source card's URL row is a `link inline` around an `<a>`: foreground at rest, primary on hover, regular weight, truncating (`text-current font-normal hover:text-primary underline-offset-2 max-w-full justify-start`). One disable.                                                                                                                                                                                                                                                          |

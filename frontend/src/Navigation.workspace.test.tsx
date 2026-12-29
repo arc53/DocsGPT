@@ -13,7 +13,7 @@ vi.mock('./preferences/preferenceApi', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   getConversations: prefApi.getConversations,
 }));
-const client = vi.hoisted(() => ({ get: vi.fn() }));
+const client = vi.hoisted(() => ({ get: vi.fn(), delete: vi.fn() }));
 vi.mock('./api/client', async (importOriginal) => ({
   ...(await importOriginal<Record<string, unknown>>()),
   default: client,
@@ -94,6 +94,7 @@ beforeEach(() => {
   userService.getAgents.mockReset();
   prefApi.getConversations.mockReset();
   client.get.mockReset();
+  client.delete.mockReset();
 });
 
 afterEach(() => {
@@ -234,20 +235,22 @@ describe('delete all chats', () => {
 
   it('sends the workspace it names and refreshes the list', async () => {
     const store = makeStore('t1');
-    client.get.mockReturnValue(ok({ success: true }));
+    client.delete.mockReturnValue(ok({ success: true }));
     prefApi.getConversations.mockResolvedValue({ data: [], loading: false });
     await store.dispatch(deleteAllChats(null, 't1'));
-    expect(client.get).toHaveBeenCalledWith(
+    expect(client.delete).toHaveBeenCalledWith(
       '/api/delete_all_conversations',
       null,
+      undefined,
       { [WORKSPACE_HEADER]: 't1' },
     );
+    expect(client.get).not.toHaveBeenCalled();
     expect(prefApi.getConversations).toHaveBeenCalledTimes(1);
   });
 
   it('a refusal throws, for the dialog to show', async () => {
     const store = makeStore('t1');
-    client.get.mockReturnValue(
+    client.delete.mockReturnValue(
       Promise.resolve(new Response('{}', { status: 500 })),
     );
     await expect(store.dispatch(deleteAllChats(null, 't1'))).rejects.toThrow();

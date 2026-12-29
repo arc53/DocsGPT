@@ -125,6 +125,17 @@ describe('CustomModels', () => {
     enabled: true,
   };
 
+  it('labels a hosted alias on its settings card, even if the endpoint is hidden', async () => {
+    listCustomModels.mockResolvedValue([
+      { ...MODEL, base_url: undefined, hosted_docsgpt: true },
+    ]);
+    await render();
+    expect(container.textContent).toContain(
+      'conversation.models.hostedDocsGPT',
+    );
+    expect(container.textContent).toContain(MODEL.display_name);
+  });
+
   const openDelete = async () => {
     listCustomModels.mockResolvedValue([MODEL]);
     await render();

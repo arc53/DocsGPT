@@ -694,6 +694,7 @@ def _make_fake_mcp_tool_class(
     tools: list[str] | None = None,
     discovery_raises: Exception | None = None,
     authorization_url: str | None = "https://idp.example.com/authorize?state=xyz",
+    hint: str | None = None,
 ):
     """Build a class that stands in for ``MCPTool`` in mcp_oauth.
 
@@ -718,6 +719,8 @@ def _make_fake_mcp_tool_class(
     resolved_tools = list(tools) if tools is not None else ["tool_a", "tool_b"]
 
     class _FakeMCPTool:
+        connection_hint = hint
+
         def __init__(self, tool_config: dict, user_id: str | None = None):
             self._client = None
             self._tool_config = tool_config
@@ -861,6 +864,23 @@ class TestMcpOauthPublishes:
         ]
         failed = publishes.calls[-1][2]
         assert "oauth user cancelled" in failed["error"]
+        assert "hint" not in failed
+
+    def test_a_connection_failure_carries_the_tools_hint(
+        self, monkeypatch, publishes, _task_self_with_request_id
+    ):
+        """The form learns why a sign-in server failed from this event only."""
+        from docsgpt import worker
+
+        _patch_mcp_tool(
+            monkeypatch,
+            _make_fake_mcp_tool_class(
+                discovery_raises=RuntimeError("HTTP 501"), hint="try_sse_transport"
+            ),
+        )
+        worker.mcp_oauth(_task_self_with_request_id, {}, user_id="zoe")
+        assert publishes.types()[-1] == "mcp.oauth.failed"
+        assert publishes.calls[-1][2]["hint"] == "try_sse_transport"
 
     def test_skips_publishes_when_user_id_missing(
         self, monkeypatch, publishes, _task_self_with_request_id

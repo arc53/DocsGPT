@@ -1,3 +1,4 @@
+import type { QuestionAction } from '../questionCall';
 import type { McpCallToolResult } from '../../api/services/mcpAppsService';
 
 export type ToolCallsType = {
@@ -10,24 +11,27 @@ export type ToolCallsType = {
   sent_arguments?: Record<string, any>;
   result?: Record<string, any>;
   error?: string;
+  /** The saved pause deadline, in UTC. Older streams may omit it. */
+  expires_at?: string;
   /** Set on a refused call (``tool_not_allowed``, ``connection_required``). */
   error_type?: string;
   /**
-   * Client only: the user's decision on an approval, held until every other
-   * approval in the same turn is decided, since one resume settles them all.
+   * Client only: each approval or answer waits for the rest of its turn.
+   * One resume settles all of the cards together.
    */
-  local_decision?: {
-    decision: 'approved' | 'denied';
-    comment?: string;
-    /** Sent with the turn's other decisions; the request is still open. */
-    sent?: boolean;
-    /**
-     * Approve, don't ask again: the device learns the command once the
-     * server has taken the approval, not on the click, so an undone or
-     * refused one leaves nothing behind.
-     */
-    sticky?: boolean;
-  };
+  local_decision?:
+    | { decision: 'answered'; action: QuestionAction; sent?: boolean }
+    | {
+        decision: 'approved' | 'denied';
+        comment?: string;
+        /** Sent with the turn's other decisions; the request is still open. */
+        sent?: boolean;
+        /**
+         * Approve, don't ask again: the device learns the command once it
+         * completes, so an undone or refused one leaves nothing behind.
+         */
+        sticky?: boolean;
+      };
   /**
    * A call its turn waited on that never ran: the user started a new message
    * instead of answering it, or the request expired. Its status is ``denied``.
@@ -117,16 +121,25 @@ export type ToolCallsType = {
     tool_id: string;
     result?: McpCallToolResult;
   };
+  /** The visual a completed call drew; its page is read by this id. */
+  visual?: { id: string; title: string };
+  /**
+   * What a finished ``run_code`` call read, printed and failed with. Absent
+   * on calls saved before it existed and when a guardrail held the output.
+   */
+  run?: { files: string[]; output: string; error?: string };
 };
 
 /** The arguments to show for a call: what it sends, not what the model asked. */
 export const shownArguments = (toolCall: ToolCallsType): Record<string, any> =>
   toolCall.sent_arguments ?? toolCall.arguments ?? {};
 
-/** The script a ``run_tool_script`` call ran, to show as code instead of JSON. */
+const CODE_TOOLS = new Set(['run_tool_script', 'code_executor']);
+
+/** The code a call ran, to show as code instead of JSON. */
 export const scriptCode = (toolCall: ToolCallsType): string | null => {
-  const code = toolCall.arguments?.code;
-  return toolCall.tool_name === 'run_tool_script' && typeof code === 'string'
+  const code = shownArguments(toolCall).code;
+  return CODE_TOOLS.has(toolCall.tool_name) && typeof code === 'string'
     ? code
     : null;
 };
