@@ -75,9 +75,12 @@ def _header_text(line: str) -> str:
 
 
 # A link's target up to its closing parenthesis: an address that may hold pairs of
-# parentheses, and an optional title. Anything else ends at the first ")".
+# parentheses, and an optional title. Escaped ones do not count. Anything else
+# ends at the first ")".
+_ADDRESS = r"(?:[^\s()\\]|\\\S)*"
 _LINK_TARGET = (
-    r"(?:[^\s()]*(?:\([^\s()]*\)[^\s()]*)*(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*\)"
+    rf"(?:[ \t]*(?![ \t]){_ADDRESS}(?:\({_ADDRESS}\){_ADDRESS})*"
+    r"(?:[ \t]+(?:\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'|\((?:[^()\\\n]|\\.)*\)))?[ \t]*\)"
     r"|[^)\n]*\))"
 )
 _LINK = re.compile(r"\[(.*?)\]\(" + _LINK_TARGET)
