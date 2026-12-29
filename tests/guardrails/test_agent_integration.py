@@ -493,7 +493,7 @@ class TestRetrievalRedactionOnSearchTools:
         monkeypatch.setattr(te_mod, "_record_proposed", lambda *a, **kw: False)
         monkeypatch.setattr(te_mod, "_mark_executed", lambda *a, **kw: None)
         monkeypatch.setattr(te_mod, "_mark_failed", lambda *a, **kw: None)
-        monkeypatch.setattr(internal_search, "sources_have_directory_structure", lambda source: False)
+        monkeypatch.setattr(internal_search, "sources_have_directory_structure", lambda source, user_id=None: False)
         monkeypatch.setattr(internal_search.InternalSearchTool, "_get_retriever",
                             lambda self: Mock(search=Mock(return_value=[dict(h) for h in hits])))
         params = {**agent_base_params, "agent_config": {"guardrails": REDACT_RETRIEVAL}, **extra}

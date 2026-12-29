@@ -106,7 +106,7 @@ class TestSourcesHaveDirectoryStructureDb:
         )
         with _patch_db(pg_conn):
             got = sources_have_directory_structure(
-                {"active_docs": str(src["id"])}
+                {"active_docs": str(src["id"])}, user_id="u"
             )
         assert got is True
 
@@ -121,7 +121,41 @@ class TestSourcesHaveDirectoryStructureDb:
         src = SourcesRepository(pg_conn).create("s", user_id="u")
         with _patch_db(pg_conn):
             got = sources_have_directory_structure(
-                {"active_docs": str(src["id"])}
+                {"active_docs": str(src["id"])}, user_id="u"
+            )
+        assert got is False
+
+    def test_false_when_missing_owner_context(self, pg_conn):
+        from docsgpt.agents.tools.internal_search import (
+            sources_have_directory_structure,
+        )
+        from docsgpt.storage.db.repositories.sources import (
+            SourcesRepository,
+        )
+
+        src = SourcesRepository(pg_conn).create(
+            "s", user_id="u",
+            directory_structure={"a.txt": {"type": "file", "size_bytes": 5}},
+        )
+        with _patch_db(pg_conn):
+            assert sources_have_directory_structure({"active_docs": str(src["id"])}) is False
+            assert sources_have_directory_structure({"active_docs": str(src["id"])}, user_id=None) is False
+
+    def test_false_when_uuid_owner_mismatch(self, pg_conn):
+        from docsgpt.agents.tools.internal_search import (
+            sources_have_directory_structure,
+        )
+        from docsgpt.storage.db.repositories.sources import (
+            SourcesRepository,
+        )
+
+        src = SourcesRepository(pg_conn).create(
+            "s", user_id="owner-a",
+            directory_structure={"a.txt": {"type": "file", "size_bytes": 5}},
+        )
+        with _patch_db(pg_conn):
+            got = sources_have_directory_structure(
+                {"active_docs": str(src["id"])}, user_id="owner-b"
             )
         assert got is False
 
@@ -140,6 +174,49 @@ class TestSourcesHaveDirectoryStructureDb:
         )
         with _patch_db(pg_conn):
             got = sources_have_directory_structure(
-                {"active_docs": "507f1f77bcf86cd799439011"}
+                {"active_docs": "507f1f77bcf86cd799439011"}, user_id="u"
             )
         assert got is True
+
+    def test_false_when_legacy_id_owner_mismatch(self, pg_conn):
+        from docsgpt.agents.tools.internal_search import (
+            sources_have_directory_structure,
+        )
+        from docsgpt.storage.db.repositories.sources import (
+            SourcesRepository,
+        )
+
+        SourcesRepository(pg_conn).create(
+            "s", user_id="owner-a",
+            legacy_mongo_id="507f1f77bcf86cd799439012",
+            directory_structure={"x.txt": {"type": "file", "size_bytes": 5}},
+        )
+        with _patch_db(pg_conn):
+            got = sources_have_directory_structure(
+                {"active_docs": "507f1f77bcf86cd799439012"}, user_id="owner-b"
+            )
+        assert got is False
+
+    def test_add_internal_search_tool_owner_precedence(self, monkeypatch):
+        from docsgpt.agents.tools import internal_search
+
+        seen_user_ids = []
+
+        def fake_has_dir(source, user_id=None):
+            seen_user_ids.append(user_id)
+            return False
+
+        monkeypatch.setattr(internal_search, "sources_have_directory_structure", fake_has_dir)
+
+        base_config = {
+            "source": {"active_docs": ["src-1"]},
+            "decoded_token": {"sub": "token-user"},
+        }
+        internal_search.add_internal_search_tool({}, dict(base_config))
+        internal_search.add_internal_search_tool({}, {**base_config, "model_user_id": "model-user"})
+        internal_search.add_internal_search_tool(
+            {},
+            {**base_config, "model_user_id": "model-user", "source_owner_id": "source-owner"},
+        )
+
+        assert seen_user_ids == ["token-user", "model-user", "source-owner"]

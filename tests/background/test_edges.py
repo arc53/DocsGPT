@@ -254,7 +254,7 @@ class TestCeleryRunnerEdges:
         # (``retrieval_screen``). The built-in search tools are no user tool row, so a worker finds none to run.
         from docsgpt.agents.tools import graph_search, internal_search
 
-        monkeypatch.setattr(internal_search, "sources_have_directory_structure", lambda source: False)
+        monkeypatch.setattr(internal_search, "sources_have_directory_structure", lambda source, user_id=None: False)
         tools = {}
         if tool_name == "internal_search":
             internal_search.add_internal_search_tool(tools, {"source": {"active_docs": ["src-1"]}, "chunks": 3})

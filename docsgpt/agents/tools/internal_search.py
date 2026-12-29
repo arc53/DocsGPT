@@ -1275,7 +1275,7 @@ def sources_have_directory_structure(
 ) -> bool:
     """Check if any of the active sources have a ``directory_structure`` row."""
     active_docs = source.get("active_docs", [])
-    if not active_docs:
+    if not active_docs or not user_id:
         return False
 
     try:
@@ -1286,32 +1286,27 @@ def sources_have_directory_structure(
         if isinstance(active_docs, str):
             active_docs = [active_docs]
 
-        user_filter = " AND user_id = :user_id" if user_id is not None else ""
+        owner_id = str(user_id)
 
         with db_readonly() as conn:
             for doc_id in active_docs:
                 try:
                     value = str(doc_id)
-                    params: Dict[str, str] = {}
-                    if user_id is not None:
-                        params["user_id"] = str(user_id)
                     if len(value) == 36 and "-" in value:
-                        params["id"] = value
                         row = conn.execute(
                             _text(
                                 "SELECT directory_structure FROM sources "
-                                f"WHERE id = CAST(:id AS uuid){user_filter}"
+                                "WHERE id = CAST(:id AS uuid) AND user_id = :user_id"
                             ),
-                            params,
+                            {"id": value, "user_id": owner_id},
                         ).fetchone()
                     else:
-                        params["lid"] = value
                         row = conn.execute(
                             _text(
                                 "SELECT directory_structure FROM sources "
-                                f"WHERE legacy_mongo_id = :lid{user_filter}"
+                                "WHERE legacy_mongo_id = :lid AND user_id = :user_id"
                             ),
-                            params,
+                            {"lid": value, "user_id": owner_id},
                         ).fetchone()
                     if row is not None and row[0]:
                         return True
@@ -1335,12 +1330,12 @@ def add_internal_search_tool(tools_dict: Dict, retriever_config: Dict) -> None:
         return
 
     decoded_token = retriever_config.get("decoded_token") or {}
-    user_id = retriever_config.get("source_owner_id") or decoded_token.get("sub")
-    has_dir = (
-        sources_have_directory_structure(source, user_id=user_id)
-        if user_id
-        else sources_have_directory_structure(source)
+    user_id = (
+        retriever_config.get("source_owner_id")
+        or retriever_config.get("model_user_id")
+        or decoded_token.get("sub")
     )
+    has_dir = sources_have_directory_structure(source, user_id=user_id)
     internal_entry = build_internal_tool_entry(has_directory_structure=has_dir)
     # The executor resolves a tool row by ``id``; the internal tool is synthetic
     # (no DB row), so stamp its sentinel id or _get_or_load_tool drops it with

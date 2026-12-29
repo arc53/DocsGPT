@@ -288,7 +288,7 @@ def documents(monkeypatch) -> List[Dict[str, Any]]:
         "docsgpt.retriever.retriever_creator.RetrieverCreator.create_retriever", lambda *_args, **_kwargs: retriever
     )
     monkeypatch.setattr(internal_search.InternalSearchTool, "_get_retriever", lambda self: retriever)
-    monkeypatch.setattr(internal_search, "sources_have_directory_structure", lambda _source: False)
+    monkeypatch.setattr(internal_search, "sources_have_directory_structure", lambda _source, user_id=None: False)
     monkeypatch.setattr(WorkflowEngine, "_node_source_ids", lambda self, config: ["src-1"] if config.sources else [])
     return found
 
