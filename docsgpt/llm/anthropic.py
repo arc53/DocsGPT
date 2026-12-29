@@ -8,7 +8,7 @@ from anthropic import Anthropic, DefaultHttpxClient, transform_schema
 from docsgpt.core.settings import settings
 from docsgpt.llm.base import BaseLLM, optional_int
 from docsgpt.llm.credential_scope import ANTHROPIC_DEFAULT_BASE_URL, check_credential_scope, endpoint_origin
-from docsgpt.llm.deadlines import provider_event
+from docsgpt.llm.deadlines import call_started, provider_event
 from docsgpt.llm.tool_images import tool_result
 from docsgpt.storage.storage_creator import StorageCreator
 
@@ -730,8 +730,9 @@ class AnthropicLLM(BaseLLM):
 
         Yields:
             ``str`` for text deltas, ``{"type": "thought", ...}`` for
-            extended-thinking deltas, and ``{"type": "tool_use", ...}`` once
-            per completed tool call. Tool-call JSON is buffered here and
+            extended-thinking deltas, ``call_started`` when an announced tool's
+            call begins, and ``{"type": "tool_use", ...}`` once per completed
+            tool call. Tool-call JSON is buffered here and
             emitted whole, so the handler yields index-less (complete)
             ``ToolCall``s that ``handle_streaming`` keeps intact.
         """
@@ -749,6 +750,7 @@ class AnthropicLLM(BaseLLM):
 
         # Partial ``tool_use`` blocks, keyed by content-block index.
         tool_blocks: Dict[Any, Dict[str, str]] = {}
+        calls_begun = 0
         try:
             for event in response:
                 provider_event()
@@ -767,6 +769,9 @@ class AnthropicLLM(BaseLLM):
                             "name": getattr(block, "name", "") or "",
                             "json": "",
                         }
+                        if block.name in self._announced_tools:
+                            yield call_started(block.name, calls_begun)
+                        calls_begun += 1
 
                 elif event_type == "content_block_delta":
                     delta = getattr(event, "delta", None)
@@ -791,10 +796,9 @@ class AnthropicLLM(BaseLLM):
                             "type": "tool_use",
                             "id": pending["id"],
                             "name": pending["name"],
-                            # A tool with no arguments produces no
-                            # input_json_delta at all; "" would blow up the
-                            # executor's json.loads.
-                            "arguments": pending["json"] or "{}",
+                            # Empty for a tool without parameters, and for a
+                            # call cut off before its first argument.
+                            "arguments": pending["json"],
                         }
 
                 elif event_type == "message_delta":

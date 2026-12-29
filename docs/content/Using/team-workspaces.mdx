@@ -453,7 +453,7 @@ Team chats are private to the person who started them. An operator can let a tea
 With the setting on:
 
 - The team page's **⋯** menu has **Export chats** for its Owner and Admins. It downloads one NDJSON file, `docsgpt-<team>-chats-<date>.ndjson`, with every chat started in that team workspace, including chats of people who have since left and chats through the team's agents from outside (API key, widget, public link).
-- Each chat keeps its name, who started it, its agent, and each message's prompt and answer, time, model, source titles, tool names, attachment file names and feedback.
+- Each chat keeps its name, who started it, its agent, and each message's prompt and answer (with a chart or other visual in it as text and tables), time, model, source titles, tool names, attachment file names and feedback.
 - The file never holds personal chats, other teams' chats, tool arguments or results, reasoning, or attachment contents.
 - The line under the composer names only the team, without "Only you can see this chat".
 - Each export is recorded in the [audit log](/Deploying/Access-Control#audit-log) as `team.chats_exported`, with how many chats and people it covered.
