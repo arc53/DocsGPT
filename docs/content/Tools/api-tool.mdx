@@ -79,6 +79,7 @@ When you configure a new API action, you'll fill in the following fields:
 -   **`Description`:** This is a **critical field**. Provide a clear and concise description of what the API action does, what kind of input it expects (implicitly), and what kind of output it provides. The LLM uses this description to understand when and how to use this action.
 -   **`URL`:** The full endpoint URL for the API request.
 -   **`HTTP Method`:** Select the HTTP method from the dropdown.
+-   **`Maximum result tokens`:** How much of this action's response may reach the model at once. Leave it empty to use the global limit, `TOOL_RESULT_MAX_TOKENS`. See [Large tool results](/Tools/large-toolsets#large-tool-results).
 -   **`Headers`:** You can add custom HTTP headers as key-value pairs (Name, Value). Indicate if the value should be `Filled by LLM` or is static. If filled by LLM, provide a `Description` for the LLM.
 
 -   **`Query Parameters`:** For `GET` requests or when parameters are sent in the URL.
@@ -181,7 +182,7 @@ The schema is not sent to the model with the tool. [Tool search](/Tools/large-to
 - The API Tool makes one request and waits for the whole response. It doesn't hold a streaming connection open (server-sent events or WebSockets), and it calls only `http` and `https` URLs.
 - The API Tool parses a successful response as JSON only when its `Content-Type` is `application/json`. Any other one reaches the model as text, so a binary response such as an image or a PDF is not saved as a file or an artifact.
 - The API Tool reads at most `API_TOOL_MAX_RESPONSE_BYTES` (8,000,000 bytes) of a response, counted after decompression. An action whose response is larger fails with an error; the body of an error response is cut at that size instead.
-- An API Tool response over `TOOL_RESULT_MAX_TOKENS` (20,000 tokens) doesn't reach the model whole; it is handled as any [large tool result](/Tools/large-toolsets#large-tool-results) is.
+- An API Tool response over the action's **Maximum result tokens**, or over `TOOL_RESULT_MAX_TOKENS` (20,000 tokens) when that field is empty, doesn't reach the model whole; it is handled as any [large tool result](/Tools/large-toolsets#large-tool-results) is.
 - A multipart request body from the API Tool carries form fields only; the API Tool can't upload a file.
 - **Import Spec** reads OpenAPI 3.x and Swagger 2.0 files of up to 10 MB (`PARSE_SPEC_MAX_BYTES`). Other versions and larger files are refused.
 - **Import Spec** resolves only references inside the spec file, not references to other files or URLs.
