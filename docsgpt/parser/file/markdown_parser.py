@@ -58,41 +58,64 @@ def _header_text(line: str) -> str:
 
 
 def _strip_comments(text: str) -> str:
-    """Remove complete comments before their contents can open fences or headings.
+    """Remove complete prose comments while preserving fenced examples.
 
-    Args:
-        text: Markdown source.
-
-    Returns:
-        The source with literal comments in fenced examples left intact.
-        Each search resumes after the last closer. If no closer remains,
-        the entire unmatched suffix is literal and needs no further searches.
+    Track fences on retained logical lines: a removed comment can join
+    physical lines or expose an opening fence. Searches only move forward;
+    an unmatched opener leaves the remaining suffix unchanged.
     """
     if "<!--" not in text:
         return text
 
     out: List[str] = []
+    retained: List[str] = []
     open_fence: Optional[str] = None
-    end = 0
-    keep_from = 0
-    for line in text.splitlines(keepends=True):
-        start, end = end, end + len(line)
-        if start >= keep_from:
-            was_fenced = open_fence is not None
-            open_fence = MarkdownParser._next_fence_state(line.rstrip("\r\n"), open_fence)
-            if was_fenced or open_fence is not None:
-                continue
+    pos = 0
+    while pos < len(text):
+        newline = text.find("\n", pos)
+        end = len(text) if newline == -1 else newline + 1
 
-        opener = text.find("<!--", max(start, keep_from), end)
-        while opener != -1:
+        if open_fence is not None:
+            line = text[pos:end]
+            out.append(line)
+            open_fence = MarkdownParser._next_fence_state(line.rstrip("\r\n"), open_fence)
+            pos = end
+            continue
+
+        while pos < end:
+            # Preserve an opening fence verbatim, even if a preceding
+            # comment exposed it. The bounded prefix avoids rescanning
+            # long lines containing many adjacent comments.
+            prefix = text[pos:min(pos + 6, end)].lstrip(" ")
+            if not retained and prefix.startswith(("```", "~~~")):
+                line = text[pos:end]
+                if MarkdownParser._next_fence_state(line.rstrip("\r\n"), None):
+                    retained.append(line)
+                    pos = end
+                    break
+
+            opener = text.find("<!--", pos, end)
+            if opener == -1:
+                retained.append(text[pos:end])
+                pos = end
+                break
             closer = text.find("-->", opener + 4)
             if closer == -1:
-                return "".join(out) + text[keep_from:]
-            out.append(text[keep_from:opener])
-            keep_from = closer + 3
-            opener = text.find("<!--", keep_from, end)
-    out.append(text[keep_from:])
-    return "".join(out)
+                return "".join(out + retained) + text[pos:]
+            if opener > pos:
+                retained.append(text[pos:opener])
+            pos = closer + 3
+
+        # A multiline comment consumed the newline; the retained prefix
+        # and the suffix after the comment belong to the same logical line.
+        if pos > end:
+            continue
+        line = "".join(retained)
+        out.append(line)
+        open_fence = MarkdownParser._next_fence_state(line.rstrip("\r\n"), None)
+        retained.clear()
+
+    return "".join(out + retained)
 
 
 def _strip_svg_tags(text: str) -> str:

@@ -342,3 +342,42 @@ def test_markdown_strips_svg_spanning_chunk_boundary() -> None:
     assert "<path" not in joined
     assert "Label" in joined
     assert "after" in joined
+
+
+@pytest.mark.parametrize(
+    ("source_opening", "expected_opening", "closing"),
+    [
+        ("<!-- gone -->```html", "```html", "```"),
+        ("<!-- gone\n note -->~~~html", "~~~html", "~~~"),
+        ("<!-- a --><!-- b -->```html", "```html", "```"),
+        ("  <!-- gone -->```html", "  ```html", "```"),
+        ("``<!-- gone -->`html", "```html", "```"),
+        ("``<!-- gone\n note -->`html", "```html", "```"),
+        (
+            "<!-- gone -->```html <!-- info -->",
+            "```html <!-- info -->",
+            "```",
+        ),
+    ],
+)
+def test_markdown_preserves_comments_in_exposed_fences(
+    source_opening: str, expected_opening: str, closing: str
+) -> None:
+    content = (
+        f"{source_opening}\n<!-- literal -->\n{closing}\n"
+        "<!-- outside -->\n# Visible\nbody"
+    )
+    assert MarkdownParser().markdown_to_sections(content) == (
+        [
+            (None, f"{expected_opening}\n<!-- literal -->\n{closing}\n\n"),
+            ("Visible", "body\n"),
+        ],
+        [[], ["Visible"]],
+    )
+
+
+def test_markdown_preserves_unmatched_comment_inside_exposed_fence() -> None:
+    content = "<!-- gone -->```html\n<!-- literal\n```\n<!-- outside -->\n"
+    assert MarkdownParser().markdown_to_tups(content) == [
+        (None, "```html\n<!-- literal\n```")
+    ]
