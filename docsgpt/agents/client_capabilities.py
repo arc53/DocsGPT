@@ -7,6 +7,8 @@ is ignored, so an older server takes a newer client's list as it is.
 
 * ``forms``: the client draws clarifying-question forms and resumes the turn
   with the answer, so a chat turn gets ``ask_user`` (as question cards).
+* ``visuals``: the client shows the pages ``show_visual`` makes, so a chat
+  turn gets that tool where the instance has visuals on.
 
 A new value (``mermaid``, say) is added to :data:`KNOWN_CAPABILITIES` here
 and read where the turn's tools are chosen.
@@ -19,8 +21,11 @@ from typing import Any, FrozenSet
 #: The client draws clarifying questions as forms (``ask_user``).
 FORMS = "forms"
 
+#: The client shows visuals (``show_visual``).
+VISUALS = "visuals"
+
 #: Every value the server reads; the rest are dropped.
-KNOWN_CAPABILITIES: FrozenSet[str] = frozenset({FORMS})
+KNOWN_CAPABILITIES: FrozenSet[str] = frozenset({FORMS, VISUALS})
 
 #: Entries of the list read; a longer list is read only this far.
 MAX_CAPABILITIES = 16

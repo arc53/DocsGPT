@@ -1,0 +1,89 @@
+name: Visuals in the browsers
+
+# A visual is a page that a model wrote. These tests try in three browsers that
+# the frame around it holds. The other browser tests in tests/e2e need Postgres,
+# Redis and a worker, and don't run in CI.
+
+on:
+  pull_request:
+    paths:
+      - 'docsgpt/visuals/**'
+      - 'docsgpt/api/visual.py'
+      # What the frame's headers pass through.
+      - 'docsgpt/app.py'
+      - 'docsgpt/asgi.py'
+      - 'frontend/src/conversation/visual*.ts'
+      # Where the frame is loaded from, and its colours.
+      - 'frontend/src/api/client.ts'
+      - 'frontend/src/api/endpoints.ts'
+      - 'frontend/src/index.css'
+      - 'tests/e2e/visuals/**'
+      - 'tests/e2e/playwright.visuals.config.ts'
+      - 'tests/e2e/package.json'
+      # The version of the browsers.
+      - 'tests/e2e/package-lock.json'
+      - '.github/workflows/visuals.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'docsgpt/visuals/**'
+      - 'docsgpt/api/visual.py'
+      # What the frame's headers pass through.
+      - 'docsgpt/app.py'
+      - 'docsgpt/asgi.py'
+      - 'frontend/src/conversation/visual*.ts'
+      # Where the frame is loaded from, and its colours.
+      - 'frontend/src/api/client.ts'
+      - 'frontend/src/api/endpoints.ts'
+      - 'frontend/src/index.css'
+      - 'tests/e2e/visuals/**'
+      - 'tests/e2e/playwright.visuals.config.ts'
+      - 'tests/e2e/package.json'
+      # The version of the browsers.
+      - 'tests/e2e/package-lock.json'
+      - '.github/workflows/visuals.yml'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: visuals-${{ github.event_name }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  browsers:
+    name: Chromium, Firefox and WebKit
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: astral-sh/setup-uv@68559e99cc807c1eb7e9238fd43a15bba460eec2 # v10.3.3
+        with:
+          enable-cache: true
+          cache-dependency-glob: uv.lock
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: |
+            frontend/package-lock.json
+            tests/e2e/package-lock.json
+
+      - name: Install dependencies
+        run: |
+          uv sync --frozen --no-dev
+          npm ci --prefix frontend
+          npm ci --prefix tests/e2e
+
+      - name: Install the browsers
+        working-directory: tests/e2e
+        run: npx playwright install --with-deps chromium firefox webkit
+
+      - name: Test
+        working-directory: tests/e2e
+        run: npm run e2e:visuals

@@ -1,0 +1,532 @@
+/* The style of every visual: plain elements look like the app, and a few classes the model is told about (.grid, .card,
+   .stat, .steps). The app sends the theme's values as variables on :root. A saved visual gets this file each
+   time it is shown, so never rename or remove a class. */
+
+/* ---------- The page is part of the answer: it can't change its ground, its text colour or its outer space. Both
+   colours are fixed, because fixing one alone can hide the text. The app pulls the frame out by the padding, so text
+   lines up with the answer. */
+html,
+body {
+  background: transparent !important;
+  color: var(--foreground) !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  min-height: 0 !important;
+  max-width: none !important;
+}
+html {
+  padding: 8px !important;
+  font: 400 16px/1.5 var(--font-sans);
+  -webkit-text-size-adjust: 100%;
+  overflow-wrap: break-word;
+}
+body {
+  display: flow-root;
+}
+
+/* ---------- Text. :where keeps these rules weaker than anything the visual writes. */
+:where(*, ::before, ::after) {
+  box-sizing: border-box;
+}
+:where(h1, h2, h3, h4) {
+  margin: 16px 0 8px;
+  font-weight: 600;
+  line-height: 1.4;
+  text-wrap: balance;
+}
+:where(h1) {
+  font-size: 20px;
+}
+:where(h2) {
+  font-size: 18px;
+}
+:where(h3, h4) {
+  font-size: 16px;
+}
+:where(p, ul, ol, figure, table, details) {
+  margin: 0 0 12px;
+}
+/* The scripts of the page don't count as its first and last part. "body >" is inside the brackets because Safari would
+   otherwise count the siblings of every element, which takes many seconds in a long table. */
+:where(:nth-child(1 of body > :not(script, style))) {
+  margin-top: 0;
+}
+:nth-last-child(1 of body > :not(script, style)) {
+  margin-bottom: 0;
+}
+:where(ul, ol) {
+  padding-left: 20px;
+}
+:where(small, figcaption, .muted) {
+  color: var(--muted-foreground);
+  font-size: 14px;
+}
+:where(b, strong) {
+  font-weight: 600;
+}
+:where(a) {
+  color: var(--link);
+  text-underline-offset: 4px;
+}
+:where(hr) {
+  border: 0;
+  border-top: 1px solid var(--border);
+  margin: 16px 0;
+}
+:where(code, pre) {
+  font: 12px/1.5 var(--font-mono);
+  background: var(--hover);
+  border-radius: 8px;
+  padding: 4px 8px;
+}
+:where(img, svg, canvas) {
+  max-width: 100%;
+}
+[hidden],
+img[data-broken],
+img:not([data-broken]) + .picture-text {
+  display: none !important;
+}
+
+/* A visual opens no address, so nothing may look like a link to one. inner-frame.js writes the address next to it. */
+a[data-link] {
+  color: inherit !important;
+  text-decoration: none !important;
+  cursor: auto !important;
+}
+.link-address {
+  color: var(--muted-foreground);
+  font-size: 0.875em;
+  overflow-wrap: anywhere;
+}
+
+/* ---------- Tables, as answers draw them. charts.js puts each one into a .scroll box. */
+.scroll {
+  overflow-x: auto;
+  margin: 0 0 12px;
+  border-radius: 8px;
+}
+:where(.scroll:has(> table)) {
+  border: 1px solid var(--border);
+}
+.scroll.more-right {
+  mask-image: linear-gradient(to left, transparent, #000 40px);
+}
+.scroll.more-left {
+  mask-image: linear-gradient(to right, transparent, #000 40px);
+}
+.scroll.more-left.more-right {
+  mask-image: linear-gradient(to right, transparent, #000 40px calc(100% - 40px), transparent);
+}
+:where(table) {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 14px;
+}
+:where(.scroll > table) {
+  margin: 0;
+}
+:where(th, td) {
+  padding: 8px 12px;
+  text-align: left;
+  vertical-align: top;
+  font-variant-numeric: tabular-nums;
+}
+:where(thead th) {
+  padding-block: 4px;
+  font-weight: 400;
+  background: var(--muted);
+}
+:where(tbody th) {
+  font-weight: 500;
+}
+:where(tr:not(:last-child) > *, thead tr > *) {
+  border-bottom: 1px solid var(--border);
+}
+/* Keeps "1 year" on one line. A table that needs more room scrolls. */
+:where(td:not(.num)) {
+  min-width: 76px;
+}
+:where(.num) {
+  text-align: right;
+  white-space: nowrap;
+}
+.title {
+  display: block;
+}
+.title,
+:where(caption) {
+  margin: 0 0 8px;
+  color: var(--foreground);
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 20px;
+  text-align: left;
+}
+.title small {
+  display: block;
+  font-size: 12px;
+  font-weight: 400;
+  line-height: 16px;
+}
+
+/* ---------- Charts. The table is the content, charts.js adds the drawing. */
+.chart {
+  position: relative;
+  margin: 0 0 20px;
+  font-variant-numeric: tabular-nums;
+}
+.chart-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0 14px;
+  margin: 0 0 4px;
+}
+.chart-legend button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  max-width: 100%;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: none;
+  color: var(--muted-foreground);
+  font-size: 12px;
+  font-weight: 400;
+}
+.chart-legend button[aria-pressed='false'] {
+  text-decoration: line-through;
+  opacity: 0.6;
+}
+.chart-legend b {
+  color: var(--foreground);
+  font-weight: 500;
+}
+.chart-legend i,
+.chart-tooltip i {
+  flex: none;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--color);
+}
+.chart-legend i.dashed {
+  width: 14px;
+  height: 2px;
+  border-radius: 0;
+  background: linear-gradient(to right, var(--color) 5px, transparent 0 9px, var(--color) 0);
+}
+.chart-plot {
+  position: relative;
+  border-radius: 4px;
+  touch-action: pan-y;
+}
+.chart-plot > svg {
+  display: block;
+  max-width: none;
+  font-variant-numeric: normal; /* as textWidth() in chart-drawing.js measures them */
+}
+.chart-plot .active rect {
+  opacity: 0.8;
+}
+.chart-tooltip {
+  position: absolute;
+  z-index: 1;
+  top: 0;
+  left: 0;
+  min-width: 96px;
+  max-width: 260px;
+  padding: 8px 10px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: var(--popover);
+  color: var(--popover-foreground);
+  font-size: 12px;
+  line-height: 18px;
+  pointer-events: none;
+}
+.chart-tooltip > b {
+  display: block;
+  font-weight: 500;
+}
+.chart-tooltip > span {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+.chart-tooltip em {
+  color: var(--muted-foreground);
+  font-style: normal;
+}
+.chart-tooltip span > b {
+  margin-left: auto;
+  padding-left: 12px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+/* While the chart shows, its table is there for screen readers only. */
+.chart[data-view='chart'] > .scroll,
+:is(.table, .chart) caption {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
+.chart[data-view='chart'] > .scroll {
+  top: 0;
+  left: 0;
+  border: 0;
+}
+.chart[data-view='table'] > :is(.chart-legend, .chart-plot) {
+  display: none;
+}
+.table {
+  margin: 0 0 16px;
+}
+:is(.table, .chart) > .scroll {
+  margin-bottom: 0;
+}
+
+/* ---------- Controls */
+:where(button, input, select, textarea) {
+  font: inherit;
+  font-size: 14px;
+  color: inherit;
+}
+:where(button) {
+  height: 32px;
+  padding: 0 12px;
+  border: 1px solid var(--border);
+  border-radius: 999px;
+  background: transparent;
+  font-weight: 500;
+  white-space: nowrap;
+  cursor: pointer;
+}
+:where(button:hover) {
+  background: var(--hover);
+}
+:where(button.primary) {
+  border-color: transparent;
+  background: var(--primary);
+  color: var(--primary-foreground);
+}
+:where(input:not([type='range'], [type='checkbox'], [type='radio']), select, textarea) {
+  max-width: 100%;
+  height: 38px;
+  padding: 6px 12px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  background: transparent;
+}
+:where(select option) {
+  background: var(--popover);
+}
+:where(textarea) {
+  height: auto;
+}
+:where(input[type='checkbox'], input[type='radio']) {
+  accent-color: var(--primary);
+}
+/* Drawn by hand, because accent-color leaves a white track in the dark theme. charts.js keeps --filled at the value. */
+input[type='range'] {
+  appearance: none;
+  display: block;
+  width: 100%;
+  height: 24px;
+  margin: 0;
+  border-radius: 999px;
+  background: none;
+  cursor: pointer;
+}
+input[type='range']::-webkit-slider-runnable-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--primary) var(--filled, 50%), var(--border) 0);
+}
+input[type='range']::-moz-range-track {
+  height: 4px;
+  border-radius: 2px;
+  background: linear-gradient(to right, var(--primary) var(--filled, 50%), var(--border) 0);
+}
+input[type='range']::-webkit-slider-thumb {
+  appearance: none;
+  width: 16px;
+  height: 16px;
+  margin-top: -6px;
+  border-radius: 50%;
+  background: var(--primary);
+}
+input[type='range']::-moz-range-thumb {
+  width: 16px;
+  height: 16px;
+  border: 0;
+  border-radius: 50%;
+  background: var(--primary);
+}
+:where(label) {
+  font-size: 14px;
+}
+:where(label:has(input[type='range'])) {
+  display: block;
+  margin: 0 0 12px;
+}
+:where(output) {
+  font-weight: 500;
+  font-variant-numeric: tabular-nums;
+}
+:where(label > output) {
+  float: right;
+}
+/* Below its slider it would hang over the next one. */
+:where(label > input ~ output) {
+  float: none;
+}
+:where(.grid > label > :is(input:not([type='range'], [type='checkbox'], [type='radio']), select)) {
+  display: block;
+  width: 100%;
+  margin-top: 4px;
+}
+:where(:disabled) {
+  opacity: 0.5;
+}
+:focus {
+  outline: none;
+}
+:focus-visible {
+  outline: 3px solid color-mix(in srgb, var(--ring) 50%, transparent) !important;
+  outline-offset: 0 !important;
+}
+
+/* ---------- Layout parts the model is told about */
+.grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 200px), 1fr));
+  gap: 16px;
+  margin: 0 0 12px;
+}
+.grid:has(> .stat) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 130px), 1fr));
+  gap: 12px 16px;
+}
+.grid:has(> label) {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 220px), 1fr));
+  gap: 0 24px;
+}
+.grid > * {
+  min-width: 0;
+}
+.card {
+  padding: 16px;
+  border: 1px solid var(--border);
+  border-radius: 14px;
+}
+.card > :first-child {
+  margin-top: 0;
+}
+.card > :last-child {
+  margin-bottom: 0;
+}
+.stat {
+  margin: 0 0 16px;
+}
+.grid > .stat {
+  margin: 0;
+}
+.stat > span {
+  display: block;
+  color: var(--muted-foreground);
+  font-size: 14px;
+}
+.stat > b {
+  display: block;
+  font-size: 24px;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  line-height: 1.3;
+}
+.steps {
+  padding: 0;
+  list-style: none;
+}
+.steps > li {
+  position: relative;
+  padding: 0 0 16px 28px;
+}
+.steps > li:last-child {
+  padding-bottom: 0;
+}
+.steps > li::before {
+  content: '';
+  position: absolute;
+  top: 7px;
+  left: 4px;
+  width: 10px;
+  height: 10px;
+  border-radius: 50%;
+  background: var(--chart-1);
+}
+.steps > li:not(:last-child)::after {
+  content: '';
+  position: absolute;
+  top: 23px;
+  bottom: -1px;
+  left: 8.5px;
+  width: 1px;
+  background: var(--border);
+}
+.steps > li > small {
+  display: block;
+}
+.steps .grid {
+  margin: 8px 0 0;
+}
+
+/* ---------- A drawing the model makes itself. It is scaled to the page, and small text in it stays 12px: charts.js
+   keeps --scale. Colours are set on the svg, not on its text, so a fill written on an element still wins. */
+svg[viewBox]
+  text:is(
+    :not([font-size]),
+    [font-size='8'],
+    [font-size='9'],
+    [font-size='10'],
+    [font-size='11'],
+    [font-size='12'],
+    [font-size='13'],
+    [font-size='14']
+  ) {
+  font-size: calc(12px * var(--scale, 1));
+}
+:where(svg) {
+  overflow: visible;
+  font-family: var(--font-sans);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+}
+:where(svg:not([fill])) {
+  fill: var(--muted-foreground);
+}
+:where(svg[viewBox] *) {
+  vector-effect: non-scaling-stroke;
+}
+
+/* ---------- Widths here are those of the frame: an answer is about 660px wide on a laptop. */
+@media (max-width: 480px) {
+  :where(input, select, textarea) {
+    font-size: 16px; /* iOS zooms into a field with smaller text */
+  }
+  :where(th, td) {
+    padding-inline: 8px;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  *,
+  ::before,
+  ::after {
+    animation: none !important;
+    transition: none !important;
+  }
+}

@@ -78,13 +78,18 @@ const isCount = (value: unknown): value is number =>
  *
  * @param offersKnowledge Whether Add to Knowledge is offered under the
  *   error; the overflow wording only points at it then.
+ * @param hasPart Whether a part of the answer is above the error, which then
+ *   can't say that nothing was written.
  */
 export function curatedErrorText(
   t: TFunction,
   message: string,
   code?: string,
   params?: ErrorParams,
-  { offersKnowledge = false }: { offersKnowledge?: boolean } = {},
+  {
+    offersKnowledge = false,
+    hasPart = false,
+  }: { offersKnowledge?: boolean; hasPart?: boolean } = {},
 ): string {
   switch (code) {
     case 'context_length_exceeded': {
@@ -102,14 +107,20 @@ export function curatedErrorText(
     }
     case 'model_unavailable':
       return t('conversation.errors.modelUnavailable');
+    case 'model_limit':
+      return t('conversation.errors.modelLimit');
     case 'server_error':
       return t('conversation.errors.serverError');
     case 'client_disconnect':
-      return t('conversation.errors.clientDisconnect');
+      return hasPart
+        ? t('conversation.errors.clientDisconnectPart')
+        : t('conversation.errors.clientDisconnect');
     case 'time_limit':
       return t('conversation.errors.timeLimit');
     case 'stopped':
-      return t('conversation.errors.stopped');
+      return hasPart
+        ? t('conversation.errors.stoppedPart')
+        : t('conversation.errors.stopped');
     case 'no_answer':
       return t('conversation.errors.noAnswer');
     // An edit or retry that would delete a turn waiting for a person, or

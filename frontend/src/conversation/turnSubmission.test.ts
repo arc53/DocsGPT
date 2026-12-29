@@ -90,6 +90,30 @@ describe('composerSubmitTarget', () => {
     ).toEqual({ kind: 'retry', index: 0, samePrompt: false });
   });
 
+  it('starts a new turn after an error below a visual, which stays', () => {
+    const drawn = {
+      ...failed,
+      tool_calls: [
+        {
+          tool_name: 'show_visual',
+          action_name: 'show_visual',
+          call_id: 'v',
+          arguments: { title: 'Fees' },
+          status: 'completed' as const,
+          visual: { id: 'v1', title: 'Fees' },
+        },
+      ],
+    };
+    expect(
+      composerSubmitTarget({
+        question: 'make it a line chart',
+        queries: [drawn],
+        lastQueryReturnedErr: true,
+        composerFileCount: 0,
+      }),
+    ).toEqual({ kind: 'new' });
+  });
+
   it('starts a new turn with new composer files after an error', () => {
     // Re-sending the failed row would send its files again and drop these.
     expect(

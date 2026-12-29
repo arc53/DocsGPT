@@ -169,6 +169,25 @@ class TestRestoredQuestionState:
         assert built["executor"].questions_asked is True
 
 
+class TestRestoredVisuals:
+    @pytest.mark.parametrize("data, mode, offered", [
+        ({"capabilities": ["visuals"]}, "on", True),
+        ({}, "on", False),
+        ({"capabilities": ["visuals"]}, "off", False),
+    ])
+    def test_the_resuming_client_and_the_setting_decide_again(self, resume, monkeypatch, data, mode, offered):
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "INLINE_VISUALS", mode)
+        sp, service, built = resume
+        sp.data = data
+        service.claim_state.return_value = _state(pause_type="awaiting_approval")
+
+        sp.resume_from_tool_actions([{"call_id": "c1", "decision": "approved"}], CONV_ID)
+
+        assert built["executor"].offers_visuals is offered
+
+
 class TestNewTurnQuestionMode:
     def _executor(self, agent_type: str, data: dict):
         from unittest.mock import patch
