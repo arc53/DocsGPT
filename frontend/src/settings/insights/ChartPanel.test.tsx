@@ -24,19 +24,14 @@ describe('ChartPanel', () => {
     container.remove();
   });
 
-  const chart = vi.fn((legendId: string) => (
-    <div data-testid="chart" data-legend={legendId} />
-  ));
+  const chart = <div data-testid="chart" />;
 
-  it('titles the panel as a section of the page and hands the chart its legend', () => {
+  it('titles the panel as a section of the page and draws its chart', () => {
     act(() => root.render(<ChartPanel title="Messages" chart={chart} />));
     // The panels sit straight under the page's h1.
     expect(container.querySelector('h2')!.textContent).toBe('Messages');
     expect(container.querySelector('h3')).toBeNull();
-    const legendId = container
-      .querySelector('[data-testid="chart"]')!
-      .getAttribute('data-legend')!;
-    expect(container.querySelector(`[id="${legendId}"]`)).not.toBeNull();
+    expect(container.querySelector('[data-testid="chart"]')).not.toBeNull();
   });
 
   it('keeps its title while loading, with a skeleton in place of the chart', () => {

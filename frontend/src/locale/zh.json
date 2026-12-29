@@ -783,6 +783,10 @@
       "upload": {
         "clickToUpload": "点击上传",
         "dragAndDrop": " 或拖放"
+      },
+      "visuals": {
+        "elsewhere": "小组件的访客、机器人和 API 会收到文字和表格。",
+        "notHere": "研究型智能体和设置了 JSON 响应架构的智能体不显示图形。"
       }
     },
     "guardrailEvents": {
@@ -1785,11 +1789,13 @@
     "errors": {
       "agentUnavailable": "你无法使用此智能体。它的链接可能已被关闭或替换，请向所有者索取当前链接。",
       "clientDisconnect": "回复在生成任何内容之前就中断了。请重试。",
+      "clientDisconnectPart": "回复中途中断了。请重试。",
       "contextLength": "此消息及其附件太大，超出了模型的上下文窗口。请发送更少或更小的文件。",
       "contextLengthKnowledge": "此消息及其附件太大，超出了模型的上下文窗口。请发送更少或更小的文件，或将它们设为聊天可检索的知识源，而不是整个发送。",
       "contextLengthSized": "此消息及其附件大约需要 {{needed, number}} 个 token，超出了模型可接受的上限（{{available, number}} 个 token）。请发送更少或更小的文件。",
       "contextLengthSizedKnowledge": "此消息及其附件大约需要 {{needed, number}} 个 token，超出了模型可接受的上限（{{available, number}} 个 token）。请发送更少或更小的文件，或将它们设为聊天可检索的知识源，而不是整个发送。",
       "conversationNotFound": "此聊天不存在，或您已无权访问。",
+      "modelLimit": "该模型已达到使用上限。请稍后重试，或选择其他模型。",
       "modelUnavailable": "尚未选择可用的模型。请选择可用的模型，或联系管理员检查智能体和默认模型的设置。",
       "noAnswer": "模型一直在推理却没有开始回答，因此已停止。请重试，或选择其他模型。",
       "requestCheckFailed": "无法检查此聊天是否在等待某人的回答，因此未做任何更改。请重试。",
@@ -1798,6 +1804,7 @@
       "serverError": "请稍后再试。给您带来不便，敬请谅解。",
       "shareLinkNotFound": "此链接在这里已失效。请重新加载页面后重试。",
       "stopped": "你在回复写出任何内容之前停止了它。请重试以获取回复。",
+      "stoppedPart": "你停止了此回复。",
       "timeLimit": "已停止：达到时间限制。当前进度已保存。",
       "workflowLoopModelUnavailable": "循环“{{loop}}”中的第 {{item}} 项（共 {{total}} 项）处理失败。步骤“{{step}}”的模型不可用。请在工作流编辑器中打开该步骤，选择其他模型并保存工作流。",
       "workflowModelUnavailable": "步骤“{{step}}”的模型不可用。请在工作流编辑器中打开该步骤，选择其他模型并保存工作流。"
@@ -1810,14 +1817,17 @@
       "removeDislike": "取消踩",
       "removeLike": "取消赞"
     },
+    "incompleteTitle": "回复不完整",
     "inlineSteps": {
       "arguments": "参数",
+      "code": "代码",
       "denied": "已被用户拒绝",
       "failed": "失败",
       "notRun": "未运行",
       "notRunExpired": "未运行：批准请求已过期。",
       "notRunMovedOn": "未运行：在批准之前，对话已继续。",
       "response": "响应",
+      "result": "结果",
       "running": "正在运行…"
     },
     "loadingAudio": "正在加载音频",
@@ -1891,6 +1901,11 @@
     "scrollToStart": "滚动到开头",
     "selectModel": "选择模型",
     "send": "发送",
+    "sliderValues": {
+      "label": "滑块的值",
+      "remove": "移除滑块的值",
+      "results": "结果"
+    },
     "sources": {
       "forAnswer": "此回答的{{count}}个来源",
       "fromConnector": "来自 {{name}}",
@@ -1960,6 +1975,7 @@
       "creatingArtifact": "正在创建工件…",
       "cryptoPrice": "正在查询 {{symbol}} 的 {{currency}} 价格…",
       "dbSchema": "正在读取数据库架构…",
+      "drawingVisual": "正在绘制图形…",
       "generating": "生成中…",
       "memoryDelete": "正在从记忆删除 {{path}}…",
       "memoryList": "正在列出记忆…",
@@ -2031,6 +2047,8 @@
     },
     "toolChip": {
       "accessingMemory": "已访问记忆",
+      "analyzedFile": "已分析 {{name}}",
+      "analyzedFiles_other": "已分析 {{count}} 个文件",
       "attachmentsImage": "已查看图片 {{ref}}",
       "attachmentsList": "已列出文件",
       "attachmentsRead": "已读取 {{ref}}",
@@ -2043,6 +2061,7 @@
       "creatingArtifact": "已创建工件",
       "cryptoPrice": "已查询 {{symbol}} 的 {{currency}} 价格",
       "dbSchema": "已读取数据库架构",
+      "drawingVisual": "绘制图形",
       "memoryDelete": "已从记忆删除 {{path}}",
       "memoryList": "已列出记忆",
       "memoryRead": "已从记忆读取 {{path}}",
@@ -2074,6 +2093,28 @@
       "usingTool": "已使用 {{tool}}",
       "wikiList": "已列出 Wiki 页面",
       "wikiRead": "已阅读 Wiki 页面 {{path}}"
+    },
+    "visual": {
+      "again": "再次显示",
+      "asText": "以下是其文字内容：",
+      "chart": "显示为图表",
+      "csv": "下载为 CSV",
+      "failed": "无法绘制此图形。",
+      "field": "此图形要求输入密码、银行卡信息或选择文件。该字段已移除。",
+      "frameTitle": "{{title}}（图形）",
+      "froze": "此图形上次导致页面卡死，因此没有自动启动。",
+      "internet": "此图形需要来自互联网的内容{{site}}，因此无法绘制。",
+      "left": "此图形试图打开其他页面，因此已停止。",
+      "more": "图形的更多操作",
+      "off": "图形已关闭。",
+      "part": "此图形的一部分未能正常运行。",
+      "partInternet": "此图形的一部分需要互联网{{site}}，因此未显示。",
+      "png": "下载为 PNG",
+      "reload": "重新加载",
+      "reported": "图形报告：",
+      "slow": "此图形拖慢了你的浏览器，因此已停止。",
+      "still": "此图形中的滑块和按钮在这里已停用。",
+      "table": "显示为表格"
     },
     "voice": {
       "fileFallback": "{{message}} 请改为选择或录制音频文件。",
@@ -2685,17 +2726,10 @@
   "loading": "加载中...",
   "manageAgents": "管理智能体",
   "mermaid": {
-    "code": "代码",
-    "codeTitle": "Mermaid 代码",
-    "decreaseZoom": "缩小",
-    "download": "下载",
     "downloadAs": "下载为 {{format}}",
-    "downloadOptions": "下载选项",
-    "increaseZoom": "放大",
-    "loading": "正在加载图表...",
-    "renderFailed": "无法渲染图表：{{message}}",
-    "resetZoom": "重置缩放",
-    "viewCode": "查看代码"
+    "showCode": "显示为代码",
+    "showDrawing": "显示为图形",
+    "title": "图表"
   },
   "modals": {
     "addAction": {
@@ -3869,7 +3903,6 @@
           "shareOfMessages_one": "占 {{formatted}} 条消息的比例",
           "shareOfMessages_other": "占 {{formatted}} 条消息的比例",
           "tone": "情绪",
-          "tooltipItem": "{{name}}：{{value}}",
           "topics": "主题",
           "whyNot": "未完全回答的原因"
         },
@@ -4085,7 +4118,7 @@
         "defaultKey": "管理员必须先设置 ENCRYPTION_SECRET_KEY，才能连接服务。"
       },
       "fieldHints": {
-        "github_access_token": "细粒度令牌，授予 Contents 和 Metadata 的读取权限。如需让智能体进行更改，还需授予 Issues 和 Pull requests 的读写权限。<link>在 GitHub 上创建令牌</link>",
+        "github_access_token": "细粒度令牌，授予 Contents 和 Metadata 的读取权限。如需让智能体进行更改，还需仅针对智能体可更改的内容授予读写权限：Issues、Pull requests 或 Contents（文件）。<link>在 GitHub 上创建令牌</link>",
         "mcp_supabase_project_ref": "在 Supabase 控制台的 Project Settings > General 中复制。此连接只能访问该项目。",
         "ntfy_server_url": "设置后，所有消息和访问令牌都会发送到此服务器。留空时，令牌只会发送到 ntfy.sh。",
         "telegram_chat_id": "消息只会发送到此聊天。添加机器人并给它发一条消息，然后用 <link>getUpdates</link> 找到聊天 ID。"
@@ -6418,7 +6451,11 @@
       "urlPlaceholder": "输入url",
       "useInMyChatsAria": "在我的聊天中使用 {{toolName}}",
       "value": "值",
-      "view": "查看"
+      "view": "查看",
+      "visuals": {
+        "description": "在回答中显示图表和小型计算器。",
+        "name": "图形"
+      }
     },
     "usage": {
       "agentsAndWorkflows": "{{agents}}和{{workflows}}在使用",

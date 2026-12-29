@@ -436,7 +436,7 @@ def _check_single_artifact_size(size: int) -> None:
         raise QuotaExceeded(f"artifact is too large: {size} bytes exceeds the {max_bytes}-byte per-file cap")
 
 
-def _enforce_user_quota(repo: ArtifactsRepository, user_id: str, added_bytes: int, *, new_artifact: bool) -> None:
+def enforce_user_quota(repo: ArtifactsRepository, user_id: str, added_bytes: int, *, new_artifact: bool) -> None:
     """Reject the write when ``user_id`` is at/over their count or total-bytes quota.
 
     Best-effort SOFT cap (not hard under concurrency): the count/total-bytes reads run
@@ -524,7 +524,7 @@ def persist_new_artifact(
     try:
         with db_session() as conn:
             repo = ArtifactsRepository(conn)
-            _enforce_user_quota(repo, user_id, size, new_artifact=True)
+            enforce_user_quota(repo, user_id, size, new_artifact=True)
             artifact = repo.create_artifact(
                 user_id,
                 kind,
@@ -597,7 +597,7 @@ def append_artifact_version(
     try:
         with db_session() as conn:
             repo = ArtifactsRepository(conn)
-            _enforce_user_quota(repo, user_id, size, new_artifact=False)
+            enforce_user_quota(repo, user_id, size, new_artifact=False)
             version = repo.append_version(
                 artifact_id,
                 mime_type=mime_type,

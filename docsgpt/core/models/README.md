@@ -372,7 +372,8 @@ timeout. Once the answer has started only the stall timer applies.
 `max_output_tokens` (a positive integer, per model or in `defaults:`) bounds
 how many tokens one call may generate. It is sent as `max_completion_tokens`
 on Chat Completions, `max_output_tokens` on the Responses API and Gemini, and
-`max_tokens` on Anthropic, where it only lowers the 4096 default. A lower
+`max_tokens` on Anthropic, where it only lowers what DocsGPT sends: 4096, or
+more while the agent has a tool that asks for it (`Tool.output_tokens`). A lower
 per-request limit (`max_tokens` / `max_completion_tokens` from a caller) wins;
 a higher one is lowered to the cap. Unset, requests carry no limit beyond the
 caller's.
