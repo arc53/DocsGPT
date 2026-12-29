@@ -74,7 +74,14 @@ def _header_text(line: str) -> str:
     return _ATX_MARKS.sub("", line).strip()
 
 
-_LINK = re.compile(r"\[(.*?)\]\((.*?)\)")
+# A link's target up to its closing parenthesis: an address that may hold pairs of
+# parentheses, and an optional title. Anything else ends at the first ")".
+_LINK_TARGET = (
+    r"(?:[^\s()]*(?:\([^\s()]*\)[^\s()]*)*(?:[ \t]+(?:\"[^\"\n]*\"|'[^'\n]*'|\([^()\n]*\)))?[ \t]*\)"
+    r"|[^)\n]*\))"
+)
+_LINK = re.compile(r"\[(.*?)\]\(" + _LINK_TARGET)
+_LINK_TARGET_END = re.compile(_LINK_TARGET)
 _BACKTICKS = re.compile(r"`+")
 _NOT_NEWLINE = re.compile(r"[^\n]")
 # What decides where inline code starts: a run of backticks, or a link, whose target is not searched for code.
@@ -119,10 +126,9 @@ def _mask_inline_code(paragraph: str) -> str:
             copied = position
         elif token.group()[0] == "]":
             if in_label:
-                target_end = paragraph.find(")", position)
-                line_end = paragraph.find("\n", position)
-                if target_end != -1 and (line_end == -1 or target_end < line_end):
-                    position = target_end + 1
+                target = _LINK_TARGET_END.match(paragraph, position)
+                if target:
+                    position = target.end()
             in_label = False
         else:
             in_label = token.group() == "["
