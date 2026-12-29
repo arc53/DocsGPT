@@ -359,6 +359,15 @@ def test_plan_classifies_references(pg_conn):
     assert plan["target"]["action"] == "create"
 
 
+def test_an_agents_visuals_survive_a_round_trip_while_they_are_switched_off(pg_conn: Connection) -> None:
+    visuals = default_tool_id("show_visual")
+    doc = serialize_agent(pg_conn, _make_agent(pg_conn, "author", tools=[visuals]), "author")
+    assert [(t["type"], t["builtin"]) for t in doc["spec"]["tools"]] == [("show_visual", True)]
+    result = apply_import(pg_conn, "reader", doc)
+    assert not result["warnings"]
+    assert AgentsRepository(pg_conn).get(result["agent_id"], "reader")["tools"] == [visuals]
+
+
 def test_apply_creates_tool_with_supplied_secret(pg_conn, monkeypatch):
     user = "u_tool"
     fake_tool = Mock()

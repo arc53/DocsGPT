@@ -2,7 +2,6 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { useSelector } from 'react-redux';
 
 import adminService from '../api/services/adminService';
-import SkeletonLoader from '../components/SkeletonLoader';
 import { Button } from '../components/ui/button';
 import {
   Select,
@@ -30,6 +29,7 @@ import { EmptyState } from '../components/ui/empty-state';
 import { LoadError, fmtMs, fmtNumber, fmtUsd, userName } from './AdminUI';
 import { cn } from '@/lib/utils';
 import { useChartPalette } from '../utils/chartUtils';
+import ChartPanel from '../settings/insights/ChartPanel';
 import UsageChart from './UsageChart';
 import {
   GROUP_OPTIONS,
@@ -175,47 +175,26 @@ export default function Usage() {
         />
       </div>
 
-      <Card
-        variant="subtle"
-        padding="lg"
-        className="mt-4 h-[345px] w-full overflow-hidden"
-      >
-        <div className="flex flex-row items-center justify-between gap-3">
-          <SectionHeader
-            as="h3"
-            size="xs"
-            title={metric === 'cost' ? 'Spend' : 'Token usage'}
+      <ChartPanel
+        className="mt-4"
+        title={metric === 'cost' ? 'Spend' : 'Token usage'}
+        loading={loading}
+        empty={series.length === 0 ? 'No usage in this period.' : undefined}
+        chart={
+          <UsageChart
+            data={chartData}
+            grouped={groupBy !== 'none'}
+            currency={metric === 'cost'}
           />
-          <div
-            id="admin-usage-legend"
-            className="flex flex-row items-center justify-end"
-          ></div>
-        </div>
-        <div className="relative h-[260px] w-full">
-          {loading ? (
-            <SkeletonLoader count={1} component={'analysis'} />
-          ) : series.length === 0 ? (
-            <p className="text-muted-foreground mt-8 text-sm">
-              No usage in this period.
-            </p>
-          ) : (
-            <UsageChart
-              data={chartData}
-              legendID="admin-usage-legend"
-              currency={metric === 'cost'}
-              gridColor={palette.border}
-              tickColor={palette.mutedForeground}
-            />
-          )}
-        </div>
-      </Card>
+        }
+      />
 
       <Card
         variant="subtle"
         padding="lg"
         className="mt-4 w-full overflow-hidden"
       >
-        <SectionHeader as="h3" size="xs" title="Top users" />
+        <SectionHeader as="h2" size="xs" title="Top users" />
         {topUsers.length === 0 ? (
           <EmptyState size="sm" illustration="none" title="No usage." />
         ) : (

@@ -1,8 +1,8 @@
 /** Key of the synthetic series that sums everything past the chart's colours. */
 export const OTHER_SERIES_KEY = '__other__';
 
-/** DESIGN.md: charts have five series colours, `chart-1` to `chart-5`. */
-const MAX_SERIES = 5;
+/** DESIGN.md: charts have eight series colours, `chart-1` to `chart-8`. */
+const MAX_SERIES = 8;
 
 type SeriesEntry = [string, Record<string, number>];
 
@@ -10,16 +10,16 @@ const total = (series: Record<string, number>): number =>
   Object.values(series).reduce((sum, value) => sum + (value || 0), 0);
 
 /**
- * Fit series with no meaning (models, agents, sources) into the five chart
+ * Fit series with no meaning (models, agents, sources) into the eight chart
  * colours without repeating one.
  *
- * Five or fewer series are returned unchanged. With more, the four largest
+ * Eight or fewer series are returned unchanged. With more, the eight largest
  * by total keep their original order and everything else is summed, bucket
  * by bucket, into one {@link OTHER_SERIES_KEY} series at the end, which the
- * chart draws in `chart-5`.
+ * chart draws in `chart-other`.
  *
  * @param entries Series as `[key, {bucket: value}]`, in server order.
- * @returns The series to draw, at most five.
+ * @returns The series to draw, at most eight and Other.
  */
 export function foldSeries(entries: SeriesEntry[]): SeriesEntry[] {
   if (entries.length <= MAX_SERIES) return entries;
@@ -27,7 +27,7 @@ export function foldSeries(entries: SeriesEntry[]): SeriesEntry[] {
   const keep = new Set(
     [...entries]
       .sort((a, b) => total(b[1]) - total(a[1]))
-      .slice(0, MAX_SERIES - 1)
+      .slice(0, MAX_SERIES)
       .map(([key]) => key),
   );
 

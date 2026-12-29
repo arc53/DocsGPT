@@ -1,4 +1,4 @@
-import { ListChecks, type LucideIcon, Radar } from 'lucide-react';
+import { ChartColumn, ListChecks, type LucideIcon, Radar } from 'lucide-react';
 import * as React from 'react';
 
 import { cn } from '@/lib/utils';
@@ -24,6 +24,7 @@ for (const [filePath, Component] of Object.entries(iconModules)) {
 const lucideByToolName: Record<string, LucideIcon> = {
   check_job: ListChecks,
   monitor: Radar,
+  show_visual: ChartColumn,
 };
 
 type ToolIconProps = {

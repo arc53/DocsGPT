@@ -438,6 +438,27 @@ class CodeExecutorTool(Tool):
         """
         return list(self._last_artifacts)
 
+    @staticmethod
+    def run_summary(result: Dict[str, Any]) -> Dict[str, Any]:
+        """What the chat shows of a run: the names of its input files, what it printed and why it failed.
+
+        Kept beside the saved call's result, which is cut before the output
+        when a new session's result starts with the environment.
+
+        Args:
+            result: The run's payload.
+
+        Returns:
+            ``files`` and ``output``, and ``error`` for a failed run.
+        """
+        summary = {
+            "files": [path.removeprefix("inputs/") for path in result.get("inputs_loaded") or []],
+            "output": result.get("stdout_tail") or "",
+        }
+        if result.get("error"):
+            summary["error"] = result["error"]
+        return summary
+
     def preview_decision(self, action_name: str, params: dict) -> Tuple[bool, bool]:
         """Return ``(requires_approval, denylist_forced)`` for the approval gate; never denylist-forced here."""
         if action_name != "run_code":

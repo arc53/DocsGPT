@@ -177,6 +177,22 @@ class TestAgentLinkTokens:
         assert get.call_count == 1
         access.assert_not_called()
 
+    def test_a_reader_who_may_not_read_agents_sees_no_link(self, pg_conn):
+        aid = _agent(pg_conn, "alice")
+        _opened(pg_conn, "eve", aid)
+        chat = _chat(pg_conn, "eve", aid)
+        assert agent_link_tokens(pg_conn, "eve", [chat], readable_agents=set()) == {}
+
+    def test_only_the_agents_a_reader_may_read_show_their_link(self, pg_conn):
+        shown, hidden = _agent(pg_conn, "alice", token="shown"), _agent(pg_conn, "alice", token="hidden")
+        chats = []
+        for aid in (shown, hidden):
+            _opened(pg_conn, "eve", aid)
+            chats.append(_chat(pg_conn, "eve", aid))
+        assert agent_link_tokens(pg_conn, "eve", chats, readable_agents={shown.upper()}) == {
+            str(chats[0]["id"]): "shown"
+        }
+
     def test_no_reader_sees_nothing(self, pg_conn):
         aid = _agent(pg_conn, "alice")
         assert agent_link_tokens(pg_conn, None, [_chat(pg_conn, "eve", aid)]) == {}
@@ -210,11 +226,20 @@ def _routes_db(conn):
         yield
 
 
-def _call(conn, resource, path, user, workspace=None):
+def _call(conn, resource, path, user, workspace=None, claims=None):
     headers = {WORKSPACE_HEADER: workspace} if workspace else {}
     with _routes_db(conn), Flask(__name__).test_request_context(path, headers=headers):
-        request.decoded_token = {"sub": user}
+        request.decoded_token = {"sub": user, **(claims or {})}
         return resource().get()
+
+
+def _pat(*scopes, agents=None):
+    """The claims of a personal access token with ``scopes``, limited to ``agents`` when given."""
+    return {
+        "auth_method": "pat",
+        "scopes": sorted(scopes),
+        "resource_filter": {"agents": agents} if agents is not None else {},
+    }
 
 
 @pytest.fixture
@@ -257,3 +282,40 @@ class TestConversationEndpoints:
         viewer = _call(pg_conn, SearchConversations, "/api/search_conversations?q=zebra", "vera", workspace=tid)
         assert [(c["id"], c["shared_token"]) for c in admin.json] == [(admin_chat, "team-token")]
         assert [(c["id"], c["shared_token"]) for c in viewer.json] == [(viewer_chat, None)]
+
+    def test_a_token_that_only_reads_conversations_gets_no_link(self, pg_conn, team_chats):
+        from docsgpt.api.user.conversations.routes import (
+            GetConversations,
+            GetSingleConversation,
+            SearchConversations,
+        )
+
+        tid, admin_chat, _ = team_chats
+        claims = _pat("conversations:read")
+        single = _call(pg_conn, GetSingleConversation, f"/api/get_single_conversation?id={admin_chat}", "adam",
+                       claims=claims)
+        listed = _call(pg_conn, GetConversations, "/api/get_conversations", "adam", workspace=tid, claims=claims)
+        found = _call(pg_conn, SearchConversations, "/api/search_conversations?q=zebra", "adam", workspace=tid,
+                      claims=claims)
+        assert single.status_code == 200 and single.json["shared_token"] is None
+        assert [c["shared_token"] for c in listed.json] == [None]
+        assert [c["shared_token"] for c in found.json] == [None]
+
+    def test_a_token_that_reads_the_agent_gets_its_link(self, pg_conn, team_chats):
+        from docsgpt.api.user.conversations.routes import GetSingleConversation
+
+        tid, admin_chat, _ = team_chats
+        path = f"/api/get_single_conversation?id={admin_chat}"
+        agent_id = _call(pg_conn, GetSingleConversation, path, "adam").json["agent_id"]
+        readers = {
+            "agents:read": _pat("conversations:read", "agents:read"),
+            "agents:read, this agent allowed": _pat("conversations:read", "agents:read", agents=[agent_id]),
+            "agents:read, another agent allowed": _pat("conversations:read", "agents:read", agents=[str(uuid.uuid4())]),
+        }
+        seen = {name: _call(pg_conn, GetSingleConversation, path, "adam", claims=claims).json["shared_token"]
+                for name, claims in readers.items()}
+        assert seen == {
+            "agents:read": "team-token",
+            "agents:read, this agent allowed": "team-token",
+            "agents:read, another agent allowed": None,
+        }

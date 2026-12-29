@@ -1555,6 +1555,46 @@ class TestResearchStep:
             report = agent._research_step("What is Python?", {})
             assert report == "Python is a programming language."
 
+    def test_a_cut_off_call_of_a_step_is_reported_and_not_run(
+        self,
+        agent_base_params,
+        mock_llm,
+        mock_llm_handler,
+        mock_llm_creator,
+        mock_llm_handler_creator,
+    ):
+        """The step goes on after a call the output limit cut off, and its whole calls still run."""
+        from docsgpt.llm.handlers.base import CUT_OFF_RESULT, LLMResponse, ToolCall
+
+        agent = ResearchAgent(**agent_base_params)
+        agent._start_time = time.monotonic()
+        mock_llm.token_usage = {"prompt_tokens": 10, "generated_tokens": 5}
+        mock_llm.gen = Mock(return_value=Mock())
+        calls = [
+            ToolCall(id="tc1", name="look", arguments='{"query": "python"}'),
+            ToolCall(id="tc2", name="write", arguments='{"text": "Pyth'),
+        ]
+        cut = LLMResponse(content="", tool_calls=calls, finish_reason="length", raw_response=None)
+        answer = LLMResponse(content="Done.", tool_calls=[], finish_reason="stop", raw_response=None)
+        mock_llm_handler._parse_for_response = Mock(side_effect=[cut, answer])
+        mock_llm_handler.create_tool_message = lambda call, result: {"tool_call_id": call.id, "content": result}
+
+        with (
+            patch.object(agent, "_refuse_paused_call", return_value=None),
+            patch.object(agent, "_run_step_tool", return_value=("found", "tc1")) as run,
+            patch("docsgpt.agents.tool_executor.journal_refused_call") as journal,
+        ):
+            assert agent._research_step("What is Python?", {}) == "Done."
+
+        assert [c.args[1].id for c in run.call_args_list] == ["tc1"]
+        messages = mock_llm.gen.call_args.kwargs["messages"]
+        assert messages[-1] == {"tool_call_id": "tc2", "content": CUT_OFF_RESULT}
+        assert [c["function"]["arguments"] for c in messages[-3]["tool_calls"]] == ['{"query": "python"}', "{}"]
+        # Kept on the message and in the journal, as the step's refused calls are.
+        (kept,) = agent.tool_executor.tool_calls
+        assert (kept["call_id"], kept["status"], kept["arguments"]) == ("tc2", "error", {})
+        assert journal.call_args.args[1]["call_id"] == "tc2"
+
     def test_research_step_timeout_mid_iteration(
         self,
         agent_base_params,

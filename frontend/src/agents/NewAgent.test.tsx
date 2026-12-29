@@ -1773,6 +1773,63 @@ describe('NewAgent form', () => {
     ).toBe('agents.form.toolsPopup.attachedHint');
   });
 
+  describe('visuals', () => {
+    const visuals = {
+      id: 'v',
+      name: 'show_visual',
+      display_name: 'Visuals',
+      default: true,
+      builtin: true,
+    };
+    const memory = { id: 'm', name: 'memory', display_name: 'Memory' };
+    const row = () => container.querySelector('[data-item="v"]');
+    const toggle = () =>
+      click(container.querySelector<HTMLElement>('[data-toggle="v"]')!);
+
+    it('are offered but not on, and say who gets text once ticked', async () => {
+      mocks.tools = [memory, visuals];
+      await renderEdit({});
+      expect(row()).not.toBeNull();
+      expect(container.textContent).not.toContain('agents.form.visuals');
+      await toggle();
+      expect(container.textContent).toContain('agents.form.visuals.elsewhere');
+      await click(buttonByText('agents.form.buttons.save'));
+      const form = mocks.updateAgent.mock.calls.at(-1)![1];
+      expect(form.get('tools')).toBe('["v"]');
+    });
+
+    it.each([
+      { agent_type: 'research' },
+      { json_schema: { type: 'object', properties: {} } },
+    ])('are not offered where they cannot show: %j', async (agent) => {
+      mocks.tools = [memory, visuals];
+      await renderEdit(agent);
+      expect(row()).toBeNull();
+    });
+
+    it('stay on an agent that cannot show them, which says so and can take them off', async () => {
+      mocks.tools = [memory, visuals];
+      await renderEdit({
+        agent_type: 'research',
+        tools: ['v'],
+        tool_details: [visuals],
+      });
+      expect(container.textContent).toContain('agents.form.visuals.notHere');
+      await toggle();
+      expect(container.textContent).not.toContain('agents.form.visuals');
+    });
+
+    it('stay ticked while an admin has them off, and the editor says so', async () => {
+      mocks.tools = [memory];
+      await renderEdit({ tools: ['v'], tool_details: [visuals] });
+      expect(container.textContent).toContain('conversation.visual.off');
+      expect(row()?.getAttribute('data-description')).not.toBe(
+        'agents.form.toolsPopup.attachedHint',
+      );
+      expect(buttonByText('actions.discard')).toBeUndefined();
+    });
+  });
+
   // The sponsor confirmation asks before anything runs with an editor's
   // access, so the form keeps no attach note; who added what is on the
   // picker rows.

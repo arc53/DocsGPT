@@ -4,7 +4,8 @@ name: Run python tests with pytest
 # to a branch with an open pull request used to run the suite twice.
 #
 # The paths leave out what no backend test reads: the docs site, the web UI
-# (bar the one file tests/parser/file/test_constants.py parses) and the widget.
+# (bar the files tests/parser/file/test_constants.py and tests/visuals/test_text.py
+# read) and the widget.
 # Later patterns win, so each "!" line carves out of the "**" above it.
 on:
   push:
@@ -14,6 +15,7 @@ on:
       - '!docs/**'
       - '!frontend/**'
       - 'frontend/src/constants/fileUpload.ts'
+      - 'frontend/src/conversation/visualText.samples.json'
       - '!extensions/react-widget/**'
   pull_request:
     paths:
@@ -21,6 +23,7 @@ on:
       - '!docs/**'
       - '!frontend/**'
       - 'frontend/src/constants/fileUpload.ts'
+      - 'frontend/src/conversation/visualText.samples.json'
       - '!extensions/react-widget/**'
   workflow_dispatch:
 

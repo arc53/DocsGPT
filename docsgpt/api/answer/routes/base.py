@@ -61,6 +61,7 @@ from docsgpt.streaming.message_journal import (
     record_event,
 )
 from docsgpt.utils import check_required_fields
+from docsgpt.visuals.sliders import with_slider_values
 
 if TYPE_CHECKING:
     from docsgpt.llm.base import BaseLLM
@@ -683,7 +684,7 @@ class BaseAnswerResource:
     def validate_request(
         self, data: Dict[str, Any], require_conversation_id: bool = False
     ) -> Optional[Response]:
-        """Common request validation.
+        """Common request validation. Slider values that pass it become part of the question.
 
         Continuation requests (``tool_actions`` present) require
         ``conversation_id`` but not ``question``.
@@ -698,6 +699,10 @@ class BaseAnswerResource:
             required_fields.append("conversation_id")
         if missing_fields := check_required_fields(data, required_fields):
             return missing_fields
+        try:
+            data["question"] = with_slider_values(data["question"], data.get("slider_values"))
+        except ValueError as error:
+            return make_response(jsonify({"success": False, "message": str(error)}), 400)
         return None
 
     def _persist_turn_log(
@@ -1814,6 +1819,9 @@ class BaseAnswerResource:
                         segments.tool_call(line.get("data"))
                         call_event = {**line, "data": artifact_describer.tool_call(line.get("data"))}
                         yield from [*(_release_held() if waits else []), _emit(call_event)]
+                    elif line.get("type") == "tool_call_started":
+                        # Only for who watches now: the call's own events say the rest, so it isn't journaled.
+                        yield f"data: {sse_json(line)}\n\n"
                     elif line.get("type") == "notice":
                         # Non-fatal, non-terminal notice (e.g. some workflow input
                         # documents were dropped). Forwarded verbatim so the client can
