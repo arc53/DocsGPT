@@ -516,7 +516,7 @@ def _trim_json_for_llm(
     return best
 
 
-def _bound_tool_response_for_llm(tool_response: Any) -> Any:
+def _bound_tool_response_for_llm(tool_response: Any, *, max_tokens: Optional[int] = None) -> Any:
     """Cap a single tool result before it enters the LLM message array.
 
     One uncapped web page / API response has produced multi-hundred-KB tool
@@ -528,7 +528,8 @@ def _bound_tool_response_for_llm(tool_response: Any) -> Any:
     """
     from docsgpt.core.settings import settings
 
-    max_tokens = int(settings.TOOL_RESULT_MAX_TOKENS or 0)
+    if max_tokens is None:
+        max_tokens = int(settings.TOOL_RESULT_MAX_TOKENS or 0)
     if max_tokens <= 0:
         return tool_response
     text, tokens = _measure_tool_response(tool_response)
@@ -577,21 +578,29 @@ def _cut_tool_response(
                 num_tokens_from_string(trimmed),
             )
             return trimmed
-    target_chars = int(max_tokens * chars_per_token * 0.95)
-    keep = int(target_chars * 0.4)
     marker = (
         f"\n\n[... tool result truncated: {tokens:,} tokens exceeded the "
         f"{max_tokens:,}-token per-result limit ...]\n\n"
     )
-    if keep <= 0:
-        # ``text[-0:]`` would return the WHOLE string, not nothing.
-        return marker.strip()
-    logger.warning(
-        "Tool result truncated from %s to ~%s tokens before LLM handoff",
-        tokens,
-        max_tokens,
-    )
-    return text[:keep] + marker + text[-keep:]
+    # The marker is part of the LLM-visible result, including at very small
+    # per-action limits. Count the full candidate rather than relying on a
+    # character estimate (which can differ from the actual token count).
+    if num_tokens_from_string(marker.strip()) > max_tokens:
+        marker = "\n\n[tool result truncated]\n\n"
+    if num_tokens_from_string(marker.strip()) > max_tokens:
+        return next(
+            (fallback for fallback in ("Truncated", "...", "") if num_tokens_from_string(fallback) <= max_tokens),
+            "",
+        )
+    remaining = max(0, max_tokens - num_tokens_from_string(marker))
+    keep = min(len(text) // 2, int(remaining * chars_per_token * 0.4))
+    while keep > 0:
+        candidate = text[:keep] + marker + text[-keep:]
+        if num_tokens_from_string(candidate) <= max_tokens:
+            logger.warning("Tool result truncated from %s to <=%s tokens before LLM handoff", tokens, max_tokens)
+            return candidate
+        keep //= 2
+    return marker.strip()
 
 
 def _call_record(executor: Any, call_id: Optional[str]) -> Optional[Dict]:
@@ -605,6 +614,48 @@ def _call_record(executor: Any, call_id: Optional[str]) -> Optional[Dict]:
     return None
 
 
+def _positive_int(value: Any) -> Optional[int]:
+    """``value`` as a positive token count, or ``None`` when it is not one.
+
+    Only a real positive integer counts; ``bool``, floats, and numeric strings are
+    rejected rather than coerced, so an invalid action value falls back to the
+    global cap instead of silently becoming a different budget.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value > 0 else None
+
+
+def _action_result_max_tokens(tools_dict: Optional[Dict], executor: Any, llm_name: str) -> Optional[int]:
+    """An API action's configured result budget, from ``config["actions"][name]["max_result_tokens"]``.
+
+    The executor maps the LLM-visible name the model called to the tool row and
+    its action name; only ``api_tool`` actions carry this setting, since their
+    config is user-authored data rather than refreshed tool metadata.
+
+    Args:
+        tools_dict: The turn's tools, keyed by tool id.
+        executor: The turn's executor, whose ``_name_to_tool`` map resolves the call.
+        llm_name: The tool name the model called.
+
+    Returns:
+        The action's limit in tokens, or ``None`` for the global cap.
+    """
+    if not isinstance(tools_dict, dict) or not llm_name:
+        return None
+    mapping = getattr(executor, "_name_to_tool", None)
+    target = mapping.get(llm_name) if isinstance(mapping, dict) else None
+    if not isinstance(target, tuple) or len(target) != 2:
+        return None
+    tool_id, action_name = target
+    tool = tools_dict.get(tool_id)
+    if not isinstance(tool, dict) or tool.get("name") != "api_tool":
+        return None
+    actions = (tool.get("config") or {}).get("actions")
+    action = actions.get(action_name) if isinstance(actions, dict) else None
+    return _positive_int(action.get("max_result_tokens")) if isinstance(action, dict) else None
+
+
 def bound_tool_result_for_llm(
     agent: Any,
     tools_dict: Optional[Dict],
@@ -616,13 +667,17 @@ def bound_tool_result_for_llm(
     record: Optional[Dict] = None,
     final: bool = False,
 ) -> Any:
-    """Cap a tool result for the model, storing one over the cap whole behind a ref when it can still be queried."""
+    """Cap a tool result for the model, storing one over the cap whole behind a ref when it can still be queried.
+
+    An API action's ``max_result_tokens`` replaces the global cap for that call;
+    without one the global cap applies, as before.
+    """
     from docsgpt.core.settings import settings
 
-    max_tokens = int(settings.TOOL_RESULT_MAX_TOKENS or 0)
+    executor = executor if executor is not None else getattr(agent, "tool_executor", None)
+    max_tokens = _action_result_max_tokens(tools_dict, executor, tool) or int(settings.TOOL_RESULT_MAX_TOKENS or 0)
     if max_tokens <= 0:
         return tool_response
-    executor = executor if executor is not None else getattr(agent, "tool_executor", None)
     _offer_query_for_job_ref(agent, tools_dict, executor, call_id, tool_response, record)
     text, tokens = _measure_tool_response(tool_response)
     if tokens <= max_tokens:
@@ -647,6 +702,7 @@ def bound_tool_result_for_llm(
                 tool=tool or str((entry or {}).get("action_name") or ""),
                 tokens=tokens,
                 text=text,
+                max_tokens=max_tokens,
                 structured=(lambda: held(call_id)) if callable(held) else None,
             )
         except Exception as exc:
@@ -1109,7 +1165,7 @@ class LLMHandler(ABC):
         # limit, loop, content filter): every later call of the turn has no tools.
         self._tools_closed = False
         # Repeats answered with a stored result's ref while tools remained: ``(tool message, call, the whole
-        # result)``, cut when the tools close (``_cut_replayed_refs``): no call could read the ref then.
+        # result, action budget)``, cut when the tools close (``_cut_replayed_refs``): no call could read the ref then.
         self._replayed_refs: List[tuple] = []
         # Results of stable tools (``_STABLE_RESULT_TOOLS``) by call, as the model saw them.
         self._stable_results: Dict[str, Dict[str, Any]] = {}
@@ -2875,7 +2931,10 @@ class LLMHandler(ABC):
                     take_tool_images(agent.tool_executor, self.create_tool_message(resolved_call, tool_response))
                 )
                 if stable_key:
-                    self._keep_stable_result(stable_key, agent, call_id, tool_response, raw_response)
+                    self._keep_stable_result(
+                        stable_key, agent, call_id, tool_response, raw_response,
+                        max_tokens=_action_result_max_tokens(tools_dict, executor, call.name),
+                    )
             except Exception as e:
                 if is_budget_exhausted(e):
                     raise
@@ -2942,7 +3001,8 @@ class LLMHandler(ABC):
         return updated_messages, pending_actions if pending_actions else None
 
     def _keep_stable_result(
-        self, key: str, agent: Any, call_id: Optional[str], result: Any, raw: Any = None
+        self, key: str, agent: Any, call_id: Optional[str], result: Any, raw: Any = None,
+        *, max_tokens: Optional[int] = None,
     ) -> None:
         """Keep a stable tool's result, as the model saw it, for a repeat of the call this turn.
 
@@ -2957,6 +3017,7 @@ class LLMHandler(ABC):
             result: The result the model got (after ``bound_tool_result_for_llm``).
             raw: The result before that bounding; kept only when it was bounded, so a
                 repeat on a final round can be cut instead of replaying a stored ref.
+            max_tokens: The original action override, or None to use the global cap.
         """
         record = _call_record(getattr(agent, "tool_executor", None), call_id) or {}
         if record.get("status", "completed") != "completed" or _is_failed_result(result if raw is None else raw):
@@ -2967,6 +3028,7 @@ class LLMHandler(ABC):
         results[key] = {
             "result": result,
             "raw": raw if raw is not None and raw is not result else None,
+            "max_tokens": max_tokens,
             "call_id": call_id,
             "tool_name": record.get("tool_name"),
             "action_name": record.get("action_name"),
@@ -3108,14 +3170,14 @@ class LLMHandler(ABC):
         if final and raw is not None:
             # The first result went over the cap and may be a stored ref; no tool
             # can read one after this round, so the repeat gets it cut instead.
-            result = _bound_tool_response_for_llm(raw)
+            result = _bound_tool_response_for_llm(raw, max_tokens=earlier.get("max_tokens"))
         text = result if isinstance(result, str) else json.dumps(result, default=str)
         answered = ToolCall(id=call_id, name=call.name, arguments=call.arguments)
         message = self.create_tool_message(answered, f"{_DUPLICATE_CALL_NOTE}\n\n{text}")
         messages.append(message)
         if not final and raw is not None:
             # A later call of this round may still close the tools; this message's ref is cut then.
-            self.__dict__.setdefault("_replayed_refs", []).append((message, answered, raw))
+            self.__dict__.setdefault("_replayed_refs", []).append((message, answered, raw, earlier.get("max_tokens")))
         shown = earlier.get("shown")
         data = {
             "tool_name": earlier.get("tool_name") or "system",
@@ -3136,12 +3198,12 @@ class LLMHandler(ABC):
             messages: The messages the next, tool-less call sends; changed in place.
         """
         replayed = self.__dict__.pop("_replayed_refs", None) or []
-        for message, call, raw in replayed:
+        for message, call, raw, max_tokens in replayed:
             # The recorded message itself, by identity: a provider may reuse a call id across rounds.
             position = next((i for i, sent in enumerate(messages) if sent is message), None)
             if position is None:
                 continue
-            cut = _bound_tool_response_for_llm(raw)
+            cut = _bound_tool_response_for_llm(raw, max_tokens=max_tokens)
             text = cut if isinstance(cut, str) else json.dumps(cut, default=str)
             messages[position] = self.create_tool_message(call, f"{_DUPLICATE_CALL_NOTE}\n\n{text}")
 

@@ -4235,6 +4235,7 @@
         "mcp_miro": "Trouvez des tableaux Miro, lisez leur contenu et leurs commentaires, créez des diagrammes et répondez aux commentaires.",
         "mcp_neon": "Explorez les projets, branches et schémas Neon Postgres, et exécutez du SQL.",
         "mcp_notion": "Recherchez, lisez et modifiez des pages et bases de données Notion.",
+        "mcp_posthog": "Interrogez les analyses PostHog et gérez les feature flags, expériences et erreurs.",
         "mcp_resend": "Envoyez des e-mails et gérez contacts, audiences et domaines.",
         "mcp_sentry": "Consultez les tickets, événements et versions Sentry.",
         "mcp_stripe": "Consultez les clients, paiements et abonnements dans Stripe.",
@@ -6617,6 +6618,8 @@
       "loadError": "Impossible de charger vos outils.",
       "manageInConnectors": "Gérer dans les connecteurs",
       "manageTools": "Aller aux outils",
+      "maxResultTokens": "Nombre maximal de jetons du résultat",
+      "maxResultTokensDefault": "Utiliser la limite globale",
       "mcp": {
         "aTeammate": "un coéquipier",
         "addServer": "Ajouter un serveur MCP",
