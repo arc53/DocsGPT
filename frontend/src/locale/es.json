@@ -810,6 +810,10 @@
       "upload": {
         "clickToUpload": "Haz clic para subir",
         "dragAndDrop": " o arrastra y suelta"
+      },
+      "visuals": {
+        "elsewhere": "Los visitantes del widget, los bots y la API reciben texto y tablas.",
+        "notHere": "Los agentes de investigación y los que tienen un esquema de respuesta JSON no muestran gráficos."
       }
     },
     "guardrailEvents": {
@@ -1849,11 +1853,13 @@
     "errors": {
       "agentUnavailable": "Este agente no está disponible para ti. Puede que su enlace se haya desactivado o sustituido: pide a su propietario el enlace actual.",
       "clientDisconnect": "La respuesta se detuvo antes de producir nada. Inténtalo de nuevo.",
+      "clientDisconnectPart": "La respuesta se detuvo antes de terminar. Inténtalo de nuevo.",
       "contextLength": "Este mensaje y sus archivos adjuntos son demasiado grandes para la ventana de contexto del modelo. Envía menos archivos o archivos más pequeños.",
       "contextLengthKnowledge": "Este mensaje y sus archivos adjuntos son demasiado grandes para la ventana de contexto del modelo. Envía menos archivos o archivos más pequeños, o conviértelos en una fuente de conocimiento en la que el chat pueda buscar en lugar de enviarlos completos.",
       "contextLengthSized": "Este mensaje y sus archivos adjuntos necesitan unos {{needed, number}} tokens, más de los que admite el modelo ({{available, number}} tokens). Envía menos archivos o archivos más pequeños.",
       "contextLengthSizedKnowledge": "Este mensaje y sus archivos adjuntos necesitan unos {{needed, number}} tokens, más de los que admite el modelo ({{available, number}} tokens). Envía menos archivos o archivos más pequeños, o conviértelos en una fuente de conocimiento en la que el chat pueda buscar en lugar de enviarlos completos.",
       "conversationNotFound": "Este chat no está disponible o ya no tienes acceso a él.",
+      "modelLimit": "El modelo ha alcanzado su límite de uso. Inténtalo más tarde o elige otro modelo.",
       "modelUnavailable": "No hay ningún modelo utilizable seleccionado. Elige un modelo disponible o pide a un administrador que revise la configuración del agente y del modelo predeterminado.",
       "noAnswer": "El modelo siguió razonando sin empezar a responder, así que se detuvo. Inténtalo de nuevo o elige otro modelo.",
       "requestCheckFailed": "No se pudo comprobar si este chat espera la respuesta de una persona, así que no se cambió nada. Inténtalo de nuevo.",
@@ -1862,6 +1868,7 @@
       "serverError": "Inténtalo de nuevo más tarde. Disculpa las molestias.",
       "shareLinkNotFound": "Este enlace ya no funciona aquí. Recarga la página e inténtalo de nuevo.",
       "stopped": "Detuviste esta respuesta antes de que escribiera nada. Inténtalo de nuevo para obtener una.",
+      "stoppedPart": "Detuviste esta respuesta.",
       "timeLimit": "Detenido: límite de tiempo alcanzado. El progreso se ha guardado.",
       "workflowLoopModelUnavailable": "El elemento {{item}} de {{total}} ha fallado en el bucle «{{loop}}». El modelo del paso «{{step}}» no está disponible. Abre el paso en el editor de flujos de trabajo, elige otro modelo y guarda el flujo.",
       "workflowModelUnavailable": "El modelo del paso «{{step}}» no está disponible. Abre el paso en el editor de flujos de trabajo, elige otro modelo y guarda el flujo."
@@ -1874,14 +1881,17 @@
       "removeDislike": "Quitar no me gusta",
       "removeLike": "Quitar me gusta"
     },
+    "incompleteTitle": "La respuesta está incompleta",
     "inlineSteps": {
       "arguments": "Argumentos",
+      "code": "Código",
       "denied": "Denegado por el usuario",
       "failed": "falló",
       "notRun": "no ejecutado",
       "notRunExpired": "No ejecutado: la solicitud de aprobación caducó.",
       "notRunMovedOn": "No ejecutado: la conversación siguió antes de que se aprobara.",
       "response": "Respuesta",
+      "result": "Resultado",
       "running": "Ejecutando…"
     },
     "loadingAudio": "Cargando audio",
@@ -1957,6 +1967,11 @@
     "scrollToStart": "Desplazarse al inicio",
     "selectModel": "Seleccionar modelo",
     "send": "Enviar",
+    "sliderValues": {
+      "label": "Valores de los controles deslizantes",
+      "remove": "Quitar los valores de los controles deslizantes",
+      "results": "Resultados"
+    },
     "sources": {
       "forAnswer_many": "{{count}} fuentes para esta respuesta",
       "forAnswer_one": "{{count}} fuente para esta respuesta",
@@ -2031,6 +2046,7 @@
       "creatingArtifact": "Creando un artefacto…",
       "cryptoPrice": "Consultando el precio de {{symbol}} en {{currency}}…",
       "dbSchema": "Leyendo el esquema de la base de datos…",
+      "drawingVisual": "Dibujando un gráfico…",
       "generating": "Generando…",
       "memoryDelete": "Eliminando {{path}} de la memoria…",
       "memoryList": "Listando la memoria…",
@@ -2102,6 +2118,10 @@
     },
     "toolChip": {
       "accessingMemory": "Memoria consultada",
+      "analyzedFile": "Analizó {{name}}",
+      "analyzedFiles_many": "Analizó {{count}} archivos",
+      "analyzedFiles_one": "Analizó {{count}} archivo",
+      "analyzedFiles_other": "Analizó {{count}} archivos",
       "attachmentsImage": "Vio la imagen {{ref}}",
       "attachmentsList": "Listó los archivos",
       "attachmentsRead": "Leyó {{ref}}",
@@ -2114,6 +2134,7 @@
       "creatingArtifact": "Artefacto creado",
       "cryptoPrice": "Consultado el precio de {{symbol}} en {{currency}}",
       "dbSchema": "Esquema de la base de datos leído",
+      "drawingVisual": "Dibujar un gráfico",
       "memoryDelete": "Eliminado {{path}} de la memoria",
       "memoryList": "Memoria listada",
       "memoryRead": "Leído {{path}} de la memoria",
@@ -2145,6 +2166,28 @@
       "usingTool": "Usado {{tool}}",
       "wikiList": "Páginas de la wiki listadas",
       "wikiRead": "Leída la página de la wiki {{path}}"
+    },
+    "visual": {
+      "again": "Mostrar de nuevo",
+      "asText": "Esto es lo que dice, como texto:",
+      "chart": "Mostrar como gráfico",
+      "csv": "Descargar como CSV",
+      "failed": "No se pudo dibujar este gráfico.",
+      "field": "Este gráfico pedía una contraseña, una tarjeta o un archivo. Se quitó ese campo.",
+      "frameTitle": "{{title}} (gráfico)",
+      "froze": "Este gráfico bloqueó la página la última vez, así que no se inició solo.",
+      "internet": "Este gráfico necesita algo de internet{{site}}, así que no se pudo dibujar.",
+      "left": "Este gráfico intentó abrir otra página, así que se detuvo.",
+      "more": "Más acciones para el gráfico",
+      "off": "Los gráficos están desactivados.",
+      "part": "Una parte de este gráfico no funcionó.",
+      "partInternet": "Una parte de este gráfico necesita internet{{site}} y no se muestra.",
+      "png": "Descargar como PNG",
+      "reload": "Recargar",
+      "reported": "El gráfico informó:",
+      "slow": "Este gráfico estaba ralentizando tu navegador, así que se detuvo.",
+      "still": "Los controles deslizantes y los botones de este gráfico están desactivados aquí.",
+      "table": "Mostrar como tabla"
     },
     "voice": {
       "fileFallback": "{{message}} Elige o graba un archivo de audio en su lugar.",
@@ -2825,17 +2868,10 @@
   "loading": "Cargando...",
   "manageAgents": "Administrar Agentes",
   "mermaid": {
-    "code": "Código",
-    "codeTitle": "Código Mermaid",
-    "decreaseZoom": "Reducir zoom",
-    "download": "Descargar",
     "downloadAs": "Descargar como {{format}}",
-    "downloadOptions": "Opciones de descarga",
-    "increaseZoom": "Aumentar zoom",
-    "loading": "Cargando diagrama...",
-    "renderFailed": "No se pudo renderizar el diagrama: {{message}}",
-    "resetZoom": "Restablecer zoom",
-    "viewCode": "Ver código"
+    "showCode": "Mostrar como código",
+    "showDrawing": "Mostrar como dibujo",
+    "title": "Diagrama"
   },
   "modals": {
     "addAction": {
@@ -4053,7 +4089,6 @@
           "shareOfMessages_one": "Porcentaje de {{formatted}} mensaje",
           "shareOfMessages_other": "Porcentaje de {{formatted}} mensajes",
           "tone": "Sentimiento",
-          "tooltipItem": "{{name}}: {{value}}",
           "topics": "Temas",
           "whyNot": "Por qué no se respondió del todo"
         },
@@ -6725,7 +6760,11 @@
       "urlPlaceholder": "Ingresa url",
       "useInMyChatsAria": "Usar {{toolName}} en mis chats",
       "value": "Valor",
-      "view": "Ver"
+      "view": "Ver",
+      "visuals": {
+        "description": "Muestra gráficos y pequeñas calculadoras en una respuesta.",
+        "name": "Gráficos"
+      }
     },
     "usage": {
       "agentsAndWorkflows": "En uso en {{agents}} y {{workflows}}",

@@ -812,6 +812,7 @@ CATALOG = tuple(
 
 #: Token routes that are not actions, by reason. Every route in ``RULES`` is here or in ``CATALOG``.
 LEFT_OUT: dict[str, tuple[tuple[str, str], ...]] = {
+    "a page the app draws inside an answer, no use to a model": (("/api/visuals/<visual_id>", "GET"),),
     "the confirmation flow for removing a previously indexed S3 copy": (
         ("/api/sources/<string:source_id>/s3-skipped", "GET"),
         ("/api/sources/<string:source_id>/s3-skipped", "DELETE"),
@@ -844,6 +845,7 @@ LEFT_OUT: dict[str, tuple[tuple[str, str], ...]] = {
     "serves the app's screens, not a task": (
         ("/api/health", "GET"),
         ("/api/config", "GET"),
+        ("/api/visual", "GET"),
         ("/api/pinned_agents", "GET"),
         ("/api/pin_agent", "POST"),
         ("/api/template_agents", "GET"),

@@ -1,7 +1,6 @@
 import { foldSeries, OTHER_SERIES_KEY } from '../settings/foldSeries';
 import type { ChartPalette } from '../utils/chartUtils';
 import { formatDate } from '../utils/dateTimeUtils';
-import { seriesColor, usageColors } from './UsageChart';
 
 export type UsageBucket = {
   bucket: string;
@@ -36,20 +35,20 @@ function valueOf(row: UsageBucket, metric: Metric): number {
  * Ungrouped gives one dataset per token kind (or a single cost series);
  * grouped gives one dataset per group key, each aligned to the shared bucket
  * axis so a group missing a day plots 0 rather than shifting the whole series
- * left by one bar. Past five groups, the four largest stay and the rest sum
+ * left by one bar. Past eight groups, the eight largest stay and the rest sum
  * into one "Other" series (`foldSeries`), so no chart colour repeats.
  *
  * @param series Usage rows from the server.
  * @param groupBy How the rows are grouped.
  * @param metric Tokens or cost.
- * @param palette The resolved theme palette; read from the DOM when omitted.
+ * @param palette The resolved theme palette.
  * @returns Chart.js bar data.
  */
 export function buildUsageChart(
   series: UsageBucket[],
   groupBy: GroupBy,
   metric: Metric,
-  palette?: ChartPalette,
+  palette: Pick<ChartPalette, 'series' | 'other'>,
 ) {
   const buckets = Array.from(new Set(series.map((row) => row.bucket))).sort();
   const labels = buckets.map((bucket) => formatDate(bucket));
@@ -62,24 +61,23 @@ export function buildUsageChart(
           {
             label: 'Cost',
             data: series.map((row) => row.cost),
-            backgroundColor: seriesColor(0, palette),
+            backgroundColor: palette.series[0],
           },
         ],
       };
     }
-    const colors = usageColors(palette);
     return {
       labels,
       datasets: [
         {
           label: 'Prompt',
           data: series.map((row) => row.prompt_tokens),
-          backgroundColor: colors.prompt,
+          backgroundColor: palette.series[0],
         },
         {
           label: 'Generated',
           data: series.map((row) => row.generated_tokens),
-          backgroundColor: colors.generated,
+          backgroundColor: palette.series[1],
         },
       ],
     };
@@ -88,7 +86,7 @@ export function buildUsageChart(
   const keys = Array.from(
     new Set(series.map((row) => row.group_key ?? 'unknown')),
   );
-  // Each group aligned to the shared bucket axis, then folded past five.
+  // Each group aligned to the shared bucket axis, then folded past eight.
   const entries = foldSeries(
     keys.map((key): [string, Record<string, number>] => {
       const byBucket = new Map(
@@ -109,7 +107,8 @@ export function buildUsageChart(
     datasets: entries.map(([key, values], index) => ({
       label: key === OTHER_SERIES_KEY ? 'Other' : key,
       data: buckets.map((bucket) => values[bucket] ?? 0),
-      backgroundColor: seriesColor(index, palette),
+      backgroundColor:
+        key === OTHER_SERIES_KEY ? palette.other : palette.series[index],
     })),
   };
 }

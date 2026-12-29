@@ -49,6 +49,7 @@ from docsgpt.llm.handlers.base import (
     ToolCall,
     _bound_tool_response_for_llm,
     bound_tool_result_for_llm,
+    output_request,
     take_tool_images,
 )
 from docsgpt.llm.tool_images import IMAGES_KEY, reads_images, replayed_result, split_content
@@ -86,6 +87,7 @@ from docsgpt.logging import (
     LogContext,
     start_agent_span,
 )
+from docsgpt.visuals.pages import with_visual_texts
 
 logger = logging.getLogger(__name__)
 
@@ -1331,10 +1333,13 @@ class BaseAgent(ABC):
         # An interactive chat turn can ask the user clarifying questions, beside
         # its other tools: a turn with none calls the model without tools, so
         # its answers stay cacheable and it pays no tokens for the tool.
+        # ``show_visual`` is none of them: it has nothing to ask about.
         from docsgpt.agents.tools.ask_user import ASK_USER, add_ask_user_tool
+        from docsgpt.agents.tools.show_visual import SHOW_VISUAL
 
         has_other_tools = any(
-            isinstance(t, dict) and (t.get("name") != ASK_USER or t.get("client_side")) for t in tools_dict.values()
+            isinstance(t, dict) and (t.get("name") not in (ASK_USER, SHOW_VISUAL) or t.get("client_side"))
+            for t in tools_dict.values()
         )
         add_ask_user_tool(tools_dict, enabled=has_other_tools and self._offers_questions())
         # The executor gates tool calls itself, so it needs this run's engine,
@@ -1346,6 +1351,7 @@ class BaseAgent(ABC):
         # Question cards are shown to the user as the model wrote them, so
         # they get the output controls an answer gets.
         self.tool_executor.question_screen = self._screen_questions
+        self.tool_executor.visual_screen = self._holds_back_visual
         # Past the tool search threshold the model gets the core actions and
         # ``search_tools``; the rest stay callable by name (``tool_search``).
         # Actions the prompt template names stay listed too.
@@ -1356,6 +1362,7 @@ class BaseAgent(ABC):
             called=getattr(self, "_turn_called_names", None),
             prompt=getattr(self, "prompt_template", None),
         )
+        self.llm._announced_tools = self.tool_executor.announced_tools
         # With enough read-only actions the model can also script them
         # (``run_tool_script``), seeing stubs for the ones it has now.
         tool_scripts.offer(self, tools_dict)
@@ -2894,8 +2901,9 @@ class BaseAgent(ABC):
 
         available_for_history = max(available_after_system - user_tokens - reserved, 0)
 
+        chat_id = getattr(getattr(self, "tool_executor", None), "conversation_id", None)
         working_history = self._truncate_history_to_fit(
-            self.chat_history,
+            with_visual_texts(self.chat_history, chat_id),
             available_for_history,
         )
 
@@ -3488,6 +3496,7 @@ class BaseAgent(ABC):
 
         if self.tools and self._llm_supports_tools():
             gen_kwargs["tools"] = self.tools
+            gen_kwargs.update(output_request(self, self.tools))
         if (
             self.json_schema
             and hasattr(self.llm, "_supports_structured_output")
@@ -3719,6 +3728,21 @@ class BaseAgent(ABC):
         for (holder, key), text in zip(slots, redacted):
             holder[key] = text
         return lead["message"], screened, None
+
+    def _holds_back_visual(self, text: str) -> bool:
+        """Whether an output control hits a visual, by its title and visible text.
+
+        A page can't lose words and still work, so a redaction holds the whole
+        visual back too.
+
+        Args:
+            text: The title and the text a person sees.
+        """
+        if self.guardrails is None or not self.guardrails.has_stage(Stage.OUTPUT):
+            return False
+        self._refresh_sources_before_output()
+        decision = self._guardrail_stage(text, Stage.OUTPUT)
+        return decision is not None and (decision.blocked or decision.redacted)
 
     def _guarded_complete_answer(self, text: str, answer_event):
         """Scan a whole (non-streamed) answer before releasing it."""

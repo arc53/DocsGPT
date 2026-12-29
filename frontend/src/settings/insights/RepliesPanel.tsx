@@ -270,7 +270,7 @@ export default function RepliesPanel({ data }: { data: ConversationInsights }) {
         </>
       }
       data-testid="insight-replies"
-      chart={() => (
+      chart={
         <AnalyticsChart
           data={{
             labels: data.series.map((bucket) =>
@@ -291,29 +291,19 @@ export default function RepliesPanel({ data }: { data: ConversationInsights }) {
               backgroundColor: colors[item.tone],
             })),
           }}
-          maxTicksLimitInX={8}
-          gridColor={palette.border}
-          tickColor={palette.mutedForeground}
           isStacked
-          columnTooltip
+          legend={false}
           diverging
-          tooltipCallbacks={{
-            label: (item) =>
-              t('settings.analytics.insights.panels.tooltipItem', {
-                name: item.dataset.label,
-                value: formatEstimate(Math.abs(Number(item.raw))),
-                interpolation: { escapeValue: false },
-              }),
-            footer: (items) => {
-              const count = bucketReplies(items[0]?.dataIndex ?? -1);
-              return t('settings.analytics.insights.panels.ofReplies', {
-                count,
-                formatted: formatCount(count),
-              });
-            },
+          formatValue={formatEstimate}
+          tooltipFooter={(index) => {
+            const count = bucketReplies(index);
+            return t('settings.analytics.insights.panels.ofReplies', {
+              count,
+              formatted: formatCount(count),
+            });
           }}
         />
-      )}
+      }
     />
   );
 }

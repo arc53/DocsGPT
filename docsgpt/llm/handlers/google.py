@@ -54,7 +54,7 @@ class GoogleLLMHandler(LLMHandler):
                         ToolCall(
                             id=str(uuid.uuid4()),
                             name=part.function_call.name,
-                            arguments=part.function_call.args,
+                            arguments=part.function_call.args or {},
                             index=idx,
                             thought_signature=thought_sig,
                         )
@@ -81,7 +81,7 @@ class GoogleLLMHandler(LLMHandler):
                     ToolCall(
                         id=str(uuid.uuid4()),
                         name=response.function_call.name,
-                        arguments=response.function_call.args,
+                        arguments=response.function_call.args or {},
                         thought_signature=thought_sig,
                     )
                 )

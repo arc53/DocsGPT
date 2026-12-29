@@ -589,6 +589,7 @@ Override `validate_settings` to strictly validate and normalise per-control sett
 - In a [Loop node](/Agents/nodes#text-from-inside-a-loop) that goes on after a failed item, text a step streamed before a guardrail blocked its answer isn't retracted: it stays in the chat and in the saved answer. See [Guardrails in a workflow](#guardrails-in-a-workflow).
 - The workflow builder has no **Guardrails** section. A workflow agent's controls come from the [defaults for new agents](#defaults-for-new-agents), an imported agent file or the [API](#configuring-guardrails-via-the-api).
 - The `output` guardrail controls read the answer, not the model's reasoning: reasoning is streamed and stored unchecked, and is cleared only when a control blocks the answer.
+- The `output` guardrail controls read a [visual](/Using/visuals)'s title and the text its page starts with before the visual is shown, not its code or text that a script writes later. A visual can't be masked: when a control would redact or block its text, the whole visual is left out and the model answers without it.
 - Guardrail controls read text only. The picture in an attached photo or scan, and an image a tool returns, are not checked, and a pattern check reports an attached file without text as *not evaluated*.
 - A `tool_result` guardrail control reads what the agent's own tool calls return, not the values a prompt prints with `{{ tools… }}`. See [Tool Pre-Fetching](/Agents/prompts#tool-pre-fetching).
 - A chat without an agent has no guardrails of its own; only the instance floor runs there.

@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import time
 import uuid
+from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from sqlalchemy import text
@@ -15,6 +17,19 @@ from docsgpt.storage.db.repositories.conversations import ConversationsRepositor
 
 def _repo(conn) -> ArtifactsRepository:
     return ArtifactsRepository(conn)
+
+
+def _until_one_waits(engine) -> None:
+    """Return once a transaction waits for another one's lock."""
+    waiting = text(
+        "SELECT count(*) FROM pg_stat_activity WHERE datname = current_database() AND wait_event_type = 'Lock'"
+    )
+    for _ in range(500):
+        with engine.connect() as conn:
+            if conn.execute(waiting).scalar():
+                return
+        time.sleep(0.01)
+    pytest.fail("nothing waited for a lock")
 
 
 def _conversation_id() -> str:
@@ -461,7 +476,7 @@ class TestQuotaEnforcement:
         monkeypatch.setattr(ac.settings, "ARTIFACT_MAX_BYTES", 10_000, raising=False)
         self._seed(pg_conn, count=2, size=100)
         # 2 existing + 1 new = 3 <= 10; 200 + 100 = 300 <= 10000. Must not raise.
-        ac._enforce_user_quota(_repo(pg_conn), "alice", 100, new_artifact=True)
+        ac.enforce_user_quota(_repo(pg_conn), "alice", 100, new_artifact=True)
 
     def test_over_count_quota_raises(self, pg_conn, monkeypatch):
         from docsgpt.sandbox import artifacts_capture as ac
@@ -471,7 +486,7 @@ class TestQuotaEnforcement:
         monkeypatch.setattr(ac.settings, "ARTIFACT_MAX_BYTES", 10_000_000, raising=False)
         self._seed(pg_conn, count=2, size=10)
         with pytest.raises(ac.QuotaExceeded):
-            ac._enforce_user_quota(_repo(pg_conn), "alice", 10, new_artifact=True)
+            ac.enforce_user_quota(_repo(pg_conn), "alice", 10, new_artifact=True)
 
     def test_count_quota_ignored_when_appending_version(self, pg_conn, monkeypatch):
         from docsgpt.sandbox import artifacts_capture as ac
@@ -481,7 +496,7 @@ class TestQuotaEnforcement:
         monkeypatch.setattr(ac.settings, "ARTIFACT_MAX_BYTES", 10_000_000, raising=False)
         self._seed(pg_conn, count=2, size=10)
         # Appending a version to an existing identity must not trip the count cap.
-        ac._enforce_user_quota(_repo(pg_conn), "alice", 10, new_artifact=False)
+        ac.enforce_user_quota(_repo(pg_conn), "alice", 10, new_artifact=False)
 
     def test_over_total_bytes_quota_raises(self, pg_conn, monkeypatch):
         from docsgpt.sandbox import artifacts_capture as ac
@@ -491,7 +506,7 @@ class TestQuotaEnforcement:
         monkeypatch.setattr(ac.settings, "ARTIFACT_MAX_BYTES", 10_000, raising=False)
         self._seed(pg_conn, count=1, size=450)
         with pytest.raises(ac.QuotaExceeded):
-            ac._enforce_user_quota(_repo(pg_conn), "alice", 100, new_artifact=True)  # 450 + 100 > 500
+            ac.enforce_user_quota(_repo(pg_conn), "alice", 100, new_artifact=True)  # 450 + 100 > 500
 
     def test_single_artifact_too_large_raises(self, pg_conn, monkeypatch):
         from docsgpt.sandbox import artifacts_capture as ac
@@ -500,7 +515,7 @@ class TestQuotaEnforcement:
         monkeypatch.setattr(ac.settings, "ARTIFACT_MAX_TOTAL_BYTES_PER_USER", 10_000_000, raising=False)
         monkeypatch.setattr(ac.settings, "ARTIFACT_MAX_BYTES", 1000, raising=False)
         with pytest.raises(ac.QuotaExceeded):
-            ac._enforce_user_quota(_repo(pg_conn), "alice", 1001, new_artifact=True)
+            ac.enforce_user_quota(_repo(pg_conn), "alice", 1001, new_artifact=True)
 
     def test_zero_settings_disable_enforcement(self, pg_conn, monkeypatch):
         from docsgpt.sandbox import artifacts_capture as ac
@@ -509,7 +524,7 @@ class TestQuotaEnforcement:
         monkeypatch.setattr(ac.settings, "ARTIFACT_MAX_TOTAL_BYTES_PER_USER", 0, raising=False)
         monkeypatch.setattr(ac.settings, "ARTIFACT_MAX_BYTES", 0, raising=False)
         self._seed(pg_conn, count=5, size=10_000)
-        ac._enforce_user_quota(_repo(pg_conn), "alice", 10_000_000, new_artifact=True)  # disabled -> no raise
+        ac.enforce_user_quota(_repo(pg_conn), "alice", 10_000_000, new_artifact=True)  # disabled -> no raise
 
 
 class TestVirtualRefPositions:
@@ -737,3 +752,94 @@ class TestDeleteArtifact:
         assert n == 2
         assert repo.get_artifact(other["id"]) is not None  # other conversation untouched
         assert repo.count_for_user("u2") == 1
+
+
+class TestVisuals:
+    """A page shown inside an answer is kept as an artifact, but is no file of its chat."""
+
+    @pytest.fixture
+    def shown(self, pg_conn):
+        conversations = ConversationsRepository(pg_conn)
+        conversation_id = str(conversations.create("user-1", "Chat")["id"])
+        message_id = str(conversations.append_message(conversation_id, {"prompt": "q", "response": "a"})["id"])
+        visual_id = _repo(pg_conn).create_visual(
+            "user-1", conversation_id=conversation_id, message_id=message_id, title="Fees", html="<p>é</p>"
+        )
+        return conversation_id, visual_id
+
+    def test_only_the_visual_methods_read_it(self, pg_conn, shown):
+        repo, (conversation_id, visual_id) = _repo(pg_conn), shown
+        visual = repo.get_visual(visual_id)
+        assert (visual["title"], visual["html"]) == ("Fees", "<p>é</p>")
+        assert repo.visual_pages([visual_id], conversation_id) == {visual_id: "<p>é</p>"}
+        assert repo.visual_pages([visual_id], _conversation_id()) == {}
+
+        assert repo.get_artifact(visual_id) is None
+        assert repo.get_artifact_in_parent(visual_id, conversation_id=conversation_id) is None
+        assert repo.list_artifacts(conversation_id=conversation_id) == []
+        assert repo.list_artifacts(user_id="user-1") == []
+
+    def test_a_file_made_after_it_is_still_the_first_file(self, pg_conn, shown):
+        repo, (conversation_id, _visual_id) = _repo(pg_conn), shown
+        file = repo.create_artifact("user-1", "file", conversation_id=conversation_id, filename="a.csv")
+        assert repo.get_artifact(str(file["id"]))["metadata"]["ref_seq"] == 1
+        assert repo.get_visual(str(file["id"])) is None
+
+    def test_it_counts_in_the_storage(self, pg_conn, shown):
+        assert _repo(pg_conn).total_bytes_for_user("user-1") == len("<p>é</p>".encode())
+
+    @pytest.mark.fresh_db
+    @pytest.mark.parametrize("delete, owner, between", [
+        (lambda repo, *_: repo.delete_all_for_user("user-1"), ArtifactsRepository, "delete_for_user_conversations"),
+        (lambda repo, chat, _: repo.truncate_after(chat, -1), ArtifactsRepository, "delete_visuals_of_messages"),
+        (
+            lambda repo, _, message: repo.delete_in_flight_message(message),
+            ConversationsRepository, "_drop_compression_points",
+        ),
+    ], ids=["all chats deleted", "answer asked again", "answer taken back"])
+    def test_an_answer_that_saves_one_never_stops_a_delete(self, pg_engine, monkeypatch, delete, owner, between):
+        with pg_engine.begin() as conn:
+            chats = ConversationsRepository(conn)
+            chat = str(chats.create("user-1", "Chat")["id"])
+            message = str(chats.reserve_message(chat, prompt="q", placeholder_response="a")["id"])
+
+        def save():
+            with pg_engine.begin() as conn:
+                return _repo(conn).create_visual(
+                    "user-1", conversation_id=chat, message_id=message, title="Fees", html="<p>1</p>"
+                )
+
+        real, saving = getattr(owner, between), []
+
+        def save_meanwhile(self, *args):
+            saving.append(pool.submit(save))
+            _until_one_waits(pg_engine)
+            return real(self, *args)
+
+        monkeypatch.setattr(owner, between, save_meanwhile)
+        with ThreadPoolExecutor(1) as pool:
+            with pg_engine.begin() as conn:
+                assert delete(ConversationsRepository(conn), chat, message) == 1
+            assert saving[0].result() is None
+        with pg_engine.connect() as conn:
+            assert conn.execute(text("SELECT count(*) FROM artifacts")).scalar() == 0
+
+    @pytest.mark.fresh_db
+    def test_an_answer_saved_in_its_place_never_stops_a_retry(self, pg_engine):
+        with pg_engine.begin() as conn:
+            chats = ConversationsRepository(conn)
+            chat = str(chats.create("user-1", "Chat")["id"])
+            chats.append_message(chat, {"prompt": "q", "response": "a"})
+
+        def retry():
+            with pg_engine.begin() as conn:
+                return ConversationsRepository(conn).truncate_after(chat, -1)
+
+        with ThreadPoolExecutor(1) as pool:
+            with pg_engine.begin() as conn:
+                chats = ConversationsRepository(conn)
+                chats.update_message_at(chat, 0, {"response": "b"})
+                retrying = pool.submit(retry)
+                _until_one_waits(pg_engine)
+                assert chats.truncate_after(chat, 0) == 0
+            assert retrying.result() == 1

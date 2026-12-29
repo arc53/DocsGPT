@@ -30,7 +30,7 @@ RUN_TOOL_SCRIPT = "run_tool_script"
 EXCLUDED_TOOLS = frozenset(
     {
         "ask_user", "remote_device", "code_executor", "artifact_generator", "check_job", "view_image",
-        "report_cannot_complete", "think", "search_tools", RUN_TOOL_SCRIPT, "query_tool_result",
+        "report_cannot_complete", "think", "search_tools", RUN_TOOL_SCRIPT, "query_tool_result", "show_visual",
     }
 )
 #: Read-only actions a script never calls: ``monitor_list`` may show a secret its owner exposed to the

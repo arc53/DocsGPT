@@ -2,6 +2,8 @@ import json
 import logging
 from typing import Any
 
+from docsgpt.agents.tools.show_visual import SHOW_VISUAL
+
 logger = logging.getLogger(__name__)
 
 # An ``arguments`` payload that is not decodable JSON at all. Distinct from a
@@ -77,7 +79,10 @@ class ToolActionParser:
                 # a day of triage on 2026-08-19. Truncated because tool
                 # arguments carry user content.
                 raw = call.arguments
-                preview = raw[:120] if isinstance(raw, str) else repr(raw)[:120]
+                # Those of ``show_visual``, also with a longer name (``prepare_tools_for_llm``), hold a page, which
+                # no log keeps.
+                is_page = SHOW_VISUAL in (call.name or "")
+                preview = "" if is_page else raw[:120] if isinstance(raw, str) else repr(raw)[:120]
                 logger.error(
                     "Error parsing OpenAI LLM call: arguments are not decodable "
                     "JSON (%s); length=%s prefix=%r",
