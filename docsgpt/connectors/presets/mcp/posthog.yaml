@@ -3,7 +3,7 @@ name: PostHog
 description: Explore PostHog analytics, feature flags, experiments and errors.
 icon: posthog
 category: dev
-mcp_url: https://mcp.posthog.com/mcp
+mcp_url: https://mcp.posthog.com/mcp?split_writes=true
 auth_kind: mcp_oauth
 capabilities: [read, write]
 docs_url: https://posthog.com/docs/model-context-protocol
