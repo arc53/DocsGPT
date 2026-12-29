@@ -240,6 +240,9 @@ class _Scout:
         try:
             names = self._result(self._submit(pool, self._file_names)) or []
             for step in range(MAX_STEPS):
+                if time.monotonic() >= self._deadline:
+                    # A reply could not be used any more, but would be paid for.
+                    break
                 last = step == MAX_STEPS - 1
                 reply = self._result(self._submit(pool, self._ask, names, last))
                 if reply is None:
@@ -501,7 +504,10 @@ class _Scout:
         """
         try:
             return future.result(timeout=max(0.0, self._deadline - time.monotonic()))
-        except TimeoutError:
+        except TimeoutError as exc:
+            if is_budget_exhausted(exc):
+                # The run's own deadline is a TimeoutError too.
+                raise
             logger.warning(
                 "Search model %r ran past %ss; answering from what was found",
                 self.search_model, settings.SEARCH_MODEL_TIMEOUT_SECONDS,

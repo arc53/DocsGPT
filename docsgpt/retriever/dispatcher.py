@@ -49,10 +49,10 @@ logger = logging.getLogger(__name__)
 # for the all-classic case.
 _CLASSIC_KEYS = frozenset({"classic", "default"})
 
-# Retriever keys that subclass ClassicRAG and accept ``defer_rephrase``, so the
-# eager ctor rephrase can be skipped and computed lazily per-source. Unknown
-# keys are excluded: a future non-ClassicRAG retriever may not accept the kwarg.
-_DEFERRABLE_KEYS = _CLASSIC_KEYS | {"hybrid"}
+# Retriever keys that accept ``defer_rephrase`` (a ClassicRAG, or one inside), so
+# the eager ctor rephrase can be skipped and computed lazily per-source. Unknown
+# keys are excluded: a future retriever may not accept the kwarg.
+_DEFERRABLE_KEYS = _CLASSIC_KEYS | {"hybrid", "graphrag"}
 
 # Kinds of entries a retriever adds after its chunks (``HybridRetriever``), which stages pass through.
 _EXTRA_KINDS = frozenset({"excerpt", "catalogue"})

@@ -180,8 +180,23 @@ class TestInternalSearchToolSearch:
             "docsgpt.retriever.catalogue.resolve_document",
             lambda *args, **kwargs: [Mock(id=str(uuid.uuid4())) for _ in range(5)],
         )
-        found, unknown = _make_tool()._document_ids([*ids, "manual"])
-        assert len(found) == MAX_DOC_IDS and not unknown
+        tool = _make_tool()
+        found, unknown, cut = tool._document_ids([*ids, "manual"])
+        assert len(found) == MAX_DOC_IDS and not unknown and cut == ["manual"]
+        tool._retriever = Mock(search=Mock(return_value=[{"text": "t", "title": "a"}]), last_filter_after=())
+        assert (
+            f"More documents than one search takes ({MAX_DOC_IDS}) are named 'manual', so some of them were not searched"
+        ) in tool.execute_action("search", query="q", doc_ids=[*ids, "manual"])
+
+    def test_every_document_a_name_means_is_searched(self, monkeypatch):
+        import uuid
+
+        named = [Mock(id=str(uuid.uuid4())) for _ in range(120)]
+        monkeypatch.setattr(
+            "docsgpt.retriever.catalogue.resolve_document", lambda sources, entry, limit=30: named[:limit],
+        )
+        found, unknown, cut = _make_tool()._document_ids("manual")
+        assert found == [row.id for row in named] and not unknown and not cut
 
     def test_a_repeated_id_takes_one_place_under_the_cap(self, monkeypatch):
         import uuid
@@ -193,7 +208,7 @@ class TestInternalSearchToolSearch:
             "docsgpt.retriever.catalogue.resolve_document", lambda *args, **kwargs: [Mock(id=doc) for doc in named],
         )
         repeated = str(uuid.uuid4())
-        found, _ = _make_tool()._document_ids([repeated] * (MAX_DOC_IDS - 1) + ["manual"])
+        found, _, _ = _make_tool()._document_ids([repeated] * (MAX_DOC_IDS - 1) + ["manual"])
         assert found == [repeated, *named]
 
     def test_too_many_doc_ids_are_still_refused(self):

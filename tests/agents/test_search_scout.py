@@ -20,6 +20,7 @@ from docsgpt.agents.search_scout import (
     scout_documents,
     scouts,
 )
+from docsgpt.core.run_budget import RunDeadlineExceeded
 from docsgpt.core.settings import settings
 from docsgpt.retriever.base import SearchOutcome
 
@@ -359,12 +360,24 @@ class TestFailures:
         finally:
             release.set()
 
+    def test_no_model_call_starts_once_the_time_is_up(self, world, monkeypatch):
+        monkeypatch.setattr(settings, "SEARCH_MODEL_TIMEOUT_SECONDS", 0.05)
+        asked = MagicMock(return_value={"enough": True})
+        monkeypatch.setattr(search_scout._Scout, "_ask", asked)
+        monkeypatch.setattr(search_scout._Scout, "_file_names", lambda self: time.sleep(0.1))
+        assert _scout(world, [_doc("d1")], []) is None
+        asked.assert_not_called()
+
     def test_a_spent_run_still_stops(self, world):
         class _Spent(Exception):
             stops_run = True
 
         with pytest.raises(_Spent):
             _scout(world, [_doc("d1")], [_Spent()])
+
+    def test_a_run_out_of_time_is_not_taken_for_a_slow_call(self, world):
+        with pytest.raises(RunDeadlineExceeded):
+            _scout(world, [_doc("d1")], [RunDeadlineExceeded()])
 
     def test_an_unexpected_failure_keeps_the_first_retrieval(self, world, monkeypatch):
         monkeypatch.setattr(search_scout, "_source_ids", MagicMock(side_effect=RuntimeError("bad config")))

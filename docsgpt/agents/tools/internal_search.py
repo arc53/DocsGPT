@@ -444,7 +444,7 @@ class InternalSearchTool(Tool):
 
         if not query:
             return "Error: 'query' parameter is required."
-        doc_ids, unknown = self._document_ids(kwargs.get("doc_ids"))
+        doc_ids, unknown, cut = self._document_ids(kwargs.get("doc_ids"))
         if unknown and not doc_ids:
             return (
                 f"No document of these sources is {_quoted(unknown)}, so nothing was searched. "
@@ -488,6 +488,11 @@ class InternalSearchTool(Tool):
         note = _filter_note(document_filter, getattr(retriever, "last_filter_after", ()))
         if unknown:
             note += f" No document of these sources is {_quoted(unknown)}; the others given were searched."
+        if cut:
+            note += (
+                f" More documents than one search takes ({MAX_DOC_IDS}) are named {_quoted(cut)}, so some of them were "
+                "not searched; give fewer names, or narrow with path_prefix or name_contains instead of doc_ids."
+            )
         documents, too_broad = _filter_reports(retriever)
         # A source whose name matched too many documents was not searched, so
         # it is never "searched with no match": the too-broad note covers it.
@@ -566,7 +571,7 @@ class InternalSearchTool(Tool):
             )
         return result
 
-    def _document_ids(self, given) -> Tuple[List[str], List[str]]:
+    def _document_ids(self, given) -> Tuple[List[str], List[str], List[str]]:
         """The document ids ``doc_ids`` means, and the entries that name no document.
 
         A model often sends what a result shows instead of its id: the
@@ -577,14 +582,15 @@ class InternalSearchTool(Tool):
             given: The call's ``doc_ids``: ids, hit numbers or names, as a list or one of them.
 
         Returns:
-            tuple: ``(ids, unknown entries)``.
+            tuple: ``(ids, entries that name nothing, names with more documents than the filter had room for)``.
         """
         from docsgpt.retriever.catalogue import resolve_document
 
         if given is None or given == "":
-            return [], []
+            return [], [], []
         ids: Dict[str, None] = {}  # In order, each once.
         unknown: List[str] = []
+        cut: List[str] = []
         shown = self.config.get("citation_registry")
         shown = shown if isinstance(shown, list) else self.retrieved_docs
         entries = list(given) if isinstance(given, (list, tuple, set)) else [given]
@@ -606,16 +612,20 @@ class InternalSearchTool(Tool):
                     ids[str(doc_id)] = None
                     continue
             try:
-                found = [row.id for row in resolve_document(self._source_ids(), entry, limit=READ_LIST_MATCHES)]
+                # One past the cap tells a name that fills it from one with more.
+                found = [row.id for row in resolve_document(self._source_ids(), entry, limit=MAX_DOC_IDS + 1)]
             except Exception:
                 logger.warning("doc_ids lookup by name failed", exc_info=True)
                 found = []
             # A name that is not unique adds what the filter still has room for.
             new = [doc_id for doc_id in found if doc_id not in ids]
-            ids.update(dict.fromkeys(new[: max(0, MAX_DOC_IDS - len(ids))]))
+            room = max(0, MAX_DOC_IDS - len(ids))
+            ids.update(dict.fromkeys(new[:room]))
+            if len(new) > room:
+                cut.append(entry)
             if not found:
                 unknown.append(entry)
-        return list(ids), unknown
+        return list(ids), unknown, cut
 
     def _source_ids(self) -> List[str]:
         """The sources this tool searches (``active_docs``)."""

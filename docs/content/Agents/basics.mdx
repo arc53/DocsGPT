@@ -181,7 +181,7 @@ With a search model set:
 - **It reads passages and file names** from the agent's sources, the question and the last three turns of the conversation, before the agent's [guardrails](/Agents/guardrails) check retrieved content. Choose a model that may see that content.
 - **Its tokens count towards usage** like the agent's own, listed as **Search model** in the admin usage view.
 
-Pick a model that is fast and follows instructions well. It suits agents whose answers come from their documents and whose model is slow; an agent that rarely searches gains nothing, because the search model runs for every message.
+Pick a model that is fast and follows instructions well. It suits agents whose model is slow and usually searches several times before it answers. The search model runs for every message, so a question the agent's model would answer without searching takes a few seconds longer. Compare both on your own questions before you turn it on for everyone.
 
 ## Navigating and Managing Agents in DocsGPT
 
