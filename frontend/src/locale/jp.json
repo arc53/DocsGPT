@@ -417,6 +417,9 @@
         "searchCallsCount": "1回の回答あたりのナレッジ検索回数",
         "searchCallsDescription": "1回の回答でエージェントのナレッジを検索する回数の上限です。超えると、エージェントは見つかった内容で回答します。0 で制限なし。オフにするとこのインスタンスの設定を使います。",
         "searchCallsRange": "{{min, number}}～{{max, number}} 回の範囲で入力してください。",
+        "searchModel": "検索モデル",
+        "searchModelDescription": "高速なモデルが先にエージェントのソースを調べて該当箇所を選ぶため、エージェントのモデルは回答するだけで済みます。オフにすると、エージェントのモデルが自分で検索します。",
+        "searchModelOff": "オフ",
         "systemPromptOverride": "プロンプトの上書きを許可",
         "systemPromptOverrideDescription": "v1 API呼び出し元がこのエージェントのシステムプロンプトを置き換えることを許可します",
         "tokenLimit": "トークン上限",
@@ -5331,8 +5334,14 @@
             "agentic_tool": "オンデマンド検索ツール",
             "prefetch": "コンテキストに事前取得"
           },
+          "followUp": "フォローアップの質問",
+          "followUpHint": "フォローアップの質問を検索に変える方法です。前の質問を加える方法はモデルを呼び出さないため、より高速です。",
+          "followUps": {
+            "as_typed": "入力のまま検索",
+            "model": "チャットのモデルで言い換える",
+            "previous_question": "前の質問を加えて検索"
+          },
           "note": "これらの変更は即時に反映されます。再インデックスは不要です。",
-          "rephraseQuery": "検索前にクエリを言い換える",
           "retriever": "リトリーバー",
           "retrieverHint": "ハイブリッドはキーワード検索とベクトル検索を組み合わせます。GraphRAGはこのソース上にナレッジグラフを構築し、マルチホップの質問に対応します。",
           "retrievers": {

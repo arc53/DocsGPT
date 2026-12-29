@@ -439,6 +439,9 @@
         "searchCallsCount": "Knowledge searches per answer",
         "searchCallsDescription": "Most searches of the agent's knowledge in one answer. Past it, the agent answers from what it found. 0 sets no limit. Off uses this instance's setting.",
         "searchCallsRange": "Enter {{min, number}} to {{max, number}} searches.",
+        "searchModel": "Search model",
+        "searchModelDescription": "A fast model that looks through the agent's sources first and picks the passages, so the agent's own model only has to answer. Off: the agent's model searches by itself.",
+        "searchModelOff": "Off",
         "systemPromptOverride": "Allow prompt override",
         "systemPromptOverrideDescription": "Let v1 API callers replace this agent's system prompt",
         "tokenLimit": "Token limit",
@@ -5399,8 +5402,14 @@
             "agentic_tool": "On-demand search tool",
             "prefetch": "Pre-fetch into context"
           },
+          "followUp": "Follow-up questions",
+          "followUpHint": "How a follow-up question is turned into a search. Adding the previous question needs no model call, so it is faster.",
+          "followUps": {
+            "as_typed": "Search as typed",
+            "model": "Rewrite with the chat's model",
+            "previous_question": "Search with the previous question added"
+          },
           "note": "These changes take effect immediately, no re-ingest needed.",
-          "rephraseQuery": "Rephrase query before search",
           "retriever": "Retriever",
           "retrieverHint": "Hybrid combines keyword + vector search. GraphRAG builds a knowledge graph over this source for multi-hop questions.",
           "retrievers": {

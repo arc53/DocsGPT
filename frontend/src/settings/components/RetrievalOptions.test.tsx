@@ -4,6 +4,8 @@ import { SourceConfig } from '../../models/misc';
 import {
   availableRetrievers,
   configToOptions,
+  followUpSearchOf,
+  followUpSearchPatch,
   optionsToConfig,
   isPrescreenConfigValid,
   chunkingChanged,
@@ -168,6 +170,7 @@ describe('round-trip configToOptions(optionsToConfig(x)) == x', () => {
         chunks: 3,
         score_threshold: 0.25,
         rephrase_query: false,
+        rephrase_with: 'previous_question',
         show_links: false,
         prescreen: {
           enabled: true,
@@ -192,6 +195,33 @@ describe('round-trip configToOptions(optionsToConfig(x)) == x', () => {
       },
     };
     expect(configToOptions(optionsToConfig(v))).toEqual(v);
+  });
+
+  it('reads an older row as rewritten by the model, and sends both fields', () => {
+    const older = configToOptions({ retrieval: { rephrase_query: true } });
+    expect(older.retrieval.rephrase_with).toBe('model');
+    expect(followUpSearchOf(older.retrieval)).toBe('model');
+    expect(optionsToConfig(older).retrieval).toMatchObject({
+      rephrase_query: true,
+      rephrase_with: 'model',
+    });
+    // Off wins over what it would search with.
+    const off = configToOptions({
+      retrieval: { rephrase_query: false, rephrase_with: 'previous_question' },
+    });
+    expect(followUpSearchOf(off.retrieval)).toBe('as_typed');
+  });
+
+  it('keeps what a follow-up is searched with while it is searched as typed', () => {
+    expect(followUpSearchPatch('previous_question')).toEqual({
+      rephrase_query: true,
+      rephrase_with: 'previous_question',
+    });
+    expect(followUpSearchPatch('model')).toEqual({
+      rephrase_query: true,
+      rephrase_with: 'model',
+    });
+    expect(followUpSearchPatch('as_typed')).toEqual({ rephrase_query: false });
   });
 
   it('shows file links unless the source turned them off', () => {
