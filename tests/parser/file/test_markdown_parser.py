@@ -1,3 +1,4 @@
+import tracemalloc
 from pathlib import Path
 from unittest.mock import mock_open, patch
 
@@ -291,6 +292,9 @@ def test_markdown_without_headings_keeps_line_breaks_at_chunk_boundaries() -> No
         "Wrapped `code\nfuncs[0](x)` here.",
         "[0] is `funcs[0](x)`.",
         "Path C:\\\\`funcs[0](x)` ok.",
+        "[text](u `funcs[0](x)`)",
+        "\\[text](u `funcs[0](x)`)",
+        "[text](u`a b`)",
         "- item\n\n      x[i](y)",
         "1. item\n\n   - nested\n\n\t\t x[i](y)",
         "> Example:\n>\n>     x[i](y)",
@@ -299,8 +303,10 @@ def test_markdown_without_headings_keeps_line_breaks_at_chunk_boundaries() -> No
     ids=[
         "backtick-fence", "handler-call", "tilde-fence", "fence-in-longer-fence", "unclosed-fence", "fence-in-list",
         "fence-on-list-marker", "fence-in-quote", "indented-block", "tab-indented-block", "inline", "double-backtick",
-        "wrapped-inline", "bracket-before-inline", "after-escaped-backslash", "indented-block-in-list",
-        "indented-block-in-nested-list", "indented-block-in-quote", "fence-in-list-in-quote",
+        "wrapped-inline", "bracket-before-inline", "after-escaped-backslash",
+        "inline-in-parentheses", "inline-in-parentheses-after-escaped-bracket", "inline-joined-to-address",
+        "indented-block-in-list", "indented-block-in-nested-list", "indented-block-in-quote",
+        "fence-in-list-in-quote",
     ],
 )
 def test_markdown_remove_hyperlinks_leaves_code_alone(code: str) -> None:
@@ -355,6 +361,23 @@ def test_markdown_remove_hyperlinks_leaves_code_alone(code: str) -> None:
 )
 def test_markdown_remove_hyperlinks_still_cleans_prose(content: str, expected: str) -> None:
     assert MarkdownParser().remove_hyperlinks(content) == expected
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["data:image/png;base64," + "A" * 500_000, "\\(" * 250_000, "(a)" * 160_000, 'u "' + "\\" * 500_000 + '"'],
+    ids=["embedded-image", "escapes", "parentheses", "title"],
+)
+def test_markdown_remove_hyperlinks_needs_little_memory_for_a_long_target(target: str) -> None:
+    content = f"![logo]({target}) end"
+    tracemalloc.start()
+    try:
+        cleaned = MarkdownParser().remove_hyperlinks(content)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert cleaned == "!logo end"
+    assert peak < 10 * len(content)
 
 
 def test_markdown_parse_file_keeps_code_that_looks_like_a_link(tmp_path: Path) -> None:

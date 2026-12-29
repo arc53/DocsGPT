@@ -75,15 +75,17 @@ def _header_text(line: str) -> str:
 
 
 # A link's target up to its closing parenthesis: an address that may hold pairs of
-# parentheses, and an optional title. Escaped ones do not count. Anything else
-# ends at the first ")".
-_ADDRESS = r"(?:[^\s()\\]|\\\S)*"
+# parentheses, and an optional title. Escaped ones do not count. The repeats are
+# possessive: an address can be a whole embedded image, and a repeat that can step
+# back takes memory for each character.
+_ADDRESS = r"(?:[^\s()\\\0]++|\\[^\s\0])*+"
 _LINK_TARGET = (
-    rf"(?:[ \t]*(?![ \t]){_ADDRESS}(?:\({_ADDRESS}\){_ADDRESS})*"
-    r"(?:[ \t]+(?:\"(?:[^\"\\\n]|\\.)*\"|'(?:[^'\\\n]|\\.)*'|\((?:[^()\\\n]|\\.)*\)))?[ \t]*\)"
-    r"|[^)\n]*\))"
+    rf"[ \t]*+{_ADDRESS}(?:\({_ADDRESS}\){_ADDRESS})*+"
+    r"(?:[ \t]++(?:\"(?:[^\"\\\n\0]++|\\[^\n\0])*+\"|'(?:[^'\\\n\0]++|\\[^\n\0])*+'"
+    r"|\((?:[^()\\\n\0]++|\\[^\n\0])*+\)))?[ \t]*\)"
 )
-_LINK = re.compile(r"\[(.*?)\]\(" + _LINK_TARGET)
+# Any other target ends at the first ")", but does not reach into inline code, which is blanked out with NULs.
+_LINK = re.compile(rf"\[(.*?)\]\((?:{_LINK_TARGET}|[^)\n\0]*+\))")
 _LINK_TARGET_END = re.compile(_LINK_TARGET)
 _BACKTICKS = re.compile(r"`+")
 _NOT_NEWLINE = re.compile(r"[^\n]")
@@ -104,6 +106,7 @@ def _mask_inline_code(paragraph: str) -> str:
     As in CommonMark, a code span runs from a run of backticks to the next run
     of the same length. A run without a partner is literal text, and so is one
     after an odd number of backslashes or inside a link's target or title.
+    The code is replaced by NULs, so it is not taken for the space in a target.
     """
     span_end: Dict[int, int] = {}
     last_of_length: Dict[int, int] = {}
@@ -125,7 +128,7 @@ def _mask_inline_code(paragraph: str) -> str:
             if start not in span_end or (start - before) % 2:
                 continue
             position = span_end[start]
-            out += [paragraph[copied:start], _NOT_NEWLINE.sub(" ", paragraph[start:position])]
+            out += [paragraph[copied:start], _NOT_NEWLINE.sub("\0", paragraph[start:position])]
             copied = position
         elif token.group()[0] == "]":
             if in_label:
@@ -203,7 +206,7 @@ def _mask_code(text: str) -> str:
         text: The Markdown.
 
     Returns:
-        The text with each character of code replaced by a space. Its length
+        The text with each character of code replaced by a space or NUL. Its length
         and line breaks are unchanged, so offsets match the original.
     """
     out: List[str] = []
