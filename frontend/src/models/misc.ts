@@ -58,6 +58,10 @@ export type SourceGraphRetrievalConfig = {
   blend_vector?: boolean; // default true
 };
 
+// What turns a follow-up question into a search: the chat's model rewrites it,
+// or the previous question is added to it (no model call).
+export type RephraseWith = 'model' | 'previous_question';
+
 // Query-time retrieval knobs (live; no re-ingest needed).
 export type SourceRetrievalConfig = {
   retriever?: string; // default 'classic' (only option for now)
@@ -65,6 +69,7 @@ export type SourceRetrievalConfig = {
   chunks?: number; // top-k, default 6
   score_threshold?: number | null; // default null
   rephrase_query?: boolean; // default true
+  rephrase_with?: RephraseWith; // default 'model'; read only while rephrase_query is on
   show_links?: boolean; // default true; synced sources link each file in its service
   prescreen?: SourcePrescreenConfig | null; // null = off
   reranker?: SourceRerankerConfig | null; // null = relevance off

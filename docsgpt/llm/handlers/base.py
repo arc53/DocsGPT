@@ -105,6 +105,9 @@ _TRAILING_NOTES = frozenset(
 _STABLE_RESULT_TOOLS = frozenset({"internal_search"})
 # Tools whose calls count against the turn's search limit (``_max_search_calls``).
 _SEARCH_TOOLS = SEARCH_TOOLS
+# Tool-call rounds of a turn whose documents the agent's search model chose, when it can only search:
+# one to complete them, then the answer.
+SCOUTED_TOOL_ROUNDS = 1
 
 
 def _now() -> float:
@@ -124,7 +127,10 @@ def _max_tool_iterations(agent: Any = None) -> int:
 
     Args:
         agent: The agent running the turn; its ``max_tool_rounds`` (from
-            ``config.max_tool_rounds``) wins when set.
+            ``config.max_tool_rounds``) wins when set. An agent that can
+            only search (``only_searches``) and whose search model already
+            chose the documents (``documents_scouted``) gets
+            ``SCOUTED_TOOL_ROUNDS``.
 
     Returns:
         The agent's cap, else ``settings.MAX_TOOL_ITERATIONS``.
@@ -132,6 +138,8 @@ def _max_tool_iterations(agent: Any = None) -> int:
     own = _non_negative_int(getattr(agent, "max_tool_rounds", None))
     if own:
         return own
+    if getattr(agent, "documents_scouted", False) is True and getattr(agent, "only_searches", False) is True:
+        return SCOUTED_TOOL_ROUNDS
     from docsgpt.core.settings import settings
 
     return int(settings.MAX_TOOL_ITERATIONS)

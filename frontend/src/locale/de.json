@@ -418,6 +418,9 @@
         "searchCallsCount": "Wissenssuchen pro Antwort",
         "searchCallsDescription": "Höchstzahl an Suchen im Wissen des Agenten pro Antwort. Darüber antwortet der Agent mit dem, was er gefunden hat. 0 setzt kein Limit. Aus: die Einstellung dieser Instanz.",
         "searchCallsRange": "Gib {{min, number}} bis {{max, number}} Suchen ein.",
+        "searchModel": "Suchmodell",
+        "searchModelDescription": "Ein schnelles Modell, das zuerst die Quellen des Agenten durchsucht und die passenden Passagen auswählt, sodass das Modell des Agenten weniger suchen muss. Aus: das Modell des Agenten sucht selbst.",
+        "searchModelOff": "Aus",
         "systemPromptOverride": "Prompt-Überschreibung erlauben",
         "systemPromptOverrideDescription": "Erlaubt v1-API-Aufrufern, den System-Prompt dieses Agenten zu ersetzen",
         "tokenLimit": "Token-Limit",
@@ -5379,8 +5382,14 @@
             "agentic_tool": "Suchwerkzeug auf Abruf",
             "prefetch": "Vorab in den Kontext laden"
           },
+          "followUp": "Anschlussfragen",
+          "followUpHint": "Wie aus einer Anschlussfrage eine Suche wird. Die vorherige Frage hinzuzufügen braucht keinen Modellaufruf und ist daher schneller.",
+          "followUps": {
+            "as_typed": "Wie eingegeben suchen",
+            "model": "Mit dem Modell des Chats umformulieren",
+            "previous_question": "Mit der vorherigen Frage ergänzt suchen"
+          },
           "note": "Diese Änderungen wirken sofort, kein erneutes Indexieren nötig.",
-          "rephraseQuery": "Anfrage vor der Suche umformulieren",
           "retriever": "Retriever",
           "retrieverHint": "Hybrid kombiniert Stichwort- und Vektorsuche. GraphRAG erstellt einen Wissensgraphen über diese Quelle für Multi-Hop-Fragen.",
           "retrievers": {

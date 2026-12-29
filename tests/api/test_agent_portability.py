@@ -1367,3 +1367,29 @@ def test_unrestricted_token_and_sessions_import_freely(pg_conn, flask_ctx_app):
         assert _restricted_token_denial(pg_conn, "u_pat_import", _doc()) is None
     finally:
         ctx.pop()
+
+
+def test_an_import_keeps_a_search_model_it_can_run_and_leaves_off_one_it_cannot(pg_conn, monkeypatch):
+    """The search model travels by registry id: another instance's is left off, and the rest of the config stays."""
+    from docsgpt.api.user.agents import portability
+
+    monkeypatch.setattr(portability, "validate_model_id", lambda model, user_id=None: model == "known-model")
+    warning = "Search model 'elsewhere' not available; left off"
+    for model, kept in (("known-model", "known-model"), ("elsewhere", None)):
+        user = f"u_search_{model}"
+        doc = _doc(name="Bot", config={"search_model": model, "max_tool_rounds": 7})
+        assert (warning in plan_import(pg_conn, user, doc)["warnings"]) is (kept is None)
+        with Flask(__name__).app_context():
+            created = apply_import(pg_conn, user, doc)
+        row = AgentsRepository(pg_conn).get(str(created["agent_id"]), user)
+        assert row["config"].get("search_model") == kept
+        assert row["config"]["max_tool_rounds"] == 7
+
+
+def test_a_reimport_warns_about_a_search_model_it_leaves_off(pg_conn, monkeypatch):
+    from docsgpt.api.user.agents import portability
+
+    monkeypatch.setattr(portability, "validate_model_id", lambda model, user_id=None: False)
+    result, updated = _reimport_config(pg_conn, "u_search_again", {**_RESTRICTED, "search_model": "elsewhere"})
+    assert "Search model 'elsewhere' not available; left off" in result["warnings"]
+    assert updated["config"].get("search_model") is None and updated["config"]["restrict_origins"] is True

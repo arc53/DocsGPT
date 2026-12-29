@@ -633,7 +633,8 @@ class TestAFailedTurnsRetry:
 
     @pytest.mark.parametrize("compressed", [True, False])
     def test_a_turn_records_what_the_history_it_uses_left_out(self, db, monkeypatch, compressed):
-        """The visit is read twice: by the turn, then by the compression check, whose turns are used if it works."""
+        """The visit is read once, so a turn that fails right after is in the history and not recorded as left out,
+        whether the compression check's turns are used or the turn's own."""
         visitor, conversation_id, body, turns = self._visit_with_a_failed_turn(db, monkeypatch)
         broken = turns[1]["id"]
         self._set_status(db, broken, "pending")
@@ -647,8 +648,8 @@ class TestAFailedTurnsRetry:
         with patch(f"{orchestrator}.compress_if_needed", _fail_between):
             visitor.ask("retried", conversation_id=conversation_id, **body)
 
-        assert ("broken" in [prompt for prompt, _ in _turns(visitor.history)]) is not compressed
-        assert visitor.processor.excluded_failed == ([str(broken)] if compressed else [])
+        assert "broken" in [prompt for prompt, _ in _turns(visitor.history)]
+        assert visitor.processor.excluded_failed == []
 
     def test_a_summary_made_without_the_link_is_not_used_when_a_turn_failed(self, db, monkeypatch):
         """Asked with the key alone, a question replays the failed turn, so a summary made then holds it."""
