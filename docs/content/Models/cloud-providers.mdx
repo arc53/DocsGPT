@@ -59,7 +59,7 @@ DocsGPT offers direct, streamlined support for the following cloud LLM providers
 
 The Google provider uses a Gemini API key from Google AI Studio. Vertex AI credentials (a project, a location and a service account) are not supported.
 
-DocsGPT also ships a **model catalog** (`docsgpt/core/models/*.yaml`) that the in-app model picker reads. It includes DeepSeek, Alibaba Qwen and Z.ai GLM models, which appear once their key is set; see the table below.
+DocsGPT also ships a **model catalog** (`docsgpt/core/models/*.yaml`) that the in-app model picker reads. It includes DeepSeek, Alibaba Qwen, Z.ai GLM and [Anubis Router](https://anubisrouter.com) models, which appear once their key is set; see the table below.
 
 ## Provider API keys
 
@@ -75,9 +75,12 @@ Each provider's models are registered when its key is set. `API_KEY` counts as t
 | `NOVITA_API_KEY`      | Novita                                             |
 | `DEEPSEEK_API_KEY`    | DeepSeek (`deepseek-v4-flash`, `deepseek-v4-pro`)  |
 | `DASHSCOPE_API_KEY`   | Alibaba Qwen (`qwen3.8-max`)                       |
+| `ANUBIS_ROUTER_API_KEY` | Anubis Router (`anubisrouter/anthropic/claude-sonnet-5.5`, `anubisrouter/google/gemini-3.8-flash`, ...) |
 | `ZAI_API_KEY`         | Z.ai GLM (`glm-5.3`)                               |
 
 With `LLM_NAME` unset, `LLM_PROVIDER` decides the default. With `LLM_PROVIDER=openai`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` both set, both providers appear in the picker and `gpt-5.5` is the default. To make a DeepSeek, Qwen or GLM model the default, set `LLM_NAME` to its id (for example `LLM_NAME=deepseek-v4-flash`).
+
+Anubis Router ids carry an `anubisrouter/` prefix so they never replace the same model from another provider. To offer another model from [its list](https://anubisrouter.com/models), copy an entry of `anubisrouter.yaml` into a model YAML and change both `id` (to a new `anubisrouter/...` id) and `upstream_model_id`, then update its name and capabilities. An entry that keeps the old `id` replaces the built-in model instead of adding one.
 
 To add a provider or model that is not in the catalog, write a model YAML and load it with [`MODELS_CONFIG_DIR`](/Deploying/DocsGPT-Settings#adding-custom-models-models_config_dir).
 

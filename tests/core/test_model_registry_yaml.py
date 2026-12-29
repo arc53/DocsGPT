@@ -61,6 +61,14 @@ EXPECTED_IDS = {
         "deepseek-v4-flash",
         "deepseek-v4-pro",
         "qwen3.8-max",
+        "anubisrouter/deepseek/deepseek-v4.1-flash",
+        "anubisrouter/deepseek/deepseek-v4-pro",
+        "anubisrouter/anthropic/claude-sonnet-5.5",
+        "anubisrouter/openai/gpt-6.1-sol",
+        "anubisrouter/google/gemini-3.8-flash",
+        "anubisrouter/qwen/qwen3.8-flash",
+        "anubisrouter/moonshotai/kimi-k3",
+        "anubisrouter/z-ai/glm-5.3-flash",
         "glm-5.3",
     },
     "docsgpt": {"docsgpt-local"},
@@ -308,11 +316,28 @@ class TestRegistryPermutations:
         ids = {m.id for m in reg.get_all_models()}
         assert ids == EXPECTED_IDS["docsgpt"]
 
+    def test_anubisrouter_leaves_other_providers_alone(self, monkeypatch):
+        monkeypatch.setenv("ANUBIS_ROUTER_API_KEY", "ar-test")
+        s = _make_settings(NOVITA_API_KEY="n-test")
+        with patch("docsgpt.core.settings.settings", s):
+            reg = ModelRegistry()
+        models = [m for m in reg.get_all_models() if m.display_provider == "anubisrouter"]
+        assert {m.id for m in models} == {
+            i for i in EXPECTED_IDS["openai_compatible"] if i.startswith("anubisrouter/")
+        }
+        for m in models:
+            assert m.id == f"anubisrouter/{m.upstream_model_id}"
+            assert m.base_url == "https://api.anubisrouter.com/v1"
+            assert m.api_key == "ar-test"
+        # Novita lists deepseek/deepseek-v4-pro too, under its plain id.
+        assert EXPECTED_IDS["novita"] <= {m.id for m in reg.get_all_models()}
+
     def test_everything_set(self, monkeypatch):
         # Every openai_compatible catalog reads its own key from the
         # environment, so each needs one here for "everything" to mean it.
         monkeypatch.setenv("DEEPSEEK_API_KEY", "x")
         monkeypatch.setenv("DASHSCOPE_API_KEY", "x")
+        monkeypatch.setenv("ANUBIS_ROUTER_API_KEY", "x")
         monkeypatch.setenv("ZAI_API_KEY", "x")
         s = _make_settings(
             OPENAI_API_KEY="x",

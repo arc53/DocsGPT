@@ -1,0 +1,63 @@
+# Other model ids are listed at https://anubisrouter.com/models. The registry
+# `id` is prefixed so it never replaces the same model from another provider;
+# `upstream_model_id` is the name sent to Anubis Router.
+provider: openai_compatible
+display_provider: anubisrouter
+api_key_env: ANUBIS_ROUTER_API_KEY
+base_url: https://api.anubisrouter.com/v1
+
+defaults:
+  supports_tools: true
+  # `response_format` goes on to each vendor as sent, and JSON schemas have not
+  # been checked model by model.
+  supports_structured_output: false
+  attachments: [image]
+  context_window: 1000000
+  # The API documents no `reasoning_content` on assistant messages.
+  send_reasoning_content: false
+
+models:
+  - id: anubisrouter/deepseek/deepseek-v4.1-flash
+    display_name: DeepSeek V4.1 Flash (via Anubis Router)
+    description: DeepSeek's V4.1 Flash for everyday chat, tool use and vision
+    upstream_model_id: deepseek/deepseek-v4.1-flash
+    context_window: 512000
+
+  - id: anubisrouter/deepseek/deepseek-v4-pro
+    display_name: DeepSeek V4 Pro (via Anubis Router)
+    description: DeepSeek's V4 Pro for reasoning and agentic coding
+    upstream_model_id: deepseek/deepseek-v4-pro
+    context_window: 512000
+    attachments: []
+
+  - id: anubisrouter/anthropic/claude-sonnet-5.5
+    display_name: Claude Sonnet 5.5 (via Anubis Router)
+    description: Anthropic's Sonnet 5.5 for agentic work, coding and vision
+    upstream_model_id: anthropic/claude-sonnet-5.5
+
+  - id: anubisrouter/openai/gpt-6.1-sol
+    display_name: GPT-6.1 Sol (via Anubis Router)
+    description: OpenAI's GPT-6.1 Sol for reasoning, tool use and vision
+    upstream_model_id: openai/gpt-6.1-sol
+
+  - id: anubisrouter/google/gemini-3.8-flash
+    display_name: Gemini 3.8 Flash (via Anubis Router)
+    description: Google's Gemini 3.8 Flash for fast multimodal work
+    upstream_model_id: google/gemini-3.8-flash
+
+  - id: anubisrouter/qwen/qwen3.8-flash
+    display_name: Qwen3.8 Flash (via Anubis Router)
+    description: Alibaba's Qwen3.8 Flash for multilingual work
+    upstream_model_id: qwen/qwen3.8-flash
+
+  - id: anubisrouter/moonshotai/kimi-k3
+    display_name: Kimi K3 (via Anubis Router)
+    description: Moonshot AI's Kimi K3 for long agentic tasks
+    upstream_model_id: moonshotai/kimi-k3
+    context_window: 256000
+    attachments: []
+
+  - id: anubisrouter/z-ai/glm-5.3-flash
+    display_name: GLM 5.3 Flash (via Anubis Router)
+    description: Z.ai's GLM 5.3 Flash for coding and vision
+    upstream_model_id: z-ai/glm-5.3-flash
