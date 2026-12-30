@@ -286,6 +286,11 @@ export type AgentConfig = {
    * absent keeps the instance's INTERNAL_SEARCH_MAX_CALLS.
    */
   max_search_calls?: number | null;
+  /**
+   * The model that runs the knowledge searches before the agent's own model
+   * answers; null or absent leaves the searching to the agent's model.
+   */
+  search_model?: string | null;
 };
 
 export type GuardrailCheckInfo = {
@@ -297,8 +302,8 @@ export type GuardrailCheckInfo = {
   latency_hint_ms: number;
   remote: boolean;
   /**
-   * Scores each retrieved document or attached file on its own, so `block`
-   * at those stages withholds only the flagged item.
+   * Scores each retrieved document on its own, so `block` at `retrieval`
+   * withholds only the flagged one. Every check does so with attached files.
    */
   item_level?: boolean;
   available: boolean;

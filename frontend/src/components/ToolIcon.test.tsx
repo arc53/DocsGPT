@@ -13,12 +13,16 @@ const rawIcons = import.meta.glob('../assets/toolIcons/tool_*.svg', {
 const BRAND_MARKS = ['brave', 'duckduckgo', 'ntfy', 'postgres', 'telegram'];
 
 describe('ToolIcon', () => {
-  it.each(['check_job', 'monitor', 'scheduler', 'code_executor', 'memory'])(
-    'draws an icon for the built-in %s tool',
-    (name) => {
-      expect(renderToStaticMarkup(<ToolIcon name={name} />)).toContain('<svg');
-    },
-  );
+  it.each([
+    'check_job',
+    'monitor',
+    'show_visual',
+    'scheduler',
+    'code_executor',
+    'memory',
+  ])('draws an icon for the built-in %s tool', (name) => {
+    expect(renderToStaticMarkup(<ToolIcon name={name} />)).toContain('<svg');
+  });
 
   it('draws the monitor with the same radar as the watching mark', () => {
     expect(renderToStaticMarkup(<ToolIcon name="monitor" />)).toContain(

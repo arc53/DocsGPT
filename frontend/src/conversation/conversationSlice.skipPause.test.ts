@@ -129,11 +129,13 @@ it('restores the rejected files and unsent text alongside the successor pause', 
   store.dispatch(addAttachment(file));
   store.dispatch(addAttachment(sheet));
   store.dispatch(addQuery({ prompt: 'Unsent', attachments: [file, sheet] }));
+  const onRefused = vi.fn();
   const send = store.dispatch(
     fetchAnswer({
       question: 'Unsent',
       attachmentIds: [file.id, sheet.id],
       skipPauseExpiresAt: deadline,
+      onRefused,
     }),
   );
   // Conversation clears the submitted files before the response arrives.
@@ -148,6 +150,7 @@ it('restores the rejected files and unsent text alongside the successor pause', 
   store.dispatch(addAttachment(newer));
   store.dispatch(addAttachment(uploading));
   await send;
+  expect(onRefused).toHaveBeenCalledTimes(1);
   expect(stream).toHaveBeenCalledTimes(1);
   expect(
     attachmentsForDraft(store.getState().upload.attachments, draftKey),
@@ -217,11 +220,17 @@ it('does not mark a replacement row with a late rejection of the old send', asyn
   const store = makeStore();
   store.dispatch(addQuery({ prompt: 'Unsent' }));
   store.dispatch(addAttachment(file));
+  const onRefused = vi.fn();
   const send = store.dispatch(
-    fetchAnswer({ question: 'Unsent', skipPauseExpiresAt: deadline }),
+    fetchAnswer({
+      question: 'Unsent',
+      skipPauseExpiresAt: deadline,
+      onRefused,
+    }),
   );
   store.dispatch(setConversation([{ prompt: 'Newer snapshot' }]));
   await send;
+  expect(onRefused).not.toHaveBeenCalled();
   expect(load).not.toHaveBeenCalled();
   expect(store.getState().upload.attachments).toEqual([]);
   expect(store.getState().conversation.queries).toEqual([

@@ -22,6 +22,7 @@ import { ToggleGroup, ToggleGroupItem } from '../../components/ui/toggle-group';
 import type {
   ChunkingStrategy,
   GraphSeedStrategy,
+  RephraseWith,
   RetrievalExposure,
   SourceConfig,
 } from '../../models/misc';
@@ -166,6 +167,8 @@ export type RetrievalOptionsValue = {
     chunks: number;
     score_threshold: number | null;
     rephrase_query: boolean;
+    // Kept while `rephrase_query` is off, so switching back restores it.
+    rephrase_with: RephraseWith;
     show_links: boolean;
     prescreen: {
       enabled: boolean;
@@ -213,6 +216,7 @@ export const DEFAULT_RETRIEVAL_OPTIONS: RetrievalOptionsValue = {
     chunks: 6,
     score_threshold: null,
     rephrase_query: true,
+    rephrase_with: 'model',
     show_links: true,
     prescreen: {
       enabled: false,
@@ -238,6 +242,39 @@ export const DEFAULT_RETRIEVAL_OPTIONS: RetrievalOptionsValue = {
     ocr: 'auto',
   },
 };
+
+/**
+ * How a follow-up question becomes a search, as the form shows it: rewritten
+ * by the chat's model, with the previous question added, or as typed. Stored
+ * as `rephrase_query` and `rephrase_with`.
+ */
+export type FollowUpSearch = RephraseWith | 'as_typed';
+
+const FOLLOW_UP_SEARCHES: FollowUpSearch[] = [
+  'model',
+  'previous_question',
+  'as_typed',
+];
+
+/** The `FollowUpSearch` a form's retrieval settings amount to. */
+export function followUpSearchOf({
+  rephrase_query,
+  rephrase_with,
+}: Pick<
+  RetrievalOptionsValue['retrieval'],
+  'rephrase_query' | 'rephrase_with'
+>): FollowUpSearch {
+  return rephrase_query ? rephrase_with : 'as_typed';
+}
+
+/** What a pick changes; `as_typed` leaves `rephrase_with` as it was. */
+export function followUpSearchPatch(
+  search: FollowUpSearch,
+): Partial<RetrievalOptionsValue['retrieval']> {
+  return search === 'as_typed'
+    ? { rephrase_query: false }
+    : { rephrase_query: true, rephrase_with: search };
+}
 
 /**
  * What OCR is on this deployment, for the "Read scanned pages and images"
@@ -451,6 +488,10 @@ export function configToOptions(config?: SourceConfig): RetrievalOptionsValue {
       chunks: retrieval.chunks ?? d.retrieval.chunks,
       score_threshold: retrieval.score_threshold ?? d.retrieval.score_threshold,
       rephrase_query: retrieval.rephrase_query ?? d.retrieval.rephrase_query,
+      rephrase_with:
+        retrieval.rephrase_with === 'previous_question'
+          ? 'previous_question'
+          : d.retrieval.rephrase_with,
       show_links: retrieval.show_links ?? d.retrieval.show_links,
       prescreen: {
         enabled: prescreen != null,
@@ -518,6 +559,7 @@ export function optionsToConfig(value: RetrievalOptionsValue): SourceConfig {
       chunks: value.retrieval.chunks,
       score_threshold: value.retrieval.score_threshold,
       rephrase_query: value.retrieval.rephrase_query,
+      rephrase_with: value.retrieval.rephrase_with,
       show_links: value.retrieval.show_links,
       prescreen: ps.enabled
         ? {
@@ -1149,20 +1191,39 @@ export default function RetrievalOptions({
           </SettingRow>
 
           {/* Rephrasing only fires when there is chat history to rephrase
-              against, and a test has none — so the switch would do nothing. */}
+              against, and a test has none, so the pick would do nothing. */}
           {!queryOnly && (
             <SettingRow
-              label={tr('retrieval.rephraseQuery')}
+              label={tr('retrieval.followUp')}
               htmlFor="retrieval-rephrase"
+              description={tr('retrieval.followUpHint')}
+              alignStart
+              stack
             >
-              <Switch
-                id="retrieval-rephrase"
-                checked={value.retrieval.rephrase_query}
+              <Select
+                value={followUpSearchOf(value.retrieval)}
                 disabled={disabled}
-                onCheckedChange={(checked) =>
-                  setRetrieval({ rephrase_query: checked })
+                onValueChange={(v) =>
+                  setRetrieval(followUpSearchPatch(v as FollowUpSearch))
                 }
-              />
+              >
+                <SelectTrigger
+                  id="retrieval-rephrase"
+                  // Grows to its value: the options run longer than the
+                  // group's other picks.
+                  className="w-full sm:w-auto sm:max-w-80 sm:min-w-52"
+                  size="field"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent fit>
+                  {FOLLOW_UP_SEARCHES.map((search) => (
+                    <SelectItem key={search} value={search}>
+                      {tr(`retrieval.followUps.${search}`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </SettingRow>
           )}
 

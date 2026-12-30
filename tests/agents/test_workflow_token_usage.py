@@ -21,6 +21,7 @@ from docsgpt.agents.workflows.schemas import (
     WorkflowNode,
 )
 from docsgpt.agents.workflows.workflow_engine import WorkflowEngine, add_token_usage
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 
 class _MeteredLLM:
@@ -39,7 +40,7 @@ class _MeteredLLM:
         return []
 
 
-class _MeteredNodeAgent:
+class _MeteredNodeAgent(StandInNodeAgent):
     """A node agent that answers once; its call is billed when its stream ends or is closed."""
 
     def __init__(self, prompt_tokens: int, generated_tokens: int, answer: str = "done", fails: bool = False):
@@ -78,8 +79,8 @@ def _agent_node(node_id: str, **config: Any) -> WorkflowNode:
     return _node(node_id, NodeType.AGENT, **config)
 
 
-def _run_agent() -> SimpleNamespace:
-    return SimpleNamespace(
+def _run_agent() -> StandInRunAgent:
+    return StandInRunAgent(
         endpoint="schedule",
         llm_name="openai",
         model_id="gpt-4o-mini",

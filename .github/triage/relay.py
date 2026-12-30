@@ -9,6 +9,7 @@ to the agent's webhook (see .github/workflows/triage.yml). Standard library only
     python .github/triage/relay.py --out DIR       # from a GitHub Actions event
     python .github/triage/relay.py --issue 2836    # one issue, printed
     python .github/triage/relay.py --pr 2838 --out DIR
+    python .github/triage/relay.py --sweep         # the scheduled sweep, printed
 """
 
 from __future__ import annotations
@@ -32,16 +33,39 @@ DEFAULT_BOT = "arc53-machine"
 DEFAULT_SKIP_ASSOCIATIONS = "OWNER,MEMBER,COLLABORATOR"
 # Org membership is often private, and GitHub then reports a maintainer as CONTRIBUTOR.
 DEFAULT_MAINTAINERS = "dartpain,pabik,ManishMadan2882,siiddhantt,tenokami,arc53-machine"
-# Events a bot legitimately sends: CodeRabbit's status, and CI runs started for a bot's push.
-BOT_SENT_EVENTS = frozenset({"status", "workflow_run"})
+# Events a bot legitimately sends: CodeRabbit's check run, and CI runs started for a bot's push.
+BOT_SENT_EVENTS = frozenset({"check_run", "workflow_run"})
+CODERABBIT_APP = "coderabbitai"
+# Checks and statuses that don't test the PR's code.
+NOT_CI_PREFIXES = ("CodeRabbit", "Vercel", "codecov/")
+NOT_CI_NAMES = frozenset({"triage", "relay"})
 LOCALES = ("de", "en", "es", "fr", "jp", "ru", "zh", "zh-TW")
 MARKER = "docsgpt-triage"
+AWAITING_AUTHOR_PR_LABELS = frozenset({"waiting-on-author", "stale"})
 
 BODY_LIMIT = 6000
 COMMENT_LIMIT = 400
+# How many of a PR's comments are read for the bot's last review, by the review and the sweep alike.
+PR_COMMENTS_LIMIT = 300
+LAST_REVIEW_LIMIT = 2500
 PATCH_LIMIT = 1500
 DIFF_LIMIT = 14000
+CHANGES_LIMIT = 6000
+# GitHub's compare lists at most this many files, and pr_facts reads as many of a PR's, so a list
+# that long may be missing some.
+COMPARE_FILES_CAP = 300
 FILES_LIMIT = 60
+
+# Reviews one sweep sends; each waits for the agent.
+SWEEP_LIMIT = 6
+# How often the sweeps try a review whose agent run fails, per commit and CI state.
+SWEEP_TRIES = 3
+SWEEP_SKIP_LABELS = frozenset({"blocked", "duplicate", "invalid", "wontfix", "spam"})
+SETTLED_CI = frozenset({"success", "failure"})
+# How long the sweep gives CodeRabbit to start on a new commit before reviewing without it.
+CODERABBIT_START_WAIT = timedelta(hours=1)
+# What a GitHub call raises when it fails; the sweep logs it and moves on to the next PR.
+GITHUB_ERRORS = (urllib.error.URLError, TimeoutError)
 
 CLAIM_RE = re.compile(
     r"\b("
@@ -273,24 +297,38 @@ def new_settings(files: list[dict[str, Any]]) -> list[str]:
     return added
 
 
+def is_ci(name: str) -> bool:
+    """True for a check or status that tests the PR's code."""
+    return name not in NOT_CI_NAMES and not name.startswith(NOT_CI_PREFIXES)
+
+
+def is_coderabbit_check(run: dict[str, Any]) -> bool:
+    """True for CodeRabbit's check run."""
+    return (run.get("app") or {}).get("slug") == CODERABBIT_APP or run.get("name") == "CodeRabbit"
+
+
 def ci_state(check_runs: list[dict], workflow_runs: list[dict], statuses: list[dict]) -> dict[str, Any]:
-    """Summarize CI for a commit: none, awaiting_approval, pending, failure or success."""
+    """Summarize CI for a commit: none, awaiting_approval, pending, failure or success.
+
+    A run waiting for approval means CI has not run on the commit, whatever else passed.
+    """
     failed: list[str] = []
     pending: list[str] = []
     passed = 0
     awaiting = [run.get("name", "") for run in workflow_runs if run.get("conclusion") == "action_required"]
     for run in check_runs:
-        if run.get("name") == "triage":
+        name = run.get("name", "")
+        if not is_ci(name):
             continue
         if run.get("status") != "completed":
-            pending.append(run.get("name", ""))
+            pending.append(name)
         elif run.get("conclusion") in ("failure", "timed_out", "cancelled", "startup_failure"):
-            failed.append(run.get("name", ""))
+            failed.append(name)
         else:
             passed += 1
     for status in statuses:
         context = status.get("context", "")
-        if context.startswith("Vercel") or context == "CodeRabbit":
+        if not is_ci(context):
             continue
         if status.get("state") == "pending":
             pending.append(context)
@@ -302,13 +340,24 @@ def ci_state(check_runs: list[dict], workflow_runs: list[dict], statuses: list[d
         state = "failure"
     elif pending:
         state = "pending"
-    elif awaiting and not passed:
+    elif awaiting:
         state = "awaiting_approval"
     elif passed:
         state = "success"
     else:
         state = "none"
     return {"state": state, "failed": failed, "pending": pending, "awaiting_approval": awaiting, "passed": passed}
+
+
+def coderabbit_status(check_runs: list[dict], statuses: list[dict]) -> str:
+    """CodeRabbit's state on a commit: from its check run, else its legacy commit status, else absent."""
+    check = next((run for run in check_runs if is_coderabbit_check(run)), None)
+    if check:
+        if check.get("status") != "completed":
+            return "pending"
+        return check.get("conclusion") or "success"
+    status = next((s for s in statuses if s.get("context") == "CodeRabbit"), None)
+    return status.get("state", "absent") if status else "absent"
 
 
 @dataclass(frozen=True)
@@ -331,8 +380,20 @@ class Maintainers:
         return (login or "").lower() in self.logins or association in self.associations
 
 
+def sha_decision(sha: str, pull_requests: Optional[list[dict]]) -> dict[str, Any]:
+    """A ``pr_review`` of whatever open PR has ``sha`` as its head."""
+    decision: dict[str, Any] = {"kind": "pr_review", "sha": sha}
+    # Listed for same-repository PRs only; fork PRs fall back to a search on the SHA.
+    numbers = [pr["number"] for pr in pull_requests or [] if pr.get("number")]
+    if numbers:
+        decision["numbers"] = numbers
+    return decision
+
+
 def route(event_name: str, event: dict[str, Any], bot: str, maintainers: Maintainers) -> dict[str, Any]:
     """Decide what an Actions event asks of the agent; ``kind`` is None to skip."""
+    if event_name == "schedule":
+        return {"kind": "pr_review", "sweep": True}
     sender = event.get("sender") or {}
     if event_name not in BOT_SENT_EVENTS and (sender.get("login") == bot or sender.get("type") == "Bot"):
         return {"kind": None, "reason": f"sender {sender.get('login')} is a bot"}
@@ -348,16 +409,21 @@ def route(event_name: str, event: dict[str, Any], bot: str, maintainers: Maintai
         mentioned = mentions(comment.get("body"), bot)
         subject = "pr" if issue.get("pull_request") else "issue"
         mention = {"kind": f"{subject}_mention", "number": issue["number"], "comment_id": comment["id"]}
-        if subject == "pr" or issue.get("state") != "open":
+        labels = {label["name"] for label in issue.get("labels", [])}
+        by_author = login == (issue.get("user") or {}).get("login")
+        is_open = issue.get("state") == "open"
+        from_maintainer = maintainers.includes(login, comment.get("author_association"))
+        if subject == "pr" or not is_open:
             if mentioned:
                 return mention
+            waiting = labels & AWAITING_AUTHOR_PR_LABELS and not mentions(comment.get("body"), CODERABBIT_APP)
+            if subject == "pr" and is_open and by_author and not from_maintainer and waiting:
+                return {"kind": "pr_author_reply", "number": issue["number"], "comment_id": comment["id"]}
             return {"kind": None, "reason": "comment on a pull request or a closed issue"}
-        if maintainers.includes(login, comment.get("author_association")):
+        if from_maintainer:
             if mentioned:
                 return mention
             return {"kind": None, "reason": "comment from a maintainer"}
-        labels = {label["name"] for label in issue.get("labels", [])}
-        by_author = login == (issue.get("user") or {}).get("login")
         if is_claim(comment.get("body")):
             return {"kind": "issue_claim", "number": issue["number"], "comment_id": comment["id"]}
         if by_author and labels & {"needs-info", "waiting-on-author", "stale"}:
@@ -375,20 +441,16 @@ def route(event_name: str, event: dict[str, Any], bot: str, maintainers: Maintai
         if maintainers.includes(author.get("login"), pr.get("author_association")):
             return {"kind": None, "reason": "pull request from a maintainer"}
         return {"kind": "pr_opened", "number": pr["number"]}
-    if event_name == "status":
-        if event.get("context") != "CodeRabbit" or event.get("state") != "success":
-            return {"kind": None, "reason": "status is not a finished CodeRabbit review"}
-        return {"kind": "pr_review", "sha": event["sha"]}
+    if event_name == "check_run":
+        run = event.get("check_run") or {}
+        if action != "completed" or not is_coderabbit_check(run) or run.get("conclusion") != "success":
+            return {"kind": None, "reason": "check run is not a passed CodeRabbit review"}
+        return sha_decision(run["head_sha"], run.get("pull_requests"))
     if event_name == "workflow_run" and action == "completed":
         run = event["workflow_run"]
         if run.get("event") != "pull_request":
             return {"kind": None, "reason": "workflow run not from a pull request"}
-        decision = {"kind": "pr_review", "sha": run["head_sha"]}
-        # Listed for same-repository PRs only; fork PRs fall back to a search on the SHA.
-        numbers = [pr["number"] for pr in run.get("pull_requests") or [] if pr.get("number")]
-        if numbers:
-            decision["numbers"] = numbers
-        return decision
+        return sha_decision(run["head_sha"], run.get("pull_requests"))
     return {"kind": None, "reason": f"unhandled event {event_name}.{action}"}
 
 
@@ -668,9 +730,14 @@ query($owner: String!, $name: String!, $number: Int!) {
 """
 
 
-def coderabbit_facts(gh: GitHub, number: int, statuses: list[dict]) -> dict[str, Any]:
+def coderabbit_facts(gh: GitHub, number: int, check_runs: list[dict], statuses: list[dict]) -> dict[str, Any]:
     """CodeRabbit's review status and the review threads still open."""
+    check = next((run for run in check_runs if is_coderabbit_check(run)), None)
     status = next((s for s in statuses if s.get("context") == "CodeRabbit"), None)
+    if check:
+        description = (check.get("output") or {}).get("title")
+    else:
+        description = status.get("description") if status else None
     result = gh.graphql(REVIEW_THREADS, owner=gh.owner, name=gh.name, number=number)
     nodes = (((result or {}).get("data") or {}).get("repository") or {}).get("pullRequest") or {}
     threads = (nodes.get("reviewThreads") or {}).get("nodes") or []
@@ -696,8 +763,8 @@ def coderabbit_facts(gh: GitHub, number: int, statuses: list[dict]) -> dict[str,
                 }
             )
     return {
-        "status": status.get("state") if status else "absent",
-        "status_description": status.get("description") if status else None,
+        "status": coderabbit_status(check_runs, statuses),
+        "status_description": description,
         "threads_resolved": resolved,
         "threads_outdated_unresolved": outdated,
         "threads_unresolved": len(unresolved),
@@ -705,12 +772,12 @@ def coderabbit_facts(gh: GitHub, number: int, statuses: list[dict]) -> dict[str,
     }
 
 
-def diff_excerpt(files: list[dict[str, Any]]) -> list[dict[str, str]]:
-    """Per-file patches, UI files first, capped so the payload stays small."""
+def diff_excerpt(files: list[dict[str, Any]], limit: int = DIFF_LIMIT) -> list[dict[str, str]]:
+    """Per-file patches, UI files first, capped at ``limit`` characters so the payload stays small."""
     skip = ("package-lock.json", "uv.lock", ".svg", ".snap")
     ordered = sorted(files, key=lambda f: not f["filename"].startswith(("frontend/src/", "extensions/")))
     excerpt: list[dict[str, str]] = []
-    budget = DIFF_LIMIT
+    budget = limit
     for item in ordered:
         if budget <= 0 or item["filename"].endswith(skip) or not item.get("patch"):
             continue
@@ -748,27 +815,83 @@ def base_merges_only(gh: GitHub, since_sha: str, head_sha: str, base: str) -> bo
     return True
 
 
+def changes_since_review(
+    gh: GitHub, reviewed_sha: str, head_sha: str, base: str, pr_paths: list[str]
+) -> Optional[dict[str, list]]:
+    """The PR's own files changed since the reviewed commit, and their patches.
+
+    Its own are the files it changes now or changed when reviewed: a file restored since is in the
+    second list only. Files only the base branch changed (merged in since) are left out. None when
+    the reviewed commit is gone or no longer behind the head, as after a force-push, or when any
+    of the lists is at the cap and may be missing files.
+    """
+    try:
+        compare = gh.get(f"/compare/{reviewed_sha}...{head_sha}")
+        reviewed = gh.get(f"/compare/{base}...{reviewed_sha}").get("files") or []
+    except GITHUB_ERRORS as error:
+        print(f"Compare {reviewed_sha[:7]}...{head_sha[:7]} unavailable ({error})", file=sys.stderr)
+        return None
+    files = compare.get("files") or []
+    if compare.get("status") != "ahead" or max(len(files), len(reviewed), len(pr_paths)) >= COMPARE_FILES_CAP:
+        return None
+    own = {*pr_paths, *(item["filename"] for item in reviewed)}
+    changed = [item for item in files if item["filename"] in own and item.get("changes")]
+    return {"files": [item["filename"] for item in changed], "diff": diff_excerpt(changed, CHANGES_LIMIT)}
+
+
+def check_facts(gh: GitHub, sha: str) -> tuple[list[dict], list[dict], list[dict]]:
+    """A commit's check runs, workflow runs and commit statuses."""
+    check_runs = gh.pages(f"/commits/{sha}/check-runs", limit=200)
+    workflow_runs = gh.pages("/actions/runs", limit=100, head_sha=sha)
+    statuses = gh.get(f"/commits/{sha}/status").get("statuses", [])
+    return check_runs, workflow_runs, statuses
+
+
+def last_bot_review(comments: list[dict[str, Any]], bot: str) -> Optional[dict[str, Any]]:
+    """The bot's last review of a PR: its marker, its text, and how many reviews it posted.
+
+    The quick pass on a new PR (``verdict=opened``) is not a review. A reply to the author
+    (``kind=reply``) brings the open items and the verdict up to date but keeps the commit
+    and CI state of the review before it, since a reply doesn't review a new commit.
+    """
+    last: Optional[dict[str, Any]] = None
+    posted = 0
+    for comment in comments:
+        if (comment.get("user") or {}).get("login") != bot:
+            continue
+        marker = parse_marker(comment.get("body"))
+        if not marker or marker.get("verdict") == "opened":
+            continue
+        text = {
+            "comment_id": comment["id"],
+            "at": comment["created_at"],
+            "body": truncate(clean_bot_text(comment.get("body")), LAST_REVIEW_LIMIT),
+        }
+        if marker.get("kind") == "reply":
+            if last:
+                last.update(text, verdict=marker.get("verdict", last.get("verdict")))
+            continue
+        posted += 1
+        last = {**marker, **text}
+    if last:
+        last["reviews_posted"] = posted
+    return last
+
+
 def pr_facts(gh: GitHub, number: int, bot: str) -> dict[str, Any]:
     """Facts about a PR: size, areas, dependencies, CI, CodeRabbit, reviews and history."""
     pr = gh.get(f"/pulls/{number}")
     files = gh.pages(f"/pulls/{number}/files", limit=300)
     sha = pr["head"]["sha"]
-    check_runs = gh.pages(f"/commits/{sha}/check-runs", limit=200)
-    workflow_runs = gh.pages("/actions/runs", limit=100, head_sha=sha)
-    statuses = gh.get(f"/commits/{sha}/status").get("statuses", [])
+    check_runs, workflow_runs, statuses = check_facts(gh, sha)
     reviews = gh.pages(f"/pulls/{number}/reviews", limit=100)
-    comments = gh.pages(f"/issues/{number}/comments", limit=200)
+    comments = gh.pages(f"/issues/{number}/comments", limit=PR_COMMENTS_LIMIT)
     latest_review: dict[str, str] = {}
     for review in reviews:
         user = review.get("user") or {}
         if user.get("type") != "Bot" and review.get("state") in ("APPROVED", "CHANGES_REQUESTED"):
             latest_review[user["login"]] = review["state"]
-    last_marker = None
-    for comment in comments:
-        if (comment.get("user") or {}).get("login") == bot:
-            marker = parse_marker(comment.get("body"))
-            if marker:
-                last_marker = {**marker, "comment_id": comment["id"], "at": comment["created_at"]}
+    last_marker = last_bot_review(comments, bot)
     linked = []
     for issue_number in linked_issues(pr.get("body"))[:3]:
         try:
@@ -795,10 +918,14 @@ def pr_facts(gh: GitHub, number: int, bot: str) -> dict[str, Any]:
     reviewed_sha = (last_marker or {}).get("sha")
     merges_only = bool(
         reviewed_sha
-        and (last_marker or {}).get("verdict") != "opened"
         and reviewed_sha != sha
         and base_merges_only(gh, reviewed_sha, sha, pr["base"]["ref"])
     )
+    changed: Optional[dict[str, list]] = None
+    if reviewed_sha and (reviewed_sha == sha or merges_only):
+        changed = {"files": [], "diff": []}
+    elif reviewed_sha:
+        changed = changes_since_review(gh, reviewed_sha, sha, pr["base"]["ref"], paths)
     return {
         "number": number,
         "url": pr["html_url"],
@@ -823,10 +950,11 @@ def pr_facts(gh: GitHub, number: int, bot: str) -> dict[str, Any]:
         "dependencies": dependency_changes(files),
         "linked_issues": linked,
         "ci": ci_state(check_runs, workflow_runs, statuses),
-        "coderabbit": coderabbit_facts(gh, number, statuses),
+        "coderabbit": coderabbit_facts(gh, number, check_runs, statuses),
         "human_reviews": latest_review,
         "last_bot_review": last_marker,
         "base_merges_only_since_review": merges_only,
+        "changed_since_review": changed,
         "recent_comments": [
             comment_view(c)
             for c in comments
@@ -888,14 +1016,149 @@ def review_is_due(facts: dict[str, Any], maintainers: Maintainers, bot: str) -> 
         return "authored by a bot"
     if facts["draft"] or maintainers.includes(author["login"], author["association"]):
         return "draft, or authored by a maintainer"
+    if facts.get("state", "open") != "open":
+        return "closed since the event"
     if facts["ci"]["state"] == "pending" or facts["coderabbit"]["status"] == "pending":
         return "checks still running, a later event will review it"
     last = facts["last_bot_review"] or {}
-    if last.get("verdict") != "opened" and last.get("sha") == facts["head_sha"] and last.get("ci") == facts["ci"]["state"]:
+    if last.get("sha") == facts["head_sha"] and last.get("ci") == facts["ci"]["state"]:
         return f"already reviewed at {facts['head_sha'][:7]} with CI {facts['ci']['state']}"
     if facts.get("base_merges_only_since_review"):
         return f"only {facts.get('base', 'base')} merged in since the review at {last.get('sha', '')[:7]}"
     return None
+
+
+def sweep_skip_reason(facts: dict[str, Any], maintainers: Maintainers, bot: str) -> Optional[str]:
+    """Why the scheduled sweep leaves a PR alone, or None when it should review it.
+
+    Stricter than ``review_is_due``: a commit the bot already reviewed is looked at again
+    only when its CI has finished since. Re-reviewing every change in how CI reads would
+    comment on idle PRs and reset their stale clock.
+    """
+    reason = review_is_due(facts, maintainers, bot)
+    if reason:
+        return reason
+    last = facts.get("last_bot_review") or {}
+    if not last or last.get("sha") != facts["head_sha"]:
+        return None
+    if last.get("ci") not in SETTLED_CI and facts["ci"]["state"] in SETTLED_CI:
+        return None
+    return f"already reviewed at {facts['head_sha'][:7]}"
+
+
+def review_key(number: int, kind: str, sha: str, ci: str) -> str:
+    """A PR review's idempotency key: one agent run per commit and CI state."""
+    return f"pr-{number}-{kind}-{sha}-{ci}"
+
+
+def load_sent(path: Optional[str], mode: str) -> frozenset[str]:
+    """The keys earlier sweeps sent in this mode, one a line; empty before the first sweep.
+
+    A review sent in shadow mode never reached GitHub, so it is still due once the mode is live.
+    """
+    if not path or not os.path.exists(path):
+        return frozenset()
+    prefix = f"{mode}-"
+    with open(path, encoding="utf-8") as handle:
+        return frozenset(line.strip().removeprefix(prefix) for line in handle if line.startswith(prefix))
+
+
+def sweep_key(key: str, sent: frozenset[str]) -> Optional[str]:
+    """The key to send a review under, or None when earlier sweeps sent it or gave up on it.
+
+    triage.yml adds ``-failed`` to the key of a review whose agent run ended in failure. The webhook
+    answers a repeated key with that run for a day, so each retry goes out under a key of its own. A
+    run that only outlasted the wait keeps its key: sending it again picks up the same run.
+    """
+    for attempt in range(SWEEP_TRIES):
+        candidate = f"{key}-retry{attempt}" if attempt else key
+        if candidate in sent:
+            return None
+        if f"{candidate}-failed" not in sent:
+            return candidate
+    return None
+
+
+def coderabbit_may_still_start(gh: GitHub, sha: str, status: str, workflow_runs: list[dict]) -> bool:
+    """True when CodeRabbit has no check on a commit pushed too recently to tell whether it will.
+
+    Its check appears seconds to minutes after a push. A review sent before that would miss its
+    findings for good, since the bot reviews a commit once per CI state. A check that was skipped
+    (review paused, no files to review) is an answer, and so is none at all after the wait. The
+    first workflow run dates the push; without one, the commit's own date does.
+    """
+    if status != "absent":
+        return False
+    pushed = min((run["created_at"] for run in workflow_runs if run.get("created_at")), default=None)
+    if not pushed:
+        pushed = gh.get(f"/commits/{sha}")["commit"]["committer"]["date"]
+    return now_utc() - parse_time(pushed) < CODERABBIT_START_WAIT
+
+
+def sweep_check(
+    gh: GitHub, pr: dict[str, Any], bot: str, maintainers: Maintainers, sent: frozenset[str]
+) -> Optional[str]:
+    """Why the sweep leaves an open contributor PR alone, judged from its checks and comments only.
+
+    A review is sent once per commit and CI state (``sent``): one that ended without a comment
+    leaves no marker, and would otherwise be sent again every sweep. One whose agent run failed is
+    tried again, up to ``SWEEP_TRIES`` times.
+    """
+    author = pr.get("user") or {}
+    sha = pr["head"]["sha"]
+    check_runs, workflow_runs, statuses = check_facts(gh, sha)
+    ci = ci_state(check_runs, workflow_runs, statuses)
+    if not sweep_key(review_key(pr["number"], "pr_review", sha, ci["state"]), sent):
+        return f"earlier sweeps sent {sha[:7]} with CI {ci['state']}, or gave up on it"
+    coderabbit = coderabbit_status(check_runs, statuses)
+    if coderabbit_may_still_start(gh, sha, coderabbit, workflow_runs):
+        return f"CodeRabbit has not started on {sha[:7]} yet"
+    facts = {
+        "draft": False,
+        "author": {
+            "login": author.get("login"),
+            "association": pr.get("author_association"),
+            "type": author.get("type"),
+        },
+        "head_sha": sha,
+        "ci": ci,
+        "coderabbit": {"status": coderabbit},
+        "last_bot_review": last_bot_review(gh.pages(f"/issues/{pr['number']}/comments", limit=PR_COMMENTS_LIMIT), bot),
+    }
+    reason = sweep_skip_reason(facts, maintainers, bot)
+    last = facts["last_bot_review"] or {}
+    if reason or not last.get("sha") or last["sha"] == sha:
+        return reason
+    # Checked here, not after the full facts: "Update branch" alone would pay for them every sweep.
+    base = pr["base"]["ref"]
+    if base_merges_only(gh, last["sha"], sha, base):
+        return f"only {base} merged in since the review at {last['sha'][:7]}"
+    return None
+
+
+def sweep_candidates(
+    gh: GitHub, bot: str, maintainers: Maintainers, sent: frozenset[str] = frozenset()
+) -> dict[int, str]:
+    """Open contributor PRs the sweep should review, oldest first, with the head each was judged at."""
+    heads: dict[int, str] = {}
+    for pr in gh.pages("/pulls", limit=300, state="open", sort="created", direction="asc"):
+        author = pr.get("user") or {}
+        labels = {label["name"] for label in pr.get("labels", [])}
+        if pr.get("draft") or labels & SWEEP_SKIP_LABELS:
+            continue
+        if author.get("type") == "Bot" or author.get("login") == bot:
+            continue
+        if maintainers.includes(author.get("login"), pr.get("author_association")):
+            continue
+        try:
+            reason = sweep_check(gh, pr, bot, maintainers, sent)
+        except GITHUB_ERRORS as error:
+            reason = f"GitHub failed ({error}), left for the next sweep"
+        if reason:
+            print(f"PR #{pr['number']}: {reason}")
+            continue
+        heads[pr["number"]] = pr["head"]["sha"]
+    return heads
 
 
 def mark_maintainer(person: dict[str, Any], maintainers: Maintainers) -> dict[str, Any]:
@@ -911,10 +1174,11 @@ def jobs_for(
     bot: str,
     maintainers: Maintainers,
     manual: bool = False,
+    sent: frozenset[str] = frozenset(),
 ) -> list[tuple[str, dict[str, Any], str, dict]]:
     """Expand a routing decision into ``(kind, facts, idempotency_key, trigger)`` jobs."""
     kind = decision["kind"]
-    if kind == "pr_mention":
+    if kind in ("pr_mention", "pr_author_reply"):
         number = decision["number"]
         facts = pr_facts(gh, number, bot)
         mark_maintainer(facts["author"], maintainers)
@@ -944,28 +1208,44 @@ def jobs_for(
             trigger = {"comment": comment_view(comment), "commenter": commenter}
             key += f"-{decision['comment_id']}"
         return [(kind, facts, key, trigger)]
-    if "number" in decision:
-        numbers = [decision["number"]]
+    sweep = bool(decision.get("sweep"))
+    heads: dict[int, Optional[str]]  # each PR and the commit to review it at, None for whatever its head is
+    if sweep:
+        heads = sweep_candidates(gh, bot, maintainers, sent)
+    elif "number" in decision:
+        heads = {decision["number"]: None}
     else:
-        numbers = decision.get("numbers") or prs_for_sha(gh, decision["sha"])
+        heads = dict.fromkeys(decision.get("numbers") or prs_for_sha(gh, decision["sha"]), decision["sha"])
     jobs = []
-    for number in numbers:
-        if not manual:
-            author = gh.get(f"/pulls/{number}").get("user") or {}
-            if author.get("type") == "Bot" or author.get("login") == bot:
-                print(f"PR #{number}: authored by a bot")
-                continue
-        facts = pr_facts(gh, number, bot)
+    for index, (number, sha) in enumerate(heads.items()):
+        if sweep and len(jobs) >= SWEEP_LIMIT:
+            print(f"Sweep limit of {SWEEP_LIMIT} reached; {len(heads) - index} PRs left for the next sweep")
+            break
+        try:
+            if not manual:
+                author = gh.get(f"/pulls/{number}").get("user") or {}
+                if author.get("type") == "Bot" or author.get("login") == bot:
+                    print(f"PR #{number}: authored by a bot")
+                    continue
+            facts = pr_facts(gh, number, bot)
+        except GITHUB_ERRORS as error:
+            if not sweep:
+                raise
+            print(f"PR #{number}: GitHub failed ({error}), left for the next sweep", file=sys.stderr)
+            continue
         mark_maintainer(facts["author"], maintainers)
-        if "sha" in decision and facts["head_sha"] != decision["sha"]:
-            print(f"PR #{number}: head is {facts['head_sha'][:7]}, not the event's {decision['sha'][:7]}")
+        if sha and facts["head_sha"] != sha:
+            print(f"PR #{number}: head is now {facts['head_sha'][:7]}, not {sha[:7]}")
             continue
         reason = None if manual or kind != "pr_review" else review_is_due(facts, maintainers, bot)
         if reason:
             print(f"PR #{number}: {reason}")
             continue
-        key = f"pr-{number}-{kind}-{facts['head_sha']}-{facts['ci']['state']}"
-        jobs.append((kind, facts, key, {}))
+        key: Optional[str] = review_key(number, kind, facts["head_sha"], facts["ci"]["state"])
+        if sweep:
+            key = sweep_key(key, sent)
+        if key:
+            jobs.append((kind, facts, key, {}))
     return jobs
 
 
@@ -975,6 +1255,7 @@ def main(argv: Optional[list[str]] = None) -> int:
     target = parser.add_mutually_exclusive_group()
     target.add_argument("--issue", type=int, help="triage this issue")
     target.add_argument("--pr", type=int, help="review this pull request")
+    target.add_argument("--sweep", action="store_true", help="review open PRs the events missed, as the schedule does")
     parser.add_argument("--out", help="write payloads and jobs.tsv here instead of printing them")
     args = parser.parse_args(argv)
 
@@ -989,6 +1270,8 @@ def main(argv: Optional[list[str]] = None) -> int:
         decision: dict[str, Any] = {"kind": "issue_opened", "number": args.issue}
     elif args.pr:
         decision = {"kind": "pr_review", "number": args.pr}
+    elif args.sweep:
+        decision = {"kind": "pr_review", "sweep": True}
     else:
         event_name = os.environ.get("GITHUB_EVENT_NAME", "")
         with open(os.environ["GITHUB_EVENT_PATH"], encoding="utf-8") as handle:
@@ -1004,11 +1287,14 @@ def main(argv: Optional[list[str]] = None) -> int:
         return 0
 
     manual = bool(args.issue or args.pr or event.get("inputs"))
-    jobs = jobs_for(gh, decision, event, bot, maintainers, manual)
+    sent = load_sent(os.environ.get("TRIAGE_SENT_FILE"), mode)
+    jobs = jobs_for(gh, decision, event, bot, maintainers, manual, sent)
     for index, (kind, facts, key, trigger) in enumerate(jobs):
         if manual:
             trigger = {**trigger, "manual": True}
             key += f"-manual-{now_utc():%Y%m%d%H%M%S}"
+        # The mode is part of the key, or a live run would be answered with the earlier shadow one.
+        key = f"{mode}-{key}"
         payload = build_payload(kind, facts, gh, mode, bot, trigger)
         size = len(json.dumps(payload))
         if args.out:

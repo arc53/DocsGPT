@@ -8,6 +8,11 @@ Authz is parent-derived: reads are not gated on ``user_id`` — callers resolve
 access via the artifact's ``conversation_id`` / ``workflow_run_id`` parent.
 ``user_id`` is carried for ownership / quota accounting only. Pass-by-reference:
 only metadata + the ``BaseStorage`` key are stored here, never binary bytes.
+
+A page shown inside an answer (``show_visual``) is kept here too, as kind
+``visual`` with its HTML in ``spec``. It is no file of the chat: only the
+``visual`` methods read one, every other lookup and list leaves it out, and it
+gets no ``A{n}`` ref.
 """
 
 from __future__ import annotations
@@ -25,6 +30,8 @@ logger = logging.getLogger(__name__)
 
 # ``produced_by.source`` of a document attached to a workflow run: the run's input, not something it produced.
 RUN_INPUT_SOURCE = "workflow_input"
+
+VISUAL_KIND = "visual"
 
 
 def _artifact_to_dict(row: Any) -> dict:
@@ -123,10 +130,82 @@ class ArtifactsRepository:
         )
         return artifact_dict
 
+    def create_visual(
+        self, user_id: str, *, conversation_id: str, message_id: str, title: str, html: str
+    ) -> Optional[str]:
+        """Keep the page an answer shows; return its id, or None when the message is gone.
+
+        The chat and then the message are locked until the caller commits: whoever deletes one of them meanwhile
+        waits, and then finds the page to delete with it. A delete locks them in the same order.
+
+        Args:
+            user_id: Whose storage it counts in.
+            conversation_id: The chat.
+            message_id: The answer.
+            title: The page's title.
+            html: The page.
+        """
+        row = self._conn.execute(
+            text(
+                "INSERT INTO artifacts (user_id, conversation_id, message_id, kind, title) "
+                "SELECT :user_id, c.id, m.id, :kind, :title "
+                "FROM conversations c JOIN conversation_messages m ON m.conversation_id = c.id "
+                "WHERE m.id = CAST(:message_id AS uuid) AND c.id = CAST(:conversation_id AS uuid) "
+                "FOR KEY SHARE "
+                "RETURNING id"
+            ),
+            {
+                "user_id": user_id, "conversation_id": conversation_id, "message_id": message_id,
+                "kind": VISUAL_KIND, "title": title,
+            },
+        ).fetchone()
+        if row is None:
+            return None
+        self._insert_version(
+            artifact_id=str(row[0]), version=1, mime_type="text/html", filename=None, storage_path=None,
+            size=len(html.encode("utf-8")), sha256=None, spec={"html": html}, preview_text=None, produced_by=None,
+        )
+        return str(row[0])
+
+    def get_visual(self, visual_id: str) -> Optional[dict]:
+        """Fetch one visual by id, its page as ``html``; unscoped, so authorize the caller first."""
+        row = self._conn.execute(
+            text(
+                "SELECT a.*, v.spec ->> 'html' AS html FROM artifacts a "
+                "JOIN artifact_versions v ON v.artifact_id = a.id "
+                "WHERE a.id = CAST(:id AS uuid) AND a.kind = :kind"
+            ),
+            {"id": visual_id, "kind": VISUAL_KIND},
+        ).fetchone()
+        return _artifact_to_dict(row) if row is not None else None
+
+    def visual_pages(self, visual_ids: list[str], conversation_id: str) -> dict[str, str]:
+        """The HTML of a chat's visuals by id; one that is not in the chat is left out."""
+        rows = self._conn.execute(
+            text(
+                "SELECT a.id, v.spec ->> 'html' FROM artifacts a "
+                "JOIN artifact_versions v ON v.artifact_id = a.id "
+                "WHERE a.conversation_id = CAST(:conversation_id AS uuid) AND a.kind = :kind "
+                "AND a.id::text = ANY(:ids)"
+            ),
+            {"conversation_id": conversation_id, "kind": VISUAL_KIND, "ids": visual_ids},
+        ).fetchall()
+        return {str(row[0]): row[1] for row in rows}
+
+    def delete_visuals_of_messages(self, conversation_id: str, message_ids: list[str]) -> None:
+        """Delete the visuals of a chat's deleted messages."""
+        self._conn.execute(
+            text(
+                "DELETE FROM artifacts WHERE conversation_id = CAST(:conversation_id AS uuid) "
+                "AND kind = :kind AND message_id::text = ANY(:message_ids)"
+            ),
+            {"conversation_id": conversation_id, "kind": VISUAL_KIND, "message_ids": message_ids},
+        )
+
     def get_artifact(self, artifact_id: str) -> Optional[dict]:
         """Fetch one artifact by id, unscoped (prefer ``get_artifact_in_parent`` at request boundaries)."""
         result = self._conn.execute(
-            text("SELECT * FROM artifacts WHERE id = CAST(:id AS uuid)"),
+            text("SELECT * FROM artifacts WHERE id = CAST(:id AS uuid) AND kind <> 'visual'"),
             {"id": artifact_id},
         )
         row = result.fetchone()
@@ -142,7 +221,7 @@ class ArtifactsRepository:
         """Fetch an artifact only if it belongs to the given parent; the safe gate for request handlers."""
         if conversation_id is None and workflow_run_id is None:
             raise ValueError("get_artifact_in_parent requires conversation_id or workflow_run_id")
-        clauses = ["id = CAST(:id AS uuid)"]
+        clauses = ["id = CAST(:id AS uuid)", "kind <> 'visual'"]
         params: dict[str, Any] = {"id": artifact_id}
         if conversation_id is not None:
             clauses.append("conversation_id = CAST(:conversation_id AS uuid)")
@@ -247,7 +326,7 @@ class ArtifactsRepository:
         """
         if conversation_id is None and workflow_run_id is None and user_id is None:
             raise ValueError("list_artifacts requires at least one of conversation_id, workflow_run_id, user_id")
-        clauses: list[str] = []
+        clauses: list[str] = ["a.kind <> 'visual'"]
         params: dict[str, Any] = {}
         if conversation_id is not None:
             clauses.append("a.conversation_id = CAST(:conversation_id AS uuid)")
@@ -261,13 +340,12 @@ class ArtifactsRepository:
         if not include_run_inputs:
             clauses.append("COALESCE(v.produced_by ->> 'source', '') <> :run_input_source")
             params["run_input_source"] = RUN_INPUT_SOURCE
-        where = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         result = self._conn.execute(
             text(
                 "SELECT a.*, v.filename AS current_filename, v.mime_type AS current_mime_type "
                 "FROM artifacts a LEFT JOIN artifact_versions v "
                 "ON v.artifact_id = a.id AND v.version = a.current_version "
-                f"{where} ORDER BY a.created_at DESC"
+                f"WHERE {' AND '.join(clauses)} ORDER BY a.created_at DESC"
             ),
             params,
         )
@@ -286,7 +364,7 @@ class ArtifactsRepository:
         ``conversation_id`` is given, the SQL narrows to that single conversation
         (the per-visitor bearer capability for a public widget key).
         """
-        clauses = ["c.agent_id = CAST(:agent_id AS uuid)", "a.user_id = :user_id"]
+        clauses = ["c.agent_id = CAST(:agent_id AS uuid)", "a.user_id = :user_id", "a.kind <> 'visual'"]
         params: dict[str, Any] = {"agent_id": str(agent_id), "user_id": user_id}
         if conversation_id is not None:
             clauses.append("a.conversation_id = CAST(:conversation_id AS uuid)")
@@ -430,7 +508,7 @@ class ArtifactsRepository:
     ) -> tuple[list[str], dict[str, Any]]:
         """Build the parent-scope WHERE clauses + params (optionally column-aliased) for the position helpers."""
         prefix = f"{alias}." if alias else ""
-        clauses: list[str] = []
+        clauses: list[str] = [f"{prefix}kind <> 'visual'"]
         params: dict[str, Any] = {}
         if conversation_id is not None:
             clauses.append(f"{prefix}conversation_id = CAST(:conversation_id AS uuid)")

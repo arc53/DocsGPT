@@ -497,9 +497,31 @@ describe('mermaid', () => {
     expect(container.textContent).toContain('Outro');
   });
 
-  it('shows an unclosed mermaid fence as code while it streams', () => {
-    render('```mermaid\nflowchart TD\n  A --> B', { isStreaming: true });
+  it('shows nothing of a diagram while the model writes it', () => {
+    const source = 'Intro\n\n```mermaid\nflowchart TD\n  A --> B\n';
+    const opened = source.indexOf('mermaid');
+    for (let end = opened; end <= source.length; end++) {
+      const { text } = render(source.slice(0, end), { isStreaming: true });
+      expect(text.trim()).toBe('Intro');
+    }
+    render(`${source}\`\`\`\nNow`, { isStreaming: true });
+    expect(
+      container.querySelector('[data-testid="mermaid"]')?.textContent,
+    ).toBe('flowchart TD\n  A --> B');
+  });
+
+  // A fence in a list is a code block, so nobody waits for a drawing.
+  it('streams a mermaid fence in a list as code', () => {
+    render('1. First\n\n   ```mermaid\n   flowchart TD\n     A --> B', {
+      isStreaming: true,
+    });
+    expect(container.textContent).toContain('A --> B');
+  });
+
+  it('shows the code of a diagram that was never finished', () => {
+    render('```mermaid\nflowchart TD\n  A --> B');
     expect(container.querySelector('[data-testid="mermaid"]')).toBeNull();
+    expect(container.textContent).toContain('A --> B');
   });
 });
 

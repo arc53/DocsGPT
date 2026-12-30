@@ -68,6 +68,7 @@ class CompressionOrchestrator:
         skip_failed_turns: bool = False,
         snapshot: str = NO_SNAPSHOT,
         unrecorded_summaries: bool = True,
+        conversation: Optional[Dict[str, Any]] = None,
     ) -> CompressionResult:
         """
         Check if compression is needed and perform it if so.
@@ -94,15 +95,16 @@ class CompressionOrchestrator:
                 with; a saved summary that holds another is not used.
             unrecorded_summaries: Use saved summaries that don't say which
                 snapshot they hold (older ones).
+            conversation: The conversation as ``get_conversation`` just
+                returned it to this caller, or None to read it here.
 
         Returns:
             CompressionResult with summary and recent queries
         """
         try:
             # Conversation row is owned by the caller, not the model owner.
-            conversation = self.conversation_service.get_conversation(
-                conversation_id, user_id
-            )
+            if conversation is None:
+                conversation = self.conversation_service.get_conversation(conversation_id, user_id)
 
             if not conversation:
                 logger.warning(

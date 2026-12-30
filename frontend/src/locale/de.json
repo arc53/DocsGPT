@@ -418,6 +418,9 @@
         "searchCallsCount": "Wissenssuchen pro Antwort",
         "searchCallsDescription": "Höchstzahl an Suchen im Wissen des Agenten pro Antwort. Darüber antwortet der Agent mit dem, was er gefunden hat. 0 setzt kein Limit. Aus: die Einstellung dieser Instanz.",
         "searchCallsRange": "Gib {{min, number}} bis {{max, number}} Suchen ein.",
+        "searchModel": "Suchmodell",
+        "searchModelDescription": "Ein schnelles Modell, das zuerst die Quellen des Agenten durchsucht und die passenden Passagen auswählt, sodass das Modell des Agenten weniger suchen muss. Aus: das Modell des Agenten sucht selbst.",
+        "searchModelOff": "Aus",
         "systemPromptOverride": "Prompt-Überschreibung erlauben",
         "systemPromptOverrideDescription": "Erlaubt v1-API-Aufrufern, den System-Prompt dieses Agenten zu ersetzen",
         "tokenLimit": "Token-Limit",
@@ -785,6 +788,10 @@
       "upload": {
         "clickToUpload": "Klicken zum Hochladen",
         "dragAndDrop": " oder per Drag & Drop"
+      },
+      "visuals": {
+        "elsewhere": "Besucher im Widget, Bots und die API erhalten Text und Tabellen.",
+        "notHere": "Recherche-Agenten und Agenten mit JSON-Antwortschema zeigen keine Grafiken."
       }
     },
     "guardrailEvents": {
@@ -1798,11 +1805,13 @@
     "errors": {
       "agentUnavailable": "Dieser Agent ist für dich nicht verfügbar. Sein Link wurde vielleicht deaktiviert oder ersetzt: Bitte den Eigentümer um den aktuellen Link.",
       "clientDisconnect": "Die Antwort brach ab, bevor etwas erzeugt wurde. Versuche es erneut.",
+      "clientDisconnectPart": "Die Antwort brach vorzeitig ab. Versuche es erneut.",
       "contextLength": "Diese Nachricht und ihre angehängten Dateien sind zu groß für das Kontextfenster des Modells. Sende weniger oder kleinere Dateien.",
       "contextLengthKnowledge": "Diese Nachricht und ihre angehängten Dateien sind zu groß für das Kontextfenster des Modells. Sende weniger oder kleinere Dateien oder mach daraus eine Wissensquelle, die der Chat durchsuchen kann, statt sie vollständig zu senden.",
       "contextLengthSized": "Diese Nachricht und ihre angehängten Dateien brauchen etwa {{needed, number}} Tokens, mehr als das Modell aufnehmen kann ({{available, number}} Tokens). Sende weniger oder kleinere Dateien.",
       "contextLengthSizedKnowledge": "Diese Nachricht und ihre angehängten Dateien brauchen etwa {{needed, number}} Tokens, mehr als das Modell aufnehmen kann ({{available, number}} Tokens). Sende weniger oder kleinere Dateien oder mach daraus eine Wissensquelle, die der Chat durchsuchen kann, statt sie vollständig zu senden.",
       "conversationNotFound": "Dieser Chat ist nicht vorhanden oder du hast keinen Zugriff mehr darauf.",
+      "modelLimit": "Das Modell hat sein Nutzungslimit erreicht. Versuche es später erneut oder wähle ein anderes Modell.",
       "modelUnavailable": "Es ist kein nutzbares Modell ausgewählt. Wähle ein verfügbares Modell oder bitte einen Administrator, die Einstellungen für den Agenten und das Standardmodell zu prüfen.",
       "noAnswer": "Das Modell hat immer weiter nachgedacht, ohne mit einer Antwort zu beginnen, und wurde deshalb gestoppt. Versuche es erneut oder wähle ein anderes Modell.",
       "requestCheckFailed": "Es ließ sich nicht prüfen, ob dieser Chat auf die Antwort einer Person wartet, daher wurde nichts geändert. Versuche es erneut.",
@@ -1811,6 +1820,7 @@
       "serverError": "Bitte versuche es später erneut. Wir entschuldigen uns für die Unannehmlichkeiten.",
       "shareLinkNotFound": "Dieser Link funktioniert hier nicht mehr. Lade die Seite neu und versuche es erneut.",
       "stopped": "Du hast diese Antwort gestoppt, bevor etwas geschrieben wurde. Versuche es erneut, um eine zu erhalten.",
+      "stoppedPart": "Du hast diese Antwort gestoppt.",
       "timeLimit": "Gestoppt: Zeitlimit erreicht. Der bisherige Fortschritt wurde gespeichert.",
       "workflowLoopModelUnavailable": "In der Schleife „{{loop}}“ ist Element {{item}} von {{total}} fehlgeschlagen. Das Modell für den Schritt „{{step}}“ ist nicht verfügbar. Öffne den Schritt im Workflow-Editor, wähle ein anderes Modell aus und speichere den Workflow.",
       "workflowModelUnavailable": "Das Modell für den Schritt „{{step}}“ ist nicht verfügbar. Öffne den Schritt im Workflow-Editor, wähle ein anderes Modell aus und speichere den Workflow."
@@ -1823,14 +1833,17 @@
       "removeDislike": "„Gefällt mir nicht“ entfernen",
       "removeLike": "„Gefällt mir“ entfernen"
     },
+    "incompleteTitle": "Die Antwort ist nicht vollständig",
     "inlineSteps": {
       "arguments": "Argumente",
+      "code": "Code",
       "denied": "Vom Benutzer abgelehnt",
       "failed": "fehlgeschlagen",
       "notRun": "nicht ausgeführt",
       "notRunExpired": "Nicht ausgeführt: Die Genehmigungsanfrage ist abgelaufen.",
       "notRunMovedOn": "Nicht ausgeführt: Das Gespräch ging weiter, bevor dies genehmigt wurde.",
       "response": "Antwort",
+      "result": "Ergebnis",
       "running": "Läuft…"
     },
     "loadingAudio": "Audio wird geladen",
@@ -1905,6 +1918,11 @@
     "scrollToStart": "Zum Anfang scrollen",
     "selectModel": "Modell auswählen",
     "send": "Senden",
+    "sliderValues": {
+      "label": "Reglerwerte",
+      "remove": "Reglerwerte entfernen",
+      "results": "Ergebnisse"
+    },
     "sources": {
       "forAnswer_one": "{{count}} Quelle für diese Antwort",
       "forAnswer_other": "{{count}} Quellen für diese Antwort",
@@ -1976,6 +1994,7 @@
       "creatingArtifact": "Erstelle ein Artefakt…",
       "cryptoPrice": "Frage {{symbol}}-Kurs in {{currency}} ab…",
       "dbSchema": "Lese das Datenbankschema…",
+      "drawingVisual": "Zeichne eine Grafik…",
       "generating": "Generiere…",
       "memoryDelete": "Lösche {{path}} aus dem Gedächtnis…",
       "memoryList": "Liste das Gedächtnis auf…",
@@ -2047,6 +2066,9 @@
     },
     "toolChip": {
       "accessingMemory": "Auf Gedächtnis zugegriffen",
+      "analyzedFile": "{{name}} ausgewertet",
+      "analyzedFiles_one": "{{count}} Datei ausgewertet",
+      "analyzedFiles_other": "{{count}} Dateien ausgewertet",
       "attachmentsImage": "Bild {{ref}} angesehen",
       "attachmentsList": "Dateien aufgelistet",
       "attachmentsRead": "{{ref}} gelesen",
@@ -2059,6 +2081,7 @@
       "creatingArtifact": "Artefakt erstellt",
       "cryptoPrice": "{{symbol}}-Kurs in {{currency}} abgefragt",
       "dbSchema": "Datenbankschema gelesen",
+      "drawingVisual": "Zeichnen einer Grafik",
       "memoryDelete": "{{path}} aus dem Gedächtnis gelöscht",
       "memoryList": "Gedächtnis aufgelistet",
       "memoryRead": "{{path}} aus dem Gedächtnis gelesen",
@@ -2090,6 +2113,28 @@
       "usingTool": "{{tool}} verwendet",
       "wikiList": "Wiki-Seiten aufgelistet",
       "wikiRead": "Wiki-Seite {{path}} gelesen"
+    },
+    "visual": {
+      "again": "Wieder anzeigen",
+      "asText": "Das steht darin als Text:",
+      "chart": "Als Diagramm anzeigen",
+      "csv": "Als CSV herunterladen",
+      "failed": "Diese Grafik konnte nicht gezeichnet werden.",
+      "field": "Diese Grafik wollte ein Passwort, eine Karte oder eine Datei. Das Feld wurde entfernt.",
+      "frameTitle": "{{title}} (Grafik)",
+      "froze": "Diese Grafik hat die Seite letztes Mal einfrieren lassen und wurde deshalb nicht von selbst gestartet.",
+      "internet": "Diese Grafik braucht etwas aus dem Internet{{site}} und konnte deshalb nicht gezeichnet werden.",
+      "left": "Diese Grafik wollte eine andere Seite öffnen und wurde deshalb angehalten.",
+      "more": "Weitere Aktionen für die Grafik",
+      "off": "Grafiken sind ausgeschaltet.",
+      "part": "Ein Teil dieser Grafik hat nicht funktioniert.",
+      "partInternet": "Ein Teil dieser Grafik braucht das Internet{{site}} und wird nicht angezeigt.",
+      "png": "Als PNG herunterladen",
+      "reload": "Neu laden",
+      "reported": "Meldung der Grafik:",
+      "slow": "Diese Grafik hat deinen Browser verlangsamt und wurde deshalb angehalten.",
+      "still": "Die Regler und Schaltflächen in dieser Grafik sind hier ausgeschaltet.",
+      "table": "Als Tabelle anzeigen"
     },
     "voice": {
       "fileFallback": "{{message}} Wähle stattdessen eine Audiodatei aus oder nimm eine auf.",
@@ -2718,17 +2763,10 @@
   "loading": "Wird geladen...",
   "manageAgents": "Agenten verwalten",
   "mermaid": {
-    "code": "Code",
-    "codeTitle": "Mermaid-Code",
-    "decreaseZoom": "Verkleinern",
-    "download": "Herunterladen",
     "downloadAs": "Als {{format}} herunterladen",
-    "downloadOptions": "Download-Optionen",
-    "increaseZoom": "Vergrößern",
-    "loading": "Diagramm wird geladen...",
-    "renderFailed": "Diagramm konnte nicht dargestellt werden: {{message}}",
-    "resetZoom": "Zoom zurücksetzen",
-    "viewCode": "Code anzeigen"
+    "showCode": "Als Code anzeigen",
+    "showDrawing": "Als Zeichnung anzeigen",
+    "title": "Diagramm"
   },
   "modals": {
     "addAction": {
@@ -3543,8 +3581,8 @@
         "other": "Das fügt DocsGPT bereits selbst hinzu"
       },
       "templateInvalid": "Die Vorlage lässt sich nicht ausführen",
-      "toolVariables_one": "{{variables}} ruft sein Tool vor jeder Nachricht auf",
-      "toolVariables_other": "{{variables}} rufen ihre Tools vor jeder Nachricht auf"
+      "toolVariables_one": "{{variables}} ruft sein Tool vor jeder Nachricht auf, aber nur lesende Aktionen",
+      "toolVariables_other": "{{variables}} rufen ihre Tools vor jeder Nachricht auf, aber nur lesende Aktionen"
     },
     "checksHint": {
       "count_one": "{{count}} Punkt zum Prüfen",
@@ -3909,7 +3947,6 @@
           "shareOfMessages_one": "Anteil an {{formatted}} Nachricht",
           "shareOfMessages_other": "Anteil an {{formatted}} Nachrichten",
           "tone": "Stimmung",
-          "tooltipItem": "{{name}}: {{value}}",
           "topics": "Themen",
           "whyNot": "Warum nicht vollständig beantwortet"
         },
@@ -4047,8 +4084,10 @@
         "mcp_excalidraw": "Erstelle Diagramme und erhalte einen Link zur Bearbeitung in Excalidraw.",
         "mcp_linear": "Issues und Dokumente in Wissen synchronisieren und Agenten Issues finden, anlegen und aktualisieren lassen.",
         "mcp_miro": "Miro-Boards finden, Inhalte und Kommentare lesen, Diagramme erstellen und auf Kommentare antworten.",
+        "mcp_motherduck": "MotherDuck-Datenbanken und -Schemas durchsuchen und SQL ausführen.",
         "mcp_neon": "Neon-Postgres-Projekte, -Branches und -Schemas erkunden und SQL ausführen.",
         "mcp_notion": "Notion-Seiten und -Datenbanken durchsuchen, lesen und aktualisieren.",
+        "mcp_posthog": "PostHog-Analysen abfragen und Feature-Flags, Experimente und Fehler verwalten.",
         "mcp_resend": "E-Mails senden sowie Kontakte, Zielgruppen und Domains verwalten.",
         "mcp_sentry": "Sentry-Issues, -Events und -Releases nachschlagen.",
         "mcp_stripe": "Kunden, Zahlungen und Abonnements in Stripe nachschlagen.",
@@ -4125,7 +4164,7 @@
         "defaultKey": "Ein Admin muss ENCRYPTION_SECRET_KEY setzen, bevor Dienste verbunden werden können."
       },
       "fieldHints": {
-        "github_access_token": "Feingranular, mit Lesezugriff auf „Contents“ und „Metadata“. Für Änderungen durch Agenten außerdem Lese- und Schreibzugriff auf „Issues“ und „Pull requests“. <link>Token auf GitHub erstellen</link>",
+        "github_access_token": "Feingranular, mit Lesezugriff auf „Contents“ und „Metadata“. Für Änderungen durch Agenten außerdem Lese- und Schreibzugriff nur auf das, was sie ändern dürfen: „Issues“, „Pull requests“ oder „Contents“ (Dateien). <link>Token auf GitHub erstellen</link>",
         "mcp_supabase_project_ref": "Kopiere sie in deinem Supabase-Dashboard unter Project Settings > General. Die Verbindung erreicht nur dieses Projekt.",
         "ntfy_server_url": "Wenn gesetzt, gehen alle Nachrichten und das Zugriffstoken an diesen Server. Wenn leer, geht das Token nur an ntfy.sh.",
         "telegram_chat_id": "Nachrichten gehen nur an diesen Chat. Füge den Bot hinzu, sende ihm eine Nachricht und finde die Chat-ID mit <link>getUpdates</link>."
@@ -5344,8 +5383,14 @@
             "agentic_tool": "Suchwerkzeug auf Abruf",
             "prefetch": "Vorab in den Kontext laden"
           },
+          "followUp": "Anschlussfragen",
+          "followUpHint": "Wie aus einer Anschlussfrage eine Suche wird. Die vorherige Frage hinzuzufügen braucht keinen Modellaufruf und ist daher schneller.",
+          "followUps": {
+            "as_typed": "Wie eingegeben suchen",
+            "model": "Mit dem Modell des Chats umformulieren",
+            "previous_question": "Mit der vorherigen Frage ergänzt suchen"
+          },
           "note": "Diese Änderungen wirken sofort, kein erneutes Indexieren nötig.",
-          "rephraseQuery": "Anfrage vor der Suche umformulieren",
           "retriever": "Retriever",
           "retrieverHint": "Hybrid kombiniert Stichwort- und Vektorsuche. GraphRAG erstellt einen Wissensgraphen über diese Quelle für Multi-Hop-Fragen.",
           "retrievers": {
@@ -5719,7 +5764,7 @@
         "settings": {
           "loadError": "Die Wiki-Einstellungen konnten nicht geladen werden.",
           "outsideEdits": {
-            "description": "Wenn das aus ist, können Personen, die einen Agenten über seinen API-Schlüssel oder sein Widget nutzen, dieses Wiki lesen, aber nicht ändern. Besucher über einen öffentlichen Link können nur Wikis bearbeiten, die sie selbst bearbeiten dürfen, und werden vor jeder Änderung gefragt. Du und die Bearbeiter des Wikis können es immer bearbeiten.",
+            "description": "Wenn das aus ist, können Personen, die einen Agenten über seinen API-Schlüssel oder sein Widget nutzen, dieses Wiki lesen, aber nicht ändern. Besucher über einen öffentlichen Link können nur Wikis bearbeiten, die sie selbst bearbeiten dürfen, und werden vor jeder Änderung gefragt. Ein Workflow kann sie nicht fragen, dort entscheidet diese Einstellung. Du und die Bearbeiter des Wikis können es immer bearbeiten.",
             "label": "API- und Widget-Nutzern erlauben, dieses Wiki zu bearbeiten"
           },
           "saveError": "Die Änderung konnte nicht gespeichert werden. Bitte versuche es erneut.",
@@ -6322,6 +6367,8 @@
       "loadError": "Deine Werkzeuge konnten nicht geladen werden.",
       "manageInConnectors": "In Konnektoren verwalten",
       "manageTools": "Zu den Werkzeugen",
+      "maxResultTokens": "Maximale Ergebnistokens",
+      "maxResultTokensDefault": "Globalen Grenzwert verwenden",
       "mcp": {
         "aTeammate": "einem Teammitglied",
         "addServer": "MCP-Server hinzufügen",
@@ -6471,7 +6518,11 @@
       "urlPlaceholder": "URL eingeben",
       "useInMyChatsAria": "{{toolName}} in meinen Chats verwenden",
       "value": "Wert",
-      "view": "Ansehen"
+      "view": "Ansehen",
+      "visuals": {
+        "description": "Zeigt Diagramme und kleine Rechner in einer Antwort.",
+        "name": "Grafiken"
+      }
     },
     "usage": {
       "agentsAndWorkflows": "Verwendet in: {{agents}} und {{workflows}}",

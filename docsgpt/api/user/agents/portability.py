@@ -90,6 +90,7 @@ from docsgpt.core.model_utils import validate_model_id
 from docsgpt.core.settings import settings
 from docsgpt.core.settings.agents import WORKFLOW_MAX_VISITS
 from docsgpt.core.url_validation import SSRFError, validate_url
+from docsgpt.guardrails.config import search_model_of
 from docsgpt.llm.credential_scope import hosted_docsgpt_endpoint
 from docsgpt.person_requests.asked import forget_ask_people
 from docsgpt.security.safe_url import UnsafeUserUrlError, validate_user_base_url
@@ -435,6 +436,7 @@ _API_ACTION_SAFE_KEYS = (
     "method",
     "active",
     "require_approval",
+    "max_result_tokens",
     "body_content_type",
     "body_encoding_rules",
 )
@@ -1165,6 +1167,31 @@ def _import_config(spec: dict, current: Optional[dict], warnings: list, *, perso
     return forget_named_people(_validated_import_config(spec, current, warnings), personal=personal)
 
 
+def _with_usable_search_model(conn: Connection, owner: str, config: dict, warnings: list) -> dict:
+    """``config`` without a search model the imported agent can't run with.
+
+    A file names it by registry id, so an export goes back into its own
+    workspace whole; another workspace's custom model, or one this instance
+    doesn't have, is left off with a warning.
+
+    Args:
+        conn: Open database connection.
+        owner: The workspace account that owns the import.
+        config: The config the agent would get.
+        warnings: Gets a note when the model is left off.
+
+    Returns:
+        ``config`` itself, or a copy with no search model.
+    """
+    search_model = search_model_of(config)
+    if not search_model:
+        return config
+    if not _unowned_models(conn, owner, [search_model]) and validate_model_id(search_model, owner):
+        return config
+    warnings.append(f"Search model '{search_model}' not available; left off")
+    return {**config, "search_model": None}
+
+
 def _raw_import_config(spec: dict) -> Any:
     """Read a mapping or JSON-encoded settings for both the preview and the config validator."""
     raw = spec.get("config")
@@ -1819,6 +1846,10 @@ def plan_import(
     resolved_models = _apply_models(
         conn, owner, spec, resolution, warnings, live=live, add_refusal=_model_add_refusal(team, ws.role), plan=models,
     )
+
+    file_config = _raw_import_config(spec)
+    if isinstance(file_config, dict):
+        _with_usable_search_model(conn, owner, file_config, warnings)
 
     workflow_plan = None
     wf_spec = spec.get("workflow")
@@ -3129,9 +3160,8 @@ def _apply_locked(
         "limited_token_mode": bool(_limit(spec, "limited_token_mode")),
         "limited_request_mode": bool(_limit(spec, "limited_request_mode")),
         "allow_system_prompt_override": bool(spec.get("allow_system_prompt_override")),
-        "config": _import_config(
-            spec, live.agent.get("config"), warnings,
-            personal=not ws.is_team,
+        "config": _with_usable_search_model(
+            conn, owner, _import_config(spec, live.agent.get("config"), warnings, personal=not ws.is_team), warnings,
         ),
         "slug": slug,
     }
@@ -3232,8 +3262,9 @@ def _apply_locked(
     file_config = spec.get("config")
     if not _config_valid(file_config):
         file_config = authoritative["config"]
-    created_config = _import_config(
-        {"config": agent_defaults.seed(conn, file_config)}, None, [], personal=not ws.is_team
+    created_config = _with_usable_search_model(
+        conn, owner,
+        _import_config({"config": agent_defaults.seed(conn, file_config)}, None, [], personal=not ws.is_team), [],
     )
     # A team's agent names who added it: the trigger fills that in for a person only.
     row = agents_repo.create(

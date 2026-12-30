@@ -14,6 +14,7 @@ from docsgpt.guardrails.config import (
     AgentConfig,
     context_window_limit_of,
 )
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 
 @pytest.mark.unit
@@ -233,6 +234,51 @@ class TestAgentBudgets:
         assert len(capped) < len(uncapped)
         # The newest turns are the ones kept.
         assert capped[-2]["content"] == history[-1]["response"]
+
+    def test_an_ordinary_long_chat_is_counted_no_higher_live_than_before_the_turn(self, make):
+        """A chat the pre-turn check let through does not cross the threshold for its replayed tool arguments."""
+        from docsgpt.api.answer.services.compression.token_counter import TokenCounter
+
+        history = [
+            {
+                "prompt": _words(60),
+                "response": _words(200),
+                "tool_calls": [
+                    {
+                        "call_id": f"c{turn}-{n}",
+                        "tool_name": "internal_search",
+                        "action_name": "search",
+                        "arguments": {"query": f"штраф за просрочку, квартал {n}", "limit": 5},
+                        "result": _words(300),
+                    }
+                    for n in range(3)
+                ],
+            }
+            for turn in range(40)
+        ]
+        agent = make(limit=None, chat_history=history)
+        messages = agent._build_messages("sys", "question")
+
+        live = agent._calculate_current_context_tokens(messages)
+        bare = agent._calculate_current_context_tokens(
+            [{k: v for k, v in message.items() if k != "tool_calls"} for message in messages]
+        )
+        assert sum(len(m.get("tool_calls") or ()) for m in messages) == 120
+        # Short arguments: a few percent of the chat, and below what the pre-turn check counts for it.
+        assert bare < live < bare * 1.1
+        assert live <= TokenCounter.count_query_tokens(history)
+
+    def test_long_tool_arguments_reach_the_threshold(self, make):
+        """What the model wrote into its calls fills the window as its text does."""
+        page = {"id": "c1", "function": {"name": "draw", "arguments": '{"page": "' + _words(4500) + '"}'}}
+        messages = [
+            {"role": "user", "content": "Draw it"},
+            *({"role": "assistant", "content": None, "tool_calls": [page]} for _ in range(4)),
+        ]
+        agent = make()
+        assert agent._check_context_limit(messages[:3]) is False
+        assert agent._check_context_limit(messages) is True
+        assert agent._context_room_tokens(messages) == 0
 
     def test_documents_are_shed_to_the_limit(self, make):
         docs = [{"text": _words(3000), "title": f"d{i}", "source": f"s{i}"} for i in range(10)]
@@ -598,7 +644,7 @@ class TestWorkflowNodes:
 
         built = []
 
-        class _NodeAgent:
+        class _NodeAgent(StandInNodeAgent):
             tool_executor = SimpleNamespace()
 
             def gen(self, _prompt):
@@ -609,7 +655,7 @@ class TestWorkflowNodes:
             staticmethod(lambda agent_type, **kw: built.append(kw) or _NodeAgent()),
         )
         monkeypatch.setattr("docsgpt.core.model_utils.get_api_key_for_provider", lambda _name: None)
-        agent = SimpleNamespace(
+        agent = StandInRunAgent(
             endpoint="stream", llm_name="openai", model_id="gpt-4o-mini", api_key="k", chat_history=[],
             decoded_token={"sub": "alice"}, user="alice", _resolve_owner_id=lambda: "alice",
             tool_executor=SimpleNamespace(), context_window_limit=limit,

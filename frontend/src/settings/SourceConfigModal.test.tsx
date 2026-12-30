@@ -640,6 +640,23 @@ describe('SourceConfigModal: a save that lands after another source opened', () 
     act(async () =>
       document.body.querySelector<HTMLButtonElement>(id)!.click(),
     );
+  const FOLLOW_UPS = 'settings.sources.retrievalOptions.retrieval.followUps';
+  const pickFollowUp = async (search: string) => {
+    await act(async () => {
+      document.body.querySelector('#retrieval-rephrase')!.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          button: 0,
+          pointerType: 'mouse',
+        }),
+      );
+    });
+    const option = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((o) => o.textContent === `${FOLLOW_UPS}.${search}`)!;
+    await act(async () => option.click());
+  };
+  const searchAsTyped = () => pickFollowUp('as_typed');
   const save = () =>
     act(async () => button('settings.sources.configModal.save')!.click());
   const setValue = (field: HTMLInputElement, value: string) => {
@@ -658,10 +675,11 @@ describe('SourceConfigModal: a save that lands after another source opened', () 
     await draw('ACTIVE', a);
     await toggle('#parsing-ocr');
     await save();
-    // Closed and opened again, A is saved with rephrasing turned on instead.
+    // Closed and opened again, A is saved with its follow-up questions searched
+    // as typed instead.
     await draw('INACTIVE', null);
     await draw('ACTIVE', a);
-    await toggle('#retrieval-rephrase');
+    await searchAsTyped();
     await save();
     expect(writes).toHaveLength(1);
     expect(
@@ -677,6 +695,19 @@ describe('SourceConfigModal: a save that lands after another source opened', () 
     expect(writes[1].body).not.toEqual(writes[0].body);
   });
 
+  it('saves follow-up questions searched with the previous one', async () => {
+    const writes = configWrites();
+    await draw('ACTIVE', a);
+    await pickFollowUp('previous_question');
+    await save();
+    expect(writes).toHaveLength(1);
+    expect(writes[0].body).toMatchObject({
+      retrieval: { rephrase_query: true, rephrase_with: 'previous_question' },
+    });
+    await act(async () => writes[0].answer(ok));
+    expect(savedConfigs()).toEqual([writes[0].body]);
+  });
+
   it("sends a later save's config after an earlier one that failed", async () => {
     const writes = configWrites();
     await draw('ACTIVE', a);
@@ -684,7 +715,7 @@ describe('SourceConfigModal: a save that lands after another source opened', () 
     await save();
     await draw('INACTIVE', null);
     await draw('ACTIVE', a);
-    await toggle('#retrieval-rephrase');
+    await searchAsTyped();
     await save();
     await act(async () =>
       writes[0].answer({
@@ -715,7 +746,7 @@ describe('SourceConfigModal: a save that lands after another source opened', () 
         }),
       );
   };
-  /** Renames A and turns OCR off, then saves A again with rephrasing on. */
+  /** Renames A and turns OCR off, then saves A again, searching as typed. */
   const renameAndSaveTwice = async () => {
     await draw('ACTIVE', a);
     await act(async () =>
@@ -725,7 +756,7 @@ describe('SourceConfigModal: a save that lands after another source opened', () 
     await save();
     await draw('INACTIVE', null);
     await draw('ACTIVE', a);
-    await toggle('#retrieval-rephrase');
+    await searchAsTyped();
     await save();
   };
 

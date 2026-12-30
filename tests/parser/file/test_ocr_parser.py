@@ -663,6 +663,57 @@ class TestExtractorWiring:
 
 @pytest.mark.unit
 class TestScannedPageProbe:
+    @pytest.mark.parametrize("lock_wait", [0, 1])
+    @pytest.mark.parametrize("separate_runs", [False, True])
+    def test_reader_resumes_shared_pages_after_rate_limit_without_redis(
+        self, tmp_path, monkeypatch, settings, lock_wait, separate_runs,
+    ):
+        from docsgpt.parser import parse_cache
+        from docsgpt.parser.file import bulk
+        from tests.parser.file.test_deepseek_ocr_api import _image_pdf as tagged_pdf
+        from tests.parser.file.test_ocr_rate_limits import ScriptedEngine, _tagging_render
+
+        pdf = tagged_pdf(tmp_path / "scan.pdf", pages=5)
+        engine = ScriptedEngine(fail={4: op.OcrRateLimitedError("rate limited")})
+        parser = op.NativeOcrPdfParser(engine=engine)
+        checkpoint = {}
+        writes = []
+        monkeypatch.setattr(op, "render_dpi", lambda: 72)
+        monkeypatch.setattr(op, "_render_page", _tagging_render(set(range(5))))
+        monkeypatch.setattr(settings, "PARSE_CACHE_ENABLED", True)
+        monkeypatch.setattr(settings, "POSTGRES_URI", "postgresql://stub")
+        monkeypatch.setattr(settings, "PARSE_CACHE_LOCK_WAIT", lock_wait)
+        monkeypatch.setattr(parse_cache, "get_redis_instance", lambda: None)
+        monkeypatch.setattr(parse_cache.ParseCache, "lookup", lambda *a: None)
+        monkeypatch.setattr(parse_cache.ParseCache, "load_pages", lambda *a: dict(checkpoint))
+
+        def store_pages(cache, sha, pages):
+            writes.append(dict(pages))
+            checkpoint.update(pages)
+            return True
+
+        monkeypatch.setattr(parse_cache.ParseCache, "store_pages", store_pages)
+        monkeypatch.setattr(parse_cache.ParseCache, "drop_pages", lambda *a: checkpoint.clear())
+        monkeypatch.setattr(parse_cache.ParseCache, "store", lambda *a: True)
+        monkeypatch.setattr(bulk, "_sleep", lambda seconds: None)
+        reader = bulk.SimpleDirectoryReader(
+            input_files=[str(pdf)], file_extractor={".pdf": parser}, parse_cache_user="alice", build_structure=False,
+        )
+        if separate_runs:
+            # A new parser and reader have no attempt-local progress to reuse.
+            with pytest.raises(op.OcrRateLimitedError):
+                reader._read_file(pdf)
+            assert set(checkpoint) == {0, 1, 2, 3}
+            parser = op.NativeOcrPdfParser(engine=engine)
+            reader = bulk.SimpleDirectoryReader(
+                input_files=[str(pdf)], file_extractor={".pdf": parser},
+                parse_cache_user="alice", build_structure=False,
+            )
+        docs = reader.load_data()
+        assert engine.sent == [0, 1, 2, 3, 4, 4]
+        assert set(writes[0]) == {0, 1, 2, 3}
+        assert "page 4 recognised words" in docs[0].text
+
     def test_indices_of_pages_without_text_layer(self, tmp_path):
         pytest.importorskip("pypdf")
         from pypdf import PdfWriter
