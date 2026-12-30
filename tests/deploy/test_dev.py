@@ -244,13 +244,17 @@ class TestPlan:
         with pytest.raises(DeployError, match="npm"):
             dev.plan(_args(ui=True), tmp_path, watching=False)
 
-    def test_the_ui_runs_in_the_frontend_directory(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "npm",
+        ["/usr/local/bin/npm", r"C:\nodejs\npm.CMD", r"C:\Program Files\nodejs\npm.CMD"],
+    )
+    def test_the_ui_runs_in_the_frontend_directory(self, tmp_path, monkeypatch, npm):
         (tmp_path / "frontend" / "node_modules").mkdir(parents=True)
-        monkeypatch.setattr(dev.shutil, "which", lambda name: "/usr/local/bin/npm")
+        monkeypatch.setattr(dev.shutil, "which", lambda name: npm)
         children = dev.plan(_args(ui=True), tmp_path, watching=False)
         ui = children[-1]
         assert ui.name == "ui"
-        assert ui.command == ["npm", "run", "dev"]
+        assert ui.command == [npm, "run", "dev"]
         assert ui.cwd == tmp_path / "frontend"
 
 
