@@ -168,7 +168,7 @@ class MarkdownParser(BaseParser):
                 level = len(header_match.group(0).strip())
                 while stack and stack[-1][0] >= level:
                     stack.pop()
-                stack.append((level, re.sub(r"#", "", line).strip()))
+                stack.append((level, _header_text(line)))
                 current_path = [title for _, title in stack if title]
             else:
                 current_text += line + "\n"
