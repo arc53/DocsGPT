@@ -57,6 +57,7 @@ export_file() {
 export_file docsgpt/requirements.txt \
 "Core runtime. Optional extras live in requirements-<extra>.txt:
   docling          DOC_PARSER_ENGINE=docling, docling OCR backend, read_document structured output
+  oceanbase        VECTOR_STORE=oceanbase
   milvus           VECTOR_STORE=milvus
   elasticsearch    VECTOR_STORE=elasticsearch
   mongodb          VECTOR_STORE=mongodb, scripts/db/backfill.py
@@ -88,6 +89,11 @@ On Linux torch comes from the CPU-only PyTorch index; for --device cuda,
 reinstall torch from PyPI on top. With uv, prefer
 'uv sync --extra decisions-torch' (see requirements-docling.txt for why)." \
   --no-dev --extra decisions-torch
+
+export_file docsgpt/requirements-oceanbase.txt \
+"Core runtime plus pyobvector for VECTOR_STORE=oceanbase.
+Docker: --build-arg EXTRAS=oceanbase" \
+  --no-dev --extra oceanbase
 
 export_file docsgpt/requirements-milvus.txt \
 "Core runtime plus the milvus extra (VECTOR_STORE=milvus): pymilvus and the

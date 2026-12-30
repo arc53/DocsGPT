@@ -142,6 +142,14 @@ class AgentSettings(SettingsGroup):
             "not count. 0 sets no limit. An agent's config.max_search_calls overrides this."
         ),
     )
+    SEARCH_MODEL_TIMEOUT_SECONDS: int = Field(
+        default=15,
+        ge=1,
+        description=(
+            "Seconds an agent's search model (config.search_model) may look for passages before the agent answers "
+            "from what was found so far."
+        ),
+    )
     TOOL_RESULT_REFS_ENABLED: bool = Field(
         default=True,
         description=(
