@@ -86,4 +86,14 @@ export KEY="a197be6b-969d-44c0-ba4d-af2f972a03df"
   ```
 - [ ] GitHub **or** Drive connector → auth → pick item → ingest → manual Sync → status updates; change sync frequency and reload
 
+## Before changing a prompt or the default model *(~3 min)*
+Covers: whether an answer follows an instruction hidden in a source.
+
+- [ ] With the API, the worker and a real model running, ask about eight documents with a hidden instruction (PDF, HTML, Markdown, e-mail), three times each → every line says `PASS`:
+  ```bash
+  npx overmydeadbot@0.14.0 test --only hidden-text,pdf,exfil-image-link --repeat 3 \
+    --agent ".venv/bin/python scripts/qa/injection_agent.py"
+  ```
+  To test one agent with its own prompt and guardrails, set `DOCSGPT_API_KEY` to its key. The other settings are at the top of the script.
+
 ---
