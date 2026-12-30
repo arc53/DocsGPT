@@ -80,7 +80,30 @@ Each provider's models are registered when its key is set. `API_KEY` counts as t
 
 With `LLM_NAME` unset, `LLM_PROVIDER` decides the default. With `LLM_PROVIDER=openai`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` both set, both providers appear in the picker and `gpt-5.5` is the default. To make a DeepSeek, Qwen or GLM model the default, set `LLM_NAME` to its id (for example `LLM_NAME=deepseek-v4-flash`).
 
-Anubis Router ids carry an `anubisrouter/` prefix so they never replace the same model from another provider. To offer another model from [its list](https://anubisrouter.com/models), copy an entry of `anubisrouter.yaml` into a model YAML and change both `id` (to a new `anubisrouter/...` id) and `upstream_model_id`, then update its name and capabilities. An entry that keeps the old `id` replaces the built-in model instead of adding one.
+Anubis Router ids carry an `anubisrouter/` prefix so they never replace the same model from another provider. To offer another model from [its list](https://anubisrouter.com/models), write a model YAML and load it with [`MODELS_CONFIG_DIR`](/Deploying/DocsGPT-Settings#adding-custom-models-models_config_dir). A file takes nothing from the built-in `anubisrouter.yaml`, so it needs the provider, key and endpoint lines and its own `defaults` as well as the entry under `models:`:
+
+```yaml
+# /etc/docsgpt/models/anubisrouter-extra.yaml
+provider: openai_compatible
+display_provider: anubisrouter
+api_key_env: ANUBIS_ROUTER_API_KEY
+base_url: https://api.anubisrouter.com/v1
+
+defaults:
+  supports_tools: true
+  supports_structured_output: false
+  attachments: [image]
+  context_window: 1000000
+  send_reasoning_content: false
+
+models:
+  - id: anubisrouter/z-ai/glm-5.4
+    display_name: GLM 5.4 (via Anubis Router)
+    description: Z.ai's GLM 5.4
+    upstream_model_id: z-ai/glm-5.4
+```
+
+`upstream_model_id` is the name in the list, and `id` is that name with `anubisrouter/` in front. Set `context_window` and `attachments` on an entry whose model differs from `defaults`. An entry with the `id` of a built-in model replaces that model instead of adding one.
 
 To add a provider or model that is not in the catalog, write a model YAML and load it with [`MODELS_CONFIG_DIR`](/Deploying/DocsGPT-Settings#adding-custom-models-models_config_dir).
 
@@ -166,4 +189,8 @@ If you wish to connect to a cloud provider that is not explicitly listed above o
 - The provider SDKs' own endpoint variables (`ANTHROPIC_BASE_URL`, `GOOGLE_GEMINI_BASE_URL`, `GOOGLE_GENAI_USE_VERTEXAI`) are ignored. See [Keys stay with their provider](#keys-stay-with-their-provider).
 - Setting `OPENAI_BASE_URL` hides the OpenAI catalog, and the hosted DocsGPT model unless `ENABLE_HOSTED_DOCSGPT` is on. From that server only the models named in `LLM_NAME` are offered, next to those of other configured providers.
 - The OpenAI Responses API is used only for models whose YAML sets `api_flavor: responses` (or custom models whose **API protocol** is **Responses**); every other OpenAI-compatible model is called through Chat Completions.
+- The built-in Anubis Router catalog is a fixed list of eight models. DocsGPT doesn't read the provider's own list, so any other model needs a [model YAML](#provider-api-keys).
+- The eight Anubis Router models have structured output off (`supports_structured_output: false`), so a workflow agent node with a JSON schema can't use them. Stored thoughts aren't sent back to them as `reasoning_content` (`send_reasoning_content: false`).
+- The Anubis Router catalog declares no prices, so its usage is [unpriced](/Deploying/Usage-Quotas#pricing): recorded at $0 unless `QUOTA_UNPRICED_RATE_PER_MILLION` is set.
+- With `LLM_PROVIDER=openai_compatible` and keys for more than one compatible endpoint, such as `DEEPSEEK_API_KEY` and `ANUBIS_ROUTER_API_KEY`, the instance has no default until `LLM_NAME` names a model. See [Default Model Selection](/Models/local-inference#default-model-selection).
 - Models that users add in **Settings → Custom Models** have limits of their own; see [Custom Models](/Models/custom-models#limits).
