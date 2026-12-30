@@ -1,9 +1,9 @@
-"""Background jobs REST API: what the chat's job card reads, and its Cancel button.
+"""Background jobs REST API for chat's job card and Activity's result panel.
 
 Every route is scoped to the caller's own jobs, and only while the caller can
 still see the job's chat or workflow run: a job in a team's chat reads as gone
-to someone who left that team, as the chat does. Results are bounded previews;
-the model reads full results through ``check_job`` or a continuation turn.
+to someone who left that team, as the chat does. Reading a preview or the
+stored output never claims the result for delivery to the model.
 """
 
 from __future__ import annotations
@@ -16,8 +16,9 @@ from flask_restx import Namespace, Resource
 
 from docsgpt.api import api
 from docsgpt.api.user.workflow_runs.access import visible_run
-from docsgpt.background.results import final_view
+from docsgpt.background.results import STORED_RESULT_MAX_CHARS, final_view
 from docsgpt.background.service import cancel_job, job_summary
+from docsgpt.background.wake import job_files
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.background_jobs import BackgroundJobsRepository
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
@@ -70,10 +71,13 @@ def _visible_job(conn, job_id: str, user_id: str) -> Optional[Dict[str, Any]]:
     return row
 
 
-def _detail(job: Dict[str, Any]) -> Dict[str, Any]:
+def _detail(job: Dict[str, Any], *, stored: bool = False) -> Dict[str, Any]:
+    """Return job details with a short preview or the saved output and its successful files."""
     out = job_summary(job)
     if job.get("status") != "working":
-        view = final_view(job, max_chars=RESULT_PREVIEW_CHARS)
+        view = final_view(job, max_chars=STORED_RESULT_MAX_CHARS if stored else RESULT_PREVIEW_CHARS)
+        if stored:
+            view["artifacts"] = job_files(job)
         for key in ("result", "error", "artifacts", "note"):
             if view.get(key):
                 out[key] = view[key]
@@ -111,7 +115,10 @@ class BackgroundJobs(Resource):
 
 @background_jobs_ns.route("/background_jobs/<string:job_id>")
 class BackgroundJob(Resource):
-    @api.doc(description="One background job: its state, progress and, once finished, a result preview.")
+    @api.doc(
+        description="One background job with its state, progress and, once finished, a result preview.",
+        params={"result": {"description": "Set to stored to read saved output and files without claiming delivery."}},
+    )
     def get(self, job_id: str):
         user_id = _user_id()
         if not user_id:
@@ -124,7 +131,7 @@ class BackgroundJob(Resource):
             return _err("Failed to read the background job", 500)
         if row is None:
             return _err("Job not found", 404)
-        return make_response(jsonify(_detail(row)), 200)
+        return make_response(jsonify(_detail(row, stored=request.args.get("result") == "stored")), 200)
 
 
 @background_jobs_ns.route("/background_jobs/<string:job_id>/cancel")

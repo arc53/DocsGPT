@@ -129,7 +129,11 @@ class TestClassicRAGInit:
     def test_request_id_and_source_stamped_on_rephrase_llm(
         self, _patch_llm_creator
     ):
-        _make_rag(request_id="req-123")
+        _make_rag(
+            source={"question": "where?", "active_docs": ["vs1"]},
+            chat_history=[{"prompt": "hi", "response": "hello"}],
+            request_id="req-123",
+        )
         assert _patch_llm_creator._request_id == "req-123"
         assert _patch_llm_creator._token_usage_source == "rag_condense"
 
@@ -248,6 +252,8 @@ class TestClassicRAGLLMCreatorWiring:
         )
 
         _make_rag(
+            source={"question": "where?", "active_docs": ["vs1"]},
+            chat_history=[{"prompt": "hi", "response": "hello"}],
             model_id="byom-uuid",
             model_user_id="owner",
             decoded_token={"sub": "caller"},
@@ -266,7 +272,10 @@ class TestClassicRAGLLMCreatorWiring:
             "docsgpt.retriever.classic_rag.LLMCreator.create_llm", captured
         )
 
-        _make_rag()  # no model_user_id override
+        _make_rag(
+            source={"question": "where?", "active_docs": ["vs1"]},
+            chat_history=[{"prompt": "hi", "response": "hello"}],
+        )
 
         assert captured.call_args.kwargs["model_user_id"] is None
 
@@ -525,6 +534,51 @@ class TestClassicRAGPerSource:
         # No rephrase LLM call, and the raw original question is searched.
         mock_llm.gen.assert_not_called()
         assert docsearch.search.call_args.args[0] == "original"
+
+    @pytest.mark.parametrize("retrieval, searched, calls", [
+        ({"rephrase_query": False}, "and its weight?", 0),
+        ({"rephrase_with": "previous_question"}, "What is the AB80? and its weight?", 0),
+        ({"rephrase_query": False, "rephrase_with": "previous_question"}, "and its weight?", 0),
+        ({}, "REPHRASED", 1),
+    ])
+    @patch("docsgpt.retriever.classic_rag.VectorCreator")
+    @patch("docsgpt.retriever.classic_rag.num_tokens_from_string", return_value=10)
+    def test_a_search_makes_the_model_call_only_for_a_source_that_wants_it(
+        self, _tok, mock_vc, _patch_llm_creator, mock_llm, retrieval, searched, calls
+    ):
+        """``search(query)`` used to rephrase first, whatever its sources' settings said."""
+        from docsgpt.storage.db.source_config import RetrievalConfig
+
+        docsearch = MagicMock()
+        docsearch.search.return_value = []
+        mock_vc.create_vectorstore.return_value = docsearch
+        mock_llm.gen = Mock(return_value="REPHRASED")
+        rag = _make_rag(
+            source={"active_docs": ["vs1"]},
+            chat_history=[{"prompt": "hello", "response": "hi"}, {"prompt": " What is the AB80? ", "response": "..."}],
+            defer_rephrase=True,
+        )
+        rag.per_source_retrieval = {"vs1": RetrievalConfig(**retrieval)}
+
+        rag.search("and its weight?")
+
+        assert mock_llm.gen.call_count == calls
+        assert docsearch.search.call_args.args[0] == searched
+        assert rag.search_query == searched
+
+    @pytest.mark.parametrize("history", [[], None, [{"response": "no prompt"}], [{"prompt": "  "}], ["odd"]])
+    def test_with_no_previous_question_the_message_is_searched_as_typed(self, _patch_llm_creator, history):
+        rag = _make_rag(source={"question": "raw", "active_docs": ["a"]}, chat_history=history, defer_rephrase=True)
+        assert rag._get_joined_question() == "raw"
+
+    def test_a_long_previous_question_is_cut(self, _patch_llm_creator):
+        from docsgpt.retriever.classic_rag import PREVIOUS_QUESTION_CHARS
+
+        rag = _make_rag(
+            source={"question": "raw", "active_docs": ["a"]}, chat_history=[{"prompt": "x" * 5000}],
+            defer_rephrase=True,
+        )
+        assert rag._get_joined_question() == "x" * PREVIOUS_QUESTION_CHARS + " raw"
 
     @patch("docsgpt.retriever.classic_rag.VectorCreator")
     @patch("docsgpt.retriever.classic_rag.num_tokens_from_string", return_value=10)

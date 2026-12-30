@@ -1,4 +1,4 @@
-import i18n from 'i18next';
+import i18n, { type TFunction } from 'i18next';
 import { createSelector, createSlice, PayloadAction } from '@reduxjs/toolkit';
 
 import {
@@ -9,6 +9,11 @@ import {
 } from '../notifications/dismissedPersistence';
 import { sseEventReceived } from '../notifications/notificationsSlice';
 import { RootState } from '../store';
+import {
+  ocrLanguageMessage,
+  readOcrLanguageWarning,
+  type OcrLanguageWarning,
+} from '../utils/ocrLanguageWarning';
 import type { DuplicateSource } from './duplicateSource';
 import { ingestLimitMessage } from './ingestLimits';
 
@@ -63,6 +68,7 @@ export interface Attachment {
    * text it has without OCR.
    */
   ocrRefused?: string;
+  ocrLanguageWarning?: OcrLanguageWarning;
   /** Why a ``failed`` attachment failed, when known (server or client gate). */
   errorMessage?: string;
   /**
@@ -114,6 +120,9 @@ export interface UploadTask {
    * from a ``partial`` ``source.ingest.completed``; unset when none were.
    */
   itemsNotDownloaded?: number;
+  /** Connector-specific warnings for a completed upload, translated at render time. */
+  warningKeys?: string[];
+  ocrLanguageWarning?: OcrLanguageWarning;
 }
 
 /** ``attachment.*`` events held for a row that has not learned its id yet. */
@@ -208,10 +217,22 @@ export function attachmentFailureReason(
   return typeof error === 'string' && error.trim() ? error.trim() : undefined;
 }
 
-/** Failures worded by their ``reason`` alone: the connected account was rejected. */
+/** Failures the UI can explain from the worker's reason alone. */
 const REASON_INGEST_MESSAGES: Record<string, string> = {
+  linear_incomplete: 'settings.connectors.linear.incomplete',
+  linear_page_limit: 'settings.connectors.linear.pageLimit',
+  linear_unconfirmed: 'settings.connectors.linear.unconfirmed',
   reconnect: 'settings.connectors.detail.expired',
+  vector_store_unchecked:
+    'settings.connectors.detail.syncRefusedVectorStoreUnchecked',
 };
+
+/** The Linear teams and projects a failed sync could not confirm access to, by name. */
+export function unconfirmedPicks(
+  payload: Record<string, unknown>,
+): string | undefined {
+  return Array.isArray(payload.picks) ? payload.picks.join(', ') : undefined;
+}
 
 /**
  * The message a ``source.ingest.failed`` event shows on its upload row.
@@ -220,19 +241,30 @@ const REASON_INGEST_MESSAGES: Record<string, string> = {
  *   payload: The event's payload.
  *
  * Returns:
- *   The translated cap message for a source over a size cap (worded by
- *   ``ingestLimitMessage`` so it follows the UI language; the worker's
- *   ``error`` is English), the reconnect message when the account was
- *   rejected, else the worker's ``error``, else a generic failure.
+ *   A localized size limit or failure message when the reason is known.
+ *   Otherwise show the worker's error or a generic failure.
  */
 export function ingestFailureMessage(payload: Record<string, unknown>): string {
+  const warning = readOcrLanguageWarning(payload.ocr_language_warning);
+  if (warning) {
+    return ocrLanguageMessage(
+      i18n.t,
+      warning,
+      'failed',
+      String(payload.filename ?? ''),
+    );
+  }
   const capped = ingestLimitMessage(i18n.t, payload);
   if (capped) return capped;
   const reasonKey =
     typeof payload.reason === 'string'
       ? REASON_INGEST_MESSAGES[payload.reason]
       : undefined;
-  if (reasonKey) return i18n.t(reasonKey);
+  if (reasonKey)
+    return i18n.t(reasonKey, {
+      picks: unconfirmedPicks(payload),
+      interpolation: { escapeValue: false },
+    });
   return typeof payload.error === 'string'
     ? payload.error
     : i18n.t('modals.uploadDoc.progress.ingestionFailed');
@@ -253,6 +285,32 @@ export function itemsNotDownloaded(payload: Record<string, unknown>): number {
   return payload.partial === true
     ? files + count(payload.folders_failed)
     : files;
+}
+
+/** Linear can index part of an issue and can also intentionally omit older records. */
+export function ingestWarningKeys(
+  payload: Record<string, unknown>,
+): string[] | undefined {
+  if (payload.loader !== 'linear') return;
+  const keys = [];
+  if (payload.partial === true) keys.push('settings.connectors.linear.partial');
+  if (payload.limited === true) keys.push('settings.connectors.linear.limited');
+  return keys.length ? keys : undefined;
+}
+
+/** Use the same wording for the initial upload and later syncs. */
+export function ingestWarningMessage(
+  t: TFunction,
+  {
+    warningKeys,
+    itemsNotDownloaded,
+  }: Pick<UploadTask, 'warningKeys' | 'itemsNotDownloaded'>,
+): string | undefined {
+  if (warningKeys?.length) return warningKeys.map((key) => t(key)).join(' ');
+  if (itemsNotDownloaded)
+    return t('modals.uploadDoc.progress.partialDownload', {
+      count: itemsNotDownloaded,
+    });
 }
 
 /**
@@ -298,6 +356,9 @@ function applyAttachmentEvent(
       if (typeof payload.ocr_refused === 'string' && payload.ocr_refused) {
         attachment.ocrRefused = payload.ocr_refused;
       }
+      attachment.ocrLanguageWarning = readOcrLanguageWarning(
+        payload.ocr_language_warning,
+      );
       break;
     }
     case 'attachment.failed': {
@@ -517,6 +578,8 @@ export const uploadSlice = createSlice({
               row.errorMessage = dup.errorMessage;
               // Its unreadable files too; undefined clears an older count.
               row.itemsNotDownloaded = dup.itemsNotDownloaded;
+              row.warningKeys = dup.warningKeys;
+              row.ocrLanguageWarning = dup.ocrLanguageWarning;
               if (!sourceWasDismissed) row.dismissed = false;
             }
             state.tasks.splice(dupIndex, 1);
@@ -646,6 +709,10 @@ export const uploadSlice = createSlice({
           task.progress = 100;
           task.errorMessage = undefined;
           task.itemsNotDownloaded = itemsNotDownloaded(payload) || undefined;
+          task.warningKeys = ingestWarningKeys(payload);
+          task.ocrLanguageWarning = readOcrLanguageWarning(
+            payload.ocr_language_warning,
+          );
           // Only un-dismiss on the initial terminal transition; duplicate
           // envelopes (StrictMode remount, reconnect overlap) must not
           // re-pop a user-dismissed toast.
@@ -653,6 +720,7 @@ export const uploadSlice = createSlice({
           break;
         case 'source.ingest.failed':
           task.status = 'failed';
+          task.warningKeys = undefined;
           task.errorMessage = ingestFailureMessage(payload);
           if (!wasTerminal && !sourceWasDismissed) task.dismissed = false;
           break;

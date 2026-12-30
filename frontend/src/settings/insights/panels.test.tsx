@@ -25,12 +25,10 @@ const chart = vi.hoisted(() => ({
       labels: string[];
       datasets: { label: string; data: number[]; backgroundColor: string }[];
     };
-    columnTooltip?: boolean;
+    legend?: boolean;
     diverging?: boolean;
-    tooltipCallbacks: {
-      label: (item: unknown) => string;
-      footer: (items: unknown[]) => string;
-    };
+    formatValue: (value: number) => string;
+    tooltipFooter: (index: number) => string;
   },
 }));
 vi.mock('../AnalyticsChart', () => ({
@@ -219,14 +217,12 @@ describe('insight panels', () => {
     expect(
       chart.props!.data.datasets.map((dataset) => dataset.backgroundColor),
     ).toEqual(['#079455', '#ca8a04', '#6b6b6b', '#2563eb']);
-    expect(chart.props!.columnTooltip).toBe(true);
+    // The headline's mix names the series.
+    expect(chart.props!.legend).toBe(false);
     expect(chart.props!.diverging).toBeFalsy();
-    const { label, footer } = chart.props!.tooltipCallbacks;
-    expect(label({ dataset: { label: 'Partially answered' }, raw: 6.25 })).toBe(
-      `${P}.panels.tooltipItem(Partially answered|6)`,
-    );
+    expect(chart.props!.formatValue(6.25)).toBe('6');
     // The week's four outcomes, not its greeting.
-    expect(footer([{ dataIndex: 0 }])).toBe(`${P}.panels.ofQuestions(20)`);
+    expect(chart.props!.tooltipFooter(0)).toBe(`${P}.panels.ofQuestions(20)`);
     // The headline: the period's figure, its denominator and its mix.
     expect(headline().textContent).toContain('50%');
     expect(headline().textContent).toContain(`${P}.sub.ofQuestions(60)`);
@@ -264,6 +260,21 @@ describe('insight panels', () => {
       ),
     );
     expect(headline().querySelector('[data-direction]')).toBeNull();
+  });
+
+  it('shows no change, and nothing in its place, when the earlier period is not kept', () => {
+    // The server sends previous: null once the earlier period starts before
+    // the labels it keeps (a 90-day window at the default retention).
+    act(() =>
+      root.render(<AnswerStatusPanel data={insights({ previous: null })} />),
+    );
+    expect(headline().querySelector('[data-direction]')).toBeNull();
+    expect(headline().textContent).not.toContain(`${P}.headline.previous`);
+    act(() =>
+      root.render(<RepliesPanel data={insights({ previous: null })} />),
+    );
+    expect(headline().querySelector('[data-direction]')).toBeNull();
+    expect(headline().textContent).not.toContain(`${P}.headline.previous`);
   });
 
   it('shows the outcomes as bars when too few weeks hold enough to chart', () => {
@@ -312,12 +323,9 @@ describe('insight panels', () => {
       [`${P}.options.reaction.pushbackOrComplaint`, [-1.2, 0, -1.4, -1.4]],
     ]);
     expect(chart.props!.diverging).toBe(true);
-    expect(chart.props!.columnTooltip).toBe(true);
-    const { label, footer } = chart.props!.tooltipCallbacks;
-    expect(label({ dataset: { label: 'Asked again' }, raw: -2.8 })).toBe(
-      `${P}.panels.tooltipItem(Asked again|3)`,
-    );
-    expect(footer([{ dataIndex: 2 }])).toBe(`${P}.panels.ofReplies(14)`);
+    expect(chart.props!.legend).toBe(false);
+    expect(chart.props!.formatValue(2.8)).toBe('3');
+    expect(chart.props!.tooltipFooter(2)).toBe(`${P}.panels.ofReplies(14)`);
     // Asked again, pushback and complaint: 30% of the period's replies,
     // with moving on, never drawn, named in the mix.
     expect(headline().textContent).toContain('30%');

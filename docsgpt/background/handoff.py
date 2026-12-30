@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 NEVER_BACKGROUND_TOOLS = frozenset(
     {
         "check_job", "view_image", "attachments", "monitor", "ask_user", "report_cannot_complete",
-        "query_tool_result", "search_tools", "run_tool_script",
+        "query_tool_result", "search_tools", "run_tool_script", "show_visual",
     }
 )
 

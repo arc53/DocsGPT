@@ -2,6 +2,7 @@ import type {
   AccessTokenPolicy,
   AccessTokenScope,
 } from '../api/services/patService';
+import { getToolDisplayName } from '../utils/toolUtils';
 import { isUuid } from '../utils/wireGuards';
 
 const DAY_MS = 24 * 60 * 60 * 1000;
@@ -221,7 +222,11 @@ export function toResourceOptions(
     )
     .map((row) => ({
       value: row.id as string,
-      label: String(row.customName || row.displayName || row.name || row.id),
+      // An agent or a source keeps its name, even one a tool has too.
+      label:
+        (family === 'tools'
+          ? getToolDisplayName(row)
+          : (row.name as string | null)?.trim()) || String(row.id),
     }))
     .sort((a, b) => a.label.localeCompare(b.label));
 }

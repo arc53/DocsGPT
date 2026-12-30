@@ -41,6 +41,7 @@ describe('custom model refusal codes', () => {
       'custom_model_admin_required',
       'custom_model_personal_only',
       'custom_model_team_only',
+      'hosted_docsgpt_disabled',
       'model_admin_required',
       'model_already_in_team',
       'model_not_found',

@@ -51,8 +51,10 @@ async function fetchInsights(
  *   filter: The page's time filter (`last_30_days`).
  *
  * Returns:
- *   The fetch status, the response once it is `ready`, a foreground
- *   `retry` and a `refresh` that keeps the current figures on screen.
+ *   The fetch status, the response once it is `ready`, the days labels are
+ *   kept as the last answer said (kept while a new window loads), a
+ *   foreground `retry` and a `refresh` that keeps the current figures on
+ *   screen.
  */
 export function useConversationInsights(
   agentId: string | undefined,
@@ -66,6 +68,10 @@ export function useConversationInsights(
   // A response lands only if no newer request was issued meanwhile, so a
   // slow answer for an old filter can't replace the current one.
   const requestId = useRef(0);
+  // The days labels are kept, from the last answer that said: `data` is
+  // null while a new window loads, and the window select must not offer
+  // the longer windows meanwhile.
+  const [retentionDays, setRetentionDays] = useState<number | undefined>();
 
   const read = useCallback(
     (background: boolean) => {
@@ -73,8 +79,10 @@ export function useConversationInsights(
       if (!background) setState({ status: 'loading', data: null });
       fetchInsights(agentId, filter, token)
         .then((body) => {
-          if (id === requestId.current)
-            setState({ status: 'ready', data: body });
+          if (id !== requestId.current) return;
+          setState({ status: 'ready', data: body });
+          if (typeof body.retention_days === 'number')
+            setRetentionDays(body.retention_days);
         })
         .catch((error) => {
           const denied = [401, 403, 404].includes(error?.status);
@@ -112,5 +120,5 @@ export function useConversationInsights(
     };
   }, [labelling, refresh]);
 
-  return { ...state, retry, refresh };
+  return { ...state, retentionDays, retry, refresh };
 }

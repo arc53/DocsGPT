@@ -47,7 +47,7 @@ type StartFromAgentProps = {
   onRequestedChange: (requested: boolean) => void;
   /** The tools the step's Tools picker offers. */
   availableTools: UserTool[];
-  /** The models the step's Model list offers. */
+  /** The models a step can run, hidden ones included: a copy keeps the agent's. */
   availableModels: Model[];
   /** Where the workflow lives: agents of another workspace aren't offered. */
   holderWorkspace?: ItemWorkspace;

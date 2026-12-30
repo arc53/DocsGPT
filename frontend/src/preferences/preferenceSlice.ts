@@ -8,6 +8,11 @@ import {
 import { MAX_OVERLAPPING, MAX_TOPICS } from '../agents/analyticsConfig';
 import { loadFolders } from '../components/folders/foldersSlice';
 import { Agent } from '../agents/types';
+import type { TurnLimitDefaults } from '../agents/turnLimits';
+import {
+  DEFAULT_WORKFLOW_LIMITS,
+  type WorkflowLimits,
+} from '../agents/workflow/limits';
 import { ActiveState, Doc, Prompt } from '../models/misc';
 import { presetPrompts } from '../prompts/promptAccess';
 import { RootState } from '../store';
@@ -94,6 +99,13 @@ export interface Preference {
   selectedAgent: Agent | null;
   selectedModel: Model | null;
   availableModels: Model[];
+  /**
+   * What a chat may send to while the model list can't be loaded: the saved
+   * choice, or the instance default (`modelId` null) for a user who never
+   * chose. The server checks it. Null while the list is known, or when the
+   * user has to pick a model.
+   */
+  modelFallback: { modelId: string | null; name: string | null } | null;
   // RBAC roles for the current principal, fetched fresh from /api/user/me each
   // session (DB-authoritative — deliberately NOT persisted to localStorage, so
   // a demotion can't survive a reload). ``rolesResolved`` gates UI that must
@@ -117,6 +129,12 @@ export interface Preference {
   // defaults until the config loads.
   analyticsMaxTopics: number;
   analyticsMaxOverlapping: number;
+  // The instance's per-turn limits, which the agent form's Tool rounds, Tool
+  // time limit and Knowledge searches rows switch on at (/api/config
+  // ``max_tool_iterations`` and the rest); null until the config loads.
+  turnLimitDefaults: TurnLimitDefaults | null;
+  /** Execution and file limits from /api/config, once loaded. */
+  workflowLimits?: WorkflowLimits;
   // The vector store and what it can do (/api/config ``vector_store``); null
   // until the config loads, or from a backend that doesn't say.
   vectorStore: VectorStoreInfo | null;
@@ -141,6 +159,7 @@ const initialState: Preference = {
   selectedAgent: null,
   selectedModel: null,
   availableModels: [],
+  modelFallback: null,
   roles: [],
   rolesResolved: false,
   ttsAvailable: true,
@@ -150,8 +169,37 @@ const initialState: Preference = {
   analyticsEnabled: false,
   analyticsMaxTopics: MAX_TOPICS,
   analyticsMaxOverlapping: MAX_OVERLAPPING,
+  turnLimitDefaults: null,
   vectorStore: null,
 };
+
+const SELECTED_MODEL_KEY = 'DocsGPTSelectedModel';
+const MODEL_SELECTION_REQUIRED_KEY = 'DocsGPTModelSelectionRequired';
+
+// A missing choice on a clean profile follows the server default. A choice
+// that disappeared must stay empty, even after the stale model is forgotten.
+type StoredModelChoice =
+  { id: string; source?: Model['source']; name?: string } | 'reselect' | null;
+
+function storedModelChoice(): StoredModelChoice {
+  try {
+    if (localStorage.getItem(MODEL_SELECTION_REQUIRED_KEY) === 'true')
+      return 'reselect';
+    const saved = JSON.parse(
+      localStorage.getItem(SELECTED_MODEL_KEY) ?? 'null',
+    );
+    return typeof saved?.id === 'string' && saved.id.trim()
+      ? { id: saved.id, source: saved.source, name: saved.display_name }
+      : null;
+  } catch {
+    return null;
+  }
+}
+
+function requireModelSelection() {
+  localStorage.setItem(MODEL_SELECTION_REQUIRED_KEY, 'true');
+  localStorage.removeItem(SELECTED_MODEL_KEY);
+}
 
 export const prefSlice = createSlice({
   name: 'preference',
@@ -292,9 +340,76 @@ export const prefSlice = createSlice({
     },
     setSelectedModel: (state, action: PayloadAction<Model | null>) => {
       state.selectedModel = action.payload;
+      state.modelFallback = null;
     },
-    setAvailableModels: (state, action: PayloadAction<Model[]>) => {
-      state.availableModels = action.payload;
+    setAvailableModels: {
+      prepare(models: Model[], defaultModelId?: string | null) {
+        return {
+          payload: models,
+          meta: { choice: storedModelChoice(), defaultModelId },
+        };
+      },
+      reducer(
+        state,
+        action: PayloadAction<
+          Model[],
+          string,
+          { choice: StoredModelChoice; defaultModelId?: string | null }
+        >,
+      ) {
+        const { choice, defaultModelId } = action.meta;
+        state.availableModels = action.payload;
+        state.modelFallback = null;
+        if (choice === 'reselect') {
+          state.selectedModel = null;
+          return;
+        }
+        // A list-only refresh can keep the current choice.
+        const id =
+          choice?.id ??
+          (defaultModelId === undefined
+            ? state.selectedModel?.id
+            : defaultModelId);
+        // Storage can constrain the match, but only the current catalogue
+        // can supply a model and its capabilities.
+        state.selectedModel =
+          action.payload.find(
+            (model) =>
+              model.id === id &&
+              (!choice?.source ||
+                (model.source ?? 'builtin') === choice.source),
+          ) ?? null;
+      },
+    },
+    /**
+     * The model list couldn't be loaded. Only a destination the user already
+     * had is kept. `requireChoice` (a refused model) and a list that is known
+     * but has nothing selected both still wait for a pick.
+     */
+    modelsLoadFailed: {
+      prepare({ requireChoice = false }: { requireChoice?: boolean } = {}) {
+        return {
+          payload: undefined,
+          meta: { choice: storedModelChoice(), requireChoice },
+        };
+      },
+      reducer(
+        state,
+        action: PayloadAction<
+          undefined,
+          string,
+          { choice: StoredModelChoice; requireChoice: boolean }
+        >,
+      ) {
+        const { choice, requireChoice } = action.meta;
+        state.modelFallback =
+          requireChoice ||
+          choice === 'reselect' ||
+          state.selectedModel ||
+          state.availableModels.length > 0
+            ? null
+            : { modelId: choice?.id ?? null, name: choice?.name ?? null };
+      },
     },
     setRoles: (state, action: PayloadAction<string[]>) => {
       state.roles = action.payload;
@@ -332,17 +447,22 @@ export const prefSlice = createSlice({
       state.analyticsMaxTopics = action.payload.maxTopics;
       state.analyticsMaxOverlapping = action.payload.maxOverlapping;
     },
+    setTurnLimitDefaults: (state, action: PayloadAction<TurnLimitDefaults>) => {
+      state.turnLimitDefaults = action.payload;
+    },
+    setWorkflowLimits: (state, action: PayloadAction<WorkflowLimits>) => {
+      state.workflowLimits = action.payload;
+    },
   },
   extraReducers: (builder) => {
     // Lists and picks from the old workspace go; the next loads fill them
     // from the new one. Built-in models and the session are the same in
     // every workspace.
     builder.addCase(switchWorkspace, (state) => {
-      // Custom models are a person's own or one team's: the model list
-      // loads again for the new workspace, and a custom pick from the old
-      // one goes, or sends from an open chat would name a model the
-      // server refuses here. Without a pick, sends use the default model.
+      // Only a confirmed built-in can stay selected while the new
+      // workspace's model list loads.
       state.availableModels = [];
+      state.modelFallback = null;
       if (state.selectedModel && state.selectedModel.source !== 'builtin')
         state.selectedModel = null;
       state.agents = null;
@@ -381,12 +501,15 @@ export const {
   setSelectedAgent,
   setSelectedModel,
   setAvailableModels,
+  modelsLoadFailed,
   setRoles,
   clearRoles,
   setSpeechAvailability,
   setAuthRequired,
   setAttachmentBudgetShare,
   setAnalyticsAvailability,
+  setTurnLimitDefaults,
+  setWorkflowLimits,
   setVectorStore,
 } = prefSlice.actions;
 export default prefSlice.reducer;
@@ -436,15 +559,25 @@ prefListenerMiddleware.startListening({
   },
 });
 
-// The composer's picks were the old workspace's: a reload in the new one
-// must not bring them back. The model pick is kept only if it survived.
+// The composer's documents and folders belong to the previous workspace.
+// A null model in Redux can also mean the first catalogue hasn't loaded.
 prefListenerMiddleware.startListening({
   actionCreator: switchWorkspace,
-  effect: (_action, listenerApi) => {
+  effect: () => {
     setLocalRecentDocs(null);
     setStoredRecentFolders([]);
-    if (!(listenerApi.getState() as RootState).preference.selectedModel)
-      localStorage.removeItem('DocsGPTSelectedModel');
+    const choice = storedModelChoice();
+    if (!choice || choice === 'reselect') return;
+    if (choice.source && choice.source !== 'builtin') {
+      requireModelSelection();
+    } else if (!choice.source) {
+      // Older entries only stored an id. Require a built-in match in
+      // the destination catalogue, even after another reload.
+      localStorage.setItem(
+        SELECTED_MODEL_KEY,
+        JSON.stringify({ id: choice.id, source: 'builtin' }),
+      );
+    }
   },
 });
 
@@ -489,25 +622,30 @@ prefListenerMiddleware.startListening({
     const model = (listenerApi.getState() as RootState).preference
       .selectedModel;
     if (model) {
-      localStorage.setItem('DocsGPTSelectedModel', JSON.stringify(model));
+      localStorage.setItem(SELECTED_MODEL_KEY, JSON.stringify(model));
+      localStorage.removeItem(MODEL_SELECTION_REQUIRED_KEY);
     } else {
-      localStorage.removeItem('DocsGPTSelectedModel');
+      // The server refused the model: the next list must not replace it
+      // with the instance default.
+      requireModelSelection();
     }
   },
 });
 
-// Reconcile selectedModel when availableModels changes so a deleted
-// BYOM doesn't leave a stale id in localStorage.
+// Refresh only explicit choices. Forget a stale model's data but remember
+// that the user needs to pick again, even if the same model later returns.
 prefListenerMiddleware.startListening({
-  matcher: isAnyOf(setAvailableModels),
-  effect: (_action, listenerApi) => {
-    const state = listenerApi.getState() as RootState;
-    const { selectedModel, availableModels } = state.preference;
-    if (!availableModels.length) return;
-    if (!selectedModel) return;
-    const stillValid = availableModels.some((m) => m.id === selectedModel.id);
-    if (!stillValid) {
-      listenerApi.dispatch(setSelectedModel(availableModels[0]));
+  actionCreator: setAvailableModels,
+  effect: (action, listenerApi) => {
+    const { choice } = action.meta;
+    if (choice === 'reselect') return;
+    const { selectedModel } = (listenerApi.getState() as RootState).preference;
+    if (choice && selectedModel) {
+      localStorage.setItem(SELECTED_MODEL_KEY, JSON.stringify(selectedModel));
+    } else if (choice) {
+      requireModelSelection();
+    } else {
+      localStorage.removeItem(SELECTED_MODEL_KEY);
     }
   },
 });
@@ -540,6 +678,13 @@ export const selectSelectedModel = (state: RootState) =>
   state.preference.selectedModel;
 export const selectAvailableModels = (state: RootState) =>
   state.preference.availableModels;
+export const selectModelFallback = (state: RootState) =>
+  state.preference.modelFallback ?? null;
+/** The model id a chat without an agent sends, if there is one to name. */
+export const selectChatModelId = (state: RootState): string | undefined =>
+  state.preference.selectedModel?.id ??
+  state.preference.modelFallback?.modelId ??
+  undefined;
 export const selectRoles = (state: RootState) => state.preference.roles;
 export const selectRolesResolved = (state: RootState) =>
   state.preference.rolesResolved;
@@ -562,3 +707,7 @@ export const selectAnalyticsMaxTopics = (state: RootState) =>
   state.preference.analyticsMaxTopics;
 export const selectAnalyticsMaxOverlapping = (state: RootState) =>
   state.preference.analyticsMaxOverlapping;
+export const selectTurnLimitDefaults = (state: RootState) =>
+  state.preference?.turnLimitDefaults ?? null;
+export const selectWorkflowLimits = (state: RootState) =>
+  state.preference?.workflowLimits ?? DEFAULT_WORKFLOW_LIMITS;

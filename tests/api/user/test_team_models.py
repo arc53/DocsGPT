@@ -748,6 +748,29 @@ class TestRegistry:
         assert team_entry is not None and team_entry.source == "team" and team_entry.api_key == "sk-team"
         assert mine_entry.source == "user"
 
+    def test_team_editors_see_the_hosted_label_without_endpoint_or_key(self, app, pg_conn, team, monkeypatch):
+        """The owner model list and settings card label aliases without exposing the owner's configuration."""
+        from docsgpt.api.user.models.routes import UserModelsCollectionResource
+        from docsgpt.api.user.workflows.routes import _owner_models
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
+        monkeypatch.setattr(settings, "ENABLE_HOSTED_DOCSGPT", True)
+        UserCustomModelsRepository(pg_conn).create(
+            user_id=principal_id(team), upstream_model_id="custom-name", display_name="Alias",
+            base_url="https://oai.arc53.com/v1", api_key_plaintext="test-key", enabled=True, created_by="ana",
+        )
+        with _db(pg_conn):
+            [step] = _owner_models(principal_id(team))
+            response = _call(
+                app, UserModelsCollectionResource, "get", "vi", path="/api/user/models?owner=team", team=team
+            )
+            [card] = response.json["models"]
+        for item in (step, card):
+            assert item["hosted_docsgpt"] is True
+            assert "base_url" not in item
+            assert "api_key" not in item
+
     def test_a_team_workflows_node_picker_lists_the_teams_models(self, pg_conn, team):
         from docsgpt.api.user.workflows.routes import _owner_models
 

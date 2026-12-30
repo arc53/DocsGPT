@@ -390,10 +390,19 @@ def connection_detail(conn: Connection, row: dict, viewer: Optional[str] = None)
     account_parameters = connection_parameters(row) if can_manage and status == STATUS_CONNECTED else {}
     names = account_tool_names(conn, tool_rows)
     detail["sources"] = sources
-    detail["tools"] = [
-        serialize_tool(t, account_parameters, names.get(str(t["id"])), include_parameters=can_manage)
-        for t in tool_rows
-    ]
+    detail["tools"] = []
+    for tool in tool_rows:
+        item = serialize_tool(tool, account_parameters, names.get(str(tool["id"])), include_parameters=can_manage)
+        if can_manage and tool.get("name") == "mcp_tool":
+            # The account stores only the origin. Reconnect needs the tool's
+            # actual endpoint and chosen transport, never its secret headers.
+            config = _json(tool.get("config")) or {}
+            item["mcp_config"] = {
+                key: config[key]
+                for key in ("server_url", "transport_type", "auth_type", "timeout", "oauth_scopes", "api_key_header")
+                if key in config
+            }
+        detail["tools"].append(item)
     detail["writes"] = builtin_writes(catalog.get_definition(detail["connector_key"]), tool_rows)
     return detail
 
@@ -1376,6 +1385,7 @@ def create_api_key_connection(
     server_url: Optional[str] = None,
     display_name: Optional[str] = None,
     connected_by: Optional[str] = None,
+    separate: bool = False,
 ) -> tuple[dict, bool]:
     """Store a connection for pasted credentials, or reuse the matching one.
 
@@ -1394,6 +1404,8 @@ def create_api_key_connection(
         connected_by: The person connecting a team's account; None for a
             personal one. A reused team row keeps who connected it (the same
             key changes nothing about whose it is), unless it names nobody.
+        separate: Create a distinct account when adding another personal MCP
+            configuration, even when the credentials match.
 
     Returns:
         ``(row, created)``.
@@ -1414,9 +1426,12 @@ def create_api_key_connection(
     ensure_can_store_credentials()
     secret_values = {k: v for k, v in credentials.items() if (fields.get(k).secret if fields.get(k) else True)}
     repo = ConnectorSessionsRepository(conn)
-    existing, account_label = _api_key_account(
-        repo, user_id, definition.key, server_url, label or credential_hint(secret_values or credentials), credentials,
-    )
+    account_label = label or credential_hint(secret_values or credentials)
+    existing = None
+    if not separate:
+        existing, account_label = _api_key_account(
+            repo, user_id, definition.key, server_url, account_label, credentials,
+        )
     if existing is not None:
         named = {"connected_by": connected_by} if connected_by and not existing.get("connected_by") else {}
         write_secrets(
@@ -1426,7 +1441,8 @@ def create_api_key_connection(
         return repo.get(str(existing["id"])), False
     from docsgpt.security.encryption import encrypt_json
 
-    row = repo.create(
+    create = repo.create_separate if separate else repo.create
+    row = create(
         user_id,
         definition.key,
         connector_key=definition.key,
@@ -1838,6 +1854,37 @@ def read_mcp_secrets(user_id: str, base_url: str, connection_id: Optional[str] =
     if row is None:
         return {}
     return load_secrets(row) or {}
+
+
+def create_mcp_account(conn: Connection, user_id: str, server_url: str, secrets: dict) -> str:
+    """Create the personal account inside the transaction saving its tool.
+
+    Args:
+        conn: Locked save transaction.
+        user_id: Personal account owner.
+        server_url: Full address of the tested server.
+        secrets: This attempt's registration and tokens.
+
+    Returns:
+        The ID of the new connection, independent of earlier sign-ins.
+
+    Raises:
+        ValueError: A team owner or an incomplete sign-in.
+    """
+    from docsgpt.workspaces.principal import is_principal_id
+
+    if is_principal_id(user_id) or not secrets.get("tokens"):
+        raise ValueError("A completed personal sign-in is required")
+    base = catalog.base_url(server_url)
+    preset = catalog.preset_for_url(server_url)
+    host = base.split("://")[-1]
+    row = ConnectorSessionsRepository(conn).create_separate(
+        user_id, mcp_provider(base), server_url=base, account_label=host,
+        connector_key=preset.key if preset else "custom_mcp", auth_kind="mcp_oauth",
+        display_name=preset.name if preset else host, status=STATUS_PENDING,
+    )
+    write_secrets(conn, row, secrets, status=STATUS_CONNECTED)
+    return str(row["id"])
 
 
 def update_mcp_secrets(

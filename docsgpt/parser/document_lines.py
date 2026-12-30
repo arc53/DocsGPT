@@ -32,9 +32,8 @@ from docsgpt.utils import safe_filename
 
 logger = logging.getLogger(__name__)
 
-# Bumped whenever the line format changes, so cached line text from an
-# older format is never served.
-FORMAT_VERSION = 1
+# Bumped when extraction semantics change.
+FORMAT_VERSION = 5
 
 CELL_SEPARATOR = " | "
 
@@ -131,7 +130,7 @@ def extract_document_lines(data: bytes, filename: str, mime_type: Optional[str] 
         with 1-based line numbers, or ``{"error": message}``. A scan read
         without the OCR some of its pages need (it was refused for the run)
         also carries ``ocr_skipped: {reason, pages}``: its lines are not the
-        whole document, and must not be kept for a later run.
+        whole document. Callers must retain the warning when reusing them.
     """
     token = _ocr_skipped.set(None)
     try:
@@ -298,24 +297,136 @@ def _cell_text(value: Any) -> str:
 
 
 def _pdf_lines(data: bytes, safe_name: str) -> Dict[str, Any]:
-    """Text-layer lines with a page marker; a PDF with no text layer goes to the configured (OCR) parser."""
+    """Read text pages and fill missing pages with configured OCR, keeping page markers."""
     from pypdf import PdfReader
+    from docsgpt.parser.file.ocr_parser import scanned_page_indices
 
     reader = PdfReader(io.BytesIO(data))
     if reader.is_encrypted:
         reader.decrypt("")
-    out = _Lines()
-    for page_number, page in enumerate(reader.pages, start=1):
-        out.text(page.extract_text() or "", f"p.{page_number}")
-    if out.lines:
+    pages = [page.extract_text() or "" for page in reader.pages]
+    # The shared probe also detects a thin text layer over a scanned image.
+    try:
+        with tempfile.TemporaryDirectory(prefix="doclines-probe-") as directory:
+            path = Path(directory) / safe_name
+            path.write_bytes(data)
+            scanned = scanned_page_indices(path)
+    except (OSError, ImportError):
+        logger.warning("Could not probe %s for scanned pages", safe_name, exc_info=True)
+        scanned = []
+    # The probe also returns [] on failure. Keep the text-layer fallback for
+    # pages with no extracted text, while excluding genuinely blank pages.
+    candidates = set(scanned) | {index for index, page in enumerate(pages) if not page.strip()}
+    missing = [index for index in sorted(candidates) if index < len(pages) and _pdf_page_may_have_content(reader.pages[index])]
+    if not any(page.strip() for page in pages):
+        text = _parse_with_configured_parser(data, safe_name, ".pdf")
+        if "\f" not in text:
+            return _text_lines(text)
+        out = _Lines()
+        for page_number, page_text in enumerate(text.split("\f"), start=1):
+            _text_lines(page_text, f"p.{page_number}", out)
         return out.result()
-    text = _parse_with_configured_parser(data, safe_name, ".pdf")
-    if "\f" not in text:
-        return _text_lines(text)
+    ocr_pages = _ocr_missing_pdf_pages(data, safe_name, missing) if missing else {}
+    for index, text in ocr_pages.items():
+        if text.strip():
+            pages[index] = _with_unread_layer(pages[index], text)
     out = _Lines()
-    for page_number, page_text in enumerate(text.split("\f"), start=1):
-        _text_lines(page_text, f"p.{page_number}", out)
+    for page_number, page_text in enumerate(pages, start=1):
+        if page_number - 1 in ocr_pages:
+            _text_lines(page_text, f"p.{page_number}", out)
+        else:
+            out.text(page_text, f"p.{page_number}")
     return out.result()
+
+
+def _with_unread_layer(layer: str, recognised: str) -> str:
+    """OCR text of a page, led by the text-layer lines (a stamp) that OCR missed."""
+    seen = "".join(recognised.split())
+    unread = [line for line in layer.splitlines() if line.strip() and "".join(line.split()) not in seen]
+    return "\n".join([*unread, recognised])
+
+
+def _pdf_page_may_have_content(page: Any) -> bool:
+    """Skip only pages whose content stream contains no drawing operations."""
+    try:
+        stream = page.get_contents()
+        if stream is None:
+            return False
+        # Graphics/text state, path construction and clipping do not paint by themselves.
+        state_ops = set(b"q Q cm w J j M d ri i gs CS cs SC SCN sc scn G g RG rg K k "
+                        b"BT ET Tf Tc Tw Tz TL Tr Ts Tm Td TD T* m l c v y h re n W W* "
+                        b"BMC BDC EMC MP DP BX EX".split())
+        for operands, operator in stream.operations:
+            if operator in state_ops:
+                continue
+            if operator in (b"Tj", b"TJ", b"'", b'"') and operands:
+                value = operands[-1]
+                parts = value if isinstance(value, list) else [value]
+                if all(isinstance(part, (str, bytes, int, float)) and
+                       (not isinstance(part, (str, bytes)) or not part.strip()) for part in parts):
+                    continue
+            return True
+        return False
+    except Exception:  # An unreadable stream must still be offered to OCR.
+        return True
+
+
+def _ocr_missing_pdf_pages(data: bytes, safe_name: str, indices: List[int]) -> Dict[int, str]:
+    """Use the configured parser's selective OCR without rereading text pages."""
+    from docsgpt.parser.document_reader import _effective_engine, _pick_parser, _resolve_ocr_enabled
+    from docsgpt.parser.file.base_parser import TransientParseError
+    from docsgpt.parser.file.ocr_parser import OcrLanguageError, OcrUnavailableError
+
+    ocr_enabled = _resolve_ocr_enabled("auto")
+    if not ocr_enabled:
+        _ocr_skipped.set({"reason": "off", "pages": len(indices)})
+        return {}
+    texts = None
+    try:
+        parser = _pick_parser(".pdf", ocr_enabled=ocr_enabled, engine=_effective_engine("auto"))
+        parser = getattr(parser, "fallback_parser", parser)  # AnyDoc delegates PDF OCR to its fallback.
+        if not (getattr(parser, "ocr_enabled", False) and hasattr(parser, "ocr_pages")):
+            _ocr_skipped.set({"reason": "unavailable", "pages": len(indices)})
+            return {}
+        with tempfile.TemporaryDirectory(prefix="doclines-") as directory:
+            path = Path(directory) / safe_name
+            path.write_bytes(data)
+            if not parser.parser_config_set:
+                parser.init_parser()
+            texts = parser.ocr_pages(path, indices, skip_failed=True)
+    except OcrLanguageError as exc:
+        _ocr_skipped.set({"reason": "language_packs", **exc.warning})
+        return {}
+    except (OcrUnavailableError, ImportError):
+        logger.warning("OCR unavailable for %s; keeping text pages", safe_name, exc_info=True)
+        _ocr_skipped.set({"reason": "unavailable", "pages": len(indices)})
+        return {}
+    except TransientParseError:
+        logger.warning("OCR temporarily failed for %s; keeping text pages", safe_name, exc_info=True)
+        _ocr_skipped.set({"reason": "failed", "pages": len(indices)})
+        return {}
+    except Exception:
+        logger.warning("Selective OCR or temporary-file cleanup failed for %s", safe_name, exc_info=True)
+        if texts is None:
+            _ocr_skipped.set({"reason": "failed", "pages": len(indices)})
+            return {}
+        # Cleanup can fail after OCR succeeded. Keep the paid results.
+    # A page read without finding text is "" (a photo); only a page left out of ``texts`` failed.
+    refused = getattr(parser, "last_ocr_refused", None)
+    warning = (getattr(parser, "last_ocr_usage", None) or {}).get("ocr_language_warning")
+    if refused:
+        reason, count = refused
+        _ocr_skipped.set({"reason": str(reason), "pages": int(count)})
+    elif warning:
+        _ocr_skipped.set({"reason": "language_packs", **warning})
+    missing = sum(index not in texts for index in indices)
+    failed = max(0, missing - (int(refused[1]) if refused else 0))
+    if failed and not warning:
+        if note := _ocr_skipped.get():
+            _ocr_skipped.set({**note, "failed_pages": failed})
+        else:
+            _ocr_skipped.set({"reason": "failed", "pages": failed})
+    return texts
 
 
 def _parse_with_configured_parser(data: bytes, safe_name: str, suffix: str) -> str:

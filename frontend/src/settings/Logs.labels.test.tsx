@@ -408,3 +408,139 @@ describe('Logs label filter and drill-down', () => {
     expect(container.textContent).not.toContain('settings.logs.noLogs');
   });
 });
+
+describe("a row's conversation", () => {
+  const conversation = 'c0ffee00-0000-4000-8000-000000000001';
+  const row = {
+    action: 'stream_answer',
+    level: 'info',
+    timestamp: '2026-12-22 09:16:48',
+    conversation_id: conversation,
+    question: 'Who does the carrier send all of this to?',
+    prompt_tokens: 1000,
+    generated_tokens: 88,
+  };
+  const chat = {
+    ...row,
+    id: 'chat-1',
+    event_type: 'chat',
+    agent_id: 'agent-1',
+    trace: {
+      ref: 't1',
+      count: 1,
+      duration_ms: 3410,
+      summary: { llm_calls: 1, prompt_tokens: 1000, generated_tokens: 88 },
+    },
+  };
+  const scheduled = { ...row, id: 'schedule-1', event_type: 'schedule' };
+  let container: HTMLDivElement;
+  let root: Root;
+
+  beforeEach(() => {
+    getLogs.mockReset();
+    getLogs.mockResolvedValue(page({ logs: [chat, scheduled] }));
+    container = document.createElement('div');
+    document.body.appendChild(container);
+    root = createRoot(container);
+  });
+
+  afterEach(async () => {
+    await act(async () => root.unmount());
+    container.remove();
+  });
+
+  /** Renders Logs at `url`, opens a row and returns it. */
+  const open = async (
+    id: string,
+    url = '/settings/logs',
+    props: React.ComponentProps<typeof Logs> = {},
+  ) => {
+    await act(async () =>
+      root.render(
+        <MemoryRouter initialEntries={[url]}>
+          <Logs {...props} />
+          <Location />
+        </MemoryRouter>,
+      ),
+    );
+    await act(async () => undefined);
+    const element = container.querySelector<HTMLElement>(
+      `[data-log-id="${id}"]`,
+    )!;
+    await act(async () =>
+      element
+        .querySelector<HTMLButtonElement>('button[aria-expanded]')!
+        .click(),
+    );
+    return element;
+  };
+
+  it.each(['chat-1', 'schedule-1'])(
+    'links the id in the details of %s to the conversation',
+    async (id) => {
+      const element = await open(id);
+      const link = element.querySelector('a')!;
+      expect(link.textContent).toBe(conversation);
+      expect(link.getAttribute('href')).toBe(
+        `/settings/logs?conversation=${conversation}`,
+      );
+      expect(link.closest('button')).toBeNull();
+      const terms = Array.from(element.querySelectorAll('dt')).map(
+        (term) => term.textContent,
+      );
+      expect(terms).toContain('settings.logs.detail.conversation');
+      if (id === 'chat-1')
+        expect(terms.slice(0, 2)).toEqual([
+          'settings.logs.detail.agent',
+          'settings.logs.detail.conversation',
+        ]);
+    },
+  );
+
+  it("stays in the agent's Logs on an agent's page", async () => {
+    const element = await open('chat-1', '/', { agentId: 'agent-1' });
+    expect(element.querySelector('a')!.getAttribute('href')).toBe(
+      `/agents/manage/logs/agent-1?conversation=${conversation}#logs`,
+    );
+  });
+
+  it('narrows the list when followed, where the id is plain text', async () => {
+    const element = await open('chat-1');
+    await act(async () => element.querySelector('a')!.click());
+    await act(async () => undefined);
+    expect(currentUrl).toBe(`/settings/logs?conversation=${conversation}`);
+    expect(getLogs.mock.calls.at(-1)![0].conversation_id).toBe(conversation);
+    expect(
+      container.querySelector('[data-testid="logs-conversation-chip"]'),
+    ).not.toBeNull();
+    expect(container.querySelector('[data-log-id] a')).toBeNull();
+  });
+
+  it.each(['chat-1', 'schedule-1'])(
+    'is plain text in %s while the list is narrowed to it',
+    async (id) => {
+      const element = await open(
+        id,
+        `/settings/logs?conversation=${conversation}`,
+      );
+      expect(element.querySelector('a')).toBeNull();
+      expect(element.textContent).toContain(conversation);
+    },
+  );
+
+  it('is plain text when the filter would refuse the id', async () => {
+    getLogs.mockResolvedValue(
+      page({ logs: [{ ...chat, conversation_id: 'None' }] }),
+    );
+    const element = await open('chat-1');
+    expect(element.querySelector('a')).toBeNull();
+    expect(element.textContent).toContain('None');
+  });
+
+  it('keeps the id and the token use out of the collapsed line', async () => {
+    const element = await open('chat-1');
+    const line = element.querySelector('button[aria-expanded]')!;
+    expect(line.textContent).not.toContain(conversation);
+    expect(line.textContent).not.toMatch(/tokens|1k|1000|88/);
+  });
+});

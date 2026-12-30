@@ -7,12 +7,19 @@ import { EmptyState } from '@/components/ui/empty-state';
 import MessageInput from '../components/MessageInput';
 import { getSendReadiness } from '../components/message-input/armedSend';
 import AgentStarters from '../hero/AgentStarters';
+import {
+  MovedSlidersContext,
+  useMovedSliders,
+} from '../conversation/movedSliders';
+import SliderValues from '../conversation/SliderValues';
+import { useToolPauseExpiry } from '../conversation/useToolPauseExpiry';
 import ConversationMessages from '../conversation/ConversationMessages';
 import { Query } from '../conversation/conversationModels';
 import {
   pendingQuestionCall,
   type QuestionAction,
 } from '../conversation/questionCall';
+import { composerSubmitTarget } from '../conversation/turnSubmission';
 import { selectSelectedAgent } from '../preferences/preferenceSlice';
 import { AppDispatch } from '../store';
 import {
@@ -21,12 +28,14 @@ import {
 } from '../upload/uploadSlice';
 import {
   addQuery,
+  expireToolPause,
   fetchPreviewAnswer,
   handlePreviewAbort,
   resendQuery,
   resumePreviewQuestion,
   selectPreviewQueries,
   selectPreviewStatus,
+  updateQuery,
 } from './agentPreviewSlice';
 
 export default function AgentPreview() {
@@ -35,6 +44,7 @@ export default function AgentPreview() {
 
   const queries = useSelector(selectPreviewQueries);
   const status = useSelector(selectPreviewStatus);
+  useToolPauseExpiry(queries, status, expireToolPause);
   const selectedAgent = useSelector(selectSelectedAgent);
   const attachments = useSelector(selectAttachments);
   const sendableAttachments = useSelector(selectSendableAttachments);
@@ -43,6 +53,8 @@ export default function AgentPreview() {
   const [queuedQuestion, setQueuedQuestion] = useState<string | null>(null);
 
   const [lastQueryReturnedErr, setLastQueryReturnedErr] = useState(false);
+  const sliders = useMovedSliders();
+  const takeSliders = sliders.take;
 
   const fetchStream = useRef<any>(null);
 
@@ -56,20 +68,12 @@ export default function AgentPreview() {
   );
 
   const handleQuestion = useCallback(
-    ({
-      question,
-      isRetry = false,
-      index = undefined,
-    }: {
-      question: string;
-      isRetry?: boolean;
-      index?: number;
-    }) => {
+    ({ question, index }: { question: string; index?: number }) => {
       const trimmedQuestion = question.trim();
       if (trimmedQuestion === '') return;
 
       if (index !== undefined) {
-        if (!isRetry) dispatch(resendQuery({ index, prompt: trimmedQuestion }));
+        dispatch(resendQuery({ index, prompt: trimmedQuestion }));
         handleFetchAnswer({ question: trimmedQuestion, index });
       } else if (getSendReadiness(attachments).state !== 'ready') {
         // A starter bypasses MessageInput's submit gate: with files still
@@ -77,14 +81,15 @@ export default function AgentPreview() {
         // question into the composer, where the armed-send banner takes over.
         setQueuedQuestion(trimmedQuestion);
       } else {
-        if (!isRetry) {
-          const newQuery: Query = { prompt: trimmedQuestion };
-          dispatch(addQuery(newQuery));
-        }
+        const newQuery: Query = {
+          prompt: trimmedQuestion,
+          sliderValues: takeSliders(),
+        };
+        dispatch(addQuery(newQuery));
         handleFetchAnswer({ question: trimmedQuestion, index: undefined });
       }
     },
-    [dispatch, handleFetchAnswer, attachments],
+    [dispatch, handleFetchAnswer, attachments, takeSliders],
   );
 
   const handleQuestionAction = useCallback(
@@ -96,6 +101,8 @@ export default function AgentPreview() {
   // The latest turn waits on clarifying questions: the composer answers them
   // (not with files attached, which an answer can't carry).
   const waitingQuestion = pendingQuestionCall(queries);
+  const answeringQuestion =
+    !!waitingQuestion && sendableAttachments.length === 0;
 
   const handleQuestionSubmission = (
     question?: string,
@@ -103,30 +110,26 @@ export default function AgentPreview() {
     indx?: number,
   ) => {
     if (updated === true && question !== undefined && indx !== undefined) {
-      handleQuestion({
-        question,
-        index: indx,
-        isRetry: false,
-      });
+      handleQuestion({ question, index: indx });
     } else if (question && status !== 'loading') {
       const currentInput = question.trim();
-      if (waitingQuestion && sendableAttachments.length === 0) {
-        handleQuestionAction(waitingQuestion.call_id, {
-          answer: currentInput,
-        });
-      } else if (lastQueryReturnedErr && queries.length > 0) {
-        const lastQueryIndex = queries.length - 1;
-        handleQuestion({
-          question: currentInput,
-          isRetry: true,
-          index: lastQueryIndex,
-        });
+      const target = composerSubmitTarget({
+        question: currentInput,
+        queries,
+        lastQueryReturnedErr,
+        composerFileCount: sendableAttachments.length,
+      });
+      if (target.kind === 'answer') {
+        handleQuestionAction(target.callId, { answer: currentInput });
+      } else if (target.kind === 'retry') {
+        const sliderValues = takeSliders();
+        if (sliderValues || !target.samePrompt)
+          dispatch(
+            updateQuery({ index: target.index, query: { sliderValues } }),
+          );
+        handleQuestion({ question: currentInput, index: target.index });
       } else {
-        handleQuestion({
-          question: currentInput,
-          isRetry: false,
-          index: undefined,
-        });
+        handleQuestion({ question: currentInput });
       }
     }
   };
@@ -148,8 +151,8 @@ export default function AgentPreview() {
     } else setLastQueryReturnedErr(false);
   }, [queries]);
   return (
-    <div className="relative h-full w-full">
-      <div className="scrollbar-overlay absolute inset-0 bottom-[180px] overflow-hidden px-4 pt-4 [&>div>div]:w-full! [&>div>div]:max-w-none!">
+    <div className="flex h-full w-full flex-col">
+      <div className="scrollbar-overlay min-h-0 flex-1 overflow-hidden px-4 pt-4 [&>div>div]:w-full! [&>div>div]:max-w-none!">
         {queries.length === 0 ? (
           <section className="flex h-full flex-col">
             <div className="flex grow items-center justify-center">
@@ -166,20 +169,29 @@ export default function AgentPreview() {
             />
           </section>
         ) : (
-          <ConversationMessages
-            handleQuestion={handleQuestion}
-            handleQuestionSubmission={handleQuestionSubmission}
-            queries={queries}
-            status={status}
-            showHeroOnEmpty={false}
-            onQuestionAction={handleQuestionAction}
-            // A preview run's rest goes to its run row, not this chat.
-            personRequestMode="outside"
-          />
+          <MovedSlidersContext.Provider value={sliders.report}>
+            <ConversationMessages
+              handleQuestion={handleQuestion}
+              handleQuestionSubmission={handleQuestionSubmission}
+              queries={queries}
+              status={status}
+              showHeroOnEmpty={false}
+              onQuestionAction={handleQuestionAction}
+              // A preview run's rest goes to its run row, not this chat.
+              personRequestMode="outside"
+            />
+          </MovedSlidersContext.Provider>
         )}
       </div>
-      <div className="absolute right-0 bottom-0 left-0 flex w-full flex-col gap-4 pb-2">
-        <div className="w-full px-4">
+      <div className="flex w-full flex-col gap-4 pb-2">
+        <div className="flex w-full flex-col items-start px-4">
+          {sliders.values.length > 0 && !answeringQuestion && (
+            <SliderValues
+              values={sliders.values}
+              onRemove={sliders.clear}
+              className="mb-2"
+            />
+          )}
           <MessageInput
             onSubmit={(text) => handleQuestionSubmission(text)}
             queuedQuestion={queuedQuestion}

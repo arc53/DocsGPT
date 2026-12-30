@@ -12,21 +12,24 @@ defensively: a value may be a string or an object with a ``name``.
 from __future__ import annotations
 
 import json
+import logging
 import re
-from typing import Any, AsyncIterator, Optional
+from dataclasses import dataclass
+from functools import partial
+from typing import Any, AsyncIterator, Awaitable, Callable, Iterator, Optional
 
 from docsgpt.connectors import catalog
+from docsgpt.core.settings import settings
+
+logger = logging.getLogger(__name__)
 
 LINEAR_CONNECTOR = "mcp:linear"
 LINEAR_MCP_URL = "https://mcp.linear.app/mcp"
-# Enough for a team's working set; a sync is a full read, so it stays bounded.
-MAX_ISSUES = 500
-MAX_DOCUMENTS = 100
-MAX_COMMENTS = 100
+# What one sync indexes is capped by LINEAR_MAX_ISSUES, LINEAR_MAX_DOCUMENTS and LINEAR_MAX_COMMENTS.
 # Teams and projects offered in the picker.
 MAX_PICKER_ITEMS = 250
+# LINEAR_MAX_PAGES bounds how many of these pages one listing may read.
 PAGE_SIZE = 100
-_MAX_PAGES = 50
 
 _IDENTIFIER = re.compile(r"^[A-Za-z][A-Za-z0-9_]*-\d+$")
 _TRUNCATED = re.compile(r"\(truncated\b", re.IGNORECASE)
@@ -36,6 +39,46 @@ _PRIORITIES = {0: "No priority", 1: "Urgent", 2: "High", 3: "Medium", 4: "Low"}
 
 class LinearSyncError(ValueError):
     """Linear's MCP server cannot do what the sync needs (a tool or filter is gone)."""
+
+    # Tells the UI which explanation to show.
+    reason = "linear_incomplete"
+
+
+class IncompleteListing(LinearSyncError):
+    """The records returned so far cannot establish which items belong in the index."""
+
+
+class PageLimitReached(IncompleteListing):
+    """A listing needs more pages than ``LINEAR_MAX_PAGES`` allows."""
+
+    reason = "linear_page_limit"
+
+
+class UnconfirmedPicks(LinearSyncError):
+    """Picks with indexed records list empty, and the account could not be seen to reach them."""
+
+    reason = "linear_unconfirmed"
+
+    def __init__(self, picks: list[tuple[str, dict]]) -> None:
+        """Name the picks in the error.
+
+        Args:
+            picks: ``("team" | "project", pick)`` for each unconfirmed pick.
+        """
+        names = [(kind, pick.get("name") or pick.get("key") or pick["id"]) for kind, pick in picks]
+        self.picks = [name for _, name in names]
+        super().__init__(
+            f"Linear returned no items for {', '.join(f'{kind} {name}' for kind, name in names)}, and DocsGPT could "
+            "not confirm the connected account's access. The index is unchanged. Check the access in Linear and sync "
+            "again. If a team or project was deleted in Linear, remove this source and add it again without it."
+        )
+
+
+def _incomplete(tool: str, reason: str) -> IncompleteListing:
+    """Describe a broken listing without exposing cursor values or records."""
+    return IncompleteListing(
+        f"Incomplete Linear listing ({tool}, {reason}). Retry or choose smaller teams or projects."
+    )
 
 
 def mcp_url() -> str:
@@ -114,40 +157,89 @@ def selection_name(selection: dict) -> str:
 # ---------------------------------------------------------------------------
 
 
-def items_of(payload: Any, key: str) -> list[dict]:
-    """The records in a list tool's answer: ``{key: [...]}``, a GraphQL ``nodes`` list or a bare list."""
+def _has_error(envelope: dict) -> bool:
+    """Check both MCP and GraphQL error fields, including responses with partial data."""
+    return bool(envelope.get("errors") or envelope.get("error") or envelope.get("isError"))
+
+
+def _pagination(envelopes: list[dict], tool: str) -> tuple[bool, Optional[str]]:
+    """Combine pagination signals from the connection, its wrappers and their pageInfo objects."""
+    more: bool | None = None
+    cursor: str | None = None
+    continuation = False
+    for envelope in envelopes:
+        for info in (envelope, envelope.get("pageInfo", {})):
+            if not isinstance(info, dict):
+                raise _incomplete(tool, "invalid page info")
+            if _has_error(info):
+                raise _incomplete(tool, "listing error")
+            for field in ("hasNextPage", "hasMore"):
+                if field not in info:
+                    continue
+                flag = info[field]
+                if not isinstance(flag, bool) or (more is not None and more != flag):
+                    raise _incomplete(tool, "invalid or conflicting page info")
+                more = flag
+            for field in ("nextCursor", "endCursor", "cursor"):
+                value = info.get(field)
+                if value is None:
+                    continue
+                if not isinstance(value, str) or not value.strip() or (cursor is not None and cursor != value):
+                    raise _incomplete(tool, "invalid or conflicting cursor")
+                cursor = value
+                # A GraphQL endCursor can identify the last item even on a terminal page.
+                continuation |= field != "endCursor"
+    if more is False and continuation:
+        raise _incomplete(tool, "conflicting page info and cursor")
+    return more if more is not None else cursor is not None, cursor
+
+
+def _read_page(payload: Any, key: str, tool: str) -> tuple[Iterator[dict], bool, Optional[str]]:
+    """Read a bare list, a named list or a GraphQL connection, including its own page info.
+
+    A missing or malformed list must never count as an empty one. A missing
+    cursor with more to come matters only if the caller needs the next page.
+    """
+    envelopes = []
     if isinstance(payload, list):
-        found = payload
+        records = payload
     elif isinstance(payload, dict):
-        found = payload.get(key)
-        if isinstance(found, dict):
-            found = found.get("nodes")
-        if not isinstance(found, list):
-            found = next((payload[k] for k in _LIST_KEYS if isinstance(payload.get(k), list)), None)
-        if found is None:
-            lists = [value for value in payload.values() if isinstance(value, list)]
-            found = lists[0] if len(lists) == 1 else []
+        data = payload.get("data") if isinstance(payload.get("data"), dict) else payload
+        group = data.get(key, data)
+        envelopes = [item for item in (group, data, payload) if isinstance(item, dict)]
+        records = group
+        if isinstance(group, dict):
+            records = next((group[k] for k in _LIST_KEYS if isinstance(group.get(k), list)), None)
     else:
-        found = []
-    return [item for item in found if isinstance(item, dict)]
+        raise _incomplete(tool, "invalid response")
+    if not isinstance(records, list) or not all(isinstance(item, dict) for item in records):
+        raise _incomplete(tool, "invalid records")
+    more, cursor = _pagination(envelopes, tool)
+    return iter(records), more, cursor
 
 
-def next_cursor(payload: Any) -> Optional[str]:
-    """The cursor of the next page, or None on the last one."""
+def unwrap(payload: Any, key: str, *, identities: frozenset[str]) -> dict:
+    """Read a detail only if every explicit identity agrees with the selected record.
+
+    Some tools return only a body, while others use an identifier in place
+    of the UUID. An error or conflicting ID on any wrapper invalidates the
+    whole detail, even if the nested body looks complete.
+    """
     if not isinstance(payload, dict):
-        return None
-    info = payload.get("pageInfo") if isinstance(payload.get("pageInfo"), dict) else payload
-    if info.get("hasNextPage") is False:
-        return None
-    cursor = info.get("cursor") or info.get("nextCursor") or info.get("endCursor")
-    return str(cursor) if cursor else None
-
-
-def unwrap(payload: Any, key: str) -> dict:
-    """A single record from a get tool's answer, bare or as ``{key: {...}}``."""
-    if isinstance(payload, dict) and isinstance(payload.get(key), dict):
-        return payload[key]
-    return payload if isinstance(payload, dict) else {}
+        return {}
+    data = payload.get("data", payload)
+    if not isinstance(data, dict):
+        return {}
+    record = data.get(key, data)
+    for envelope in (payload, data, record):
+        if not isinstance(envelope, dict) or _has_error(envelope):
+            return {}
+        for field in ("id", "identifier", "uuid", f"{key}Id"):
+            if field in envelope:
+                value = envelope[field]
+                if not isinstance(value, str) or value.strip() not in identities:
+                    return {}
+    return record
 
 
 def name_of(value: Any) -> str:
@@ -189,6 +281,15 @@ def is_truncated(text: Any) -> bool:
     return isinstance(text, str) and bool(_TRUNCATED.search(text))
 
 
+def has_body(record: dict, field: str) -> bool:
+    """Whether the field contains readable text rather than an empty or clipped preview."""
+    value = record.get(field)
+    return (
+        isinstance(value, str) and bool(value.strip()) and not is_truncated(value)
+        and not record.get(f"{field}Truncated")
+    )
+
+
 # ---------------------------------------------------------------------------
 # Calling the tools
 # ---------------------------------------------------------------------------
@@ -215,29 +316,50 @@ def _page_size(schema: dict, name: str) -> int:
     return min(PAGE_SIZE, int(maximum)) if isinstance(maximum, (int, float)) and maximum > 0 else PAGE_SIZE
 
 
-async def paged(
-    session: Any,
-    tool: str,
-    key: str,
-    filters: dict,
-    *,
-    limit: Optional[int],
-    extra: Optional[dict] = None,
-) -> AsyncIterator[dict]:
-    """Yield records for ``filters`` one page at a time.
+def _accepts_option(spec: Any, value: str | bool) -> bool:
+    """Allow nullable boolean filters while requiring a simple schema for sort options."""
+    if not isinstance(spec, dict) or "$ref" in spec:
+        return False
+    choices = spec.get("enum", [value])
+    # JSON booleans are distinct from 0 and 1, unlike Python's False and True.
+    if not isinstance(choices, list) or not any(type(v) is type(value) and v == value for v in choices):
+        return False
+    if "const" in spec and (type(spec["const"]) is not type(value) or spec["const"] != value):
+        return False
+    for keyword in ("anyOf", "oneOf", "allOf"):
+        if keyword not in spec:
+            continue
+        branches = spec[keyword]
+        if not isinstance(value, bool) or not isinstance(branches, list) or not branches:
+            return False
+        matches = sum(_accepts_option(branch, value) for branch in branches)
+        if not matches or (keyword == "oneOf" and matches != 1) or (keyword == "allOf" and matches != len(branches)):
+            return False
+    expected = "string" if isinstance(value, str) else "boolean"
+    allowed = spec.get("type", expected)
+    return expected in allowed if isinstance(allowed, list) else allowed == expected
 
-    Args:
-        session: The open MCP session.
-        tool: The list tool, e.g. ``list_issues``.
-        key: Where its answer holds the records, e.g. ``issues``.
-        filters: Filters the sync depends on, as ``{(name, alias...): value}``.
-            A filter the tool does not take is an error, never dropped: a
-            team's sync must not read the whole workspace.
-        limit: Most records to yield, or None when the caller decides when to stop.
-        extra: Optional arguments, sent only when the tool takes them.
 
-    Raises:
-        LinearSyncError: The tool is gone or cannot apply a filter.
+PageReader = Callable[[], Awaitable[Iterator[dict]]]
+
+
+@dataclass(frozen=True)
+class Page:
+    """One page, with a way to recover a discarded preview within the same listing budget."""
+
+    records: Iterator[dict]
+    has_more: bool
+    reread: PageReader
+
+
+async def pages(
+    session: Any, tool: str, key: str, filters: dict, *, extra: Optional[dict] = None,
+) -> AsyncIterator[Page]:
+    """Yield whole pages, raising if a required page cannot be read.
+
+    Required filters are never dropped. Optional arguments such as
+    ``orderBy`` are sent only when advertised. A consumer with enough
+    evidence to stop may do so before requesting a broken next page.
     """
     schema = await _schema(session, tool)
     arguments: dict = {}
@@ -251,23 +373,62 @@ async def paged(
         arguments[size_name] = _page_size(schema, size_name)
     properties = schema.get("properties") if isinstance(schema, dict) else None
     for name, value in (extra or {}).items():
-        if isinstance(properties, dict) and name in properties:
+        if isinstance(properties, dict) and _accepts_option(properties.get(name), value):
             arguments[name] = value
     cursor_name = argument(schema, "cursor", "after")
     cursor: Optional[str] = None
     seen: set[str] = set()
-    yielded = 0
-    for _ in range(_MAX_PAGES):
-        payload = await session.call(tool, {**arguments, **({cursor_name: cursor} if cursor else {})})
-        for record in items_of(payload, key):
-            yield record
-            yielded += 1
-            if limit is not None and yielded >= limit:
-                return
-        cursor = next_cursor(payload)
-        if not cursor or not cursor_name or cursor in seen:
+    budget = remaining = int(settings.LINEAR_MAX_PAGES)
+
+    async def read(params: dict) -> tuple[Iterator[dict], bool, Optional[str]]:
+        """Charge both pagination and any later recovery to this pick."""
+        nonlocal remaining
+        if not remaining:
+            raise PageLimitReached(
+                f"Incomplete Linear listing ({tool}, more results after {budget} pages). "
+                "Raise LINEAR_MAX_PAGES or choose smaller teams or projects."
+            )
+        remaining -= 1
+        return _read_page(await session.call(tool, params), key, tool)
+
+    async def reread(params: dict) -> Iterator[dict]:
+        """Keep just the request, never a reference to the original page of bodies."""
+        records, _, _ = await read(params)
+        return records
+
+    while True:
+        params = {**arguments, **({cursor_name: cursor} if cursor else {})}
+        records, more, cursor = await read(params)
+        yield Page(records, more, partial(reread, params))
+        if not more:
             return
+        if not cursor or not cursor_name:
+            raise _incomplete(tool, "missing or unsupported cursor")
+        if cursor in seen:
+            raise _incomplete(tool, "repeated cursor")
         seen.add(cursor)
+
+
+async def paged(
+    session: Any,
+    tool: str,
+    key: str,
+    filters: dict,
+    *,
+    limit: Optional[int],
+    extra: Optional[dict] = None,
+) -> AsyncIterator[dict]:
+    """Yield up to ``limit`` picker records, warning if pagination stops early."""
+    yielded = 0
+    try:
+        async for page in pages(session, tool, key, filters, extra=extra):
+            for record in page.records:
+                yield record
+                yielded += 1
+                if limit is not None and yielded >= limit:
+                    return
+    except IncompleteListing as exc:
+        logger.warning("%s", exc)
 
 
 async def list_workspace(session: Any) -> dict:

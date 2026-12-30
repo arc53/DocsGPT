@@ -23,7 +23,7 @@ from docsgpt.background.results import final_view, head_tail
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.background_jobs import BackgroundJobsRepository
 from docsgpt.storage.db.repositories.conversation_wakes import ConversationWakesRepository
-from docsgpt.storage.db.session import db_session
+from docsgpt.storage.db.session import db_readonly, db_session
 
 logger = logging.getLogger(__name__)
 
@@ -120,6 +120,21 @@ def wake_conversation(
     if row is None:
         return
     schedule_continuation(str(conversation_id))
+
+
+def schedule_pending(conversation_id: str) -> None:
+    """Schedule queued events after a turn finishes or a pause is retired.
+
+    Call after committing the turn. A missed signal is safe: the sweep
+    schedules old pending events and only one worker can claim each result.
+    """
+    try:
+        with db_readonly() as conn:
+            pending = ConversationWakesRepository(conn).has_pending(conversation_id)
+        if pending:
+            schedule_continuation(conversation_id)
+    except Exception:
+        logger.exception("could not check queued events for %s; the background sweep retries", conversation_id)
 
 
 def schedule_continuation(conversation_id: str, *, countdown: float = BATCH_DELAY_SECONDS, attempt: int = 0) -> None:

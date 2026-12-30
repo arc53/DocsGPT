@@ -12,6 +12,7 @@ from sqlalchemy import text
 
 import docsgpt.api.user  # noqa: F401  (loads mcp_tool without the circular import)
 from docsgpt.connectors import catalog, linear, service
+from docsgpt.core.settings import settings
 from docsgpt.security.encryption import encrypt_json
 
 # The ticks under test are the first to see their sources: see the fixture.
@@ -284,3 +285,40 @@ def test_the_picker_lists_are_capped(monkeypatch):
         "list_projects": {"projects": []},
     })
     assert len(asyncio.run(linear.list_workspace(session))["teams"]) == 2
+
+
+class _EndlessLinear(FakeLinear):
+    """A Linear that always reports one more page."""
+
+    def __init__(self):
+        super().__init__({"list_issues": None})
+        self.calls = 0
+
+    async def call(self, name, arguments):
+        self.calls += 1
+        return {"issues": [{"id": f"i{self.calls}"}], "pageInfo": {"hasNextPage": True,
+                                                                     "endCursor": f"c{self.calls}"}}
+
+
+def _drain(session, limit=None):
+    async def run():
+        return [r async for r in linear.paged(session, "list_issues", "issues", {}, limit=limit)]
+
+    return asyncio.run(run())
+
+
+def test_a_listing_cut_by_the_page_budget_is_logged(monkeypatch, caplog):
+    monkeypatch.setattr(settings, "LINEAR_MAX_PAGES", 3)
+    session = _EndlessLinear()
+    with caplog.at_level("WARNING", logger="docsgpt.connectors.linear"):
+        records = _drain(session)
+    assert len(records) == 3 and session.calls == 3
+    assert any("list_issues" in r.getMessage() and "3 pages" in r.getMessage() for r in caplog.records)
+
+
+def test_a_listing_that_ends_or_meets_its_limit_logs_nothing(monkeypatch, caplog):
+    monkeypatch.setattr(settings, "LINEAR_MAX_PAGES", 3)
+    with caplog.at_level("WARNING", logger="docsgpt.connectors.linear"):
+        assert len(_drain(_EndlessLinear(), limit=2)) == 2
+        assert len(_drain(FakeLinear({"list_issues": {"issues": [{"id": "i1"}]}}))) == 1
+    assert not caplog.records

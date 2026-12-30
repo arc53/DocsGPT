@@ -24,6 +24,9 @@ from docsgpt.vectorstore.vector_creator import VectorCreator
 
 logger = logging.getLogger(__name__)
 
+#: Characters of the previous question a joined follow-up carries (``rephrase_with: previous_question``).
+PREVIOUS_QUESTION_CHARS = 300
+
 
 def _max_parallel_sources(n_sources: int) -> int:
     """Worker count for the per-source fan-out, bounded by the source count."""
@@ -47,11 +50,11 @@ class ClassicRAG(BaseRetriever):
         prompt="",
         chunks=6,
         doc_token_limit=50000,
-        model_id="docsgpt-local",
+        model_id=None,
         user_api_key=None,
         agent_id=None,
-        llm_name=settings.LLM_PROVIDER,
-        api_key=settings.API_KEY,
+        llm_name=None,
+        api_key=None,
         decoded_token=None,
         model_user_id=None,
         defer_rephrase=False,
@@ -84,23 +87,10 @@ class ClassicRAG(BaseRetriever):
         self.agent_id = agent_id
         self.llm_name = llm_name
         self.api_key = api_key
-        # Forward model_id + model_user_id so LLMCreator resolves BYOM
-        # base_url / api_key / upstream id for the rephrase client.
-        self.llm = LLMCreator.create_llm(
-            self.llm_name,
-            api_key=self.api_key,
-            user_api_key=self.user_api_key,
-            decoded_token=decoded_token,
-            model_id=self.model_id,
-            agent_id=self.agent_id,
-            model_user_id=self.model_user_id,
-            stateless=True,
-        )
-        # Query-rephrase LLM is a side channel — tag it so its rows
-        # land as ``source='rag_condense'`` in cost-attribution, and stamp
-        # the originating request so the rows correlate to it.
-        self.llm._token_usage_source = "rag_condense"
-        self.llm._request_id = request_id
+        # A first turn, an internal search or a retrieval test can run without any chat model.
+        self.llm = None
+        self.decoded_token = decoded_token
+        self.request_id = request_id
 
         if "active_docs" in source and source["active_docs"] is not None:
             if isinstance(source["active_docs"], list):
@@ -116,28 +106,69 @@ class ClassicRAG(BaseRetriever):
         # for the options only a subclass reads (the hybrid retriever's excerpts
         # and file list). Set by the Dispatcher; empty → each option's default.
         self.source_retrievals = {}
-        # Rephrased query is computed lazily when deferred so a source with
-        # rephrase_query=False can skip the LLM side-call entirely. The default
-        # path (defer_rephrase=False) rephrases eagerly, exactly as before.
+        # Rephrased query is computed lazily when deferred, and by every
+        # ``search(query)``, so sources that don't use it (``question_for``)
+        # skip the LLM side-call entirely.
         self._rephrased_question = None
+        # The follow-up behind its previous question, when a source searches with that.
+        self._joined_question = None
         if defer_rephrase:
             self.question = self.original_question
         else:
             self.question = self._rephrase_query()
             self._rephrased_question = self.question
-        self.decoded_token = decoded_token
         self._validate_vectorstore_config()
 
     @property
     def search_query(self) -> str:
-        """The query this retrieval searched with: the rephrase when one ran and is non-empty, else the raw message."""
-        return self._rephrased_question or self.original_question
+        """The query this retrieval searched with: the rephrase or the joined question a source used, else the message."""
+        return self._rephrased_question or self._joined_question or self.original_question
 
     def _get_rephrased_question(self) -> str:
         """Return the rephrased query, computing it once and caching it."""
         if self._rephrased_question is None:
             self._rephrased_question = self._rephrase_query()
+            self.question = self._rephrased_question
         return self._rephrased_question
+
+    def reset_question(self, query: str) -> None:
+        """Take ``query`` as the message to search for.
+
+        The rephrase is left to the sources that ask for it (``question_for``),
+        so a retrieval whose sources all skip it makes no model call.
+        """
+        self.original_question = query
+        self.question = query
+        self._rephrased_question = None
+        self._joined_question = None
+
+    def _get_joined_question(self) -> str:
+        """The follow-up with the previous question in front of it; the message as typed when there is none."""
+        if self._joined_question is None:
+            previous = self.chat_history[-1] if self.chat_history else None
+            prompt = previous.get("prompt") if isinstance(previous, dict) else None
+            prompt = prompt.strip()[:PREVIOUS_QUESTION_CHARS] if isinstance(prompt, str) else ""
+            self._joined_question = f"{prompt} {self.original_question}" if prompt else self.original_question
+        return self._joined_question
+
+    def question_for(self, retrieval: Optional[Any]) -> str:
+        """The query a source is searched with, by its ``rephrase_query`` and ``rephrase_with``.
+
+        Only a source that asks for the model's rewrite makes the model call,
+        and all of them share one.
+
+        Args:
+            retrieval: The source's retrieval config, or None for one at the defaults.
+
+        Returns:
+            str: The rewrite, the joined question or the message as typed.
+        """
+        follow_up = retrieval.follow_up if retrieval is not None else "model"
+        if follow_up == "as_typed":
+            return self.original_question
+        if follow_up == "previous_question":
+            return self._get_joined_question()
+        return self._get_rephrased_question()
 
     def _validate_vectorstore_config(self):
         """Validate vectorstore IDs and remove any empty/invalid entries"""
@@ -153,12 +184,16 @@ class ClassicRAG(BaseRetriever):
                 vs_id for vs_id in self.vectorstores if vs_id and vs_id.strip()
             ]
 
-    def _rephrase_query(self):
-        """Rephrase user query with chat history context for better retrieval"""
+    def _rephrase_query(self) -> str:
+        """Rewrite a follow-up with the selected model only when there is history to use.
+
+        Returns:
+            The standalone search query, or the original when no rephrase is possible.
+        """
         if (
             not self.original_question
             or not self.chat_history
-            or self.chat_history == []
+            or not self.model_id
             or self.chunks == 0
             or not self.vectorstores
         ):
@@ -179,7 +214,20 @@ class ClassicRAG(BaseRetriever):
         ]
 
         try:
-            # Send upstream id (resolved by LLMCreator), not registry UUID.
+            if self.llm is None:
+                self.llm = LLMCreator.create_llm(
+                    self.llm_name,
+                    api_key=self.api_key,
+                    user_api_key=self.user_api_key,
+                    decoded_token=self.decoded_token,
+                    model_id=self.model_id,
+                    agent_id=self.agent_id,
+                    model_user_id=self.model_user_id,
+                    stateless=True,
+                )
+                self.llm._token_usage_source = "rag_condense"
+                self.llm._request_id = self.request_id
+            # Send the upstream name resolved from the owner's registry id.
             rephrased_query = self.llm.gen(
                 model=getattr(self.llm, "model_id", None) or self.model_id,
                 messages=messages,
@@ -279,7 +327,7 @@ class ClassicRAG(BaseRetriever):
                 "id": vectorstore_id,
                 "src_k": chunks_per_source,
                 "score_threshold": None,
-                "question": self._get_rephrased_question(),
+                "question": self.question_for(None),
             }
         src_k = max(1, int(src_cfg.chunks))
         # Prescreen fetches a larger candidate set up front; the Dispatcher's
@@ -294,11 +342,7 @@ class ClassicRAG(BaseRetriever):
             "id": vectorstore_id,
             "src_k": src_k,
             "score_threshold": src_cfg.score_threshold,
-            "question": (
-                self._get_rephrased_question()
-                if src_cfg.rephrase_query
-                else self.original_question
-            ),
+            "question": self.question_for(src_cfg),
         }
 
     def _plan_sources(self, chunks_per_source: int) -> List[Dict[str, Any]]:
@@ -749,14 +793,9 @@ class ClassicRAG(BaseRetriever):
             **{"docsgpt.retriever": type(self).__name__, "docsgpt.top_k": self.chunks},
         ) as span:
             if query:
-                self.original_question = query
-                # Invalidate the cached rephrase so a per-source path that opts in
-                # rephrases against the new query, not a stale one.
-                self._rephrased_question = None
-                self.question = self._rephrase_query()
-                self._rephrased_question = self.question
+                self.reset_question(query)
             docs = self._get_data()
-            rephrased = self._rephrased_question
-            span.set(**{"docsgpt.rephrased": bool(rephrased and rephrased != self.original_question)})
-            describe_documents(span, docs, query=rephrased or self.original_question)
+            searched = self.search_query
+            span.set(**{"docsgpt.rephrased": searched != self.original_question})
+            describe_documents(span, docs, query=searched)
             return docs

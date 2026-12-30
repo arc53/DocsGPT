@@ -1,47 +1,110 @@
-import logging
-import uuid
-from typing import Any, Optional, Tuple
+from typing import TYPE_CHECKING, Any, Optional, Tuple
 
-from docsgpt.llm.providers import PROVIDERS_BY_NAME
+from docsgpt.core.model_settings import AvailableModel
+from docsgpt.llm.credential_scope import model_endpoint_error
+from docsgpt.llm.providers import PROVIDERS_BY_NAME, Provider
 
-logger = logging.getLogger(__name__)
+if TYPE_CHECKING:
+    from docsgpt.core.settings import Settings
+    from docsgpt.llm.base import BaseLLM
 
 
 class ModelNotAvailableError(ValueError):
-    """The requested model is not registered, so it has no endpoint to call."""
+    """The requested model cannot be dispatched to an enabled destination."""
 
-    def __init__(self, model_id, reason: str = "") -> None:
+    def __init__(self, model_id: Optional[str], reason: str = "") -> None:
         message = f"Model {model_id!r} is not available" if model_id else "No model is available"
         super().__init__(f"{message}{': ' + reason if reason else '.'}")
         self.model_id = model_id
 
 
-def _is_custom_model_id(model_id) -> bool:
-    """True for ids shaped like a user's custom-model record (a UUID)."""
-    try:
-        uuid.UUID(str(model_id))
-    except ValueError:
-        return False
-    return True
+def _resolve_model(
+    model_id: str, user_id: Optional[str], *, global_fallback: bool
+) -> AvailableModel:
+    """Resolve a chat model in its owner's account, including the operator's explicit backup.
+
+    Only FALLBACK_LLM_NAME can name a model outside the catalog, and only at a provider with its own
+    endpoint. Neither a saved provider string nor a user's missing custom record grants that exception.
+
+    Raises:
+        ModelNotAvailableError: The id is absent, disabled or reserved for OCR.
+    """
+    from docsgpt.core.model_registry import ModelRegistry
+
+    registry = ModelRegistry.get_instance()
+    model = registry.get_dispatch_model(model_id, user_id=user_id)
+    if model is not None:
+        if not model.enabled:
+            raise ModelNotAvailableError(model_id, "it is disabled. Choose another enabled model.")
+        return model
+    if registry.is_ocr_model(model_id):
+        raise ModelNotAvailableError(model_id, "it is an OCR model and cannot answer a chat.")
+    if global_fallback:
+        backup = registry.get_global_fallback_model(_settings())
+        if backup and backup.id == model_id:
+            return backup
+    raise ModelNotAvailableError(model_id, "choose an enabled model or ask your administrator to restore it.")
+
+
+def _dispatch_key(model: AvailableModel, plugin: Provider, *, global_fallback: bool) -> Optional[str]:
+    """Return the key belonging to this destination. Keyless compatible servers take no deployment key.
+
+    Raises:
+        ModelNotAvailableError: The provider, endpoint or its credentials are unavailable.
+    """
+    from docsgpt.core.model_registry import is_custom_source, model_destination_error
+
+    settings = _settings()
+    error = model_endpoint_error(plugin.name, model.base_url)
+    if error:
+        raise ModelNotAvailableError(model.id, error)
+    if is_custom_source(model) and plugin.name != "openai_compatible":
+        raise ModelNotAvailableError(model.id, "its custom provider is unsupported.")
+    if reason := model_destination_error(model, settings):
+        raise ModelNotAvailableError(model.id, reason)
+    if plugin.name == "docsgpt":
+        return None
+    if plugin.name == "openai_compatible":
+        if not model.base_url:
+            raise ModelNotAvailableError(model.id, "its endpoint is missing.")
+        if (is_custom_source(model) or not model.keyless) and not (model.api_key or "").strip():
+            raise ModelNotAvailableError(model.id, "it has no usable API key. Check the model settings.")
+        if is_custom_source(model) and not (model.upstream_model_id or "").strip():
+            raise ModelNotAvailableError(model.id, "it has no upstream model id.")
+        return model.api_key
+
+    # A saved provider or a key copied from another call must never override this model's own provider.
+    key = model.api_key
+    if (
+        global_fallback
+        and model.id == settings.FALLBACK_LLM_NAME
+        and plugin.name == (settings.FALLBACK_LLM_PROVIDER or "").lower()
+    ):
+        key = key or settings.FALLBACK_LLM_API_KEY
+    key = key or plugin.get_api_key(settings)
+    if not key or not key.strip():
+        raise ModelNotAvailableError(model.id, "its provider has no usable API key.")
+    return key
 
 
 class LLMCreator:
     @classmethod
     def create_llm(
         cls,
-        type,
-        api_key,
-        user_api_key,
-        decoded_token,
-        model_id=None,
-        agent_id=None,
-        backup_models=None,
-        model_user_id=None,
-        *args,
+        type: Optional[str],
+        api_key: Optional[str],
+        user_api_key: Optional[str],
+        decoded_token: Optional[dict],
+        model_id: Optional[str] = None,
+        agent_id: Optional[str] = None,
+        backup_models: Optional[list[str]] = None,
+        model_user_id: Optional[str] = None,
+        *args: Any,
         stateless: bool = False,
-        **kwargs,
-    ):
-        """Construct an LLM for the given provider ``type``.
+        global_fallback: bool = False,
+        **kwargs: Any,
+    ) -> "BaseLLM":
+        """Build a client from the selected model and its owner's current credentials.
 
         ``stateless`` marks an instance for one-shot calls: it never chains
         them through the provider (``previous_response_id``) nor stores them
@@ -54,153 +117,40 @@ class LLMCreator:
         ``default_model_id`` is the owner's BYOM UUID but
         ``decoded_token`` represents the caller.
 
-        A registered model decides its own provider, key and endpoint
-        together; the caller's ``type`` and ``api_key`` only stand in for a
-        model the registry does not know, and only for a provider whose LLM
-        class has a fixed endpoint of its own.
+        Resolve the model before consulting any provider hint. Callers may hold an old provider
+        or key, including one saved before the operator changed the hosted model policy. Only a
+        global fallback configured by the operator can use an unlisted model at a fixed endpoint.
 
         Raises:
-            ModelNotAvailableError: ``model_id`` names an OCR model
-                (``kind: ocr``). Or it is not registered and the
-                request has no endpoint of its own to go to: the provider is
-                ``openai_compatible`` (each of its models carries its own
-                endpoint and key), or the id is a custom model's that does not
-                resolve. Also raised for ``openai_compatible`` with no model.
-            ValueError: ``type`` is not a dispatchable provider, or a custom
-                model cannot be dispatched safely.
+            ModelNotAvailableError: No enabled model, complete endpoint or matching credential is available.
         """
-        from docsgpt.core.model_registry import ModelRegistry, is_custom_source
+        from docsgpt.core.model_registry import is_custom_source
         from docsgpt.security.safe_url import (
             UnsafeUserUrlError,
             pinned_httpx_client,
             validate_user_base_url,
         )
 
-        plugin = PROVIDERS_BY_NAME.get(type.lower())
+        if not isinstance(model_id, str) or not model_id.strip():
+            if type and str(type).lower() not in PROVIDERS_BY_NAME:
+                raise ModelNotAvailableError(None, f"No LLM class found for type {type}. Choose an enabled model.")
+            raise ModelNotAvailableError(None, "dispatch needs a model id. Choose a model or configure a default.")
+        if model_user_id is None and isinstance(decoded_token, dict):
+            model_user_id = decoded_token.get("sub")
+        model = _resolve_model(model_id, model_user_id, global_fallback=global_fallback)
+        plugin = PROVIDERS_BY_NAME.get(getattr(model.provider, "value", model.provider))
         if plugin is None or plugin.llm_class is None:
-            raise ValueError(f"No LLM class found for type {type}")
-
-        # Prefer per-model endpoint config from the registry. This is what
-        # makes openai_compatible AND end-user BYOM work without changing
-        # every call site: if the registered AvailableModel carries its
-        # own api_key / base_url, they win over whatever the caller
-        # resolved via the provider plugin.
-        #
-        # End-user BYOM lookups need the user_id from decoded_token to
-        # find the user's per-user models layer (built-in models resolve
-        # without it, so this stays back-compat).
-        base_url = None
-        upstream_model_id = model_id
-        capabilities = None
-        model = None
-        if model_id:
-            user_id = model_user_id
-            if user_id is None:
-                user_id = (
-                    (decoded_token or {}).get("sub") if decoded_token else None
-                )
-                # The LLM keeps the scope its model was found under, so its
-                # window lookups (``get_token_limit``) find the same model.
-                model_user_id = user_id
-            model = ModelRegistry.get_instance().get_model(model_id, user_id=user_id)
-            if model is None and ModelRegistry.get_instance().is_ocr_model(model_id):
-                # Registered, but to price the OCR engine's requests: it has
-                # no chat endpoint, and sending it one would bill a chat as OCR.
-                raise ModelNotAvailableError(
-                    model_id,
-                    "it is an OCR model, which reads scanned pages and cannot answer a chat.",
-                )
-            if model is None:
-                # Fail closed. Without a registered model there is no
-                # endpoint to pair the key with: the OpenAI client would
-                # fall back to OPENAI_BASE_URL or api.openai.com and
-                # authenticate with whatever key the caller resolved.
-                if plugin.name == "openai_compatible":
-                    raise ModelNotAvailableError(
-                        model_id,
-                        "it is not in the model registry, so it has no endpoint or key of its own.",
-                    )
-                if _is_custom_model_id(model_id):
-                    raise ModelNotAvailableError(
-                        model_id,
-                        "no custom model with this id is available to this user.",
-                    )
-            else:
-                model_provider = getattr(model, "provider", None)
-                model_plugin = PROVIDERS_BY_NAME.get(str(getattr(model_provider, "value", model_provider)))
-                if (
-                    model_plugin is not None
-                    and model_plugin is not plugin
-                    and model_plugin.llm_class is not None
-                ):
-                    # The caller resolved another provider (a stale stored
-                    # llm_name, a display label, LLM_PROVIDER). The model's
-                    # own provider decides, and the caller's key, resolved
-                    # for the other provider, is not sent.
-                    logger.info(
-                        "Model %s belongs to provider %s, not %s; dispatching it through %s.",
-                        model_id,
-                        model_plugin.name,
-                        plugin.name,
-                        model_plugin.name,
-                    )
-                    plugin = model_plugin
-                    api_key = model_plugin.get_api_key(_settings()) or None
-                # Forward registry caps so the LLM enforces them at
-                # dispatch (built-in classes hard-code True otherwise).
-                capabilities = getattr(model, "capabilities", None)
-                # SECURITY: refuse a custom model (a person's or a team's)
-                # without its own api_key (would leak settings.API_KEY to base_url).
-                if is_custom_source(model) and not model.api_key:
-                    raise ValueError(
-                        f"Custom model {model_id!r} has no usable API key "
-                        "(decryption may have failed). Re-save the model "
-                        "in settings to dispatch it."
-                    )
-                if model.api_key:
-                    api_key = model.api_key
-                elif plugin.name == "openai_compatible":
-                    # Its key travels with its endpoint; a keyless one
-                    # (a local server) gets none rather than the caller's.
-                    api_key = None
-                if model.base_url:
-                    base_url = model.base_url
-                # For BYOM the registry id is a UUID; the upstream API
-                # call needs the user's typed model name instead.
-                if model.upstream_model_id:
-                    upstream_model_id = model.upstream_model_id
-
-                # SECURITY: re-validate at dispatch (defense in depth
-                # for pre-guard rows / YAML-supplied entries). The
-                # pinned httpx.Client below is what actually closes the
-                # DNS-rebinding TOCTOU window.
-                if base_url and is_custom_source(model):
-                    try:
-                        validate_user_base_url(base_url)
-                    except UnsafeUserUrlError as e:
-                        raise ValueError(
-                            f"Refusing to dispatch model {model_id!r}: {e}"
-                        ) from e
-                    # Pinned httpx.Client: resolves once, validates, and
-                    # binds the SDK's outbound socket to the validated IP
-                    # (preserves Host / SNI). Future BYOM providers must
-                    # opt in explicitly — only openai_compatible takes
-                    # http_client today.
-                    if plugin.name == "openai_compatible":
-                        try:
-                            kwargs["http_client"] = pinned_httpx_client(
-                                base_url
-                            )
-                        except UnsafeUserUrlError as e:
-                            raise ValueError(
-                                f"Refusing to dispatch model {model_id!r}: {e}"
-                            ) from e
-
-        elif plugin.name == "openai_compatible":
-            raise ModelNotAvailableError(
-                None,
-                "openai_compatible needs a model id; its models each carry their own endpoint and key.",
-            )
+            raise ModelNotAvailableError(model_id, "its provider is unavailable.")
+        api_key = _dispatch_key(model, plugin, global_fallback=global_fallback)
+        base_url = model.base_url
+        if is_custom_source(model):
+            # Check again at dispatch and pin the socket to the validated address. A person or team
+            # can change their endpoint, and a previously safe hostname can resolve differently now.
+            try:
+                validate_user_base_url(base_url)
+                kwargs["http_client"] = pinned_httpx_client(base_url)
+            except UnsafeUserUrlError as exc:
+                raise ModelNotAvailableError(model_id, "Refusing to dispatch to an unsafe endpoint.") from exc
 
         # Forward model_user_id so backup/fallback resolves under the
         # owner's scope on shared-agent dispatch.
@@ -208,12 +158,12 @@ class LLMCreator:
             api_key,
             user_api_key,
             decoded_token=decoded_token,
-            model_id=upstream_model_id,
+            model_id=model.upstream_model_id or model.id,
             agent_id=agent_id,
             base_url=base_url,
             backup_models=backup_models,
             model_user_id=model_user_id,
-            capabilities=capabilities,
+            capabilities=model.capabilities,
             *args,
             **kwargs,
         )
@@ -235,15 +185,8 @@ def create_stateless_llm(
 ) -> Tuple[Any, str]:
     """A one-shot LLM for a background task, run under ``user_id`` and billed to them as ``source``.
 
-    The provider is the one that serves ``model_id``, else ``LLM_PROVIDER``.
-    That setting is only a default (``docsgpt``, the hosted public endpoint,
-    out of the box): dispatching another model through it sends the request to
-    a provider that doesn't serve that model, so the call is refused and the
-    shared fallback answers instead. ``user_id`` scopes the lookup, so a
-    per-user (BYOM) model id resolves as well.
-
     Args:
-        model_id: The model's registry id; None for the provider's default model.
+        model_id: The model's registry id, or None to use the configured default.
         user_id: Whose models resolve and who is billed; None for no user.
         source: The ``token_usage.source`` of its calls.
         request_id: The ``token_usage`` request id of its calls.
@@ -251,10 +194,10 @@ def create_stateless_llm(
     Returns:
         ``(llm, provider)``: the stateless LLM and the provider it was built for.
     """
-    from docsgpt.core.model_utils import get_api_key_for_provider, get_provider_from_model_id
+    from docsgpt.core.model_utils import get_api_key_for_provider, get_default_model_id, get_provider_from_model_id
 
-    provider = (get_provider_from_model_id(model_id, user_id=user_id) if model_id else None) \
-        or _settings().LLM_PROVIDER
+    model_id = model_id or get_default_model_id()
+    provider = get_provider_from_model_id(model_id, user_id=user_id) if model_id else None
     llm = LLMCreator.create_llm(
         provider,
         api_key=get_api_key_for_provider(provider),
@@ -269,7 +212,7 @@ def create_stateless_llm(
     return llm, provider
 
 
-def _settings():
+def _settings() -> "Settings":
     """The process settings (imported lazily, as the rest of this module does)."""
     from docsgpt.core.settings import settings
 

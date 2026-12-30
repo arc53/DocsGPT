@@ -27,23 +27,40 @@ vi.mock('../connectors/SignInAgainNotice', () => ({
 }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    // Counts and name lists show as the text the key interpolates.
+    // Show the values interpolated into a row's labels.
     t: (
       key: string,
-      opts?: { formatted?: string; tools?: string; name?: string },
+      opts?: {
+        formatted?: string;
+        tools?: string;
+        name?: string;
+        time?: string;
+      },
     ) =>
-      [key, opts?.formatted, opts?.tools, opts?.name].filter(Boolean).join(':'),
+      [key, opts?.formatted, opts?.tools, opts?.name, opts?.time]
+        .filter(Boolean)
+        .join(':'),
     i18n: { language: 'en' },
   }),
 }));
 
 import { TooltipProvider } from '@/components/ui/tooltip';
 
+import { markConversationRead } from '../backgroundJobs/backgroundSlice';
 import {
   sseEventReceived,
   type SSEEvent,
 } from '../notifications/notificationsSlice';
-import activityReducer, { loadActivityNow } from './activitySlice';
+import waitingReducer, { dismissWaiting } from '../notifications/waitingSlice';
+import { formatDeadline } from '../utils/dateTimeUtils';
+import { switchWorkspace } from '../workspace/workspaceSlice';
+import ActivityNavBadge from './ActivityNavBadge';
+import activityReducer, {
+  activityListenerMiddleware,
+  loadActivityNow,
+  REFRESH_DEBOUNCE_MS,
+} from './activitySlice';
+import ConversationMark from './ConversationMark';
 import Now from './Now';
 import type { NowSnapshot, RequestItem } from './types';
 
@@ -333,6 +350,106 @@ describe('Now page', () => {
       ?.querySelector('[data-slot="count"]')?.textContent;
     expect(needsYou).toContain('4');
   });
+
+  it.each([
+    ['approval', 'review', '2030-09-04T12:00:00Z', 'personal'],
+    ['question', 'answer', '2030-09-01T12:30:00Z', 't1'],
+  ] as const)(
+    'keeps a chat %s and its marks until the server clears it',
+    async (kind, action, expires_at, workspace) => {
+      const created_at = '2030-09-01T12:00:00Z';
+      const turn = {
+        id: `${kind}:c3`,
+        conversation_id: 'c3',
+        title: 'Renewal details',
+        created_at,
+        expires_at,
+      };
+      const empty: NowSnapshot = {
+        ...SNAPSHOT,
+        running: [],
+        needs_you: [],
+        approval_conversations: [],
+      };
+      const store = configureStore({
+        reducer: {
+          activity: activityReducer,
+          waiting: waitingReducer,
+          preference: () => ({ token: 'tok' }),
+          connectors: () => ({ connections: [] }),
+          monitors: () => ({ order: [], byId: {}, loading: false }),
+        },
+        middleware: (defaults) =>
+          defaults().prepend(activityListenerMiddleware.middleware),
+      });
+      store.dispatch(switchWorkspace(workspace));
+      const router = createMemoryRouter([{ path: '*', element: <Now /> }], {
+        initialEntries: ['/activity'],
+      });
+      const mark = () =>
+        container.querySelector('[data-testid="conversation-mark"]');
+      vi.useFakeTimers();
+      vi.setSystemTime(new Date(created_at));
+      try {
+        requests.get.mockClear();
+        activity.now
+          .mockResolvedValueOnce({
+            ...empty,
+            needs_you: [
+              kind === 'approval'
+                ? { ...turn, kind, tools: ['mail'] }
+                : { ...turn, kind },
+            ],
+            approval_conversations: ['c3'],
+          })
+          .mockResolvedValueOnce(empty);
+        await act(async () => {
+          await store.dispatch(loadActivityNow('poll'));
+          root.render(
+            <Provider store={store}>
+              <TooltipProvider>
+                <ActivityNavBadge />
+                <ConversationMark conversationId="c3" />
+                <RouterProvider router={router} />
+              </TooltipProvider>
+            </Provider>,
+          );
+        });
+        const deadline = `activity.now.answerBy:${formatDeadline(expires_at, 'en')}`;
+        expect(rowOf(turn.title).textContent).toContain(deadline);
+        expect(container.textContent).toContain('activity.nav.needsYou:1');
+        expect(mark()?.getAttribute('aria-label')).toBe(
+          'activity.marks.needsYou',
+        );
+        await act(async () => button(`activity.now.${action}`).click());
+        expect(router.state.location.pathname).toBe('/c/c3');
+        expect(requests.get).not.toHaveBeenCalled();
+        await act(async () => {
+          store.dispatch(dismissWaiting([`${turn.id}@${created_at}`]));
+          store.dispatch(markConversationRead.pending('read', 'c3'));
+          await vi.advanceTimersByTimeAsync(60_000);
+        });
+        expect(rowOf(turn.title).textContent).toContain(deadline);
+        expect(mark()).not.toBeNull();
+        await act(async () => {
+          store.dispatch(
+            sseEventReceived({
+              id: 'cleared',
+              type: 'tool.approval.cleared',
+              payload: { conversation_id: 'c3' },
+            } as SSEEvent),
+          );
+          await vi.advanceTimersByTimeAsync(REFRESH_DEBOUNCE_MS + 1);
+        });
+        expect(container.textContent).not.toContain(turn.title);
+        expect(container.textContent).not.toContain('activity.nav.needsYou');
+        expect(mark()).toBeNull();
+      } finally {
+        router.dispose();
+        vi.useRealTimers();
+      }
+    },
+  );
 
   it('counts what runs as the sidebar does, a chat just started included', async () => {
     const store = makeStore();
@@ -625,7 +742,9 @@ describe('Now page', () => {
     expect(step.textContent).toContain(
       'personRequests.startedBy:julia@meridian.test',
     );
-    expect(step.textContent).toContain('personRequests.answerBy');
+    expect(step.textContent).toContain(
+      `personRequests.answerBy:${formatDeadline(REQUEST.deadline, 'en')}`,
+    );
     expect(step.textContent).toContain('personRequests.request');
     const scheduled = rowOf('Approve Gmail · send_message');
     expect(scheduled.textContent).toContain('activity.kind.schedule');

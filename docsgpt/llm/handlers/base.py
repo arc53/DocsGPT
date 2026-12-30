@@ -6,18 +6,24 @@ import uuid
 from abc import ABC, abstractmethod
 from dataclasses import dataclass
 from decimal import Decimal
-from typing import Any, Callable, Dict, Generator, Iterable, List, Optional, Union
+from typing import Any, Callable, Dict, Generator, Iterable, List, Optional, Set, Tuple, Union
 
 from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.agents.tool_executor import (
     SEARCH_LIMIT_RESULT,
     SEARCH_TOOLS,
+    record_refused_call,
     take_search_call,
     trace_unexecuted_tool_call,
 )
 from docsgpt.agents.tools import ask_user
+from docsgpt.agents.tools.show_visual import SHOW_VISUAL
+from docsgpt.background.handoff import CONTROL_ARGS
 from docsgpt.error import bounded_error_text
+from docsgpt.llm.base import OUTPUT_TOKENS_WANTED, cut_off, responder
+from docsgpt.llm.deadlines import is_call_started
 from docsgpt.logging import build_stack_data
+from docsgpt.visuals.pages import without_pages
 
 logger = logging.getLogger(__name__)
 
@@ -63,6 +69,17 @@ _SEARCH_LIMIT_NOTE = (
 )
 # The result of a search call made past the turn's search limit (not run).
 _SEARCH_LIMIT_RESULT = SEARCH_LIMIT_RESULT
+# The result of a call the end of the answer cut off (not run), the first time in a turn and after that.
+CUT_OFF_RESULT = (
+    "Not run: the answer was cut off before this call's arguments were complete, usually at its output limit. "
+    "The call can be made once more, with shorter arguments."
+)
+_CUT_OFF_AGAIN_RESULT = (
+    "Not run: this call was cut off again before it was complete, so no more tools are available. "
+    "The answer continues as text."
+)
+# The same, for the reader.
+_CUT_OFF_REASON = "The model's answer was cut off before this call was complete, so it did not run."
 # A tool call answered from an earlier identical call of the turn.
 _DUPLICATE_CALL_NOTE = "This call repeats an earlier call in this turn with the same arguments; its result was:"
 # What a tool result the provider's content filter refused is replaced with.
@@ -88,6 +105,9 @@ _TRAILING_NOTES = frozenset(
 _STABLE_RESULT_TOOLS = frozenset({"internal_search"})
 # Tools whose calls count against the turn's search limit (``_max_search_calls``).
 _SEARCH_TOOLS = SEARCH_TOOLS
+# Tool-call rounds of a turn whose documents the agent's search model chose, when it can only search:
+# one to complete them, then the answer.
+SCOUTED_TOOL_ROUNDS = 1
 
 
 def _now() -> float:
@@ -107,7 +127,10 @@ def _max_tool_iterations(agent: Any = None) -> int:
 
     Args:
         agent: The agent running the turn; its ``max_tool_rounds`` (from
-            ``config.max_tool_rounds``) wins when set.
+            ``config.max_tool_rounds``) wins when set. An agent that can
+            only search (``only_searches``) and whose search model already
+            chose the documents (``documents_scouted``) gets
+            ``SCOUTED_TOOL_ROUNDS``.
 
     Returns:
         The agent's cap, else ``settings.MAX_TOOL_ITERATIONS``.
@@ -115,6 +138,8 @@ def _max_tool_iterations(agent: Any = None) -> int:
     own = _non_negative_int(getattr(agent, "max_tool_rounds", None))
     if own:
         return own
+    if getattr(agent, "documents_scouted", False) is True and getattr(agent, "only_searches", False) is True:
+        return SCOUTED_TOOL_ROUNDS
     from docsgpt.core.settings import settings
 
     return int(settings.MAX_TOOL_ITERATIONS)
@@ -491,7 +516,7 @@ def _trim_json_for_llm(
     return best
 
 
-def _bound_tool_response_for_llm(tool_response: Any) -> Any:
+def _bound_tool_response_for_llm(tool_response: Any, *, max_tokens: Optional[int] = None) -> Any:
     """Cap a single tool result before it enters the LLM message array.
 
     One uncapped web page / API response has produced multi-hundred-KB tool
@@ -503,7 +528,8 @@ def _bound_tool_response_for_llm(tool_response: Any) -> Any:
     """
     from docsgpt.core.settings import settings
 
-    max_tokens = int(settings.TOOL_RESULT_MAX_TOKENS or 0)
+    if max_tokens is None:
+        max_tokens = int(settings.TOOL_RESULT_MAX_TOKENS or 0)
     if max_tokens <= 0:
         return tool_response
     text, tokens = _measure_tool_response(tool_response)
@@ -552,21 +578,29 @@ def _cut_tool_response(
                 num_tokens_from_string(trimmed),
             )
             return trimmed
-    target_chars = int(max_tokens * chars_per_token * 0.95)
-    keep = int(target_chars * 0.4)
     marker = (
         f"\n\n[... tool result truncated: {tokens:,} tokens exceeded the "
         f"{max_tokens:,}-token per-result limit ...]\n\n"
     )
-    if keep <= 0:
-        # ``text[-0:]`` would return the WHOLE string, not nothing.
-        return marker.strip()
-    logger.warning(
-        "Tool result truncated from %s to ~%s tokens before LLM handoff",
-        tokens,
-        max_tokens,
-    )
-    return text[:keep] + marker + text[-keep:]
+    # The marker is part of the LLM-visible result, including at very small
+    # per-action limits. Count the full candidate rather than relying on a
+    # character estimate (which can differ from the actual token count).
+    if num_tokens_from_string(marker.strip()) > max_tokens:
+        marker = "\n\n[tool result truncated]\n\n"
+    if num_tokens_from_string(marker.strip()) > max_tokens:
+        return next(
+            (fallback for fallback in ("Truncated", "...", "") if num_tokens_from_string(fallback) <= max_tokens),
+            "",
+        )
+    remaining = max(0, max_tokens - num_tokens_from_string(marker))
+    keep = min(len(text) // 2, int(remaining * chars_per_token * 0.4))
+    while keep > 0:
+        candidate = text[:keep] + marker + text[-keep:]
+        if num_tokens_from_string(candidate) <= max_tokens:
+            logger.warning("Tool result truncated from %s to <=%s tokens before LLM handoff", tokens, max_tokens)
+            return candidate
+        keep //= 2
+    return marker.strip()
 
 
 def _call_record(executor: Any, call_id: Optional[str]) -> Optional[Dict]:
@@ -580,6 +614,48 @@ def _call_record(executor: Any, call_id: Optional[str]) -> Optional[Dict]:
     return None
 
 
+def _positive_int(value: Any) -> Optional[int]:
+    """``value`` as a positive token count, or ``None`` when it is not one.
+
+    Only a real positive integer counts; ``bool``, floats, and numeric strings are
+    rejected rather than coerced, so an invalid action value falls back to the
+    global cap instead of silently becoming a different budget.
+    """
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value if value > 0 else None
+
+
+def _action_result_max_tokens(tools_dict: Optional[Dict], executor: Any, llm_name: str) -> Optional[int]:
+    """An API action's configured result budget, from ``config["actions"][name]["max_result_tokens"]``.
+
+    The executor maps the LLM-visible name the model called to the tool row and
+    its action name; only ``api_tool`` actions carry this setting, since their
+    config is user-authored data rather than refreshed tool metadata.
+
+    Args:
+        tools_dict: The turn's tools, keyed by tool id.
+        executor: The turn's executor, whose ``_name_to_tool`` map resolves the call.
+        llm_name: The tool name the model called.
+
+    Returns:
+        The action's limit in tokens, or ``None`` for the global cap.
+    """
+    if not isinstance(tools_dict, dict) or not llm_name:
+        return None
+    mapping = getattr(executor, "_name_to_tool", None)
+    target = mapping.get(llm_name) if isinstance(mapping, dict) else None
+    if not isinstance(target, tuple) or len(target) != 2:
+        return None
+    tool_id, action_name = target
+    tool = tools_dict.get(tool_id)
+    if not isinstance(tool, dict) or tool.get("name") != "api_tool":
+        return None
+    actions = (tool.get("config") or {}).get("actions")
+    action = actions.get(action_name) if isinstance(actions, dict) else None
+    return _positive_int(action.get("max_result_tokens")) if isinstance(action, dict) else None
+
+
 def bound_tool_result_for_llm(
     agent: Any,
     tools_dict: Optional[Dict],
@@ -591,13 +667,17 @@ def bound_tool_result_for_llm(
     record: Optional[Dict] = None,
     final: bool = False,
 ) -> Any:
-    """Cap a tool result for the model, storing one over the cap whole behind a ref when it can still be queried."""
+    """Cap a tool result for the model, storing one over the cap whole behind a ref when it can still be queried.
+
+    An API action's ``max_result_tokens`` replaces the global cap for that call;
+    without one the global cap applies, as before.
+    """
     from docsgpt.core.settings import settings
 
-    max_tokens = int(settings.TOOL_RESULT_MAX_TOKENS or 0)
+    executor = executor if executor is not None else getattr(agent, "tool_executor", None)
+    max_tokens = _action_result_max_tokens(tools_dict, executor, tool) or int(settings.TOOL_RESULT_MAX_TOKENS or 0)
     if max_tokens <= 0:
         return tool_response
-    executor = executor if executor is not None else getattr(agent, "tool_executor", None)
     _offer_query_for_job_ref(agent, tools_dict, executor, call_id, tool_response, record)
     text, tokens = _measure_tool_response(tool_response)
     if tokens <= max_tokens:
@@ -622,6 +702,7 @@ def bound_tool_result_for_llm(
                 tool=tool or str((entry or {}).get("action_name") or ""),
                 tokens=tokens,
                 text=text,
+                max_tokens=max_tokens,
                 structured=(lambda: held(call_id)) if callable(held) else None,
             )
         except Exception as exc:
@@ -723,6 +804,8 @@ class ToolCall:
     arguments: Union[str, Dict]
     index: Optional[int] = None
     thought_signature: Optional[str] = None
+    # The answer ended before the call was complete (``mark_cut_off_call``).
+    cut_off: bool = False
 
     @classmethod
     def from_dict(cls, data: Dict) -> "ToolCall":
@@ -747,8 +830,8 @@ class LLMResponse:
 
     @property
     def requires_tool_call(self) -> bool:
-        """Check if the response requires tool calls."""
-        return bool(self.tool_calls) and self.finish_reason == "tool_calls"
+        """Check if the response requires tool calls, those of a round the output limit ended included."""
+        return bool(self.tool_calls) and self.finish_reason in ("tool_calls", "length")
 
 
 # Stands in for the current turn's message in what a mid-execution compression
@@ -821,7 +904,8 @@ def merge_tool_call(tool_calls: Dict[Any, ToolCall], call: ToolCall) -> None:
                     "index": call.index,
                     "previous_call": f"{existing.id}/{existing.name}",
                     "incoming_call": f"{call.id}/{call.name}",
-                    "dropped_prefix": str(existing.arguments)[:120],
+                    # A visual's page stays out of the logs.
+                    "dropped_prefix": "" if SHOW_VISUAL in (existing.name or "") else str(existing.arguments)[:120],
                 },
             )
         if call.id:
@@ -857,6 +941,69 @@ def merge_tool_call(tool_calls: Dict[Any, ToolCall], call: ToolCall) -> None:
         # Preserve thought_signature for Google Gemini 3 models
         if call.thought_signature:
             existing.thought_signature = call.thought_signature
+
+
+def _takes_no_arguments(tools: Optional[List[Dict]], name: str) -> bool:
+    """Whether ``tools`` declares the tool ``name`` with no parameters but those the background layer adds."""
+    schema = next((tool["function"].get("parameters") for tool in tools or [] if tool["function"]["name"] == name), None)
+    properties = schema.get("properties") if isinstance(schema, dict) else None
+    return isinstance(properties, dict) and not set(properties).difference(CONTROL_ARGS)
+
+
+def mark_cut_off_call(calls: List[ToolCall], tools: Optional[List[Dict]]) -> bool:
+    """Mark the unfinished call of a round that was cut off, when it has one.
+
+    A model writes its calls in order, so only the last can be unfinished:
+    its arguments do not parse, or none arrived for a tool that has some. A
+    provider that sends calls whole gives a dict. What did arrive is dropped,
+    so half a call is never run, shown or sent back.
+
+    Args:
+        calls: The round's calls, in order; the last is changed in place.
+        tools: The tool schemas the round was offered.
+
+    Returns:
+        True when a call was marked.
+    """
+    last = calls[-1] if calls else None
+    if last is None or isinstance(last.arguments, dict):
+        return False
+    arrived = (last.arguments or "").strip()
+    whole = _parsed_arguments(arrived) is not None if arrived else _takes_no_arguments(tools, last.name)
+    if whole:
+        return False
+    last.cut_off = True
+    last.arguments = "{}"
+    logger.warning("tool call %s was cut off before it was complete; not run", last.name)
+    return True
+
+
+def record_cut_off_call(agent: Any, tools_dict: Optional[Dict], call: ToolCall, result: str) -> Dict[str, Any]:
+    """Keep a cut-off call on the message, in the journal and in the trace, as a failed one.
+
+    Args:
+        agent: The agent running the turn.
+        tools_dict: The turn's tools.
+        call: The cut-off call, its id set.
+        result: What the model was told about it.
+
+    Returns:
+        The recorded entry.
+    """
+    data = record_refused_call(
+        agent.tool_executor,
+        {
+            "call_id": call.id,
+            "tool_name": LLMHandler._tool_name_of(agent, tools_dict, call) or "unknown",
+            "action_name": call.name,
+            "error_type": "output_limit",
+        },
+        reason=_CUT_OFF_REASON,
+        model_text=result,
+        journal_error=result,
+    )
+    trace_unexecuted_tool_call(call, data)
+    return data
 
 
 def collect_stream(
@@ -924,6 +1071,55 @@ def collect_stream(
     )
 
 
+def _caller_limits_output(agent: Any) -> bool:
+    """Whether the caller set the output limit of the turn (``llm_params``)."""
+    params = getattr(agent, "llm_params", None)
+    return isinstance(params, dict) and bool(params.get("max_tokens") or params.get("max_completion_tokens"))
+
+
+def output_request(agent: Any, tools: Optional[List[Dict]]) -> Dict[str, int]:
+    """The gen kwargs that ask for the output room the offered ``tools`` need (``Tool.output_tokens``).
+
+    A limit the caller set (``llm_params``) stands, so nothing is asked beside
+    it. The model's own limit is applied where the wish is mapped
+    (``BaseLLM.output_token_limit``).
+
+    Args:
+        agent: The agent about to call its model.
+        tools: The tool schemas the call sends.
+
+    Returns:
+        The kwargs to add to the call; empty when no offered tool asks for room.
+    """
+    needs = getattr(getattr(agent, "tool_executor", None), "output_tokens", None)
+    if not tools or not isinstance(needs, dict) or not needs:
+        return {}
+    if _caller_limits_output(agent):
+        return {}
+    wanted = max(needs.get(tool["function"]["name"], 0) for tool in tools)
+    return {OUTPUT_TOKENS_WANTED: wanted} if wanted else {}
+
+
+def _calls_started(agent: Any, calls: Iterable[Tuple[int, str]], started: Set[int]) -> Generator:
+    """Tell the client, once each, of the calls the model has begun to a tool that wants it (``Tool.announces_start``).
+
+    Args:
+        agent: The agent whose turn it is.
+        calls: The calls begun so far, as their place in the round and the name the model called.
+        started: The places told of already; the new ones are added.
+
+    Yields:
+        A ``tool_call_started`` event a call. It has nothing of the call's arguments.
+    """
+    announced = getattr(getattr(agent, "tool_executor", None), "announced_tools", None)
+    if not isinstance(announced, dict):
+        return
+    for position, name in calls:
+        if name in announced and position not in started:
+            started.add(position)
+            yield {"type": "tool_call_started", "data": {"tool_name": announced[name], "action_name": name}}
+
+
 def take_tool_images(executor: Any, message: Dict) -> Dict:
     """Move the images the last tool call queued onto its tool message.
 
@@ -969,13 +1165,15 @@ class LLMHandler(ABC):
         # limit, loop, content filter): every later call of the turn has no tools.
         self._tools_closed = False
         # Repeats answered with a stored result's ref while tools remained: ``(tool message, call, the whole
-        # result)``, cut when the tools close (``_cut_replayed_refs``): no call could read the ref then.
+        # result, action budget)``, cut when the tools close (``_cut_replayed_refs``): no call could read the ref then.
         self._replayed_refs: List[tuple] = []
         # Results of stable tools (``_STABLE_RESULT_TOOLS``) by call, as the model saw them.
         self._stable_results: Dict[str, Dict[str, Any]] = {}
         # Ids of the tool messages the last round added (withheld on a content refusal).
         self._round_tool_call_ids: frozenset = frozenset()
         self._content_filter_handled = False
+        # A call of this turn was cut off; a second one closes the tools.
+        self._call_cut_off = False
 
     @staticmethod
     def _start_search_budget(agent: Any) -> None:
@@ -2049,7 +2247,7 @@ class LLMHandler(ABC):
                     except (TypeError, ValueError):
                         covered = -1
                     persist_query_index = max(persist_query_index, min(covered, turn_index - 1))
-                conversation_from_msgs = self._build_conversation_from_messages(summarizable)
+                conversation_from_msgs = self._build_conversation_from_messages(without_pages(agent, summarizable))
                 if self._nothing_to_summarize(conversation_from_msgs):
                     logger.info(
                         "Mid-execution compression skipped: nothing but the current "
@@ -2083,6 +2281,8 @@ class LLMHandler(ABC):
                 # Stored only for a turn whose own row is saved: an edit can
                 # then drop the point, or refuse it once the row is gone.
                 persist_point=persist_point,
+                excluded_failed=getattr(agent, "excluded_failed", None),
+                history_snapshot=getattr(agent, "history_snapshot", None),
             )
 
             if not result.success:
@@ -2170,7 +2370,7 @@ class LLMHandler(ABC):
             from docsgpt.llm.llm_creator import LLMCreator
 
             summarizable, turn = self._split_current_turn(agent, messages)
-            conversation = self._build_conversation_from_messages(summarizable)
+            conversation = self._build_conversation_from_messages(without_pages(agent, summarizable))
             if not conversation:
                 logger.warning(
                     "Cannot perform in-memory compression: no user/assistant turns found"
@@ -2578,6 +2778,10 @@ class LLMHandler(ABC):
 
             activate_called(getattr(agent, "tool_executor", None), call.name)
 
+            if call.cut_off:
+                yield from self._refuse_cut_off_call(agent, tools_dict, call, updated_messages, _declare_call)
+                continue
+
             # ---- Pause check: approval / client-side execution ----
             llm_class = agent.llm.__class__.__name__
             pause_info = agent.tool_executor.check_pause(
@@ -2647,37 +2851,7 @@ class LLMHandler(ABC):
                     yield {"type": "tool_call", "data": dict(refused)}
                     continue
                 # Yield pause event so the client knows this tool is waiting
-                pause_data = {
-                    "tool_name": pause_info["tool_name"],
-                    "call_id": pause_info["call_id"],
-                    "action_name": pause_info.get("llm_name", pause_info["name"]),
-                    "arguments": pause_info["arguments"],
-                    "status": pause_info["pause_type"],
-                }
-                # Surface device_id for remote_device pauses so the approval UI
-                # can wire the sticky "don't ask again" button.
-                if pause_info.get("device_id"):
-                    pause_data["device_id"] = pause_info["device_id"]
-                # Link secrets approving this call fills in (the card says so).
-                if pause_info.get("secret_refs"):
-                    pause_data["secret_refs"] = pause_info["secret_refs"]
-                if pause_info.get("secret_ref_labels"):
-                    pause_data["secret_ref_labels"] = pause_info["secret_ref_labels"]
-                # What will be sent once fixed values replace the model's.
-                if pause_info.get("sent_arguments") is not None:
-                    pause_data["sent_arguments"] = pause_info["sent_arguments"]
-                # A connection-backed tool whose account needs signing in: the
-                # approval card becomes a Connect card.
-                if pause_info.get("connection_required"):
-                    pause_data["connection_required"] = pause_info["connection_required"]
-                # The service a connection-backed tool acts on, for the
-                # approval card's logo and name.
-                for key in ("connector_key", "connector_name", "access"):
-                    if pause_info.get(key):
-                        pause_data[key] = pause_info[key]
-                # Questions for the user (``ask_user``): the client draws them as cards.
-                if ask_user.is_awaiting_answer(pause_info):
-                    pause_data.update(ask_user.question_payload(pause_info))
+                pause_data = ask_user.pending_call_card(pause_info)
                 trace_unexecuted_tool_call(call, pause_data)
                 yield {"type": "tool_call", "data": pause_data}
                 pending_actions.append(pause_info)
@@ -2757,7 +2931,10 @@ class LLMHandler(ABC):
                     take_tool_images(agent.tool_executor, self.create_tool_message(resolved_call, tool_response))
                 )
                 if stable_key:
-                    self._keep_stable_result(stable_key, agent, call_id, tool_response, raw_response)
+                    self._keep_stable_result(
+                        stable_key, agent, call_id, tool_response, raw_response,
+                        max_tokens=_action_result_max_tokens(tools_dict, executor, call.name),
+                    )
             except Exception as e:
                 if is_budget_exhausted(e):
                     raise
@@ -2824,7 +3001,8 @@ class LLMHandler(ABC):
         return updated_messages, pending_actions if pending_actions else None
 
     def _keep_stable_result(
-        self, key: str, agent: Any, call_id: Optional[str], result: Any, raw: Any = None
+        self, key: str, agent: Any, call_id: Optional[str], result: Any, raw: Any = None,
+        *, max_tokens: Optional[int] = None,
     ) -> None:
         """Keep a stable tool's result, as the model saw it, for a repeat of the call this turn.
 
@@ -2839,6 +3017,7 @@ class LLMHandler(ABC):
             result: The result the model got (after ``bound_tool_result_for_llm``).
             raw: The result before that bounding; kept only when it was bounded, so a
                 repeat on a final round can be cut instead of replaying a stored ref.
+            max_tokens: The original action override, or None to use the global cap.
         """
         record = _call_record(getattr(agent, "tool_executor", None), call_id) or {}
         if record.get("status", "completed") != "completed" or _is_failed_result(result if raw is None else raw):
@@ -2849,6 +3028,7 @@ class LLMHandler(ABC):
         results[key] = {
             "result": result,
             "raw": raw if raw is not None and raw is not result else None,
+            "max_tokens": max_tokens,
             "call_id": call_id,
             "tool_name": record.get("tool_name"),
             "action_name": record.get("action_name"),
@@ -2894,6 +3074,51 @@ class LLMHandler(ABC):
         }
         trace_unexecuted_tool_call(call, data)
         yield {"type": "tool_call", "data": data}
+
+    def _cut_off_ends_turn(self, agent: Any, calls: List["ToolCall"]) -> bool:
+        """Mark the unfinished call of a round that was cut off; the turn's second one closes the tools.
+
+        Args:
+            agent: The agent running the turn.
+            calls: The round's calls; the unfinished one is changed in place.
+
+        Returns:
+            True when a call was cut off in a turn whose output the caller limits: nothing of the round runs,
+            and the answer ends there, as cut-off text does.
+        """
+        if not mark_cut_off_call(calls, agent.tools):
+            return False
+        if _caller_limits_output(agent):
+            return True
+        self._tools_closed = self._tools_closed or self._call_cut_off
+        self._call_cut_off = True
+        return False
+
+    def _refuse_cut_off_call(
+        self,
+        agent: Any,
+        tools_dict: Optional[Dict],
+        call: "ToolCall",
+        messages: List[Dict],
+        declare: Callable[[Dict[str, Any]], None],
+    ) -> Generator:
+        """Answer a cut-off call as failed, without running it.
+
+        Args:
+            agent: The agent running the turn.
+            tools_dict: The turn's tools.
+            call: The cut-off call.
+            messages: The round's messages; the tool message is appended.
+            declare: Adds the call to the round's assistant message.
+
+        Yields:
+            The call's ``tool_call`` event.
+        """
+        call.id = call.id or str(uuid.uuid4())
+        declare({"id": call.id, "type": "function", "function": {"name": call.name, "arguments": "{}"}})
+        result = _CUT_OFF_AGAIN_RESULT if self._tools_closed else CUT_OFF_RESULT
+        messages.append(self.create_tool_message(call, result))
+        yield {"type": "tool_call", "data": dict(record_cut_off_call(agent, tools_dict, call, result))}
 
     def _answer_repeated_call(
         self,
@@ -2945,14 +3170,14 @@ class LLMHandler(ABC):
         if final and raw is not None:
             # The first result went over the cap and may be a stored ref; no tool
             # can read one after this round, so the repeat gets it cut instead.
-            result = _bound_tool_response_for_llm(raw)
+            result = _bound_tool_response_for_llm(raw, max_tokens=earlier.get("max_tokens"))
         text = result if isinstance(result, str) else json.dumps(result, default=str)
         answered = ToolCall(id=call_id, name=call.name, arguments=call.arguments)
         message = self.create_tool_message(answered, f"{_DUPLICATE_CALL_NOTE}\n\n{text}")
         messages.append(message)
         if not final and raw is not None:
             # A later call of this round may still close the tools; this message's ref is cut then.
-            self.__dict__.setdefault("_replayed_refs", []).append((message, answered, raw))
+            self.__dict__.setdefault("_replayed_refs", []).append((message, answered, raw, earlier.get("max_tokens")))
         shown = earlier.get("shown")
         data = {
             "tool_name": earlier.get("tool_name") or "system",
@@ -2973,12 +3198,12 @@ class LLMHandler(ABC):
             messages: The messages the next, tool-less call sends; changed in place.
         """
         replayed = self.__dict__.pop("_replayed_refs", None) or []
-        for message, call, raw in replayed:
+        for message, call, raw, max_tokens in replayed:
             # The recorded message itself, by identity: a provider may reuse a call id across rounds.
             position = next((i for i, sent in enumerate(messages) if sent is message), None)
             if position is None:
                 continue
-            cut = _bound_tool_response_for_llm(raw)
+            cut = _bound_tool_response_for_llm(raw, max_tokens=max_tokens)
             text = cut if isinstance(cut, str) else json.dumps(cut, default=str)
             messages[position] = self.create_tool_message(call, f"{_DUPLICATE_CALL_NOTE}\n\n{text}")
 
@@ -3045,6 +3270,8 @@ class LLMHandler(ABC):
         while parsed.requires_tool_call:
             iteration += 1
             reasoning_for_round = parsed.reasoning_content or ""
+            if parsed.finish_reason == "length" and self._cut_off_ends_turn(agent, parsed.tool_calls):
+                break
             # Known before the tools run, so a round that ends the loop keeps its results whole.
             loop = loop_detector.record(parsed.tool_calls)
             # Past the cap the next call has no tools: a stored result could not be read.
@@ -3084,7 +3311,7 @@ class LLMHandler(ABC):
             # If tools need approval or client execution, pause the loop
             if pending_actions:
                 agent._pending_continuation = {
-                    "messages": messages,
+                    "messages": without_pages(agent, messages),
                     "pending_tool_calls": pending_actions,
                     "tools_dict": tools_dict,
                     "reasoning_content": reasoning_for_round,
@@ -3195,6 +3422,8 @@ class LLMHandler(ABC):
         tool_calls = {}
         reasoning_buffer = ""
         finish_reason = None
+        # The calls the client was told of, by their place in the round.
+        started: Set[int] = set()
         # Tracks whether any visible content reached the caller this
         # round. Distinct from ``buffer``/``finish_reason``: providers
         # emit content as bare strings (yielded straight through) and
@@ -3273,6 +3502,9 @@ class LLMHandler(ABC):
                 answered = shown = True
                 yield chunk
                 continue
+            if is_call_started(chunk):
+                yield from _calls_started(agent, [(chunk["position"], chunk["name"])], started)
+                continue
             parsed = self._parse_for_response(agent, chunk)
             if parsed.reasoning_content:
                 reasoning_buffer += parsed.reasoning_content
@@ -3280,6 +3512,8 @@ class LLMHandler(ABC):
             if parsed.tool_calls:
                 for call in parsed.tool_calls:
                     merge_tool_call(tool_calls, call)
+                begun = ((position, call.name) for position, call in enumerate(tool_calls.values()))
+                yield from _calls_started(agent, begun, started)
             if parsed.finish_reason == "tool_calls":
                 finish_reason = "tool_calls"
                 continue
@@ -3291,6 +3525,14 @@ class LLMHandler(ABC):
             if parsed.finish_reason == "stop" and finish_reason is None:
                 finish_reason = "stop"
 
+        round_calls = list(tool_calls.values())
+        # Some OpenAI-compatible servers end a stream without any finish reason.
+        no_reason = finish_reason is None and getattr(responder(agent.llm), "_last_finish_reason", None) is None
+        if round_calls and (no_reason or cut_off(agent.llm)):
+            # The round was cut off after or within its calls: the whole
+            # ones run, a half one is reported.
+            finish_reason = "length" if self._cut_off_ends_turn(agent, round_calls) else "tool_calls"
+
         if finish_reason != "tool_calls":
             # Silent-loss recovery: the stream ended cleanly (finish=stop
             # or plain exhaustion) but never yielded a visible answer,
@@ -3301,6 +3543,7 @@ class LLMHandler(ABC):
             )
             if (
                 not answered
+                and finish_reason != "length"  # the caller's limit ended the answer
                 and reasoning_buffer
                 and not _answer_recovered
                 and not structured_output
@@ -3334,6 +3577,7 @@ class LLMHandler(ABC):
                     "model": getattr(agent.llm, "model_id", None) or agent.model_id,
                     "messages": messages,
                     "tools": recovery_tools,
+                    **output_request(agent, recovery_tools),
                 }
                 # Forward the sampling params the primary got
                 # (temperature, max_tokens, top_p, …). ``response_format``
@@ -3359,7 +3603,6 @@ class LLMHandler(ABC):
                 )
             return
 
-        round_calls = list(tool_calls.values())
         loop = self._tool_loop.record(round_calls)
         self._final_tool_round = (
             _iteration + 1 >= max_iterations
@@ -3399,7 +3642,7 @@ class LLMHandler(ABC):
         # If tools need approval or client execution, pause the loop
         if pending_actions:
             agent._pending_continuation = {
-                "messages": messages,
+                "messages": without_pages(agent, messages),
                 "pending_tool_calls": pending_actions,
                 "tools_dict": tools_dict,
                 "reasoning_content": pause_reasoning,
@@ -3463,10 +3706,12 @@ class LLMHandler(ABC):
         from docsgpt.activity.flags import check_stream
 
         check_stream(getattr(getattr(agent, "tool_executor", None), "message_id", None))
+        tools = None if self._tools_closed else agent.tools
         response = agent.llm.gen_stream(
             model=getattr(agent.llm, "model_id", None) or agent.model_id,
             messages=messages,
-            tools=None if self._tools_closed else agent.tools,
+            tools=tools,
+            **output_request(agent, tools),
         )
         self.llm_calls.append(build_stack_data(agent.llm))
 

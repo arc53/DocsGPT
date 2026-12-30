@@ -577,6 +577,7 @@ class TestTeamUsage:
             {"agent_id": agent, "tokens": 80, "cost": 8.0, "requests": 1, "people": 1},
             {"agent_id": gone, "tokens": 6, "cost": 0.5, "requests": 2, "people": 1},
         ]
+        assert report["agents"] == 2
 
     def test_the_lists_are_capped(self, pg_conn):
         team = str(uuid.uuid4())
@@ -586,6 +587,18 @@ class TestTeamUsage:
         report = TokenUsageRepository(pg_conn).team_usage(team, START, END, limit=2)
 
         assert [p["user_id"] for p in report["by_person"]] == ["u2", "u1"]
+        assert report["totals"]["people"] == 3
+
+    def test_each_list_pages_from_its_own_offset_and_counts_every_row(self, pg_conn):
+        team = str(uuid.uuid4())
+        for n in range(3):
+            _use(pg_conn, user_id=f"u{n}", tokens=10 + n, team_id=team)
+
+        report = TokenUsageRepository(pg_conn).team_usage(team, START, END, limit=2, person_offset=2)
+
+        assert [p["user_id"] for p in report["by_person"]] == ["u0"]
+        assert report["totals"]["people"] == 3
+        assert report["by_agent"] == [] and report["agents"] == 0
 
     def test_a_malformed_team_id_reports_nothing(self, pg_conn):
         report = TokenUsageRepository(pg_conn).team_usage("not-a-team", START, END)

@@ -2,6 +2,7 @@
 #
 # Core runtime. Optional extras live in requirements-<extra>.txt:
 #   docling          DOC_PARSER_ENGINE=docling, docling OCR backend, read_document structured output
+#   oceanbase        VECTOR_STORE=oceanbase
 #   milvus           VECTOR_STORE=milvus
 #   elasticsearch    VECTOR_STORE=elasticsearch
 #   mongodb          VECTOR_STORE=mongodb, scripts/db/backfill.py
@@ -731,9 +732,9 @@ fast-ebook==0.2.0 \
     --hash=sha256:f9f118f11e2eb8ba079baba12143b6c7d601b440737a75546c548f060730592c \
     --hash=sha256:fd92e40193ee87db0c49ae639529be5ac6ef9432a07f40d9d9377511d85fc06f
     # via docsgpt
-fastembed==0.9.1 \
-    --hash=sha256:8b4b2881ea85a4d36e8f284466671437b3fed869c33cdc71d6f6c48ddff115c7 \
-    --hash=sha256:95042ac7f685bda6697861066d49f8b119fbde8b75ed5162bbb7e84e2dad0e1d
+fastembed==0.10.0 \
+    --hash=sha256:1822bb6e61bbce2acd26176450b537fef984a03260a5260c870c001aa2712987 \
+    --hash=sha256:441aac5bd639e9d2a3297890cdbbed883f38c2ec78e72491ebc89ec74f24af04
     # via docsgpt
 fastmcp==4.2.7 \
     --hash=sha256:551864d5ab78301a4d1c06260a1547c7d3460445af69f9ed0e881d8baad30aad \
@@ -1004,7 +1005,7 @@ h2==4.4.1 \
     --hash=sha256:0e25f1462b23c9cb82d9eb02e28bc706dac2a68cb457c6a0d74d63c8a2a5d0e6 \
     --hash=sha256:4e866ffb1a869ae14dd9b5e6beb5c24a13da0495ad72b65925ded182521c1516
     # via httpx
-hf-xet==1.8.2 ; platform_machine == 'AMD64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' \
+hf-xet==1.8.2 ; platform_machine == 'AMD64' or platform_machine == 'ARM64' or platform_machine == 'aarch64' or platform_machine == 'amd64' or platform_machine == 'arm64' or platform_machine == 'x86_64' \
     --hash=sha256:30366e18f5d4e44ebaf229371014cb49e40dc96797671ee409ec8f2d9ce58dc3 \
     --hash=sha256:314b8ad7f03acfa754cbe42f4e3776da9b5f5e53ee833a5de529ed098cceaaa2 \
     --hash=sha256:37ca99065226ae1795d51108603d3b7822e2f95b6e643aa10a10ab59d0704802 \
@@ -1134,7 +1135,6 @@ httpx==0.28.1 \
     #   daytona
     #   elevenlabs
     #   httpx-ws
-    #   huggingface-hub
     #   qdrant-client
 httpx-ws==0.10.0 \
     --hash=sha256:62ed6eb42acbfdad4b10cb0856f60d8bec0096b2c7c22c10b7814cb79d056d8c \
@@ -1148,15 +1148,16 @@ httpx2==2.18.1 \
     #   docsgpt
     #   fastmcp-slim
     #   google-genai
+    #   huggingface-hub
     #   mcp
     #   openai
 httpx2-jsfetch==1.0 ; sys_platform == 'emscripten' \
     --hash=sha256:70a0e3eabfef7cce5ad9c629f7d01ca05e418f586646f4ddf14782e4c1454c60 \
     --hash=sha256:cb916b707601e69a07721aabc8f3f6659be3a6893bc1ff5c6f9e02241df2da32
     # via httpx2
-huggingface-hub==1.33.0 \
-    --hash=sha256:04e434b06e100eddbce9a6e817d72693a7884b10a79bd67ab48080d5c07eb899 \
-    --hash=sha256:367be21a201db9523eddf8aeac7048f2602c1b308691c97640d5e72ed188007e
+huggingface-hub==2.8.0 \
+    --hash=sha256:4c14389247457225fa4f2eddbf59d39ec7fa5dcaec3d5d3aa641df19f443fa3e \
+    --hash=sha256:e70940e7dda7b2c49d5bfe521d380501322ba9b96c33745318ffd902793c5ad6
     # via
     #   docsgpt
     #   fastembed

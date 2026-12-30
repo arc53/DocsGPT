@@ -9,7 +9,7 @@ export type AgentCopyLists = {
   sourceIds: ReadonlySet<string>;
   folderIds: ReadonlySet<string>;
   toolIds: ReadonlySet<string>;
-  /** The models the step's Model list offers. */
+  /** The models a step can run, hidden ones included. */
   models: readonly Model[];
 };
 
@@ -79,7 +79,7 @@ export function isBlankAgentStep(config: Record<string, unknown>): boolean {
  * values for an AI Agent step: a copy, not a link. The prompt goes by
  * reference (its id, a preset by name); one the caller can't attach is left
  * off, so the step keeps its own. Sources, folders and tools the caller
- * can't pick here are left out and counted; a model the step doesn't offer
+ * can't pick here are left out and counted; a model the step can't run
  * leaves the step's model as it is.
  *
  * Args:

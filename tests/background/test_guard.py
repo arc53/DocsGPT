@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import json
 import threading
+import uuid
+from unittest.mock import Mock
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import Engine, text
 
 from docsgpt.agents.tool_executor import ToolExecutor
 from docsgpt.background import guard, jobs, sandbox_runner, wake
-from docsgpt.background.context import BackgroundContext
+from docsgpt.background.context import BackgroundContext, bind_turn
 from docsgpt.guardrails.config import GuardrailsConfig
 from docsgpt.guardrails.types import TOOL_RESULT_BLOCKED_NOTE
 from docsgpt.sandbox.base import DetachedState, ExecResult
@@ -109,6 +111,101 @@ def _agent(engine, guardrails, default_model_id=None):
             "u1", "a", "published", config={"guardrails": guardrails}, default_model_id=default_model_id
         )
     return str(row["id"])
+
+
+@pytest.fixture
+def policy_judge(monkeypatch: pytest.MonkeyPatch) -> Mock:
+    """Record the model and owner selected by an actual tool-result policy check."""
+    _floor(monkeypatch, {"check": "policy", "stage": "tool_result", "settings": {"policy": "Check the content."}})
+    monkeypatch.setattr(guard.settings, "GUARDRAILS_JUDGE_MODEL", None)
+    create = Mock()
+    create.return_value.gen.return_value = '{"violation":false}'
+    monkeypatch.setattr("docsgpt.llm.llm_creator.LLMCreator.create_llm", create)
+    return create
+
+
+@pytest.mark.parametrize("shared_agent", [False, True])
+def test_job_and_wake_resolve_the_model_as_the_workspace_or_agent_owner(
+    bg_db: Engine, policy_judge: Mock, shared_agent: bool,
+) -> None:
+    """A shared agent owns its model even when used in a different team's conversation."""
+    from docsgpt.storage.db.repositories.team_item_shares import TeamItemSharesRepository
+    from docsgpt.storage.db.repositories.teams import TeamsRepository
+    from docsgpt.workspaces.principal import principal_id
+
+    with bg_db.begin() as conn:
+        team = TeamsRepository(conn).create("Ops", "ops", "u1")
+        owner = principal_id(team["id"])
+        agent_id = None
+        if shared_agent:
+            sales = TeamsRepository(conn).create("Sales", "sales", "u2")
+            owner = principal_id(sales["id"])
+            agent = AgentsRepository(conn).create(owner, "shared", "published", default_model_id="new-default")
+            agent_id = str(agent["id"])
+            TeamItemSharesRepository(conn).share(sales["id"], team["id"], "agent", agent_id, "u2")
+        repo = ConversationsRepository(conn)
+        cid = str(repo.create("u1", "chat", team_id=team["id"], agent_id=agent_id)["id"])
+        model = str(uuid.uuid4())
+        mid = str(repo.append_message(cid, {"prompt": "p", "response": "r", "model_id": model})["id"])
+    job = _new_job(cid, mid, agent_id=agent_id)
+    guard.guard_job_texts(job, "result", "tail")
+    guard.guard_payload(user_id="u1", conversation_id=cid, source="monitor", payload={"text": "data"})
+    assert policy_judge.call_count == 3
+    for call in policy_judge.call_args_list:
+        assert call.kwargs["model_id"] == model
+        assert call.kwargs["model_user_id"] == owner
+        assert call.kwargs["decoded_token"] == {"sub": "u1"}
+
+
+def test_a_removed_member_cannot_send_results_to_the_team_model(bg_db: Engine, policy_judge: Mock) -> None:
+    """A job can finish after the caller loses access to its workspace."""
+    from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
+    from docsgpt.storage.db.repositories.teams import TeamsRepository
+
+    with bg_db.begin() as conn:
+        team_id = TeamsRepository(conn).create("Ops", "ops", "owner")["id"]
+        TeamMembersRepository(conn).add_member(team_id, "u1")
+        repo = ConversationsRepository(conn)
+        cid = str(repo.create("u1", "chat", team_id=team_id)["id"])
+        mid = str(repo.append_message(cid, {"prompt": "p", "response": "r", "model_id": "team-model"})["id"])
+    job = _new_job(cid, mid)
+    with bg_db.begin() as conn:
+        TeamMembersRepository(conn).remove_member(team_id, "u1")
+    guard.guard_job_texts(job, "result")
+    guard.guard_payload(user_id="u1", conversation_id=cid, source="monitor", payload={"text": "data"})
+    policy_judge.assert_not_called()
+
+
+def test_a_turn_with_no_message_keeps_its_model_on_the_job(
+    bg_db: Engine, conversation: tuple[str, str], policy_judge: Mock,
+) -> None:
+    """A poll-only resume may have no message, and a silent continuation discards its own."""
+    cid, _ = conversation
+    executor = ToolExecutor(user="u1")
+    executor.model_id = "turn-model"
+    context = bind_turn(executor, conversation_id=cid, message_id=None, decoded_token={"sub": "u1"}, api_route=True)
+    job, _ = jobs.create_job(context, tool_name="read_webpage", action_name="read", journal_key="k", arguments={})
+    jobs.finalize(job["id"], status="completed", result={"text": "result"}, deliver=False)
+    policy_judge.assert_called_once()
+    assert policy_judge.call_args.kwargs["model_id"] == "turn-model"
+
+
+@pytest.mark.parametrize("control_model", [None, "control-judge"])
+def test_explicit_judges_override_the_turn_model(
+    bg_db: Engine, policy_judge: Mock, monkeypatch: pytest.MonkeyPatch, control_model: str | None,
+) -> None:
+    """The policy's model wins over the instance judge, and both override the chat model."""
+    monkeypatch.setattr(guard.settings, "GUARDRAILS_JUDGE_MODEL", "instance-judge")
+    _floor(monkeypatch, {
+        "check": "policy", "stage": "tool_result", "settings": {"policy": "Check the content.", "model": control_model},
+    })
+    with bg_db.begin() as conn:
+        repo = ConversationsRepository(conn)
+        cid = str(repo.create("u1", "chat")["id"])
+        mid = str(repo.append_message(cid, {"prompt": "p", "response": "r", "model_id": "removed"})["id"])
+    guard.guard_job_texts(_new_job(cid, mid), "result")
+    guard.guard_payload(user_id="u1", conversation_id=cid, source="monitor", payload={"text": "data"})
+    assert [call.kwargs["model_id"] for call in policy_judge.call_args_list] == [control_model or "instance-judge"] * 2
 
 
 class TestJobResults:
@@ -447,12 +544,55 @@ class TestGuardHelpers:
         out = guard.guard_payload(user_id="u1", conversation_id="c", source="monitor", payload={"a": "b"})
         assert out == {"data": "[1]"}
 
-    def test_a_failing_lookup_lets_the_payload_through(self, monkeypatch):
+    def test_a_failing_lookup_withholds_the_payload(self, monkeypatch, caplog):
+        # A failed lookup cannot tell whether the agent has controls at all, so the data is not queued raw.
         def broken(cid):
             raise RuntimeError("db down")
 
         monkeypatch.setattr(guard, "conversation_agent", broken)
-        assert guard.guard_payload(user_id="u1", conversation_id="c", source="monitor", payload={"a": 1}) == {"a": 1}
+        monkeypatch.setattr(guard.time, "sleep", lambda s: None)
+        out = guard.guard_payload(user_id="u1", conversation_id="c", source="monitor", payload={"a": 1})
+        assert out == {"withheld": TOOL_RESULT_BLOCKED_NOTE}
+        assert "preparing the guardrail scan failed" in caplog.text
+
+    def test_guardrails_switched_off_pass_the_payload_without_a_lookup(self, monkeypatch):
+        reads = []
+
+        def broken(cid):
+            reads.append(cid)
+            raise RuntimeError("db down")
+
+        monkeypatch.setattr(guard.settings, "GUARDRAILS_ENABLED", False)
+        monkeypatch.setattr(guard, "conversation_agent", broken)
+        monkeypatch.setattr(guard.time, "sleep", lambda s: None)
+        out = guard.guard_payload(user_id="u1", conversation_id="c", source="monitor", payload={"a": 1})
+        assert out == {"a": 1}
+        assert reads == []
+
+    def test_a_failing_engine_build_withholds_the_payload(self, monkeypatch):
+        def broken(**kw):
+            raise RuntimeError("no config")
+
+        monkeypatch.setattr(guard, "conversation_agent", lambda cid: "a1")
+        monkeypatch.setattr(guard, "engine_for", broken)
+        out = guard.guard_payload(user_id="u1", conversation_id="c", source="monitor", payload={"a": 1})
+        assert out == {"withheld": TOOL_RESULT_BLOCKED_NOTE}
+
+    def test_a_conversation_lookup_hiccup_is_read_again(self, monkeypatch):
+        reads = []
+
+        def flaky(cid):
+            reads.append(cid)
+            if len(reads) == 1:
+                raise RuntimeError("db hiccup")
+            return None
+
+        monkeypatch.setattr(guard, "conversation_agent", flaky)
+        monkeypatch.setattr(guard, "engine_for", lambda **kw: None)
+        monkeypatch.setattr(guard.time, "sleep", lambda s: None)
+        out = guard.guard_payload(user_id="u1", conversation_id="c", source="monitor", payload={"a": 1})
+        assert out == {"a": 1}
+        assert reads == ["c", "c"]
 
     def test_an_empty_payload_is_not_scanned(self):
         assert guard.guard_payload(user_id="u1", conversation_id="c", source="monitor", payload=None) is None

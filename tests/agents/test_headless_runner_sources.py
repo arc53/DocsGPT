@@ -76,7 +76,7 @@ def _run(
          patch("docsgpt.core.model_utils.get_api_key_for_provider", return_value="k"), \
          patch("docsgpt.utils.calculate_doc_token_budget", return_value=1000), \
          patch("docsgpt.agents.headless_runner.QuotaService.check", return_value=None):
-        hr.run_agent_headless(config, QUERY, endpoint="webhook", **run_kwargs)
+        hr.run_agent_headless(config, QUERY, **{"endpoint": "webhook", **run_kwargs})
     seen["searches"] = [c.args[0] for c in retriever.search.call_args_list]
     return seen
 
@@ -247,3 +247,55 @@ class TestHeadlessSearchOutcome:
         assert seen["agent_kwargs"]["search_outcome"] is None
         # Having sources is not a search: the agent searches them itself.
         assert seen["agent_kwargs"]["sources_were_searched"] is False
+
+
+@pytest.mark.unit
+class TestHeadlessSearchModel:
+    """A run of an agent with a search model gets its passages the way a chat turn does."""
+
+    def _scouted(self, monkeypatch, agent_type, report, **run_kwargs):
+        scout = MagicMock(side_effect=[report])
+        monkeypatch.setattr("docsgpt.agents.headless_runner.scout_documents", scout)
+        monkeypatch.setattr("docsgpt.agents.headless_runner.search_model_of", lambda config: "fast")
+        seen = _run(monkeypatch, agent_type, [_source("s1"), _source("s2", "agentic_tool")], **run_kwargs)
+        return seen, scout
+
+    @pytest.mark.parametrize("agent_type", ["classic", "agentic"])
+    def test_every_source_is_searched_and_its_choice_is_given(self, monkeypatch, agent_type):
+        from docsgpt.agents.search_scout import ScoutReport
+
+        seen, scout = self._scouted(monkeypatch, agent_type, ScoutReport([{"text": "chosen"}], True))
+
+        assert _ids(seen["dispatchers"][0]["sources"]) == ["s1", "s2"]
+        assert seen["agent_kwargs"]["retrieved_docs"] == [{"text": "chosen"}]
+        assert seen["agent_kwargs"]["documents_scouted"] is True
+        config = scout.call_args.kwargs["search_config"]
+        assert _ids(config["sources"]) == ["s1", "s2"] and config["source_owner_id"] == "owner-1"
+        assert scout.call_args.kwargs["search_model"] == "fast"
+
+    def test_a_failed_search_model_leaves_the_prefetch(self, monkeypatch):
+        seen, _ = self._scouted(monkeypatch, "classic", None)
+        assert seen["agent_kwargs"]["retrieved_docs"] == [{"text": "chunk", "source": "s"}]
+        assert seen["agent_kwargs"]["documents_scouted"] is False
+
+    def test_a_source_it_reached_is_no_longer_reported_unsearched(self, monkeypatch):
+        from docsgpt.agents.search_scout import ScoutReport
+        from docsgpt.retriever.base import SearchOutcome
+
+        retriever = MagicMock(name="retriever", last_outcome=SearchOutcome.of(["s1", "s2"], ["s2"]))
+        retriever.search.return_value = [{"text": "chunk", "source_id": "s1"}]
+        report = ScoutReport([{"text": "chosen", "source_id": "s2"}], True)
+        seen, _ = self._scouted(monkeypatch, "classic", report, retriever=retriever)
+        assert seen["agent_kwargs"]["search_outcome"] == SearchOutcome(("s1", "s2"), ())
+
+    def test_a_run_that_must_stop_ends_there(self, monkeypatch):
+        class _Spent(Exception):
+            stops_run = True
+
+        with pytest.raises(_Spent):
+            self._scouted(monkeypatch, "classic", _Spent())
+
+    def test_a_research_agent_searches_by_itself(self, monkeypatch):
+        seen, scout = self._scouted(monkeypatch, "research", None)
+        scout.assert_not_called()
+        assert _ids(seen["dispatchers"][0]["sources"]) == ["s1"]

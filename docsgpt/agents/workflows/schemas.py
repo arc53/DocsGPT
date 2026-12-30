@@ -95,6 +95,7 @@ class RunCheckpoint(TypedDict, total=False):
         run_kind: The billing's run kind (``chat``, ``schedule``, ``published``), as ``quotas.payer.RUN_KINDS``.
         team_id: The workspace the run's spend belongs to (the billing's), or None for Personal.
         model_id: The model the run's agent ran on.
+        model_user_id: The account that resolved the run model, distinct from the owner of pinned step models.
         caller: The caller's rules for tools: ``{external_caller, public_link_caller, tool_allowlist}``.
         schedule_run_id: The ``schedule_runs`` row that started it, for a scheduled run.
         webhook_task_id: The webhook's Celery task id, for a webhook run.
@@ -124,6 +125,7 @@ class RunCheckpoint(TypedDict, total=False):
     run_kind: Optional[str]
     team_id: Optional[str]
     model_id: Optional[str]
+    model_user_id: Optional[str]
     caller: Dict[str, Any]
     schedule_run_id: Optional[str]
     webhook_task_id: Optional[str]
@@ -450,6 +452,17 @@ class WorkflowGraph(BaseModel):
     nodes: List[WorkflowNode] = Field(default_factory=list)
     edges: List[WorkflowEdge] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def _unique_ids(self) -> "WorkflowGraph":
+        """Keep embedded graphs as unambiguous as saved graphs before preflight or execution."""
+        for kind, items in (("node", self.nodes), ("edge", self.edges)):
+            seen: set[str] = set()
+            for item in items:
+                if item.id in seen:
+                    raise ValueError(f"Duplicate {kind} id: {item.id}")
+                seen.add(item.id)
+        return self
+
     def get_node_by_id(self, node_id: str) -> Optional[WorkflowNode]:
         for node in self.nodes:
             if node.id == node_id:
@@ -513,14 +526,29 @@ class WorkflowGraph(BaseModel):
         return count or None
 
 
-class LoopItemLog(BaseModel):
+class _ErrorDetailLog(BaseModel):
+    """A saved step or loop item that can carry its error's detail for the workflow's author.
+
+    ``error`` is what any reader of the run gets. ``error_detail`` is set only
+    when the step's prompt failed to render: the step, the prompt line and the
+    error, as the builder's Preview showed them. ``error_prompt_id`` names the
+    saved prompt the detail describes, when the step rendered one, so a reader
+    also needs that prompt's text to get the detail. Each is left out of the
+    saved JSON when there is none, so other steps keep their shape.
+    """
+
+    error: Optional[str] = None
+    error_detail: Optional[str] = Field(default=None, exclude_if=lambda value: value is None)
+    error_prompt_id: Optional[str] = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class LoopItemLog(_ErrorDetailLog):
     model_config = ConfigDict(extra="forbid")
     item_index: int
     status: ExecutionStatus
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
     duration_ms: Optional[int] = None
-    error: Optional[str] = None
     steps: List["NodeExecutionLog"] = Field(default_factory=list)
 
 
@@ -536,7 +564,7 @@ class NodeAttemptLog(BaseModel):
     reason: Optional[str] = None
 
 
-class NodeExecutionLog(BaseModel):
+class NodeExecutionLog(_ErrorDetailLog):
     model_config = ConfigDict(extra="forbid")
     node_id: str
     node_type: str
@@ -544,7 +572,6 @@ class NodeExecutionLog(BaseModel):
     started_at: datetime
     completed_at: Optional[datetime] = None
     duration_ms: Optional[int] = None
-    error: Optional[str] = None
     # The node's state DELTA (keys it added or changed), not the full state:
     # point-in-time state is the merge of deltas up to this step. Runs
     # persisted before the rename carry this as ``state_snapshot``.

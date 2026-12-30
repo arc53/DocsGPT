@@ -38,7 +38,11 @@ export default function AccountInsights() {
           ) : undefined
         }
         action={
-          <TimeFilterSelect value={timeFilter} onChange={setTimeFilter} />
+          <TimeFilterSelect
+            value={timeFilter}
+            onChange={setTimeFilter}
+            maxDays={insights.retentionDays}
+          />
         }
       />
       <ConversationInsights

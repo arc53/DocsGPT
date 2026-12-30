@@ -16,6 +16,8 @@ export type Capability = 'sync' | 'read' | 'write';
 export type ConnectorAuthKind =
   'oauth' | 'mcp_oauth' | 'api_key' | 'none' | 'mcp';
 
+export type McpTransport = 'auto' | 'http' | 'sse';
+
 /**
  * `paused`: a team's account the team can't use now (whoever connected it
  * left, lost the Admin role or was deactivated); `paused_for` says why.
@@ -209,6 +211,15 @@ export type ConnectionTool = {
   status: boolean;
   credential_mode: CredentialMode;
   actions: ConnectionToolAction[];
+  /** Only connection managers receive the settings needed for reconnect. */
+  mcp_config?: {
+    server_url?: string;
+    transport_type?: McpTransport;
+    auth_type?: string;
+    timeout?: number;
+    oauth_scopes?: string[];
+    api_key_header?: string;
+  };
 };
 
 export type ConnectionSource = {

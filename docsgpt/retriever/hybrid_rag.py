@@ -336,7 +336,9 @@ class HybridRetriever(ClassicRAG):
             if narrowed or not getattr(options, "catalogue", True):
                 continue
             try:
-                listing = catalogue_text(plan["id"], plan["question"], getattr(options, "name_pattern", None))
+                listing = catalogue_text(
+                    plan["id"], plan["question"], getattr(options, "name_pattern", None), links=self._connector_labels,
+                )
             except Exception:
                 logger.warning("File list of %s failed; leaving it out", plan["id"], exc_info=True)
                 continue

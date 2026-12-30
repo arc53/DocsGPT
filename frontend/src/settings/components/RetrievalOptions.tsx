@@ -22,10 +22,11 @@ import { ToggleGroup, ToggleGroupItem } from '../../components/ui/toggle-group';
 import type {
   ChunkingStrategy,
   GraphSeedStrategy,
+  RephraseWith,
   RetrievalExposure,
   SourceConfig,
 } from '../../models/misc';
-import { groupModels } from '../../models/modelGroups';
+import { groupModels, offeredModels } from '../../models/modelGroups';
 import type { Model } from '../../models/types';
 
 // Defaults mirror the backend SourceConfig
@@ -166,6 +167,8 @@ export type RetrievalOptionsValue = {
     chunks: number;
     score_threshold: number | null;
     rephrase_query: boolean;
+    // Kept while `rephrase_query` is off, so switching back restores it.
+    rephrase_with: RephraseWith;
     show_links: boolean;
     prescreen: {
       enabled: boolean;
@@ -213,6 +216,7 @@ export const DEFAULT_RETRIEVAL_OPTIONS: RetrievalOptionsValue = {
     chunks: 6,
     score_threshold: null,
     rephrase_query: true,
+    rephrase_with: 'model',
     show_links: true,
     prescreen: {
       enabled: false,
@@ -238,6 +242,39 @@ export const DEFAULT_RETRIEVAL_OPTIONS: RetrievalOptionsValue = {
     ocr: 'auto',
   },
 };
+
+/**
+ * How a follow-up question becomes a search, as the form shows it: rewritten
+ * by the chat's model, with the previous question added, or as typed. Stored
+ * as `rephrase_query` and `rephrase_with`.
+ */
+export type FollowUpSearch = RephraseWith | 'as_typed';
+
+const FOLLOW_UP_SEARCHES: FollowUpSearch[] = [
+  'model',
+  'previous_question',
+  'as_typed',
+];
+
+/** The `FollowUpSearch` a form's retrieval settings amount to. */
+export function followUpSearchOf({
+  rephrase_query,
+  rephrase_with,
+}: Pick<
+  RetrievalOptionsValue['retrieval'],
+  'rephrase_query' | 'rephrase_with'
+>): FollowUpSearch {
+  return rephrase_query ? rephrase_with : 'as_typed';
+}
+
+/** What a pick changes; `as_typed` leaves `rephrase_with` as it was. */
+export function followUpSearchPatch(
+  search: FollowUpSearch,
+): Partial<RetrievalOptionsValue['retrieval']> {
+  return search === 'as_typed'
+    ? { rephrase_query: false }
+    : { rephrase_query: true, rephrase_with: search };
+}
 
 /**
  * What OCR is on this deployment, for the "Read scanned pages and images"
@@ -286,9 +323,8 @@ const CHUNKING_STRATEGIES: ChunkingStrategy[] = [
 const CLASSIC_RETRIEVER = 'classic';
 const HYBRID_RETRIEVER = 'hybrid';
 const GRAPHRAG_RETRIEVER = 'graphrag';
-// Sentinel select value for "use the instance default model" (Select can't take
-// an empty/null item value); maps to extraction_model = null on change.
-const GRAPH_DEFAULT_MODEL = '__default__';
+// Select needs a nonempty value for an inherited model. Both settings store null.
+const INHERIT_MODEL = '__default__';
 
 /**
  * The vector store's capabilities (/api/config `vector_store`), or null/undefined
@@ -452,6 +488,10 @@ export function configToOptions(config?: SourceConfig): RetrievalOptionsValue {
       chunks: retrieval.chunks ?? d.retrieval.chunks,
       score_threshold: retrieval.score_threshold ?? d.retrieval.score_threshold,
       rephrase_query: retrieval.rephrase_query ?? d.retrieval.rephrase_query,
+      rephrase_with:
+        retrieval.rephrase_with === 'previous_question'
+          ? 'previous_question'
+          : d.retrieval.rephrase_with,
       show_links: retrieval.show_links ?? d.retrieval.show_links,
       prescreen: {
         enabled: prescreen != null,
@@ -519,6 +559,7 @@ export function optionsToConfig(value: RetrievalOptionsValue): SourceConfig {
       chunks: value.retrieval.chunks,
       score_threshold: value.retrieval.score_threshold,
       rephrase_query: value.retrieval.rephrase_query,
+      rephrase_with: value.retrieval.rephrase_with,
       show_links: value.retrieval.show_links,
       prescreen: ps.enabled
         ? {
@@ -599,7 +640,7 @@ type RetrievalOptionsProps = {
   // store can't run is left out with no reason line. Unknown (the default)
   // hides nothing.
   storeCapabilities?: StoreCapabilities;
-  // Models for the graph extraction-model picker, same shape as the agent form.
+  // Models for screening and graph extraction in the current workspace.
   availableModels?: Model[];
   // Shows only the knobs that change what a query retrieves, hiding the
   // ingest-time groups (chunking, graph extraction) and `exposure` (which picks
@@ -753,10 +794,15 @@ export default function RetrievalOptions({
   };
 
   // The catalog first, then the team's custom models, then the caller's own.
-  const modelOptions = useMemo(
-    () => groupModels(availableModels),
-    [availableModels],
-  );
+  // A hidden model is listed only where it is the saved one.
+  const modelItems = (saved: string | null) => {
+    const groups = groupModels(offeredModels(availableModels, [saved]));
+    return [...groups.builtin, ...groups.team, ...groups.user].map((model) => (
+      <SelectItem key={model.id} value={model.id}>
+        {model.display_name}
+      </SelectItem>
+    ));
+  };
 
   const tr = (key: string, opts?: Record<string, unknown>) =>
     t(`settings.sources.retrievalOptions.${key}`, opts ?? {});
@@ -764,6 +810,8 @@ export default function RetrievalOptions({
   const tag = (key: string) => (creating ? null : tr(key));
 
   const prescreen = value.retrieval.prescreen;
+  const missingScreeningModel =
+    !!prescreen.model && !availableModels.some((m) => m.id === prescreen.model);
   const reranker = value.retrieval.reranker;
   const relevanceOn = decision.relevance && reranker.mode !== 'off';
   const filtering = decision.relevance && reranker.mode === 'filter';
@@ -1005,6 +1053,43 @@ export default function RetrievalOptions({
       {/* LLM screening's inputs (kept as floating-label cards) */}
       {prescreen.enabled && (
         <div className="border-border ml-4 flex flex-col gap-4 rounded-lg border p-4">
+          {!creating && !retrievalOnly && (
+            <SettingRow
+              label={tr('prescreen.model')}
+              htmlFor="retrieval-prescreen-model"
+              alignStart
+            >
+              <Select
+                value={
+                  missingScreeningModel
+                    ? ''
+                    : (prescreen.model ?? INHERIT_MODEL)
+                }
+                disabled={disabled}
+                onValueChange={(id) =>
+                  setPrescreen({ model: id === INHERIT_MODEL ? null : id })
+                }
+              >
+                <SelectTrigger
+                  id="retrieval-prescreen-model"
+                  className="w-52"
+                  size="field"
+                >
+                  <SelectValue
+                    placeholder={t('agents.form.modelsPopup.unavailableLabel')}
+                  />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={INHERIT_MODEL}>
+                    {queryOnly
+                      ? tr('graph.defaultModel')
+                      : tr('prescreen.modelPlaceholder')}
+                  </SelectItem>
+                  {modelItems(prescreen.model)}
+                </SelectContent>
+              </Select>
+            </SettingRow>
+          )}
           <Input
             type="number"
             min={value.retrieval.chunks}
@@ -1106,20 +1191,39 @@ export default function RetrievalOptions({
           </SettingRow>
 
           {/* Rephrasing only fires when there is chat history to rephrase
-              against, and a test has none — so the switch would do nothing. */}
+              against, and a test has none, so the pick would do nothing. */}
           {!queryOnly && (
             <SettingRow
-              label={tr('retrieval.rephraseQuery')}
+              label={tr('retrieval.followUp')}
               htmlFor="retrieval-rephrase"
+              description={tr('retrieval.followUpHint')}
+              alignStart
+              stack
             >
-              <Switch
-                id="retrieval-rephrase"
-                checked={value.retrieval.rephrase_query}
+              <Select
+                value={followUpSearchOf(value.retrieval)}
                 disabled={disabled}
-                onCheckedChange={(checked) =>
-                  setRetrieval({ rephrase_query: checked })
+                onValueChange={(v) =>
+                  setRetrieval(followUpSearchPatch(v as FollowUpSearch))
                 }
-              />
+              >
+                <SelectTrigger
+                  id="retrieval-rephrase"
+                  // Grows to its value: the options run longer than the
+                  // group's other picks.
+                  className="w-full sm:w-auto sm:max-w-80 sm:min-w-52"
+                  size="field"
+                >
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent fit>
+                  {FOLLOW_UP_SEARCHES.map((search) => (
+                    <SelectItem key={search} value={search}>
+                      {tr(`retrieval.followUps.${search}`)}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
             </SettingRow>
           )}
 
@@ -1271,11 +1375,11 @@ export default function RetrievalOptions({
               alignStart
             >
               <Select
-                value={value.graph.extraction_model ?? GRAPH_DEFAULT_MODEL}
+                value={value.graph.extraction_model ?? INHERIT_MODEL}
                 disabled={disabled}
                 onValueChange={(v) =>
                   setGraph({
-                    extraction_model: v === GRAPH_DEFAULT_MODEL ? null : v,
+                    extraction_model: v === INHERIT_MODEL ? null : v,
                   })
                 }
               >
@@ -1287,24 +1391,10 @@ export default function RetrievalOptions({
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
-                  <SelectItem value={GRAPH_DEFAULT_MODEL}>
+                  <SelectItem value={INHERIT_MODEL}>
                     {tr('graph.defaultModel')}
                   </SelectItem>
-                  {modelOptions.builtin.map((m) => (
-                    <SelectItem key={`builtin-${m.id}`} value={m.id}>
-                      {m.display_name}
-                    </SelectItem>
-                  ))}
-                  {modelOptions.team.map((m) => (
-                    <SelectItem key={`team-${m.id}`} value={m.id}>
-                      {m.display_name}
-                    </SelectItem>
-                  ))}
-                  {modelOptions.user.map((m) => (
-                    <SelectItem key={`user-${m.id}`} value={m.id}>
-                      {m.display_name}
-                    </SelectItem>
-                  ))}
+                  {modelItems(value.graph.extraction_model)}
                 </SelectContent>
               </Select>
             </SettingRow>

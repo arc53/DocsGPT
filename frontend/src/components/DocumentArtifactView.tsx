@@ -8,7 +8,6 @@ import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
 import userService from '../api/services/userService';
-import { useDarkTheme } from '../hooks';
 import { selectToken } from '../preferences/preferenceSlice';
 import MarkdownPreview from './MarkdownPreview';
 import { renderMermaidDiagram } from './mermaidSecurity';
@@ -56,7 +55,6 @@ function FramePreview({
   source: string;
 }) {
   const { t } = useTranslation();
-  const [isDarkTheme] = useDarkTheme();
   const [rendered, setRendered] = useState<string | null>(null);
   const [renderError, setRenderError] = useState(false);
   const isMermaid = artifactKind.toLowerCase() === 'mermaid';
@@ -77,7 +75,8 @@ function FramePreview({
     renderMermaidDiagram({
       id: `artifact-mermaid-${Date.now()}`,
       code: source,
-      isDarkTheme,
+      // The preview document is white in both themes.
+      isDarkTheme: false,
       securityLevel: 'sandbox',
     })
       .then(({ svg }) => {
@@ -89,7 +88,7 @@ function FramePreview({
     return () => {
       cancelled = true;
     };
-  }, [isMermaid, source, isDarkTheme]);
+  }, [isMermaid, source]);
 
   if (renderError) {
     return (

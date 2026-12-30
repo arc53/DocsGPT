@@ -274,6 +274,7 @@ class TestDispatcherPrescreen:
         ):
             d = Dispatcher(
                 source={"question": "q", "active_docs": ["a"]},
+                model_id="m",
                 doc_token_limit=500000,
                 sources=[
                     {
@@ -672,6 +673,7 @@ class TestSearchQueryContext:
         d = Dispatcher(
             source={"question": "q", "active_docs": [s["id"] for s in sources]},
             chat_history=[{"prompt": "install docsgpt", "response": "..."}],
+            model_id="rephraser",
             sources=sources,
             stages=[self._recording(seen)],
         )
@@ -684,7 +686,7 @@ class TestSearchQueryContext:
         stores["a"] = _ranked_store(_corpus("a"))
         seen = []
         Dispatcher(
-            source={"question": "q", "active_docs": ["a"]}, stages=[self._recording(seen)]
+            source={"question": "q", "active_docs": ["a"]}, model_id="rephraser", stages=[self._recording(seen)]
         ).search("standalone question")
         assert seen == [{"query": "standalone question", "search_query": "standalone question"}]
 
@@ -706,13 +708,12 @@ class TestSearchQueryContext:
 
         _patch_llm_creator.gen = Mock(return_value="rephrased")
         for cls in (ClassicRAG, HybridRetriever, GraphRAGRetriever):
-            history = cls(source={"question": "raw", "active_docs": ["a"]}, chat_history=[{"prompt": "p"}])
+            source = {"question": "raw", "active_docs": ["a"]}
+            history = cls(source=source, chat_history=[{"prompt": "p"}], model_id="rephraser")
             assert history.search_query == "rephrased"
-            fresh = cls(source={"question": "raw", "active_docs": ["a"]}, chat_history=[])
+            fresh = cls(source=source, chat_history=[], model_id="rephraser")
             assert fresh.search_query == "raw"
-            deferred = cls(
-                source={"question": "raw", "active_docs": ["a"]}, chat_history=[{"prompt": "p"}], defer_rephrase=True
-            )
+            deferred = cls(source=source, chat_history=[{"prompt": "p"}], model_id="rephraser", defer_rephrase=True)
             assert deferred.search_query == "raw", "no source asked for the rephrase yet"
 
 
@@ -840,7 +841,7 @@ class TestPrescreenScope:
         ]
         screener = self._keep_all()
         with patch("docsgpt.retriever.stages.prescreen.LLMCreator.create_llm", return_value=screener):
-            d, out = _search(sources)
+            d, out = _search(sources, model_id="screening-model")
         assert [g["doc_ids"] for g in d._groups] == [["screened"], ["plain"]]
         assert sum(doc["source"] == "screened" for doc in out) == 1
         # The plain source's chunks survive the other source's max_keep of 1.
@@ -859,7 +860,8 @@ class TestPrescreenScope:
         ]
         screener = self._keep_all()
         with patch("docsgpt.retriever.stages.prescreen.LLMCreator.create_llm", return_value=screener):
-            d, out = _search(sources)
+            d, out = _search(sources, model_id="screening-model")
+        assert screener.gen.call_count == 2
         assert [g["doc_ids"] for g in d._groups] == [["one", "same"], ["two"]]
         assert [len(d._group_stages(g)) for g in d._groups] == [1, 1]
         assert sum(doc["source"] in ("one", "same") for doc in out) == 1
@@ -888,7 +890,8 @@ class TestPrescreenScope:
         with installed(fake), patch(
             "docsgpt.retriever.stages.prescreen.LLMCreator.create_llm", return_value=screener
         ):
-            d, out = _search(sources)
+            d, out = _search(sources, model_id="screening-model")
+        screener.gen.assert_called_once()
         assert [(g["doc_ids"], g["relevance"]["mode"]) for g in d._groups] == [
             (["screened"], "off"), (["scored"], "on"),
         ]
@@ -913,6 +916,43 @@ class TestPrescreenScope:
             ("classic", ["a", "b", "c", "stray"]), ("hybrid", ["h"]), ("graphrag", ["g"]),
         ]
         assert list(d._groups[0]["retrievals"]) == ["b"]
+
+    def test_screened_sources_are_judged_by_their_own_follow_up_query(self, _patch_llm_creator):
+        """A screen reads one query per group, so a source searched as typed is not judged by another's joined one."""
+        sources = [
+            {"id": key, "retrieval": RetrievalConfig(prescreen=prescreen, **follow_up)}
+            for key, prescreen, follow_up in (
+                ("typed", {}, {"rephrase_query": False}),
+                ("joined", {}, {"rephrase_with": "previous_question"}),
+                ("typed too", {}, {"rephrase_query": False, "rephrase_with": "previous_question"}),
+                ("plain typed", None, {"rephrase_query": False}),
+                ("plain joined", None, {"rephrase_with": "previous_question"}),
+            )
+        ]
+        d = Dispatcher(source={"question": "q", "active_docs": [s["id"] for s in sources]}, sources=sources)
+        assert [g["doc_ids"] for g in d._groups] == [
+            ["typed", "typed too"], ["joined"], ["plain typed", "plain joined"],
+        ]
+
+    def test_a_follow_up_setting_alone_is_an_override(self, _patch_llm_creator):
+        sources = [{"id": "a", "retrieval": RetrievalConfig(rephrase_with="previous_question")}]
+        d = Dispatcher(source={"question": "q", "active_docs": ["a"]}, sources=sources)
+        assert d._groups[0]["retrievals"]["a"].rephrase_with == "previous_question"
+
+    @pytest.mark.parametrize("key", ["classic", "hybrid", "graphrag"])
+    @pytest.mark.parametrize("follow_up, searched", [
+        ({"rephrase_with": "previous_question"}, "first q"), ({"rephrase_query": False}, "q"),
+    ])
+    def test_a_follow_up_without_a_rewrite_calls_no_model(self, _patch_llm_creator, key, follow_up, searched):
+        _patch_llm_creator.gen = Mock(return_value="rewritten")
+        d = Dispatcher(
+            source={"question": "q", "active_docs": ["a"]}, chat_history=[{"prompt": "first"}], model_id="m",
+            sources=[{"id": "a", "retrieval": RetrievalConfig(retriever=key, **follow_up)}],
+        )
+        retriever = d._build_group_retriever(d._groups[0], 1000)
+        retriever = getattr(retriever, "_classic", retriever)
+        assert retriever.question_for(d._groups[0]["configs"]["a"]).split() == searched.split()
+        _patch_llm_creator.gen.assert_not_called()
 
 
 @pytest.mark.unit

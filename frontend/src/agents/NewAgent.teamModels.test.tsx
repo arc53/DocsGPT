@@ -280,6 +280,18 @@ describe("NewAgent with a team's custom models", () => {
     expect(container.textContent).not.toContain(
       'agents.form.refusedModels.line',
     );
+    // Removing a refused primary doesn't promote the remaining backup,
+    // even when it happens to be the instance default.
+    expect(button('agents.form.buttons.save').disabled).toBe(true);
+    const defaultModel = button('agents.form.placeholders.selectDefaultModel');
+    await act(async () => {
+      defaultModel.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const option = document.querySelector<HTMLElement>('[role="option"]')!;
+    expect(option.textContent).toBe('GPT');
+    await act(async () => option.click());
     await act(async () => button('agents.form.buttons.save').click());
     const sent = fetchMock.mock.calls
       .filter(([url]) => String(url).includes('/api/update_agent'))

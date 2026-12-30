@@ -52,6 +52,9 @@ class SchedulerTool(Tool):
         self.user_id: Optional[str] = user_id
         self.agent_id: Optional[str] = cfg.get("agent_id")
         self.conversation_id: Optional[str] = cfg.get("conversation_id")
+        # An agent keeps its own model policy at fire time. A personal chat's task
+        # replays its history on the model of the turn that set it.
+        self.model_id: Optional[str] = None if self.agent_id else cfg.get("model_id")
         # The team an agentless chat runs in (set by the executor), else None.
         self.team_id: Optional[str] = cfg.get("team_id") or None
         # ``api`` when an API-key caller asked (set by the executor, never the
@@ -277,6 +280,7 @@ class SchedulerTool(Tool):
                     next_run_at=fire,
                     timezone=tz or "UTC",
                     tool_allowlist=allowlist,
+                    model_id=self.model_id,
                     origin_conversation_id=self.conversation_id,
                     created_via=self.created_via,
                 )

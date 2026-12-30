@@ -10,6 +10,8 @@ asserted as stored, not as mocked calls.
 from __future__ import annotations
 
 import uuid
+from pathlib import Path
+from typing import Any
 from unittest.mock import patch
 
 import pytest
@@ -619,3 +621,81 @@ class TestContentHashReuse:
 
         assert len(calls) == 1
         assert _fetch(info["attachment_id"])["content"] == "parsed text"
+
+
+@pytest.mark.usefixtures("wired_engine")
+class TestAttachmentOcrRepair:
+    """A native attachment remains usable while the worker's packs are repaired."""
+
+    @pytest.mark.parametrize("missing_all", [False, True])
+    def test_identical_image_is_read_again_after_repair_then_reused(
+        self, storage_dir: Path, monkeypatch: pytest.MonkeyPatch, missing_all: bool,
+    ) -> None:
+        """Exercise real storage, hashing, extraction, persistence and the inline fast path."""
+        import io
+        import subprocess
+
+        from PIL import Image
+
+        from docsgpt import worker
+        from docsgpt.api.v1 import attachments
+        from docsgpt.parser.file import ocr_parser
+        from docsgpt.parser.file.tesseract import LanguageSelection
+
+        buffer = io.BytesIO()
+        Image.new("RGB", (20, 20), "white").save(buffer, format="PNG")
+        payload = buffer.getvalue()
+        monkeypatch.setattr(worker.settings, "OCR_ATTACHMENTS_ENABLED", True)
+        monkeypatch.setattr(worker.settings, "OCR_ENGINE", "tesseract")
+        monkeypatch.setattr(worker.settings, "OCR_BACKEND", "native")
+        monkeypatch.setattr(worker.settings, "OCR_LANGS", "eng+chi_sim")
+        events = []
+        monkeypatch.setattr(worker, "publish_user_event", lambda user, kind, data, **kw: events.append((kind, data)))
+        warning = {"unavailable": ["eng", "chi_sim"] if missing_all else ["chi_sim"]}
+        selection = LanguageSelection(() if missing_all else ("eng",), warning)
+        monkeypatch.setattr(ocr_parser, "check_languages", lambda languages: selection)
+        original_run = subprocess.run
+
+        def run(cmd: list[str], *args: Any, **kwargs: Any) -> subprocess.CompletedProcess:
+            if cmd[0] != "tesseract":
+                return original_run(cmd, *args, **kwargs)
+            result = "text using " + cmd[cmd.index("-l") + 1]
+            return subprocess.CompletedProcess(cmd, 0, result.encode(), b"")
+
+        monkeypatch.setattr(subprocess, "run", run)
+        first = _file_info(storage_dir, "scan.png", payload)
+        result = _run_worker(first)
+        row = _fetch(first["attachment_id"])
+        assert (storage_dir / first["path"]).read_bytes() == payload
+        assert row["metadata"]["ocr_language_warning"] == result["metadata"]["ocr_language_warning"] == warning
+        assert row["metadata"]["extraction"]["partial"] is True
+        assert row["content"] == ("" if missing_all else "text using eng")
+        completed = [data for kind, data in events if kind == "attachment.completed"]
+        assert completed[-1]["ocr_language_warning"] == warning
+        assert completed[-1]["extraction_status"] == ("no_text" if missing_all else "ok")
+        if missing_all:
+            reason = row["metadata"]["extraction"]["reason"]
+            assert "scan.png" in reason and "chi_sim" in reason and "TESSERACT_LANGS" in reason
+            assert str(storage_dir) not in reason
+
+        selection = LanguageSelection(("eng", "chi_sim"), {})
+        second = _file_info(storage_dir, "repaired.png", payload)
+        _run_worker(second)
+        fixed = _fetch(second["attachment_id"])
+        assert fixed["content"] == "text using eng+chi_sim"
+        assert "ocr_language_warning" not in fixed["metadata"]
+        assert "reused_from" not in fixed["metadata"]
+        assert "ocr_language_warning" not in [data for kind, data in events if kind == "attachment.completed"][-1]
+        third = _file_info(storage_dir, "same.png", payload)
+        assert _run_worker(third)["metadata"]["reused_from"] == str(fixed["id"])
+
+        inline = attachments.InlineFile(
+            data=payload, filename="scan.png", content_hash=row["content_hash"], mime_type="image/png", kind="file",
+        )
+        latest = _fetch(third["attachment_id"])
+        assert attachments.ingest_inline_files([inline], "prov-user") == {row["content_hash"]: str(latest["id"])}
+        monkeypatch.setattr(worker.settings, "OCR_LANGS", "deu")
+        selection = LanguageSelection(("deu",), {})
+        fourth = _file_info(storage_dir, "new-language.png", payload)
+        _run_worker(fourth)
+        assert _fetch(fourth["attachment_id"])["content"] == "text using deu"
