@@ -637,6 +637,14 @@ def test_csv_rows_become_table_lines():
 
 
 @pytest.mark.unit
+def test_semicolon_csv_keeps_its_decimal_commas():
+    out = extract_document_lines(b'item;amount\n"Bolt, steel";12,50\nNut;4,25\n', "orders.csv")
+
+    assert out["lines"] == ["item | amount", "Bolt, steel | 12,50", "Nut | 4,25"]
+    assert out["tables"] == [{"first_line": 1, "last_line": 3, "header": ["item", "amount"]}]
+
+
+@pytest.mark.unit
 def test_markdown_tables_from_the_fallback_parser_become_rows(monkeypatch):
     markdown = "# Deck\n\n| Item | Qty |\n|---|---:|\n| Bolt | 10 |\n\nClosing"
     monkeypatch.setattr(document_lines, "_parse_with_configured_parser", lambda data, name, suffix: markdown)
