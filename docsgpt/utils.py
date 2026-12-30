@@ -708,7 +708,9 @@ def clean_text_for_tts(text: str) -> str:
     text = re.sub(r"\[([^\[\]]+)\]", r" \1 ", text)  ## [text]
     text = re.sub(r"[\[\]]", " ", text)  ## unmatched []
     text = re.sub(r"(\*\*|__)(.*?)\1", r"\2", text)  ## **bold** __bold__
-    text = re.sub(r"(\*|_)(.*?)\1", r"\2", text)  ## *italic* _italic_
+    text = re.sub(r"\*(.*?)\*", r"\1", text)  ## *italic*
+    # An underscore inside a word (snake_case, MAX_TOKENS) is not emphasis.
+    text = re.sub(r"(?<!\w)_(.*?)_(?!\w)", r"\1", text)  ## _italic_
     text = re.sub(r"^#{1,6}\s+", "", text, flags=re.MULTILINE)  ## # headers
     text = re.sub(r"^>\s+", "", text, flags=re.MULTILINE)  ## > blockquotes
     text = re.sub(r"^[ \t]*[-\*\+]\s+", "", text, flags=re.MULTILINE)  ## - * + lists

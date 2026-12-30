@@ -936,6 +936,11 @@ class TestCleanTextForTts:
         result = clean_text_for_tts("_italic text_")
         assert "italic text" in result
 
+    @pytest.mark.unit
+    def test_keeps_underscores_inside_words(self):
+        result = clean_text_for_tts("Set MAX_TOKENS in my_config_file, then _restart_ it.")
+        assert result == "Set MAX_TOKENS in my_config_file, then restart it."
+
 
 class TestLimitChatHistoryEdgeCases:
 
