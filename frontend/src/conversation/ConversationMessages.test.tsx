@@ -594,51 +594,98 @@ describe('ConversationMessages', () => {
 
   it('releases the streaming follow before jumping to a prompt', () => {
     scroller.scrolls.length = 0;
-    const register = vi.fn();
-    const render = (response: string) =>
+    const observers: { cb: ResizeObserverCallback; el?: Element }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        cb: ResizeObserverCallback;
+        el?: Element;
+        constructor(cb: ResizeObserverCallback) {
+          this.cb = cb;
+          observers.push(this);
+        }
+        observe(el: Element) {
+          this.el = el;
+        }
+        unobserve() {}
+        disconnect() {
+          this.el = undefined;
+        }
+      },
+    );
+    try {
+      const register = vi.fn();
+      const render = (response: string) =>
+        act(() => {
+          root.render(
+            <ConversationMessages
+              handleQuestion={() => undefined}
+              handleQuestionSubmission={() => undefined}
+              queries={[{ prompt: 'first', response }]}
+              status="loading"
+              registerPromptJump={register}
+            />,
+          );
+        });
+      render('partial');
+      const viewport = container.querySelector<HTMLElement>(
+        '[data-slot="message-scroller-viewport"]',
+      )!;
+      Object.defineProperty(viewport, 'scrollHeight', {
+        value: 1000,
+        configurable: true,
+      });
+      Object.defineProperty(viewport, 'clientHeight', { value: 500 });
+      viewport.scrollTop = 500;
+      const wheels: Event[] = [];
+      viewport.addEventListener('wheel', (event) => wheels.push(event));
+      const resize = () =>
+        act(() => {
+          for (const observer of observers.filter((o) => o.el === viewport))
+            observer.cb([], observer as unknown as ResizeObserver);
+        });
+
+      const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
+      act(() => jump(0));
+      expect(wheels).toHaveLength(1);
+      expect(scroller.scrolls).toHaveLength(1);
+      expect(scroller.scrolls[0][1]).toMatchObject({
+        align: 'start',
+        behavior: 'auto',
+      });
+
+      resize();
+      expect(scroller.scrolls).toHaveLength(2);
+      expect(scroller.scrolls[1][0]).toBe('q-0');
+      expect(scroller.scrolls[1][1]).toMatchObject({
+        align: 'start',
+        behavior: 'auto',
+      });
+
+      // A real user scroll still releases the hold.
       act(() => {
-        root.render(
-          <ConversationMessages
-            handleQuestion={() => undefined}
-            handleQuestionSubmission={() => undefined}
-            queries={[{ prompt: 'first', response }]}
-            status="loading"
-            registerPromptJump={register}
-          />,
+        viewport.dispatchEvent(
+          new WheelEvent('wheel', { deltaY: 40, bubbles: true }),
         );
       });
-    render('partial');
-    const viewport = container.querySelector<HTMLElement>(
-      '[data-slot="message-scroller-viewport"]',
-    )!;
-    Object.defineProperty(viewport, 'scrollHeight', {
-      value: 1000,
-      configurable: true,
-    });
-    Object.defineProperty(viewport, 'clientHeight', { value: 500 });
-    viewport.scrollTop = 500;
-    const wheels: Event[] = [];
-    viewport.addEventListener('wheel', (event) => wheels.push(event));
+      resize();
+      expect(scroller.scrolls).toHaveLength(2);
 
-    const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
-    act(() => jump(0));
-    expect(wheels).toHaveLength(1);
-    expect(scroller.scrolls).toHaveLength(1);
-    expect(scroller.scrolls[0][1]).toMatchObject({
-      align: 'start',
-      behavior: 'auto',
-    });
-
-    // The jumped-to prompt stays in view while the answer keeps growing.
-    act(() => {
-      viewport.scrollTop = 100;
-    });
-    Object.defineProperty(viewport, 'scrollHeight', {
-      value: 1400,
-      configurable: true,
-    });
-    render('partial answer that grew');
-    expect(viewport.scrollTop).toBe(100);
+      act(() => jump(0));
+      expect(scroller.scrolls).toHaveLength(3);
+      // The jumped-to prompt stays in view while the answer keeps growing.
+      act(() => {
+        viewport.scrollTop = 100;
+      });
+      Object.defineProperty(viewport, 'scrollHeight', {
+        value: 1400,
+        configurable: true,
+      });
+      render('partial answer that grew');
+      expect(viewport.scrollTop).toBe(100);
+    } finally {
+      vi.unstubAllGlobals();
+    }
   });
 
   it('keeps the jumped-to prompt at the top after the chat reflows', async () => {

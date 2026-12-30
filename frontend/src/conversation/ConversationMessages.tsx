@@ -198,8 +198,6 @@ function PromptJumpBridge({
   useEffect(() => {
     if (!register) return;
     register((index) => {
-      jumpedRef.current = index;
-      leftEndRef.current = false;
       const reduced =
         typeof window.matchMedia === 'function' &&
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
@@ -209,6 +207,8 @@ function PromptJumpBridge({
           .querySelector<HTMLElement>(MS_VIEWPORT_SELECTOR)
           ?.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
       }
+      jumpedRef.current = index;
+      leftEndRef.current = false;
       scrollToMessage(`q-${index}`, {
         align: 'start',
         behavior: reduced || streaming ? 'auto' : 'smooth',
