@@ -192,10 +192,14 @@ export default function Connectors() {
   const searched = useMemo(() => {
     const query = search.trim().toLowerCase();
     if (!query) return cards;
+    const nameQuery = query.replace(/\s+/g, '');
     return cards.filter((connector) =>
       [connector, ...partsOf(connector.key)].some(
         (c) =>
-          connectorName(t, c).toLowerCase().includes(query) ||
+          connectorName(t, c)
+            .toLowerCase()
+            .replace(/\s+/g, '')
+            .includes(nameQuery) ||
           connectorDescription(t, c).toLowerCase().includes(query),
       ),
     );
