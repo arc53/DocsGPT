@@ -177,10 +177,15 @@ function contentEndDistance(
 function PromptJumpBridge({
   register,
   turnCount,
+  streaming,
+  stickToBottomRef,
 }: {
   register?: (jump: PromptJump | null) => void;
   /** The chat's turn count: a new turn ends the previous jump's hold. */
   turnCount: number;
+  /** An answer is streaming, so the chat would otherwise follow its new text. */
+  streaming: boolean;
+  stickToBottomRef: { current: boolean };
 }) {
   const { scrollToMessage } = useMessageScroller();
   // The prompt the last jump landed on. A resize re-measures it, so a panel
@@ -198,13 +203,19 @@ function PromptJumpBridge({
       const reduced =
         typeof window.matchMedia === 'function' &&
         window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (streaming) {
+        stickToBottomRef.current = false;
+        document
+          .querySelector<HTMLElement>(MS_VIEWPORT_SELECTOR)
+          ?.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+      }
       scrollToMessage(`q-${index}`, {
         align: 'start',
-        behavior: reduced ? 'auto' : 'smooth',
+        behavior: reduced || streaming ? 'auto' : 'smooth',
       });
     });
     return () => register(null);
-  }, [register, scrollToMessage]);
+  }, [register, scrollToMessage, streaming, stickToBottomRef]);
 
   // A new turn starts a new follow of its own (and the question just sent
   // pins itself); holding the old target would pull the view back on the
@@ -818,6 +829,8 @@ export default function ConversationMessages({
       <PromptJumpBridge
         register={registerPromptJump}
         turnCount={queries.length}
+        streaming={status === 'loading'}
+        stickToBottomRef={stickToBottomRef}
       />
       <MessageScroller>
         <MessageScrollerViewport className="sm:pt-6 lg:pt-12">
