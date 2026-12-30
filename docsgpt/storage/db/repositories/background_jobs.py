@@ -538,15 +538,17 @@ class BackgroundJobsRepository:
         return [row_to_dict(r) for r in rows]
 
     def find_undelivered(self, *, older_than_seconds: int, limit: int = 100) -> list[dict]:
-        """Finished jobs that should have resumed their conversation but have not."""
+        """Finished jobs missing their final wake. A queued wake has its own recovery sweep."""
         rows = self._conn.execute(
             text(
                 "SELECT * FROM background_jobs WHERE status <> 'working' AND delivery_state = 'pending' "
                 "AND auto_resume AND conversation_id IS NOT NULL "
                 "AND finished_at < now() - make_interval(secs => :age) "
+                "AND NOT EXISTS (SELECT 1 FROM conversation_wakes w "
+                "                WHERE w.dedupe_key = 'job:' || background_jobs.id::text || :suffix) "
                 "ORDER BY finished_at ASC LIMIT :limit"
             ),
-            {"age": int(older_than_seconds), "limit": int(limit)},
+            {"age": int(older_than_seconds), "limit": int(limit), "suffix": ":final"},
         ).fetchall()
         return [row_to_dict(r) for r in rows]
 

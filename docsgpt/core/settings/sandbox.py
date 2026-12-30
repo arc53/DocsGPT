@@ -51,7 +51,8 @@ class SandboxSettings(SettingsGroup):
         ge=1,
         description=(
             "Longest wall-clock cap (s) the model may ask for on one run_code call, for long jobs such as video "
-            "renders or OCR of many pages; a larger request is clamped to it. Never below SANDBOX_EXEC_TIMEOUT. "
+            "renders or OCR of many pages, and the longest Timeout a workflow Code node may set; a larger request "
+            "is clamped to it. Never below SANDBOX_EXEC_TIMEOUT. "
             "On the Jupyter runner keep SANDBOX_KERNEL_IDLE_TIMEOUT above SANDBOX_MAX_TTL; a busy kernel is "
             "never culled."
         ),

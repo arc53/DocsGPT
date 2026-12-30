@@ -3,7 +3,7 @@
 import datetime
 import json
 import uuid
-from typing import Optional
+from typing import Any, Optional
 
 from flask import current_app, jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
@@ -13,7 +13,7 @@ from docsgpt.analytics.config import STORED_CONTEXT, AnalyticsConfigError
 from docsgpt.api import api
 from docsgpt.api.audit import record_event
 from docsgpt.api.pat.rules import filter_listing, mask_agent_key, may_see_agent_keys, missing_scope_response
-from docsgpt.guardrails.config import AgentConfig, GuardrailsConfig
+from docsgpt.guardrails.config import AgentConfig, GuardrailsConfig, search_model_of
 from docsgpt.api.user.base import (
     copy_agent_image_for_user,
     handle_image_upload,
@@ -81,9 +81,10 @@ from docsgpt.api.user.workflows.routes import (
     custom_model_refusal,
     graph_model_ids,
     parse_workflow_graph,
+    path_warnings,
     plan_graph_save,
     refused_custom_models,
-    stored_nodes as stored_workflow_nodes,
+    stored_graph,
     workflow_graph_errors,
     write_graph_save,
 )
@@ -214,6 +215,7 @@ AGENT_TYPE_SCHEMAS = {
             "key",
             "image",
             "workflow_id",
+            "default_model_id",
             "limited_token_mode",
             "token_limit",
             "limited_request_mode",
@@ -477,6 +479,23 @@ def _drops_controls(new, old) -> bool:
     return not _controls(old) <= _controls(new)
 
 
+def _config_object(raw: Any) -> Any:
+    """A request's ``config``, decoded when it came as JSON text.
+
+    Args:
+        raw: The ``config`` value from the request.
+
+    Returns:
+        Any: ``raw``, or what its JSON text holds; None when the text isn't JSON.
+    """
+    if not isinstance(raw, str):
+        return raw
+    try:
+        return json.loads(raw)
+    except ValueError:
+        return None
+
+
 def _custom_model_refusal(conn, owner_id: str, data: dict, graph: Optional[dict], user: str):
     """The 400 that refuses a save naming a custom model the agent's owner can't run with, or None.
 
@@ -487,7 +506,7 @@ def _custom_model_refusal(conn, owner_id: str, data: dict, graph: Optional[dict]
     Args:
         conn: Open database connection.
         owner_id: The agent's owner.
-        data: The request body (``default_model_id``, ``models``).
+        data: The request body (``default_model_id``, ``models``, ``config.search_model``).
         graph: The inline ``workflow_graph``, or None.
         user: The caller, for the log line.
 
@@ -501,6 +520,8 @@ def _custom_model_refusal(conn, owner_id: str, data: dict, graph: Optional[dict]
         model_ids.append(data["default_model_id"])
     if isinstance(data.get("models"), list):
         model_ids += [m for m in data["models"] if isinstance(m, str)]
+    if search_model := search_model_of(_config_object(data.get("config"))):
+        model_ids.append(search_model)
     if graph:
         model_ids += graph_model_ids(graph.get("nodes"))
     refusal = custom_model_refusal(conn, owner_id, model_ids)
@@ -2095,39 +2116,50 @@ class UpdateAgent(Resource):
                 # becomes a workflow agent, or switches workflow) validates that
                 # graph, which a draft save may have left unfinished. A draft
                 # that its key, a webhook or a schedule runs counts as running
-                # (``_runs_outside_builder``).
+                # (``_runs_outside_builder``). A graph that already runs may
+                # keep a path over the visit limit, stored before saves checked
+                # it, as long as the save leaves that path as it is.
+                saved_warnings: list = []
                 if final_agent_type == "workflow":
                     graph_errors: list = []
                     was_live = _runs_outside_builder(conn, existing_agent)
                     runs_live = final_status == "published" or was_live
+                    existing_workflow_id = existing_agent.get("workflow_id")
+                    final_workflow_id = update_fields.get("workflow_id", existing_workflow_id)
+                    # Publishing checks the stored graph too: a draft that
+                    # already ran may hold one from before such drafts
+                    # were checked in full.
+                    starts_running = runs_live and (
+                        not was_live
+                        or (final_status == "published" and existing_agent.get("status") != "published")
+                        or existing_agent.get("agent_type") != "workflow"
+                        or str(final_workflow_id or "") != str(existing_workflow_id or "")
+                    )
                     if inline_graph is not None:
                         # The graph lands in the agent's workflow, which an
                         # older agent may share and run (``_workflow_taken``).
                         live_graph = runs_live or _workflow_runs_elsewhere(
-                            conn, existing_agent.get("workflow_id"), pg_agent_id,
+                            conn, existing_workflow_id, pg_agent_id,
                         )
+                        if live_graph:
+                            # Every graph save takes this lock: an overlong path may only stay as it
+                            # is, not come back over a save that shortened it.
+                            lock_owner_items(conn, owner_id)
                         existing_workflow = (
-                            WorkflowsRepository(conn).get(str(existing_agent["workflow_id"]), owner_id)
-                            if existing_agent.get("workflow_id") else None
+                            WorkflowsRepository(conn).get(str(existing_workflow_id), owner_id)
+                            if existing_workflow_id else None
+                        )
+                        stored_nodes, stored_edges = (
+                            stored_graph(conn, existing_workflow) if existing_workflow else ([], [])
                         )
                         graph_errors = workflow_graph_errors(
                             inline_graph, draft=not live_graph, user_id=owner_id, editor_id=user,
-                            stored_nodes=stored_workflow_nodes(conn, existing_workflow),
+                            stored_nodes=stored_nodes, stored_edges=None if starts_running else stored_edges,
                         )
-                    elif runs_live:
-                        existing_workflow_id = existing_agent.get("workflow_id")
-                        final_workflow_id = update_fields.get("workflow_id", existing_workflow_id)
-                        # Publishing checks the stored graph too: a draft that
-                        # already ran may hold one from before such drafts
-                        # were checked in full.
-                        starts_running = (
-                            not was_live
-                            or (final_status == "published" and existing_agent.get("status") != "published")
-                            or existing_agent.get("agent_type") != "workflow"
-                            or str(final_workflow_id or "") != str(existing_workflow_id or "")
-                        )
-                        if starts_running:
-                            graph_errors = _stored_graph_errors(conn, final_workflow_id, owner_id)
+                        if live_graph and not graph_errors:
+                            saved_warnings = path_warnings(inline_graph)
+                    elif starts_running:
+                        graph_errors = _stored_graph_errors(conn, final_workflow_id, owner_id)
                     if graph_errors:
                         return _graph_validation_failed(graph_errors)
 
@@ -2441,6 +2473,8 @@ class UpdateAgent(Resource):
                 "workflow_id", existing_agent.get("workflow_id"),
             )
             response_data["workflow_id"] = str(final_workflow_id) if final_workflow_id else None
+            if saved_warnings:
+                response_data["warnings"] = saved_warnings
         # A freshly minted key is an access detail: returned only to a caller
         # who may manage it (the key is still stored either way).
         if newly_generated_key and ra.can("manage_access_details"):
@@ -3013,7 +3047,8 @@ class AdoptAgent(Resource):
                 # The copy runs on its owner's models: a custom model the save
                 # rule refuses (a person's on a team's copy, a team's on a
                 # personal or other team's copy) would fail every run, so it is dropped.
-                named = [create_kwargs.get("default_model_id")] + list(create_kwargs.get("models") or [])
+                search_model = search_model_of(create_kwargs.get("config"))
+                named = [create_kwargs.get("default_model_id"), search_model] + list(create_kwargs.get("models") or [])
                 refused = {str(m).lower() for m in refused_custom_models(conn, owner_id, named)}
                 if refused:
                     if str(create_kwargs.get("default_model_id") or "").lower() in refused:
@@ -3022,6 +3057,8 @@ class AdoptAgent(Resource):
                         create_kwargs["models"] = [
                             m for m in create_kwargs["models"] if str(m).lower() not in refused
                         ]
+                    if search_model and search_model.lower() in refused:
+                        create_kwargs["config"] = {**create_kwargs["config"], "search_model": None}
                 # The adopted agent starts from the admin's default guardrails,
                 # under any the template sets.
                 adopted_config = agent_defaults.seed(conn, create_kwargs.get("config"))

@@ -78,13 +78,18 @@ const isCount = (value: unknown): value is number =>
  *
  * @param offersKnowledge Whether Add to Knowledge is offered under the
  *   error; the overflow wording only points at it then.
+ * @param hasPart Whether a part of the answer is above the error, which then
+ *   can't say that nothing was written.
  */
 export function curatedErrorText(
   t: TFunction,
   message: string,
   code?: string,
   params?: ErrorParams,
-  { offersKnowledge = false }: { offersKnowledge?: boolean } = {},
+  {
+    offersKnowledge = false,
+    hasPart = false,
+  }: { offersKnowledge?: boolean; hasPart?: boolean } = {},
 ): string {
   switch (code) {
     case 'context_length_exceeded': {
@@ -100,14 +105,22 @@ export function curatedErrorText(
         ? t('conversation.errors.contextLengthKnowledge')
         : t('conversation.errors.contextLength');
     }
+    case 'model_unavailable':
+      return t('conversation.errors.modelUnavailable');
+    case 'model_limit':
+      return t('conversation.errors.modelLimit');
     case 'server_error':
       return t('conversation.errors.serverError');
     case 'client_disconnect':
-      return t('conversation.errors.clientDisconnect');
+      return hasPart
+        ? t('conversation.errors.clientDisconnectPart')
+        : t('conversation.errors.clientDisconnect');
     case 'time_limit':
       return t('conversation.errors.timeLimit');
     case 'stopped':
-      return t('conversation.errors.stopped');
+      return hasPart
+        ? t('conversation.errors.stoppedPart')
+        : t('conversation.errors.stopped');
     case 'no_answer':
       return t('conversation.errors.noAnswer');
     // An edit or retry that would delete a turn waiting for a person, or
@@ -116,6 +129,34 @@ export function curatedErrorText(
       return t('conversation.errors.requestOpen');
     case 'request_check_failed':
       return t('conversation.errors.requestCheckFailed');
+    // The chat the question continues is gone, or no longer the caller's.
+    case 'conversation_not_found':
+      return t('conversation.errors.conversationNotFound');
+    // The link was revoked or paused, or its key was reset, with its page
+    // open: a reload picks up a new key, or shows that the link is gone.
+    case 'share_link_not_found':
+      return t('conversation.errors.shareLinkNotFound');
+    case 'resume_model_unavailable':
+      return t('conversation.errors.resumeModelUnavailable');
+    case 'workflow_model_unavailable':
+      if (typeof params?.step !== 'string' || !params.step) return message;
+      if (
+        typeof params.loop === 'string' &&
+        isNumber(params.item) &&
+        isNumber(params.total)
+      ) {
+        return t('conversation.errors.workflowLoopModelUnavailable', {
+          step: params.step,
+          loop: params.loop,
+          item: params.item,
+          total: params.total,
+          interpolation: { escapeValue: false },
+        });
+      }
+      return t('conversation.errors.workflowModelUnavailable', {
+        step: params.step,
+        interpolation: { escapeValue: false },
+      });
     // The chat's agent lives in another workspace; the bubble offers the
     // switch when the caller is in that workspace.
     case 'workspace_mismatch':
@@ -137,6 +178,10 @@ export function curatedErrorText(
             i18next.language,
           )
         : message;
+    // The agent is gone or no longer lets the caller in (a link turned off
+    // or replaced).
+    case 'agent_unavailable':
+      return t('conversation.errors.agentUnavailable');
     // Someone else pays for this agent and can't: never their numbers.
     case 'agent_paused':
       return t('payer.notice.chat.agentPaused');

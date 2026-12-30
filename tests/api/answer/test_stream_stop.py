@@ -13,6 +13,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from docsgpt.storage.db.repositories.conversations import HeartbeatState, MessageUpdateOutcome
+from docsgpt.core.settings import settings
+from docsgpt.llm.llm_creator import LLMCreator, ModelNotAvailableError
 
 MESSAGE_ID = "11111111-1111-1111-1111-111111111111"
 CONVERSATION_ID = "22222222-2222-2222-2222-222222222222"
@@ -75,6 +77,7 @@ def _run(
     *,
     stop_after: float | None,
     visibility: str = "listed",
+    model_id: str | None = None,
     client_gone: threading.Event | None = None,
     continuation: dict | None = None,
     requested=None,
@@ -124,6 +127,7 @@ def _run(
                     decoded_token={"sub": "u"},
                     should_persist=True,
                     visibility=visibility,
+                    model_id=model_id,
                     _continuation=continuation,
                 )
             )
@@ -132,6 +136,28 @@ def _run(
 
 @pytest.mark.unit
 class TestStopFromActivity:
+    @pytest.mark.parametrize("stopped", [False, True])
+    def test_an_unavailable_title_model_keeps_the_completed_answer(
+        self, mock_mongo_db, flask_app, monkeypatch: pytest.MonkeyPatch, stopped: bool
+    ) -> None:
+        """An optional title must never fail a complete or deliberately stopped answer."""
+        monkeypatch.setattr(settings, "TITLE_MODEL_ID", "stale-title")
+        gen = _chatty() if stopped else _chatty(chunks=3, gap=0)
+        with patch.object(LLMCreator, "create_llm", side_effect=ModelNotAvailableError("stale-title")) as create:
+            service, frames, _, _ = _run(
+                flask_app, gen, stop_after=0.2 if stopped else None, model_id="selected-answer",
+            )
+        create.assert_called_once()
+        assert create.call_args.kwargs["model_id"] == "stale-title"
+        service.finalize_message.assert_called_once()
+        saved = service.finalize_message.call_args
+        assert saved.args[1].startswith("c0 ")
+        assert saved.kwargs["status"] == "complete"
+        assert saved.kwargs["model_id"] == "selected-answer"
+        assert saved.kwargs["title_inputs"] is None
+        assert not saved.kwargs["async_title_generation"]
+        assert _frame_type(frames[-1]) == "end"
+
     def test_a_stop_ends_the_stream_early_and_keeps_the_text(self, mock_mongo_db, flask_app):
         service, out, _, cleared = _run(flask_app, _chatty(), stop_after=0.2)
         answers = [line for line in out if '"type": "answer"' in line]

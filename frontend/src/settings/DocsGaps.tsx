@@ -104,7 +104,8 @@ type DocsGapsBody = {
   success?: boolean;
   enabled?: boolean;
   rows?: DocsGapRow[];
-  previous_labelled?: number;
+  /** Null once the period before is no longer kept: no change to show. */
+  previous_labelled?: number | null;
 };
 
 async function fetchDocsGaps(
@@ -573,7 +574,7 @@ export default function DocsGaps({
                 <DescriptionItem
                   label={t('settings.analytics.gaps.panel.previous')}
                 >
-                  {previousLabelled
+                  {previousLabelled && openRow.previous_expected !== null
                     ? formatEstimate(openRow.previous_expected)
                     : EMPTY_VALUE}
                 </DescriptionItem>
@@ -657,7 +658,7 @@ function GapChangeLabel({
   previousLabelled,
 }: {
   expected: number;
-  previous: number;
+  previous: number | null;
   previousLabelled: boolean;
 }) {
   const { t } = useTranslation();

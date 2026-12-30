@@ -303,7 +303,10 @@ class TokenUsageRepository:
         )
         return {row[0]: (int(row[1]), float(row[2])) for row in result.fetchall()}
 
-    def team_usage(self, team_id: str, start: datetime, end: datetime, *, limit: int = 200) -> dict[str, Any]:
+    def team_usage(
+        self, team_id: str, start: datetime, end: datetime, *, limit: int = 200, person_offset: int = 0,
+        agent_offset: int = 0,
+    ) -> dict[str, Any]:
         """Everything spent in a team workspace in ``[start, end)``, for its usage report.
 
         Only rows stamped with the team count: Personal rows and another
@@ -316,10 +319,13 @@ class TokenUsageRepository:
             start: Inclusive window start.
             end: Exclusive window end.
             limit: The most people and agents listed, by cost then tokens.
+            person_offset: People skipped before the list, in that order.
+            agent_offset: Agents skipped before the list, in that order.
 
         Returns:
             ``{"totals": {tokens, cost, people}, "split": {"chats": {tokens, cost}, "runs": {tokens, cost}},
-            "by_person": [{user_id, tokens, cost}], "by_agent": [{agent_id, tokens, cost, requests, people}]}``.
+            "by_person": [{user_id, tokens, cost}], "by_agent": [{agent_id, tokens, cost, requests, people}],
+            "agents": n}``. ``totals.people`` and ``agents`` count every row of each list, past ``limit``.
             Chats are the ``chat`` and ``drafter`` kinds; runs are every other kind and rows with none.
             ``requests`` counts an agent's distinct requests as the agent limit does.
         """
@@ -329,6 +335,7 @@ class TokenUsageRepository:
                 "split": {"chats": {"tokens": 0, "cost": 0.0}, "runs": {"tokens": 0, "cost": 0.0}},
                 "by_person": [],
                 "by_agent": [],
+                "agents": 0,
             }
         params = {
             "team_id": str(team_id),
@@ -337,6 +344,8 @@ class TokenUsageRepository:
             "rollup_sources": list(self.ROLLUP_SOURCES),
             "chat_kinds": list(_CHAT_KINDS),
             "limit": int(limit),
+            "person_offset": max(0, int(person_offset)),
+            "agent_offset": max(0, int(agent_offset)),
         }
         where = (
             "team_id = CAST(:team_id AS uuid) AND timestamp >= :start AND timestamp < :end "
@@ -351,7 +360,8 @@ class TokenUsageRepository:
                        COALESCE(SUM({tokens}) FILTER (WHERE {is_chat}), 0),
                        COALESCE(SUM(cost) FILTER (WHERE {is_chat}), 0),
                        COALESCE(SUM({tokens}) FILTER (WHERE run_kind IS NULL OR NOT {is_chat}), 0),
-                       COALESCE(SUM(cost) FILTER (WHERE run_kind IS NULL OR NOT {is_chat}), 0)
+                       COALESCE(SUM(cost) FILTER (WHERE run_kind IS NULL OR NOT {is_chat}), 0),
+                       COUNT(DISTINCT agent_id)
                 FROM token_usage WHERE {where}
                 """
             ),
@@ -362,7 +372,7 @@ class TokenUsageRepository:
                 f"""
                 SELECT user_id, COALESCE(SUM({tokens}), 0) AS tokens, COALESCE(SUM(cost), 0) AS cost
                 FROM token_usage WHERE {where} AND user_id IS NOT NULL
-                GROUP BY user_id ORDER BY cost DESC, tokens DESC, user_id LIMIT :limit
+                GROUP BY user_id ORDER BY cost DESC, tokens DESC, user_id LIMIT :limit OFFSET :person_offset
                 """
             ),
             params,
@@ -375,7 +385,7 @@ class TokenUsageRepository:
                        + COUNT(*) FILTER (WHERE source = 'agent_stream' AND request_id IS NULL) AS requests,
                        COUNT(DISTINCT user_id) AS people
                 FROM token_usage WHERE {where} AND agent_id IS NOT NULL
-                GROUP BY agent_id ORDER BY cost DESC, tokens DESC, agent_id LIMIT :limit
+                GROUP BY agent_id ORDER BY cost DESC, tokens DESC, agent_id LIMIT :limit OFFSET :agent_offset
                 """
             ),
             params,
@@ -392,6 +402,7 @@ class TokenUsageRepository:
                  "people": int(r[4])}
                 for r in agents
             ],
+            "agents": int(totals[7]),
         }
 
     def tokens_by_model(self, *, start: datetime) -> list[dict]:

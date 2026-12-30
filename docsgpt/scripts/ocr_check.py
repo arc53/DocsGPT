@@ -132,6 +132,12 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     snippet = " ".join((text or "").split())
     print(f"text      {snippet[:300] or '(nothing)'}")
     passed = bool(snippet) if args.file else sample_recognised(text)
+    if warning := getattr(engine, "language_warning", None):
+        from docsgpt.parser.file.tesseract import warning_text
+
+        print(f"error     {warning_text(warning)}")
+        print("OCR CHECK: FAIL")
+        return 1
     if not passed and not args.file:
         print(f"error     the sample says {' / '.join(SAMPLE_LINES)!r}; the engine did not read it")
     print("OCR CHECK: " + ("PASS" if passed else "FAIL"))

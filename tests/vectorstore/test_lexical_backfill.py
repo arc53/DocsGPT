@@ -10,6 +10,14 @@ from docsgpt.vectorstore import lexical_backfill
 pytestmark = pytest.mark.unit
 
 
+@pytest.fixture
+def no_counts():
+    """The task's count phase finds nothing: on a pgvector store it would read the database (a test that wants
+    counts patches them itself)."""
+    with patch("docsgpt.vectorstore.lexical_backfill.chunk_counts_for_sweep", return_value=None) as counts:
+        yield counts
+
+
 class _Store:
     def __init__(self, batches):
         self.batches = list(batches)
@@ -85,7 +93,7 @@ def test_the_beat_entry_and_its_queue():
     assert task_routes["docsgpt.api.user.tasks.index_lexical"] == {"queue": settings.INGEST_QUEUE}
 
 
-def test_the_task_builds_the_lookup_index_then_runs_the_sweep():
+def test_the_task_builds_the_lookup_index_then_runs_the_sweep(no_counts):
     from docsgpt.api.user import tasks
 
     calls = MagicMock()
@@ -98,7 +106,7 @@ def test_the_task_builds_the_lookup_index_then_runs_the_sweep():
     sweep.assert_called_once_with()
 
 
-def test_the_sweep_runs_even_when_the_lookup_index_build_fails():
+def test_the_sweep_runs_even_when_the_lookup_index_build_fails(no_counts):
     from docsgpt.api.user import tasks
 
     with patch.object(lexical_backfill, "store_has_index", return_value=True), patch(
@@ -110,7 +118,7 @@ def test_the_sweep_runs_even_when_the_lookup_index_build_fails():
     sweep.assert_called_once_with()
 
 
-def test_the_task_then_fills_the_side_tables_and_reconciles_the_source_indexes():
+def test_the_task_then_fills_the_side_tables_and_reconciles_the_source_indexes(no_counts):
     from docsgpt.api.user import tasks
 
     calls = MagicMock()
@@ -131,7 +139,7 @@ def test_the_task_then_fills_the_side_tables_and_reconciles_the_source_indexes()
     }
 
 
-def test_a_failed_phase_is_reported_and_the_next_one_still_runs():
+def test_a_failed_phase_is_reported_and_the_next_one_still_runs(no_counts):
     from docsgpt.api.user import tasks
 
     with patch("docsgpt.vectorstore.lexical_backfill.ensure_lookup_index", return_value="present"), \
@@ -283,7 +291,7 @@ def test_chunks_held_by_an_edit_end_the_visit_unfinished():
     assert report["indexed"] == 3 and report["locked"] and not report["done"]
 
 
-def test_a_failed_keyword_phase_is_reported_and_the_side_phases_still_run():
+def test_a_failed_keyword_phase_is_reported_and_the_side_phases_still_run(no_counts):
     from docsgpt.api.user import tasks
 
     with patch("docsgpt.vectorstore.lexical_backfill.ensure_lookup_index", return_value="present"), \
@@ -295,3 +303,50 @@ def test_a_failed_keyword_phase_is_reported_and_the_side_phases_still_run():
     assert report == {"sources": [], "error": "ConnectionError", "side_tables": {"sources": [], "pending": 0}}
     side.assert_called_once_with(chunk_counts=None)
     indexes.assert_called_once_with(chunk_counts=None)
+
+
+class TestOneSweepAtATime:
+    """A tick that starts while the last one still runs (a first fill of many sources) takes no second slot."""
+
+    def test_a_tick_that_finds_another_sweep_running_returns_at_once(self):
+        from docsgpt.api.user import tasks
+        from docsgpt.vectorstore.index_lock import SourceBusy
+
+        with patch("docsgpt.vectorstore.index_lock.lexical_sweep_lock",
+                   side_effect=SourceBusy("Another index-lexical sweep is running")), \
+                patch("docsgpt.vectorstore.lexical_backfill.ensure_lookup_index") as lookup, \
+                patch("docsgpt.vectorstore.lexical_backfill.chunk_counts_for_sweep") as counts, \
+                patch("docsgpt.vectorstore.lexical_backfill.index_pending_sources") as keyword, \
+                patch("docsgpt.vectorstore.lexical_backfill.backfill_side_tables") as side, \
+                patch("docsgpt.vectorstore.lexical_backfill.reconcile_vector_indexes") as vectors:
+            assert tasks.index_lexical.run() == {"skipped": "another sweep running"}
+        for phase in (lookup, counts, keyword, side, vectors):
+            phase.assert_not_called()
+
+    def test_the_phases_run_under_the_lock_and_it_is_released_after(self, no_counts):
+        from contextlib import contextmanager
+
+        from docsgpt.api.user import tasks
+
+        events = []
+
+        @contextmanager
+        def lock():
+            events.append("held")
+            try:
+                yield
+            finally:
+                events.append("released")
+
+        with patch("docsgpt.vectorstore.index_lock.lexical_sweep_lock", lock), \
+                patch("docsgpt.vectorstore.lexical_backfill.ensure_lookup_index",
+                      side_effect=lambda: events.append("lookup")), \
+                patch("docsgpt.vectorstore.lexical_backfill.index_pending_sources",
+                      side_effect=lambda: events.append("keyword") or {"sources": []}), \
+                patch("docsgpt.vectorstore.lexical_backfill.backfill_side_tables",
+                      side_effect=lambda **_: events.append("side") or {"sources": []}), \
+                patch("docsgpt.vectorstore.lexical_backfill.reconcile_vector_indexes",
+                      side_effect=lambda **_: events.append("vectors")):
+            report = tasks.index_lexical.run()
+        assert events == ["held", "lookup", "keyword", "side", "vectors", "released"]
+        assert report["side_tables"] == {"sources": []}

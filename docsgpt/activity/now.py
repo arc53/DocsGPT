@@ -19,13 +19,13 @@ from sqlalchemy.engine import Connection
 from docsgpt.activity.common import (
     approval_tools,
     as_datetime,
-    call_waits_for_user_sql,
     in_workspace_sql,
     owner_team_sql,
     query_rows,
     request_item,
     schedule_team_sql,
     starter_conversation_sql,
+    waiting_call_sql,
     workflow_run_team_sql,
     workspace_params,
 )
@@ -703,8 +703,8 @@ def _paused_turns(conn: Connection, user_id: str, kind: str, team_id: Optional[s
 
     An ``approval`` waits for the user to approve a tool call and lists the
     ``tools`` waiting; a ``question`` waits for answers to the assistant's
-    questions and has no ``tools``. A turn paused on both is in each list;
-    ``build_now`` keeps only its approval.
+    questions and has no ``tools``. Select one action per turn before applying
+    the per-kind limit, so mixed turns do not crowd other questions out.
 
     Args:
         conn: A read-only connection.
@@ -728,16 +728,12 @@ def _paused_turns(conn: Connection, user_id: str, kind: str, team_id: Optional[s
           AND p.status = 'pending'
           AND p.expires_at > now()
           AND {chat_in_workspace}
-          AND EXISTS (
-              SELECT 1 FROM json_array_elements(p.pending_tool_calls) e
-              WHERE e ->> 'pause_type' = :pause_type AND {call_waits}
-          )
+          AND ({waiting_call}) = :pause_type
         ORDER BY p.expires_at ASC
         LIMIT :limit
         """.format(
             chat_in_workspace=in_workspace_sql("c.team_id::text"),
-            # An outside caller's questions are the caller's (``notify_paused_turn``).
-            call_waits=call_waits_for_user_sql("p", "e"),
+            waiting_call=waiting_call_sql(),
         ),
         {"user_id": user_id, "pause_type": pause_type, "limit": PER_KIND_LIMIT, **workspace_params(team_id)},
     )
@@ -1100,7 +1096,7 @@ def build_now(
     running += _running_ingests(conn, owner, markers)
 
     approvals = _paused_turns(conn, user_id, "approval", team_id)
-    # One row per turn: a turn paused on an approval and questions shows as its approval.
+    # A chat may have paused again between the two queries. Keep only one row per chat.
     approval_chats = {item["conversation_id"] for item in approvals}
     questions = [
         item for item in _paused_turns(conn, user_id, "question", team_id)

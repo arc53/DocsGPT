@@ -15,13 +15,22 @@ const OG_IMAGE = {
   alt: 'DocsGPT documentation: quickstart, sources, agents, deploying and the API.',
 };
 
-// The same organization www.docsgpt.cloud describes in its JSON-LD.
+// The same organization and product www.docsgpt.cloud describes in its JSON-LD.
+// The ids are permanent and must match src/data/schema.ts in the website's
+// repository, or a crawler reads two companies and two products.
 const PUBLISHER = {
   '@type': 'Organization',
   '@id': 'https://www.docsgpt.cloud/#organization',
   name: 'Arc53',
   url: 'https://www.arc53.com/',
   logo: 'https://www.docsgpt.cloud/web-app-manifest-512x512.png',
+};
+
+const PRODUCT = {
+  '@type': 'SoftwareApplication',
+  '@id': 'https://www.docsgpt.cloud/#software',
+  name: 'DocsGPT',
+  url: 'https://www.docsgpt.cloud/',
 };
 
 const WEBSITE_ID = `${SITE_URL}/#website`;
@@ -50,15 +59,13 @@ export function lastUpdatedOf(frontMatter) {
 }
 
 /**
- * The timestamp the page's "Last updated" line shows for a date.
+ * A date as the page's "Last updated" line shows it, the same for every reader.
  *
- * Noon UTC, so the calendar day reads the same in every timezone from UTC-11 to UTC+11.
- *
- * @param {string | undefined} date YYYY-MM-DD.
- * @returns {number | undefined} Milliseconds since the epoch.
+ * @param {string} date YYYY-MM-DD.
+ * @returns {string} The date in words, for example "October 1, 2026".
  */
-export function timestampOf(date) {
-  return date ? Date.parse(`${date}T12:00:00Z`) : undefined;
+export function displayDate(date) {
+  return new Date(date).toLocaleDateString('en-US', { dateStyle: 'long', timeZone: 'UTC' });
 }
 
 /**
@@ -146,7 +153,7 @@ export function structuredData({ route, metadata, parents }) {
     image: `${SITE_URL}${OG_IMAGE.url}`,
     isPartOf: { '@type': 'WebSite', '@id': WEBSITE_ID, name: SITE_NAME, url: `${SITE_URL}/` },
     publisher: PUBLISHER,
-    about: { '@type': 'SoftwareApplication', name: 'DocsGPT', url: 'https://www.docsgpt.cloud/' },
+    about: PRODUCT,
     ...(modified ? { dateModified: modified } : {}),
   };
 

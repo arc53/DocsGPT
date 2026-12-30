@@ -88,6 +88,8 @@ import { readerIdFromToken } from '../utils/personLabel';
 import { agentUseCount } from '../utils/resourceUsage';
 import {
   canAddToolToOwn,
+  getToolDescription,
+  getToolDisplayName,
   isChatToolVisible,
   isSharedOAuthMcp,
   toolInChat,
@@ -307,7 +309,9 @@ export default function Tools() {
       id: tool.id,
       displayName: tool.customName || tool.displayName,
       server_url: config.server_url || '',
+      transport_type: config.transport_type,
       auth_type: config.auth_type || 'none',
+      api_key_header: config.api_key_header,
       timeout: config.timeout || 30,
       oauth_scopes: oauthScopes,
       has_encrypted_credentials: !!config.has_encrypted_credentials,
@@ -669,9 +673,7 @@ export default function Tools() {
   const matchesKind = (tool: UserToolType, key: ToolKindFilter) =>
     key === 'all' || toolKindOf(tool, connections, catalog) === key;
   const matchesSearch = (tool: UserToolType) =>
-    (tool.customName || tool.displayName)
-      .toLowerCase()
-      .includes(searchTerm.toLowerCase());
+    getToolDisplayName(tool).toLowerCase().includes(searchTerm.toLowerCase());
   const query = searchTerm.trim();
   // A search or a filter lists everything in reach, folders' contents too;
   // otherwise the level shows what is filed right here.
@@ -786,7 +788,7 @@ export default function Tools() {
     // keeps the description it came with. The account is on the tile's own
     // line, so the title drops the " · account" the server adds to tell
     // accounts apart in pickers.
-    const fullName = tool.customName || tool.displayName;
+    const fullName = getToolDisplayName(tool);
     const title =
       connection && fullName.startsWith(`${connection.name} · `)
         ? connection.name
@@ -794,7 +796,7 @@ export default function Tools() {
     const description =
       connector && connector.publisher !== 'custom'
         ? connectorDescription(t, connector)
-        : tool.description;
+        : getToolDescription(tool);
     const account = connection ? accountLine(t, connection) : null;
     // A team's account names who connected it; a tool on each person's own
     // account names none.
@@ -859,7 +861,7 @@ export default function Tools() {
               name={tool.name}
               title={t('settings.tools.toolIconTitle', {
                 interpolation: { escapeValue: false },
-                name: tool.displayName,
+                name: getToolDisplayName(tool),
               })}
               className="size-6 shrink-0"
             />
@@ -901,7 +903,7 @@ export default function Tools() {
                         }
                         aria-label={t('settings.tools.useInMyChatsAria', {
                           interpolation: { escapeValue: false },
-                          toolName: tool.customName || tool.displayName,
+                          toolName: fullName,
                         })}
                       />
                     </span>

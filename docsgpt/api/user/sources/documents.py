@@ -17,6 +17,7 @@ from docsgpt.api.user.sources.routes import sources_ns
 from docsgpt.api.user.utils import error_response
 from docsgpt.parser import incremental
 from docsgpt.parser.document_stamp import UPLOAD_TYPES
+from docsgpt.parser.file.tesseract import public_warning
 from docsgpt.parser.parse_record import describe_warnings
 from docsgpt.parser.upload_documents import recorded_original_paths, upload_original_paths
 from docsgpt.storage.db.document_identity import is_manual_chunk, is_stale, upload_key
@@ -67,6 +68,9 @@ def public_parse(parse: Any) -> Optional[Dict[str, Any]]:
         nested = _scalars(parse.get(name), fields)
         if nested:
             out[name] = nested
+    ocr = parse.get("ocr")
+    if isinstance(ocr, dict) and (warning := public_warning(ocr.get("language_warning"))):
+        out.setdefault("ocr", {})["language_warning"] = warning
     warnings = describe_warnings(parse.get("warnings"))
     if warnings:
         out["warnings"] = warnings

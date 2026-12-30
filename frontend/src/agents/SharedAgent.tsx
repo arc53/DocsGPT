@@ -13,11 +13,14 @@ import { EmptyState } from '@/components/ui/empty-state';
 import { LoadingState } from '@/components/ui/loading-state';
 import ArtifactsPanel from '../conversation/ArtifactsPanel';
 import { ChatCompanionContext } from '../conversation/chatCompanion';
+import { useConfirmSkip } from '../conversation/useConfirmSkip';
+import { useToolPauseExpiry } from '../conversation/useToolPauseExpiry';
 import ConversationMessages from '../conversation/ConversationMessages';
 import { Query } from '../conversation/conversationModels';
 import {
   addQuery,
   decideToolCall,
+  expireToolPause,
   fetchAnswer,
   resendQuery,
   resumeQuestion,
@@ -56,6 +59,7 @@ export default function SharedAgent() {
   const token = useSelector(selectToken);
   const queries = useSelector(selectQueries);
   const status = useSelector(selectStatus);
+  useToolPauseExpiry(queries, status, expireToolPause);
   const conversationId = useSelector(selectConversationId);
   const attachments = useSelector(selectAttachments);
   // A starter that must wait for pending attachments is parked here;
@@ -114,11 +118,15 @@ export default function SharedAgent() {
     }
   };
 
+  const { confirmSkip, dialog, editConfirmation, skipPauseExpiresAt } =
+    useConfirmSkip(queries, status === 'loading' || isLoading);
   const handleFetchAnswer = useCallback(
     ({ question, index }: { question: string; index?: number }) => {
-      fetchStream.current = dispatch(fetchAnswer({ question, indx: index }));
+      fetchStream.current = dispatch(
+        fetchAnswer({ question, indx: index, skipPauseExpiresAt }),
+      );
     },
-    [dispatch],
+    [dispatch, skipPauseExpiresAt],
   );
 
   const handleQuestion = useCallback(
@@ -171,6 +179,11 @@ export default function SharedAgent() {
   );
   // The latest turn waits on clarifying questions: the composer answers them.
   const waitingQuestion = pendingQuestionCall(queries);
+  // Text by itself answers a waiting question. Files start a new turn.
+  const confirmSend =
+    waitingQuestion && !toSendableAttachments(attachments).length
+      ? undefined
+      : confirmSkip;
 
   const handleQuestionSubmission = (
     question?: string,
@@ -195,12 +208,11 @@ export default function SharedAgent() {
         // What is typed answers the questions; it resumes the paused turn
         // instead of starting a new one.
         handleQuestionAction(target.callId, { answer: currentInput });
-      } else if (lastQueryReturnedErr && queries.length > 0) {
-        const lastQueryIndex = queries.length - 1;
+      } else if (target.kind === 'retry') {
         handleQuestion({
           question: currentInput,
           isRetry: true,
-          index: lastQueryIndex,
+          index: target.index,
         });
       } else {
         handleQuestion({
@@ -267,6 +279,7 @@ export default function SharedAgent() {
   if (!inAgentWorkspace) return <LoadingState fill="parent" />;
   return (
     <div className="relative h-full w-full">
+      {dialog}
       <div className="absolute top-5 left-4 hidden items-center gap-3 sm:flex">
         <Avatar
           src={sharedAgent.image}
@@ -283,8 +296,9 @@ export default function SharedAgent() {
         <div className="flex w-full flex-col items-center overflow-y-auto">
           <ChatCompanionContext.Provider value={artifactCompanion}>
             <ConversationMessages
-              handleQuestion={handleQuestion}
+              handleQuestion={(args) => confirmSkip(() => handleQuestion(args))}
               handleQuestionSubmission={handleQuestionSubmission}
+              editConfirmation={editConfirmation}
               queries={queries}
               status={status}
               showHeroOnEmpty={false}
@@ -303,6 +317,7 @@ export default function SharedAgent() {
         <div className="flex w-[95%] max-w-290 flex-col items-center pb-2 md:w-10/12 lg:w-9/12 xl:w-8/12 2xl:w-7/12">
           <div className="w-full px-2">
             <MessageInput
+              confirmSend={confirmSend}
               onSubmit={(text) => handleQuestionSubmission(text)}
               queuedQuestion={queuedQuestion}
               onQueuedQuestionConsumed={() => setQueuedQuestion(null)}

@@ -93,7 +93,7 @@ class ConversationWakesRepository:
         return row_to_dict(row) if row is not None else None
 
     def claim_batch(self, conversation_id: str, *, limit: int = 8) -> List[dict]:
-        """Claim up to ``limit`` pending wakes of a conversation, oldest first."""
+        """Claim pending wakes oldest first, unless the chat paused since the worker checked."""
         rows = self._conn.execute(
             text(
                 """
@@ -101,6 +101,9 @@ class ConversationWakesRepository:
                 WHERE id IN (
                     SELECT id FROM conversation_wakes
                     WHERE conversation_id = CAST(:conversation_id AS uuid) AND status = 'pending'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM pending_tool_state WHERE conversation_id = CAST(:conversation_id AS uuid)
+                      )
                     ORDER BY created_at ASC
                     LIMIT :limit
                     FOR UPDATE SKIP LOCKED
@@ -199,12 +202,24 @@ class ConversationWakesRepository:
         )
         return result.rowcount or 0
 
+    def has_pending(self, conversation_id: str) -> bool:
+        """Whether the conversation has queued events waiting to be claimed."""
+        return self._conn.scalar(
+            text(
+                "SELECT 1 FROM conversation_wakes WHERE conversation_id = CAST(:cid AS uuid) "
+                "AND status = 'pending' LIMIT 1"
+            ),
+            {"cid": str(conversation_id)},
+        ) is not None
+
     def pending_conversations(self, *, older_than_seconds: int, limit: int = 100) -> List[Tuple[str, str]]:
-        """Conversations with a wake left pending longer than ``older_than_seconds``."""
+        """Unpaused conversations with an old pending wake, skipping pauses before applying the limit."""
         rows = self._conn.execute(
             text(
                 "SELECT conversation_id, user_id, min(created_at) AS oldest FROM conversation_wakes "
                 "WHERE status = 'pending' AND created_at < now() - make_interval(secs => :age) "
+                "AND NOT EXISTS (SELECT 1 FROM pending_tool_state p "
+                "                WHERE p.conversation_id = conversation_wakes.conversation_id) "
                 "GROUP BY conversation_id, user_id ORDER BY oldest ASC LIMIT :limit"
             ),
             {"age": int(older_than_seconds), "limit": int(limit)},

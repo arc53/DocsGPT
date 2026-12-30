@@ -99,7 +99,7 @@ _ENABLED_TOOLS = "enabled"
 def tool_variables(content: str) -> set[ToolUsage]:
     """The ``{{ tools... }}`` usages in a prompt as ``(tool, action)`` pairs (empty when it doesn't parse).
 
-    A usage without an action (``{{ tools.memory }}``) runs every action of the tool; its action is None.
+    A usage without an action (``{{ tools.memory }}``) runs every read-only action of the tool; its action is None.
     ``tools.enabled`` (the names of the tools attached this turn) runs no tool and isn't one.
     """
     from docsgpt.templates.template_engine import TemplateEngine

@@ -216,18 +216,20 @@ class TestUpgradesAndFailures:
     @pytest.mark.parametrize("found", [
         ("documents_side_rows_v1", 21, True, "O", ["embedding", "metadata"]),  # no source_id
         ("documents_side_rows_v1", 17, True, "O", ["embedding", "metadata", "source_id"]),
+        # Another function, or a WHEN condition (``tgqual``): the query's third column is false for either.
         ("documents_side_rows_v1", 21, False, "O", ["embedding", "metadata", "source_id"]),
     ])
     def test_a_trigger_made_otherwise_is_made_again(self, found):
+        """Its catalog row read with its function and condition: ``tgfoid = ... AND tgqual IS NULL``."""
         cursor = _state(layout=True, dense=True, missing_indexes=(), prosrc=_functions(), ready=True, meta=True,
                         triggers=(_TRIGGERS[0], found))
         assert pgvector_module.ensure_side_schema(cursor) is True
+        assert any("t.tgfoid = to_regprocedure(CASE t.tgname WHEN %s THEN %s ELSE %s END) AND t.tgqual IS NULL"
+                   in sql for sql in cursor.executed)
         written = [sql for sql in cursor.executed if sql.split()[0] in ("CREATE", "DROP")]
-        assert written == [
-            'DROP TRIGGER "documents_side_rows_v1" ON "public"."documents";',
-            'CREATE TRIGGER "documents_side_rows_v1" AFTER INSERT OR UPDATE OF source_id, metadata, embedding ON '
-            '"public"."documents" FOR EACH ROW EXECUTE FUNCTION "public"."documents_side_rows_v1"();',
-        ]
+        create = ('CREATE TRIGGER "documents_side_rows_v1" AFTER INSERT OR UPDATE OF source_id, metadata, embedding '
+                  'ON "public"."documents" FOR EACH ROW EXECUTE FUNCTION "public"."documents_side_rows_v1"();')
+        assert written == ['DROP TRIGGER "documents_side_rows_v1" ON "public"."documents";', create]
 
     @pytest.mark.parametrize("enabled, enabled_again", [("D", True), ("R", True), ("A", True), ("O", False)])
     def test_a_trigger_off_for_ordinary_writers_is_enabled_again(self, enabled, enabled_again):

@@ -30,6 +30,10 @@ SIDE_ROWS_PER_TICK = 100_000
 #: Most chunk ids the side tables' check goes through a tick, across sources: a source's pass goes through its ids
 #: once, in windows, and goes on at the next tick where it stopped.
 SIDE_CHECKS_PER_TICK = 2_000_000
+#: Most seconds the side-table phase runs a tick: well under the 900 s beat interval (``LEXICAL_TICK_SECONDS``), so
+#: a first fill of many sources holds an ingest slot for part of each tick, never into the next. A source's pass
+#: stops between slices and goes on from its recorded place at the next tick.
+SIDE_SECONDS_PER_TICK = 480
 
 #: The store capability this needs.
 LEXICAL_INDEX = "lexical_index"
@@ -37,9 +41,12 @@ LEXICAL_INDEX = "lexical_index"
 #: How long a source whose visit failed waits behind the others, in seconds.
 FAILED_BACKOFF_SECONDS = 6 * 3600
 _FAILED_KEY = "docsgpt:lexical:failed:"
+#: The same for the side tables' pass: a source whose pass failed or met a held row goes behind the others, so a
+#: few blocked sources can't spend every tick's time budget ahead of the healthy ones.
+_SIDE_FAILED_KEY = "docsgpt:lexical:side_failed:"
 
 
-def _failed_recently(source_ids) -> set:
+def _failed_recently(source_ids, prefix: str = _FAILED_KEY) -> set:
     """The sources whose last visit failed within ``FAILED_BACKOFF_SECONDS`` (none without Redis)."""
     try:
         from docsgpt.cache import get_redis_instance
@@ -47,22 +54,34 @@ def _failed_recently(source_ids) -> set:
         client = get_redis_instance()
         if client is None or not source_ids:
             return set()
-        values = client.mget([_FAILED_KEY + source_id for source_id in source_ids])
+        values = client.mget([prefix + source_id for source_id in source_ids])
     except Exception:
         return set()
     return {source_id for source_id, value in zip(source_ids, values) if value}
 
 
-def _mark_failed(source_id: str) -> None:
+def _mark_failed(source_id: str, prefix: str = _FAILED_KEY) -> None:
     """Remember for ``FAILED_BACKOFF_SECONDS`` that a source's visit failed; a Redis failure is ignored."""
     try:
         from docsgpt.cache import get_redis_instance
 
         client = get_redis_instance()
         if client is not None:
-            client.set(_FAILED_KEY + source_id, "1", ex=FAILED_BACKOFF_SECONDS)
+            client.set(prefix + source_id, "1", ex=FAILED_BACKOFF_SECONDS)
     except Exception:
-        logger.debug("could not record the failed keyword index visit of %s", source_id, exc_info=True)
+        logger.debug("could not record the failed visit of %s", source_id, exc_info=True)
+
+
+def _clear_failed(source_id: str, prefix: str) -> None:
+    """Forget a source's failed visit once one goes through cleanly; a Redis failure is ignored."""
+    try:
+        from docsgpt.cache import get_redis_instance
+
+        client = get_redis_instance()
+        if client is not None:
+            client.delete(prefix + source_id)
+    except Exception:
+        logger.debug("could not clear the failed visit of %s", source_id, exc_info=True)
 
 
 def store_has_index() -> bool:
@@ -193,6 +212,7 @@ def backfill_side_tables(
     row_budget: int = SIDE_ROWS_PER_TICK,
     chunk_counts: Optional[Dict[str, int]] = None,
     check_budget: int = SIDE_CHECKS_PER_TICK,
+    time_budget: Optional[float] = SIDE_SECONDS_PER_TICK,
 ) -> Optional[Dict[str, Any]]:
     """Check the side rows of the sources not marked ready, write those missing or wrong, smallest source first.
 
@@ -208,15 +228,21 @@ def backfill_side_tables(
         row_budget: Most rows written across sources.
         chunk_counts: Every source's chunks, when the sweep has counted them already.
         check_budget: Most chunk ids gone through across sources (each source's pass goes on at the next tick).
+        time_budget: Most seconds, counted from the call; no source (or slice of one) is begun after it.
+            None has no time limit.
 
     Returns:
         dict | None: ``sources`` (``{"source_id", "layout", "dense", "ready"}``,
         or ``error``) and ``pending`` (sources not ready at the start), with
         ``skipped: "privileges"`` when this role may not write them, or
-        ``skipped: "source order index ..."`` while that index is not there, and
+        ``skipped: "source order index ..."`` while that index is not there,
+        or ``skipped: "side schema not repaired"`` while the upkeep has not
+        completed (:func:`repair_side_schema`), and
         ``compacted`` when the indexes were rebuilt; None on a store without
-        the keyword index.
+        the keyword index. ``out_of_time`` is set when the time budget ended
+        the tick before every pending source was gone through.
     """
+    deadline = None if time_budget is None else time.monotonic() + max(0.0, float(time_budget))
     if not store_has_index():
         return None
     from docsgpt.vectorstore.pgvector import (
@@ -230,9 +256,12 @@ def backfill_side_tables(
     )
     from docsgpt.vectorstore.vector_creator import VectorCreator
 
-    # Whatever a boot could not make (a lock not granted in time, a role that may not): made now.
+    # Whatever a boot could not make (a lock not granted in time, a role that may not): made now. Its check of a
+    # schema already right writes nothing; until it has passed, no source is gone through (nor marked ready under
+    # a trigger function another build replaced, say).
+    repaired = False
     try:
-        repair_side_schema()
+        repaired = repair_side_schema() is True
     except Exception:
         logger.warning("Making the side tables failed; searches read without them", exc_info=True)
     counts = dict(chunk_counts) if chunk_counts is not None else chunk_counts_by_source()
@@ -244,23 +273,33 @@ def backfill_side_tables(
         return {"sources": [], "pending": 0}
     if pending and not layout_ok:
         return {"sources": [], "pending": len(pending), "skipped": "privileges"}
+    if pending and not repaired:
+        logger.info("The side tables' upkeep did not complete (another process holds it, or it failed); "
+                    "no source is gone through this tick")
+        return {"sources": [], "pending": len(pending), "skipped": "side schema not repaired"}
     # The index a pass goes through a source's chunks by, so it costs the source's own rows (built concurrently,
     # once). Without it a slice would read the whole source, or walk the table: no pass until it is there.
     if pending:
         order_index = _source_order_index(ensure_source_order_index)
         if order_index not in ("present", "built", "rebuilt"):
             return {"sources": [], "pending": len(pending), "skipped": f"source order index {order_index}"}
-    order = sorted(pending, key=lambda source_id: (counts.get(source_id, 0), source_id))
+    # A source whose last pass failed or met a held row goes behind the others (smallest first within each).
+    held_back = _failed_recently(list(pending), _SIDE_FAILED_KEY)
+    order = sorted(pending, key=lambda source_id: (source_id in held_back, counts.get(source_id, 0), source_id))
     reports = []
     left, checks = max(0, int(row_budget)), max(0, int(check_budget))
+    out_of_time = False
     for source_id in order:
         if left <= 0 or checks <= 0:
+            break
+        if deadline is not None and time.monotonic() >= deadline:
+            out_of_time = True
             break
         report: Dict[str, Any] = {"source_id": source_id}
         store = None
         try:
             store = VectorCreator.create_vectorstore(settings.VECTOR_STORE, source_id, settings.EMBEDDINGS_KEY)
-            report.update(store.backfill_side_rows(limit=left, budget=checks, dense=dense_ok))
+            report.update(store.backfill_side_rows(limit=left, budget=checks, dense=dense_ok, deadline=deadline))
         except Exception as exc:
             logger.warning("Writing the side rows of source %s failed", source_id, exc_info=True)
             report["error"] = type(exc).__name__
@@ -269,14 +308,24 @@ def backfill_side_tables(
             if callable(close):
                 close()
         reports.append(report)
+        if report.get("error") or report.get("busy"):
+            _mark_failed(source_id, _SIDE_FAILED_KEY)
+        elif source_id in held_back and report.get("ready"):
+            _clear_failed(source_id, _SIDE_FAILED_KEY)
         left -= report.get("layout", 0) + report.get("dense", 0)
         checks -= report.get("scanned", 0)
+        # Or within its pass: it stopped between slices at the deadline, to go on at the next tick.
+        out_of_time = out_of_time or bool(report.get("out_of_time"))
     if any(report.get("layout") or report.get("dense") for report in reports):
         vacuum_side_tables()
         logger.info(
             "index-lexical: side rows written for %d sources (%d sources were pending)", len(reports), len(pending),
         )
     result: Dict[str, Any] = {"sources": reports, "pending": len(pending)}
+    if out_of_time:
+        result["out_of_time"] = True
+        logger.info("index-lexical: the side-table phase used its %s s; %d of %d pending sources gone through",
+                    time_budget, len(reports), len(pending))
     if len(reports) == len(pending) and all(report.get("ready") for report in reports):
         # Every source ready: rebuild the indexes the backfill left half full, once per generation. The claim
         # checks again, in its own statement, that every source is ready under the generation it is for.

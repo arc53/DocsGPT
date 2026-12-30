@@ -15,7 +15,7 @@ builds the missing ones, the biggest source first and one a call, with
 ``CREATE INDEX CONCURRENTLY``, and drops the ones it made for sources deleted
 or shrunk below half the threshold. An index is recognised by its predicate,
 whatever its name, so one made by hand counts as there (and is never
-dropped). Nothing is done while the table has an index over every source, and
+dropped). Nothing is done while the table has a valid index over every source, and
 nothing is built while the database's HNSW search settings would make the index
 return fewer rows than a search asks for, or return them out of order.
 """
@@ -171,6 +171,83 @@ def _building_elsewhere(cursor: Any, table_name: str) -> bool:
     return bool(row and row[0])
 
 
+#: The database-side lock of a table's per-source index work (``pg_try_advisory_xact_lock`` of its hash).
+_DB_LOCK_KEY = "docsgpt:source_index:"
+
+
+def _database_lock(dsn: str, table_name: str) -> Any:
+    """A connection holding the table's per-source index lock in an open transaction, or None when another holds it.
+
+    A transaction-level advisory lock on a connection of its own, held until
+    the caller closes it: it serialises the sweeps' catalog reads, drops and
+    builds in the database whether Redis is there or not (and through a
+    transaction pooler, which keeps a transaction on one server connection).
+    In ``READ COMMITTED`` (whatever the default) and sent without parameters
+    (the simple query protocol): so the transaction,
+    idle while it holds the lock, keeps no snapshot (``backend_xmin``), which
+    the concurrent build would otherwise wait for to the end. The server's
+    ``idle_in_transaction_session_timeout`` (and ``transaction_timeout``,
+    PostgreSQL 17) is turned off for this transaction alone, so a long build
+    doesn't lose the lock; a pooler's own idle-transaction timeout can still
+    end it, and the drop of an invalid index is checked again right before it.
+    It takes a second server connection for the sweep's own statements: a
+    pooler that gives the vectors database only one makes the sweep wait
+    until the pooler gives up, and the sweep's phase then reports the error.
+
+    Args:
+        dsn: The vectors database.
+        table_name: The vectors table.
+
+    Returns:
+        psycopg.Connection | None: The holding connection, which the caller closes; None when not granted.
+    """
+    import psycopg
+    from psycopg import sql
+
+    holder = psycopg.connect(dsn)
+    # READ COMMITTED whatever the database's or role's default: under REPEATABLE READ the transaction would keep
+    # its first statement's snapshot, which the concurrent build would wait for while this holds the lock.
+    holder.isolation_level = psycopg.IsolationLevel.READ_COMMITTED
+    try:
+        # ``set_config(..., true)``: for this transaction only (nothing left on a pooled server connection), and
+        # only the settings this server has.
+        holder.execute(
+            "SELECT set_config(name, '0', true) FROM pg_settings "
+            "WHERE name IN ('idle_in_transaction_session_timeout', 'transaction_timeout');"
+        )
+        row = holder.execute(
+            sql.SQL("SELECT pg_try_advisory_xact_lock(hashtext({}));").format(sql.Literal(_DB_LOCK_KEY + table_name))
+        ).fetchone()
+    except Exception:
+        holder.close()
+        raise
+    if not row or row[0] is not True:
+        holder.close()
+        return None
+    return holder
+
+
+def _still_invalid(cursor: Any, name: str) -> bool:
+    """Whether the index is still there and invalid: read again right before it is dropped as a failed build."""
+    cursor.execute("SELECT NOT indisvalid FROM pg_index WHERE indexrelid = to_regclass(%s);", (name,))
+    row = cursor.fetchone()
+    return bool(row and row[0])
+
+
+def _vectors_now(cursor: Any, table_name: str, vector_column: str, source_id: str) -> int:
+    """The source's rows with a vector now (the sweep's count may be from before a purge)."""
+    from psycopg import sql
+
+    cursor.execute(
+        sql.SQL("SELECT count({}) FROM {} WHERE source_id = %s;").format(
+            sql.Identifier(vector_column), sql.Identifier(table_name),
+        ),
+        (source_id,),
+    )
+    row = cursor.fetchone()
+    return int(row[0] or 0) if row else 0
+
+
 def _redis() -> Any:
     """The app's Redis client, or None: without it a failed build is tried again at the next tick."""
     try:
@@ -219,8 +296,15 @@ def _mark_build_failed(table_name: str, source_id: str, min_rows: int) -> int:
     key, current = _failed_key(table_name, source_id), _build_settings(min_rows)
     try:
         value = client.get(key)
-        count, _, tried_with = (value.decode() if isinstance(value, bytes) else str(value or "0||")).split("|", 2)
-        failures = (int(count) if tried_with == current else 0) + 1
+        try:
+            count, until, tried_with = (value.decode() if isinstance(value, bytes) else str(value or "0||")).split(
+                "|", 2,
+            )
+            float(until)  # a deadline that does not parse (which _backed_off ignores) makes the record unreadable
+            before = max(0, int(count)) if tried_with == current else 0
+        except (AttributeError, ValueError):
+            before = 0  # a record that does not parse: replaced, counted from this failure
+        failures = before + 1
         wait = FAILED_BUILD_BACKOFF_SECONDS[min(failures, len(FAILED_BUILD_BACKOFF_SECONDS)) - 1]
         client.set(key, f"{failures}|{time.time() + wait}|{current}", ex=FAILED_BUILD_MEMORY_SECONDS)
         return failures
@@ -256,8 +340,14 @@ def reconcile_source_indexes(
     failed build. Then the missing index of the biggest source is built, one
     per call, concurrently, while the database's search settings keep HNSW
     search exact in order (:func:`search_settings_problem`). The whole of it,
-    from reading the indexes to the build, runs under one Redis lock per
-    table, so two sweeps never act on each other's half-made index.
+    from reading the indexes to the build, runs under one lock per table in
+    the database (:func:`_database_lock`, so without Redis too) and one in
+    Redis, so two sweeps never act on each other's half-made index. An
+    invalid index counts as its source's only while it is this sweep's own
+    (a build under way, or dropped); one made by hand, or an invalid index
+    over every source, covers nothing. A build is reported only once the
+    catalog holds this source's valid index under its name, and the vectors
+    are counted again before a drop or a build.
 
     Args:
         min_rows: The threshold; ``PGVECTOR_SOURCE_INDEX_MIN_ROWS`` when None, 0 or less does nothing.
@@ -296,18 +386,34 @@ def reconcile_source_indexes(
                 report["skipped"].append("no vectors table" if not has_table else "pgvector has no HNSW")
                 return report
             # Held from the catalog read through every drop and the build: another sweep's build can't
-            # finish between this one's read of an index as invalid and its drop of it.
+            # finish between this one's read of an index as invalid and its drop of it. In the database (so
+            # without Redis too) and in Redis; neither waits.
+            holder = _database_lock(dsn, table_name)
+            if holder is None:
+                report["skipped"].append("another process is building one")
+                return report
             try:
                 with source_vector_index_lock(table_name):
                     indexes = _vector_indexes(cursor, table_name, vector_column)
-                    if any(predicate is None for _, _, predicate, _ in indexes):
+                    # Only a valid one: an invalid index over every source (a failed build) covers nothing.
+                    if any(predicate is None and valid for _, _, predicate, valid in indexes):
                         report["skipped"].append("the table has an index over every source")
                         return report
                     actual: Dict[str, Tuple[str, str, bool]] = {}
-                    for name, method, predicate, valid in indexes:
+                    # Every index this sweep made, whichever index covers its source: each is checked for a drop.
+                    owned: List[Tuple[str, str, bool]] = []
+                    # A valid index first: it is the source's, whichever else there is.
+                    for name, method, predicate, valid in sorted(indexes, key=lambda index: (not index[3], index[0])):
                         source_id = predicate_source(predicate)
-                        if source_id is not None:
-                            actual.setdefault(source_id, (name, method, valid))
+                        if source_id is None:
+                            continue
+                        mine = name == source_index_name(source_id, table_name)
+                        if mine:
+                            owned.append((source_id, name, valid))
+                        if not valid and not mine:
+                            # Another's failed build: no search can use it, and it is not this sweep's to drop.
+                            continue
+                        actual.setdefault(source_id, (name, method, valid))
                     # Rows with a vector: a source whose rows have none would get an empty index.
                     if chunk_counts is None:
                         cursor.execute(
@@ -320,19 +426,24 @@ def reconcile_source_indexes(
                         counts = dict(chunk_counts)
 
                     building = None
-                    for source_id, (name, method, valid) in sorted(actual.items()):
-                        # One this sweep did not make (by hand, another name) is never dropped here.
-                        if name != source_index_name(source_id, table_name):
-                            continue
+                    # One this sweep did not make (by hand, another name) is never dropped here.
+                    for source_id, name, valid in sorted(owned):
                         if counts.get(source_id, 0) >= min_rows * DROP_RATIO and valid:
                             continue
+                        if valid:
+                            # Shrunk or gone by the sweep's count: dropped only if it still is.
+                            counts[source_id] = _vectors_now(cursor, table_name, vector_column, source_id)
+                            if counts[source_id] >= min_rows * DROP_RATIO:
+                                continue
                         if not valid:
                             building = _building_elsewhere(cursor, table_name) if building is None else building
-                            if building:
+                            # Read again after that check: a build that had just finished left it valid.
+                            if building or not _still_invalid(cursor, name):
                                 continue
                         cursor.execute(sql.SQL("DROP INDEX CONCURRENTLY IF EXISTS {};").format(sql.Identifier(name)))
                         report["dropped"].append(name)
-                        actual.pop(source_id)
+                        if actual.get(source_id, ("",))[0] == name:
+                            actual.pop(source_id)
                         logger.info("%s dropped (source %s has %d rows)", name, source_id, counts.get(source_id, 0))
 
                     missing = sorted(
@@ -358,7 +469,15 @@ def reconcile_source_indexes(
                     if _building_elsewhere(cursor, table_name):
                         report["skipped"].append("another index of the table is being built")
                         return report
-                    source_id = missing[0]
+                    # The biggest that still has the rows (the sweep's count may be from before a purge).
+                    source_id = None
+                    for candidate in missing:
+                        counts[candidate] = _vectors_now(cursor, table_name, vector_column, candidate)
+                        if counts[candidate] >= min_rows:
+                            source_id = candidate
+                            break
+                    if source_id is None:
+                        return report
                     try:
                         report["built"].append(
                             _build(dsn, cursor, conn, table_name, vector_column, source_id, counts[source_id])
@@ -377,6 +496,8 @@ def reconcile_source_indexes(
                     _clear_build_failed(table_name, source_id)
             except SourceBusy:
                 report["skipped"].append("another process is building one")
+            finally:
+                holder.close()
     return report
 
 
@@ -438,5 +559,13 @@ def _build(dsn: str, cursor: Any, conn: Any, table_name: str, vector_column: str
     finally:
         if builder is not None:
             builder.close()
+    # ``IF NOT EXISTS`` does nothing when another relation has the name: only this source's valid index is built.
+    found = [
+        (method, predicate_source(predicate), valid)
+        for index_name, method, predicate, valid in _vector_indexes(cursor, table_name, vector_column)
+        if index_name == name
+    ]
+    if found != [("hnsw", source_id, True)]:
+        raise RuntimeError(f"{name} is not this source's valid HNSW index after its build (the name is taken?)")
     logger.info("%s: built in %.1f s", name, time.monotonic() - started)
     return name

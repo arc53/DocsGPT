@@ -123,7 +123,7 @@ export default function AnswerStatusPanel({
       title={title}
       summary={summary}
       data-testid="insight-answer-status"
-      chart={() => (
+      chart={
         <AnalyticsChart
           data={{
             labels: data.series.map((bucket) =>
@@ -137,28 +137,18 @@ export default function AnswerStatusPanel({
               backgroundColor: colors[TONES[option]],
             })),
           }}
-          maxTicksLimitInX={8}
-          gridColor={palette.border}
-          tickColor={palette.mutedForeground}
           isStacked
-          columnTooltip
-          tooltipCallbacks={{
-            label: (item) =>
-              t('settings.analytics.insights.panels.tooltipItem', {
-                name: item.dataset.label,
-                value: formatEstimate(Number(item.raw)),
-                interpolation: { escapeValue: false },
-              }),
-            footer: (items) => {
-              const count = Math.round(sizes[items[0]?.dataIndex ?? -1] ?? 0);
-              return t('settings.analytics.insights.panels.ofQuestions', {
-                count,
-                formatted: formatCount(count),
-              });
-            },
+          legend={false}
+          formatValue={formatEstimate}
+          tooltipFooter={(index) => {
+            const count = Math.round(sizes[index] ?? 0);
+            return t('settings.analytics.insights.panels.ofQuestions', {
+              count,
+              formatted: formatCount(count),
+            });
           }}
         />
-      )}
+      }
     />
   );
 }

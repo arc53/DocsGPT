@@ -1,8 +1,10 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
-// The preview streams, as a deployment does.
+// The preview streams, as a deployment does, unless a test turns it off.
+const env = vi.hoisted(() => ({ streaming: 'true' }));
 vi.mock('@/env', () => ({
-  envVar: (name: string) => (name === 'VITE_API_STREAMING' ? 'true' : ''),
+  envVar: (name: string) =>
+    name === 'VITE_API_STREAMING' ? env.streaming : '',
 }));
 vi.mock('../conversation/conversationHandlers', () => ({
   handleFetchAnswer: vi.fn(),
@@ -119,6 +121,26 @@ describe('agent preview questions', () => {
     expect(
       store.getState().agentPreview.queries[0].tool_calls?.[0].status,
     ).toBe('success');
+  });
+
+  it('knows that a visual is being written until the next event', async () => {
+    const store = makeStore();
+    const drawing: unknown[] = [];
+    vi.mocked(handleFetchAnswerSteaming).mockImplementation(
+      async (_q, _signal, _token, _docs, _conv, _prompt, onEvent) => {
+        for (const data of [
+          { type: 'tool_call_started', data: { tool_name: 'show_visual' } },
+          { type: 'answer', answer: 'By month:' },
+        ]) {
+          onEvent(event(data));
+          drawing.push(store.getState().agentPreview.queries[0].drawingVisual);
+        }
+        return undefined as never;
+      },
+    );
+    store.dispatch(addQuery({ prompt: 'q' }));
+    await store.dispatch(fetchPreviewAnswer({ question: 'q' }));
+    expect(drawing).toEqual([true, false]);
   });
 
   const paused = {
@@ -248,5 +270,83 @@ describe('agent preview resend', () => {
     state = reducer(state, resendQuery({ index: 0, prompt: 'refund it now' }));
     expect(state.queries[0].personRequest).toBeUndefined();
     expect(state.queries[0].prompt).toBe('refund it now');
+  });
+});
+
+describe.each([
+  { mode: 'streaming', streaming: 'true' },
+  { mode: 'non-streaming', streaming: 'false' },
+])('agent preview model ($mode)', ({ streaming }) => {
+  afterEach(() => {
+    env.streaming = 'true';
+    vi.resetModules();
+  });
+
+  const selectedModel = { id: 'picked' };
+  const modelFallback = { modelId: 'saved', name: 'Saved' };
+
+  it.each([
+    {
+      sends: "the agent's own model before any other",
+      preference: {
+        selectedAgent: { id: 'agent-1', default_model_id: 'agent-model' },
+        selectedModel,
+        modelFallback,
+      },
+      modelId: 'agent-model',
+    },
+    {
+      sends: 'the picked model if the agent has none',
+      preference: { selectedAgent: { id: 'agent-1' }, selectedModel },
+      modelId: 'picked',
+    },
+    {
+      sends: 'the saved model if the list never loaded',
+      preference: {
+        selectedAgent: { id: 'agent-1', default_model_id: '' },
+        selectedModel: null,
+        modelFallback,
+      },
+      modelId: 'saved',
+    },
+    {
+      sends: 'no model id when none was ever saved',
+      preference: {
+        selectedAgent: { id: 'agent-1' },
+        selectedModel: null,
+        modelFallback: { modelId: null, name: null },
+      },
+      modelId: undefined,
+    },
+  ])('sends $sends', async ({ preference, modelId }) => {
+    // The slice reads the streaming switch once, when it loads.
+    env.streaming = streaming;
+    vi.resetModules();
+    const slice = await import('./agentPreviewSlice');
+    const handlers = await import('../conversation/conversationHandlers');
+    const stream = vi.mocked(handlers.handleFetchAnswerSteaming).mockReset();
+    const fetchOnce = vi.mocked(handlers.handleFetchAnswer).mockReset();
+    const store = configureStore({
+      reducer: {
+        agentPreview: slice.default,
+        preference: () => ({
+          token: 'tok',
+          selectedDocs: [],
+          prompt: { id: 'default' },
+          ...preference,
+        }),
+        upload: () => ({ attachments: [] }),
+      },
+    });
+    const sliderValues = [{ visual: 'Fee', label: 'Days', value: '12' }];
+    store.dispatch(slice.addQuery({ prompt: 'q', sliderValues }));
+    await store.dispatch(slice.fetchPreviewAnswer({ question: 'q' }));
+
+    const [used, unused, position] =
+      streaming === 'true' ? [stream, fetchOnce, 11] : [fetchOnce, stream, 9];
+    expect(used).toHaveBeenCalledOnce();
+    expect(unused).not.toHaveBeenCalled();
+    expect((used.mock.calls[0] as unknown[])[position]).toBe(modelId);
+    expect((used.mock.calls[0] as unknown[]).at(-1)).toEqual(sliderValues);
   });
 });

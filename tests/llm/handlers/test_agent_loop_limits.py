@@ -1,5 +1,6 @@
 """The agent tool loop's limits: per-agent round cap, turn deadline, repeated calls and content refusals."""
 
+from collections.abc import Iterator
 from types import SimpleNamespace
 
 import pytest
@@ -12,6 +13,7 @@ from docsgpt.guardrails.config import (
     AgentConfig,
     max_search_calls_of,
     max_tool_rounds_of,
+    search_model_of,
     turn_deadline_seconds_of,
 )
 from docsgpt.llm.handlers import base as handler_base
@@ -254,8 +256,21 @@ class TestConfig:
         assert bare.turn_deadline_seconds is None
         assert bare.max_search_calls is None
 
+    def test_the_search_model(self):
+        assert AgentConfig().search_model is None
+        assert AgentConfig.model_validate({"search_model": " fast "}).search_model == "fast"
+        assert AgentConfig.model_validate({"search_model": " "}).search_model is None
+        for bad in ("x" * 201, 5):
+            with pytest.raises(ValidationError):
+                AgentConfig.model_validate({"search_model": bad})
+            assert search_model_of({"search_model": bad}) is None
+        assert search_model_of({"search_model": "fast", "bogus": 1}) == "fast"
+        assert search_model_of(None) is None
+        assert AgentConfig.parse({"search_model": "fast", "bogus": 1}).search_model == "fast"
+
     def test_settings_defaults(self):
         fields = AgentSettings.model_fields
+        assert fields["SEARCH_MODEL_TIMEOUT_SECONDS"].default == 15
         assert fields["AGENT_TURN_DEADLINE_SECONDS"].default == 0
         assert fields["INTERNAL_SEARCH_TIMEOUT_SECONDS"].default == 60
         assert fields["INTERNAL_SEARCH_MAX_CALLS"].default == 20
@@ -282,6 +297,23 @@ class TestRoundCap:
         assert llm.tools_seen[-1] is None
         assert all(t is not None for t in llm.tools_seen[:-1])
         assert llm.messages_seen[-1][-1] == {"role": "user", "content": _FINALIZE_INSTRUCTION}
+
+    @pytest.mark.parametrize("attrs, calls", [
+        ({"documents_scouted": True, "only_searches": True}, 1),
+        ({"documents_scouted": True, "only_searches": True, "max_tool_rounds": 3}, 3),
+        ({"documents_scouted": True, "only_searches": False}, 4),
+        ({"documents_scouted": False, "only_searches": True}, 4),
+    ])
+    def test_one_round_of_searching_after_the_search_model(self, monkeypatch, streaming, attrs, calls):
+        monkeypatch.setattr(settings, "MAX_TOOL_ITERATIONS", 4)
+        rounds = _rounds(40)
+        llm = _SeqLLM(_script(rounds[1:], streaming))
+        agent, executed = _agent(llm, **attrs)
+
+        _, answer = _run(llm, agent, rounds[0], streaming)
+
+        assert answer == "final answer"
+        assert len(executed) == calls and llm.tools_seen[-1] is None
 
     def test_setting_applies_without_an_agent_cap(self, monkeypatch, streaming):
         monkeypatch.setattr(settings, "MAX_TOOL_ITERATIONS", 4)
@@ -338,6 +370,32 @@ class TestTurnDeadline:
         llm, executed, _ = self._turn(monkeypatch, streaming, step_seconds=10_000)
         assert len(executed) == 10
         assert all(t is not None for t in llm.tools_seen)
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("wait, rounds_run", [(0, 3), (11, 1)])
+def test_turn_deadline_counts_the_wait_for_the_first_stream_chunk(
+    monkeypatch: pytest.MonkeyPatch, wait: int, rounds_run: int
+) -> None:
+    """Waiting for the model counts, but even an overrun lets the current tool round finish."""
+    clock = _Clock()
+    monkeypatch.setattr(handler_base, "_now", clock)
+    rounds = _rounds(3)
+    llm = _SeqLLM(_script(rounds[1:], streaming=True))
+    agent, executed = _agent(llm, turn_deadline_seconds=10)
+
+    def first_response() -> Iterator[LLMResponse]:
+        """Advance the clock only when the handler starts reading the stream."""
+        clock.now += wait
+        yield rounds[0]
+
+    messages = [{"role": "user", "content": "q"}]
+    events, _ = _drain(_ScriptHandler().handle_streaming(agent, first_response(), {}, messages))
+    assert len(executed) == rounds_run
+    assert "final answer" in events
+    if wait:
+        assert llm.tools_seen == [None]
+        assert llm.messages_seen[-1][-1] == {"role": "user", "content": _DEADLINE_NOTE}
 
 
 @pytest.mark.unit
@@ -719,6 +777,42 @@ class TestRepeatedCallReview:
 
         monkeypatch.setattr(handler_base, "bound_tool_result_for_llm", bound)
         return lambda call: "word " * 2000
+
+    @pytest.mark.parametrize("closes_during_round", [False, True])
+    def test_replayed_api_action_keeps_its_original_budget(
+        self, monkeypatch, streaming, closes_during_round
+    ):
+        result_of = self._offloading(monkeypatch)
+        # Exercise the shared replay logic for an explicitly stable API action
+        # without changing which production tools can be replayed.
+        monkeypatch.setattr(handler_base, "_STABLE_RESULT_TOOLS", frozenset({"api_tool"}))
+        monkeypatch.setattr(settings, "MAX_TOOL_ITERATIONS", 25 if closes_during_round else 2)
+        monkeypatch.setattr(settings, "INTERNAL_SEARCH_MAX_CALLS", 1)
+        tools_dict = {
+            **INTERNAL,
+            "api": {
+                "name": "api_tool", "actions": ["list_items"],
+                "config": {"actions": {"list_items": {"max_result_tokens": 150}}},
+            },
+        }
+        duplicate = ("list_items", {}, "a2")
+        if closes_during_round:
+            # The search budget can close tools only after a call is refused.
+            # Arm it after the duplicate has been inserted into the replay list.
+            first = _round(("list_items", {}, "a1"))
+            second = _round(duplicate, ("search", {"q": "one"}, "b1"), ("search", {"q": "two"}, "b2"))
+        else:
+            first = _round(("list_items", {}, "a1"))
+            second = _round(duplicate)
+        llm = _SeqLLM(_script([second], streaming))
+        agent, executed = _agent(llm, tools_dict=tools_dict, result_of=result_of)
+        _run(llm, agent, first, streaming, tools_dict=tools_dict)
+
+        assert sum(name == "list_items" for name, _ in executed) == 1
+        assert llm.tools_seen[-1] is None
+        repeated = next(m["content"] for m in llm.messages_seen[-1] if m.get("tool_call_id") == "a2")
+        assert "REF:" not in repeated
+        assert "150-token per-result limit" in repeated
 
     def test_an_offloaded_result_is_cut_on_a_final_round(self, monkeypatch, streaming):
         result_of = self._offloading(monkeypatch)

@@ -3,7 +3,9 @@
 A run is read by the person who started it, with a session or a personal
 access token holding ``runs:read``; the files themselves download through
 ``download.py`` (``artifacts:read``). The id to ask for is the
-``workflow_run_id`` a chat stream sends first.
+``workflow_run_id`` a chat stream sends first. A failed step prompt's
+``error_detail`` comes back only to a reader who may open the workflow, and
+for a saved prompt read that prompt's text too.
 """
 
 from __future__ import annotations
@@ -19,7 +21,7 @@ from docsgpt.agents.workflows.schemas import ExecutionStatus
 from docsgpt.api import api
 from docsgpt.api.pat.rules import allowed_ids
 from docsgpt.api.user.utils import get_user_id
-from docsgpt.api.user.workflow_runs.access import run_agent_id, visible_run
+from docsgpt.api.user.workflow_runs.access import ErrorDetailFilter, run_agent_id, visible_run
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
 from docsgpt.storage.db.repositories.workflow_runs import WorkflowRunsRepository
@@ -98,8 +100,13 @@ def _summary(run: dict) -> Dict[str, Any]:
 
 
 def _step(step: dict) -> Dict[str, Any]:
-    """A step log entry without its state delta (the final state is served on its own)."""
+    """A step log entry without its state delta (the final state is served on its own).
+
+    A failed prompt's ``error_detail`` is kept when the step still holds it (see :func:`_readable_steps`).
+    """
     out = {field: step.get(field) for field in _STEP_FIELDS}
+    if step.get("error_detail") is not None:
+        out["error_detail"] = step["error_detail"]
     items = step.get("items")
     if isinstance(items, list) and items:
         out["items"] = [_item(item) for item in items if isinstance(item, dict)]
@@ -108,8 +115,29 @@ def _step(step: dict) -> Dict[str, Any]:
 
 def _item(item: dict) -> Dict[str, Any]:
     out = {field: item.get(field) for field in _ITEM_FIELDS}
+    if item.get("error_detail") is not None:
+        out["error_detail"] = item["error_detail"]
     out["steps"] = [_step(step) for step in item.get("steps") or [] if isinstance(step, dict)]
     return out
+
+
+def _readable_steps(conn, run: dict, user_id: str) -> List[Dict[str, Any]]:
+    """The run's saved steps as this reader may read them.
+
+    A failed step prompt's ``error_detail`` describes the prompt's source, so it stays only for a
+    reader who may open the workflow and, for a saved prompt, read that prompt's text
+    (:class:`ErrorDetailFilter`); everyone else gets ``error`` alone.
+
+    Args:
+        conn: A database connection.
+        run: The run row.
+        user_id: The reader.
+
+    Returns:
+        The step entries, without any ``error_detail`` unless the reader may have it.
+    """
+    steps = [step for step in run.get("steps") or [] if isinstance(step, dict)]
+    return ErrorDetailFilter(conn, request, user_id).steps(run.get("workflow_id"), steps)
 
 
 def _json_size(value: Any) -> int:
@@ -226,6 +254,7 @@ class WorkflowRunDetail(Resource):
                 run = visible_run(conn, run_id, user_id, _agent_allowlist())
                 if run is None:
                     return _error("Workflow run not found", 404)
+                steps = _readable_steps(conn, run, user_id) if "steps" in include else None
                 artifacts = (
                     ArtifactsRepository(conn).list_artifacts(workflow_run_id=run_id, include_run_inputs=False)
                     if "artifacts" in include
@@ -237,8 +266,8 @@ class WorkflowRunDetail(Resource):
 
         payload = _summary(run)
         payload["error"] = _run_error(run)
-        if "steps" in include:
-            payload["steps"] = [_step(step) for step in run.get("steps") or [] if isinstance(step, dict)]
+        if steps is not None:
+            payload["steps"] = [_step(step) for step in steps]
         state = run.get("result") if isinstance(run.get("result"), dict) else {}
         if state_key is not None:
             if state_key not in state:
@@ -266,12 +295,12 @@ class WorkflowRunStep(Resource):
         try:
             with db_readonly() as conn:
                 run = visible_run(conn, run_id, user_id, _agent_allowlist())
+                steps = _readable_steps(conn, run, user_id) if run is not None else []
         except Exception as err:
             current_app.logger.error(f"Error reading workflow run step: {err}", exc_info=True)
             return _error("Could not read the workflow run", 500)
         if run is None:
             return _error("Workflow run not found", 404)
-        steps = [step for step in run.get("steps") or [] if isinstance(step, dict)]
         if step_index >= len(steps):
             if run.get("status") in (ExecutionStatus.RUNNING.value, ExecutionStatus.PENDING.value):
                 # A run's steps are saved when it ends.

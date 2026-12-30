@@ -1,3 +1,5 @@
+import json
+
 import pytest
 from datetime import datetime, timezone
 from unittest.mock import Mock, patch
@@ -437,6 +439,36 @@ class TestCompressionService:
         )
 
         assert token_count_with_tools > token_count_without_tools
+
+    def test_count_message_tokens_counts_tool_call_arguments(self):
+        page = "<p>quarterly fees</p>" * 2000
+        call = {"id": "c1", "type": "function", "function": {"name": "draw", "arguments": json.dumps({"page": page})}}
+        messages = [{"role": "assistant", "content": None, "tool_calls": [call]}]
+
+        tokens = TokenCounter.count_message_tokens(messages)
+
+        in_history = TokenCounter.count_query_tokens([{"tool_calls": [{"arguments": {"page": page}}]}])
+        assert tokens > 10_000
+        assert abs(tokens - in_history) < 30
+
+    def test_count_message_tokens_counts_arguments_as_read_not_as_escaped(self):
+        """Replayed arguments are escaped to ASCII, which is several times the tokens of the text itself."""
+        args = {"query": "сравни комиссии за просрочку по кварталам"}
+        calls = [
+            {"id": "c1", "function": {"name": "search", "arguments": json.dumps(args, ensure_ascii=ascii_only)}}
+            for ascii_only in (True, False)
+        ]
+        escaped, plain = (TokenCounter.count_message_tokens([{"tool_calls": [call]}]) for call in calls)
+
+        assert escaped == plain
+
+    def test_count_message_tokens_counts_arguments_that_do_not_parse(self):
+        call = {"id": "c1", "function": {"name": "draw", "arguments": '{"page": "' + "word " * 500}}
+        assert TokenCounter.count_message_tokens([{"content": None, "tool_calls": [call]}]) > 400
+
+    def test_count_message_tokens_skips_a_malformed_tool_call(self):
+        """An API client's resent messages are counted before anything checks their shape."""
+        assert TokenCounter.count_message_tokens([{"content": "hi", "tool_calls": [None, "x"]}]) == 1
 
     def test_count_message_tokens_skips_inline_image_bytes(self):
         # Google attaches images as raw bytes inline. Stringifying the

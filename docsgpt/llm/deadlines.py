@@ -6,8 +6,9 @@ from dataclasses import dataclass, field
 from queue import Empty, Queue
 from threading import Event, Lock, Thread
 from time import monotonic
-from typing import Any, Callable, Iterable, Iterator
+from typing import Any, Callable, Dict, Iterable, Iterator
 
+from docsgpt import tracing
 from docsgpt.core.run_budget import RunDeadlineExceeded, remaining_seconds
 
 
@@ -101,6 +102,23 @@ def is_thought(chunk: Any) -> bool:
     return isinstance(chunk, dict) and chunk.get("type") == "thought"
 
 
+def call_started(name: str, position: int) -> Dict[str, Any]:
+    """The chunk an adapter yields when the model begins a call it can only yield whole later.
+
+    Yielded for the tools in ``BaseLLM._announced_tools`` alone.
+
+    Args:
+        name: The tool the model calls.
+        position: The call's place among the calls of this answer, from 0.
+    """
+    return {"type": "tool_call_started", "name": name, "position": position}
+
+
+def is_call_started(chunk: Any) -> bool:
+    """Whether a stream chunk only says that a call began (:func:`call_started`)."""
+    return isinstance(chunk, dict) and chunk.get("type") == "tool_call_started"
+
+
 def carries_answer(chunk: Any) -> bool:
     """Whether a stream chunk delivers part of the answer: text or a tool call.
 
@@ -170,8 +188,10 @@ def timed_stream(
             if callable(close):
                 close()
 
+    # The copied context carries the run budget and request memo. Span stacks
+    # are per thread, so also bind the caller's parent once for the whole read.
     context = copy_context()
-    reader = Thread(target=context.run, args=(produce,), name="llm-stream-reader", daemon=True)
+    reader = Thread(target=context.run, args=(tracing.wrap(produce),), name="llm-stream-reader", daemon=True)
     reader.start()
     timeout = first_token
     started = monotonic()

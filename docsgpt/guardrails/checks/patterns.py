@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import re
-from typing import Any, Dict, List, Optional, Pattern
+from typing import Any, Dict, List, Optional, Pattern, Tuple
 from urllib.parse import urlsplit
 
 from docsgpt.guardrails.base import GuardrailCheck, ScanContext
@@ -14,6 +14,7 @@ _ALL_TEXT_STAGES = {
     Stage.RETRIEVAL,
     Stage.OUTPUT,
     Stage.TOOL_RESULT,
+    Stage.ATTACHMENT,
 }
 
 
@@ -30,8 +31,63 @@ def _luhn(digits: str) -> bool:
     return total % 10 == 0
 
 
+# Each country's IBAN length in the ISO 13616 registry (SWIFT IBAN Registry, release 99, December 2024).
+_IBAN_LENGTHS: Dict[str, int] = {
+    "AD": 24, "AE": 23, "AL": 28, "AT": 20, "AZ": 28, "BA": 20, "BE": 16, "BG": 22, "BH": 22, "BI": 27,
+    "BR": 29, "BY": 28, "CH": 21, "CR": 22, "CY": 28, "CZ": 24, "DE": 22, "DJ": 27, "DK": 18, "DO": 28,
+    "EE": 20, "EG": 29, "ES": 24, "FI": 18, "FK": 18, "FO": 18, "FR": 27, "GB": 22, "GE": 22, "GI": 23,
+    "GL": 18, "GR": 27, "GT": 28, "HN": 28, "HR": 21, "HU": 28, "IE": 22, "IL": 23, "IQ": 23, "IS": 26,
+    "IT": 27, "JO": 30, "KW": 30, "KZ": 20, "LB": 28, "LC": 32, "LI": 21, "LT": 20, "LU": 20, "LV": 21,
+    "LY": 25, "MC": 27, "MD": 24, "ME": 22, "MK": 19, "MN": 20, "MR": 27, "MT": 31, "MU": 30, "NI": 28,
+    "NL": 18, "NO": 15, "OM": 23, "PK": 24, "PL": 28, "PS": 29, "PT": 25, "QA": 29, "RO": 24, "RS": 22,
+    "RU": 33, "SA": 24, "SC": 31, "SD": 18, "SE": 24, "SI": 19, "SK": 24, "SM": 27, "SO": 23, "ST": 25,
+    "SV": 28, "TL": 23, "TN": 24, "TR": 26, "UA": 29, "VA": 22, "VG": 24, "XK": 20, "YE": 30,
+}
+
+
+def _iban_valid(compact: str) -> bool:
+    """Whether ``compact`` (an IBAN without spaces) has an IBAN's length and passes its mod-97 check (ISO 13616).
+
+    A country in the registry needs its exact length; any other country code
+    (one that uses IBANs outside the registry) needs 15 to 34 characters.
+    """
+    length = _IBAN_LENGTHS.get(compact[:2])
+    if length is not None:
+        if len(compact) != length:
+            return False
+    elif not 15 <= len(compact) <= 34:
+        return False
+    rearranged = compact[4:] + compact[:4]
+    return int("".join(str(int(char, 36)) for char in rearranged)) % 97 == 1
+
+
+def _iban_spans(pattern: Pattern[str], text: str) -> List[Tuple[int, int]]:
+    """``(start, end)`` of each IBAN in ``text``: a ``pattern`` match with its country's length that passes mod 97.
+
+    A printed IBAN's last group can be a full four characters, so a match may
+    have taken a capitalised word or the next IBAN after it as more groups: on
+    a failed check its trailing groups are dropped one by one, and the search
+    goes on from where the IBAN found ends, or one character on when none is.
+    The country's length keeps a span from ending inside the next IBAN's header
+    when that longer span happens to pass mod 97 too.
+    """
+    spans: List[Tuple[int, int]] = []
+    pos = 0
+    while (match := pattern.search(text, pos)) is not None:
+        candidate = match.group(0)
+        while not _iban_valid(candidate.replace(" ", "")) and " " in candidate:
+            candidate = candidate.rsplit(" ", 1)[0]
+        if _iban_valid(candidate.replace(" ", "")):
+            spans.append((match.start(), match.start() + len(candidate)))
+            pos = match.start() + len(candidate)
+        else:
+            pos = match.start() + 1
+    return spans
+
+
 PII_PATTERNS: Dict[str, Pattern[str]] = {
-    "EMAIL": re.compile(r"\b[\w.%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
+    # 64 is the longest local part (RFC 5321); without a limit, a long run such as base64url takes quadratic time.
+    "EMAIL": re.compile(r"\b[\w.%+-]{1,64}@[A-Za-z0-9.-]+\.[A-Za-z]{2,}\b"),
     "PHONE": re.compile(
         r"(?<![\w-])(?:\+?\d{1,3}[ .-]?)?(?:\(\d{3}\)|\d{3})[ .-]\d{3}[ .-]\d{4}(?![\w-])"
     ),
@@ -41,7 +97,9 @@ PII_PATTERNS: Dict[str, Pattern[str]] = {
         r"(?<![\d.])(?:(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)\.){3}"
         r"(?:25[0-5]|2[0-4]\d|1\d\d|[1-9]?\d)(?![\d.])"
     ),
-    "IBAN": re.compile(r"\b[A-Z]{2}\d{2}[A-Z0-9]{11,30}\b"),
+    # Unbroken, or printed in groups of four with single spaces (the last group shorter);
+    # a candidate counts only when it has its country's length and passes mod 97 (``_iban_spans``).
+    "IBAN": re.compile(r"\b[A-Z]{2}\d{2}(?:[A-Z0-9]{11,30}|(?: [A-Z0-9]{4}){2,7}(?: [A-Z0-9]{1,4})?)\b"),
 }
 
 DEFAULT_PII_ENTITIES = ["EMAIL", "PHONE", "US_SSN", "CREDIT_CARD"]
@@ -98,12 +156,18 @@ class PIICheck(GuardrailCheck):
             pattern = PII_PATTERNS.get(entity)
             if pattern is None:
                 continue
-            for match in pattern.finditer(text):
-                if entity == "CREDIT_CARD":
-                    digits = re.sub(r"\D", "", match.group(0))
-                    if not (13 <= len(digits) <= 19) or not _luhn(digits):
-                        continue
-                spans.append(Span(match.start(), match.end(), entity))
+            if entity == "IBAN":
+                found = _iban_spans(pattern, text)
+            else:
+                found = []
+                for match in pattern.finditer(text):
+                    if entity == "CREDIT_CARD":
+                        digits = re.sub(r"\D", "", match.group(0))
+                        if not (13 <= len(digits) <= 19) or not _luhn(digits):
+                            continue
+                    found.append((match.start(), match.end()))
+            for start, end in found:
+                spans.append(Span(start, end, entity))
                 if entity not in categories:
                     categories.append(entity)
         if not spans:

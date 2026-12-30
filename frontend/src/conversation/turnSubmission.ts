@@ -1,6 +1,8 @@
 import type { Query } from './conversationModels';
 import { pendingQuestionCall } from './questionCall';
+import { needsDecision } from './toolPause';
 import { lastShownIndex } from './shownQueries';
+import { hasVisual } from './visualCall';
 
 /** How a retry or an edit of an existing turn goes out. */
 export interface ResendPlan {
@@ -40,7 +42,7 @@ export function resendPlan(
     };
   }
   return {
-    attachmentIds: (row?.attachments ?? []).map((a) => a.id),
+    attachmentIds: (row?.attachments ?? []).flatMap((a) => a.id ?? []),
     keepIdempotencyKey: isRetry,
     dropRowAttachments: false,
   };
@@ -92,6 +94,16 @@ export function composerSubmitTarget(options: {
     return { kind: 'new' };
   }
   const index = lastShownIndex(queries);
+  // A refused resume can leave an error until its request is retired. A
+  // confirmed new message must keep the paused turn and its partial answer.
+  // A visual drawn before the error stays too: the question may be about it.
+  if (
+    hasVisual(queries[index].tool_calls) ||
+    queries[index].tool_calls?.some(
+      (call) => needsDecision(call) || call.not_run === 'expired',
+    )
+  )
+    return { kind: 'new' };
   return {
     kind: 'retry',
     index,

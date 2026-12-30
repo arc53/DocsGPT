@@ -206,3 +206,24 @@ class TestSearchResourcePgConn:
             ):
                 result = SearchResource().post()
         assert result.status_code == 200
+
+    def test_an_overflowing_chunks_searches_with_the_default(self, pg_conn, flask_app):
+        from docsgpt.api.answer.routes.search import SearchResource
+        from docsgpt.storage.db.repositories.agents import AgentsRepository
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        src = SourcesRepository(pg_conn).create("src", user_id="u")
+        AgentsRepository(pg_conn).create(
+            "u", "a", "published", key="inf-key", source_id=str(src["id"]),
+        )
+        with _patch_search_db(pg_conn), patch(
+            "docsgpt.services.search_service._search_sources", return_value=[]
+        ) as searched, flask_app.app_context():
+            # ``1e309`` is past a float's range: JSON reads it as inf.
+            with flask_app.test_request_context(
+                data='{"question": "q", "api_key": "inf-key", "chunks": 1e309}',
+                content_type="application/json",
+            ):
+                result = SearchResource().post()
+        assert result.status_code == 200
+        assert searched.call_args.args[2] == 5

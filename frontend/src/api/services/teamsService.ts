@@ -657,10 +657,16 @@ const teamsService = {
   /** Admin team search: by name or slug, optionally only teams with no allowance. */
   searchAdminTeams: async (
     token: string | null,
-    opts: { q: string; withoutQuota?: boolean; limit?: number },
+    opts: {
+      q: string;
+      withoutQuota?: boolean;
+      bucket?: string;
+      limit?: number;
+    },
   ): Promise<any> => {
     const params = new URLSearchParams({ q: opts.q });
     if (opts.withoutQuota) params.set('without_quota', '1');
+    if (opts.bucket) params.set('bucket', opts.bucket);
     if (opts.limit) params.set('limit', String(opts.limit));
     return json(
       await apiClient.get(`${endpoints.USER.ALL_TEAMS}?${params}`, token),

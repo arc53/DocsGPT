@@ -116,12 +116,28 @@ describe('AgentPanel pickers in a workspace', () => {
     document.body.innerHTML = '';
   });
 
-  const render = (holderWorkspace: Workspace = team) =>
+  const render = (
+    holderWorkspace: Workspace = team,
+    {
+      modelId,
+      modelsFromOwner,
+    }: { modelId?: string; modelsFromOwner?: boolean } = {},
+  ) =>
     act(async () =>
       root.render(
         <MemoryRouter>
           <AgentPanel
-            node={node}
+            node={
+              modelId
+                ? {
+                    ...node,
+                    data: {
+                      config: { ...node.data.config, model_id: modelId },
+                    },
+                  }
+                : node
+            }
+            modelsFromOwner={modelsFromOwner}
             onUpdate={vi.fn()}
             nodes={[node]}
             edges={[]}
@@ -191,6 +207,37 @@ describe('AgentPanel pickers in a workspace', () => {
       'Tool filed-tool filed-tool',
       'Tool our-tool our-tool',
     ]);
+  });
+
+  describe('a model missing from the list', () => {
+    const customModel = '7f3e2a10-5b7c-4d1e-9a51-0c2f6b8d4e11';
+    const unavailable = 'agents.workflow.builder.modelUnavailable';
+
+    // The team's list never has the person's own custom models.
+    it("keeps a personal workflow's custom model while a team is open", async () => {
+      await render(personal, { modelId: customModel });
+      expect(container.textContent).not.toContain(unavailable);
+      expect(container.textContent).toContain(
+        'agents.form.refusedModels.unlisted',
+      );
+    });
+
+    it.each([
+      ['a custom model of the open workspace', team, customModel, false],
+      [
+        "a custom model gone from the owner's list",
+        personal,
+        customModel,
+        true,
+      ],
+      ['a catalog model', personal, 'removed-model', false],
+    ] as const)(
+      'is unavailable when it is %s',
+      async (_name, holder, modelId, modelsFromOwner) => {
+        await render(holder, { modelId, modelsFromOwner });
+        expect(container.textContent).toContain(unavailable);
+      },
+    );
   });
 
   it("lists nothing of the team's for a workflow that lives elsewhere", async () => {

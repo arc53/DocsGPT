@@ -178,16 +178,20 @@ class TestFallbackNeverPoisonsTheConnection:
         assert out == [("a", {}, 0.1)]
         cursor.connection.rollback.assert_called_once()
 
-    def test_planner_gucs_are_reset_not_forced_on(self):
-        """RESET restores the deployment's setting; ``= on`` overrides it."""
+    def test_no_planner_setting_is_touched(self):
+        """The exact read keeps the vector index out by its shape (a materialized CTE), not by disabling index and
+        bitmap scans, which forced a scan of the whole table, every source's rows."""
         cursor = MagicMock()
         cursor.fetchone.return_value = (50,)
         cursor.fetchall.return_value = [("a", {}, 0.1)] * 5
         _store()._exact_search(cursor, [0.0], k=5, ann_results=[("a", {}, 0.1)])
 
-        executed = " ".join(str(c) for c in cursor.execute.call_args_list)
-        assert "RESET enable_indexscan" in executed
-        assert "enable_indexscan = on" not in executed
+        statements = [c.args[0] for c in cursor.execute.call_args_list]
+        executed = " ".join(statements)
+        assert "enable_" not in executed
+        assert not [sql for sql in statements if sql.lstrip().upper().startswith(("SET", "RESET"))]
+        assert "WITH scoped AS MATERIALIZED (SELECT id, embedding <=> %s::vector AS distance FROM documents " \
+               "WHERE source_id = %s)" in executed
 
 
 @pytest.mark.unit

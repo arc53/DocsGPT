@@ -176,13 +176,9 @@ describe('code-block', () => {
   });
 
   describe('CodeFrame', () => {
-    it('draws the bordered frame with a labelled header and the copy button first', () => {
+    it('draws the bordered frame with a labelled header and the copy button', () => {
       render(
-        <CodeFrame
-          label="python"
-          copyText="print(1)"
-          actions={<button type="button">Code</button>}
-        >
+        <CodeFrame label="python" copyText="print(1)">
           <div>body</div>
         </CodeFrame>,
       );
@@ -194,9 +190,9 @@ describe('code-block', () => {
       expect(header.className).toContain('bg-answer-surface');
       expect(header.textContent).toContain('python');
       const buttons = header.querySelectorAll('button');
+      expect(buttons).toHaveLength(1);
       expect(buttons[0].getAttribute('aria-label')).toBe('conversation.copy');
       expect((buttons[0] as HTMLElement).dataset.size).toBe('icon-sm');
-      expect(buttons[1].textContent).toBe('Code');
       expect(frame.textContent).toContain('body');
     });
 

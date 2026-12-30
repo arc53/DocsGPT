@@ -6,6 +6,7 @@ import { useDispatch, useSelector } from 'react-redux';
 import { Button } from '../components/ui/button';
 import type { AppDispatch, RootState } from '../store';
 import { selectTurnToolCalls, setToolDecision } from './conversationSlice';
+import { canApproveAll, needsDecision } from './toolPause';
 import type { ToolCallsType } from './types';
 
 /**
@@ -14,7 +15,7 @@ import type { ToolCallsType } from './types';
  * has one (see ``decideToolCall``).
  *
  * Returns:
- *   ``undecided``: the approval and Connect cards with no decision yet;
+ *   ``undecided``: the approval, Connect and question cards with no decision yet;
  *   ``approvable``: those of them Approve all can decide (not Connect cards,
  *   which wait on an account).
  */
@@ -27,14 +28,13 @@ export function useTurnApprovals(callId: string): {
     selectTurnToolCalls(state, callId),
   );
   const undecided = calls.filter(
-    (call) => call.status === 'awaiting_approval' && !call.local_decision,
+    (call) => needsDecision(call) && !call.local_decision,
   );
+  const approvals = undecided.filter(canApproveAll);
   return {
     undecided: undecided.length,
-    lastApproval:
-      undecided.filter((call) => !call.connection_required).at(-1)?.call_id ===
-      callId,
-    approvable: undecided.filter((call) => !call.connection_required).length,
+    lastApproval: approvals.at(-1)?.call_id === callId,
+    approvable: approvals.length,
   };
 }
 

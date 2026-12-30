@@ -244,12 +244,12 @@ class TestTesseractEngine:
         assert op.collapse_cjk_spaces("hello world 你 好 ok 再 见") == "hello world 你好 ok 再见"
 
     def test_nonzero_exit_and_timeout_become_parse_errors(self, monkeypatch):
-        monkeypatch.setattr(shutil, "which", lambda name: "/usr/bin/tesseract")
+        monkeypatch.setattr(op, "check_languages", lambda langs: op.LanguageSelection(("eng",), {}))
         monkeypatch.setattr(
             subprocess, "run",
-            lambda *a, **k: subprocess.CompletedProcess(a[0], 1, stdout=b"", stderr=b"Error opening data file"),
+            lambda *a, **k: subprocess.CompletedProcess(a[0], 1, stdout=b"", stderr=b"Invalid image"),
         )
-        with pytest.raises(DocumentParseError, match="Error opening data file"):
+        with pytest.raises(DocumentParseError, match="Invalid image"):
             op.TesseractEngine().ocr_image(Image.new("RGB", (10, 10)))
 
         def timeout(*a, **k):
@@ -663,6 +663,57 @@ class TestExtractorWiring:
 
 @pytest.mark.unit
 class TestScannedPageProbe:
+    @pytest.mark.parametrize("lock_wait", [0, 1])
+    @pytest.mark.parametrize("separate_runs", [False, True])
+    def test_reader_resumes_shared_pages_after_rate_limit_without_redis(
+        self, tmp_path, monkeypatch, settings, lock_wait, separate_runs,
+    ):
+        from docsgpt.parser import parse_cache
+        from docsgpt.parser.file import bulk
+        from tests.parser.file.test_deepseek_ocr_api import _image_pdf as tagged_pdf
+        from tests.parser.file.test_ocr_rate_limits import ScriptedEngine, _tagging_render
+
+        pdf = tagged_pdf(tmp_path / "scan.pdf", pages=5)
+        engine = ScriptedEngine(fail={4: op.OcrRateLimitedError("rate limited")})
+        parser = op.NativeOcrPdfParser(engine=engine)
+        checkpoint = {}
+        writes = []
+        monkeypatch.setattr(op, "render_dpi", lambda: 72)
+        monkeypatch.setattr(op, "_render_page", _tagging_render(set(range(5))))
+        monkeypatch.setattr(settings, "PARSE_CACHE_ENABLED", True)
+        monkeypatch.setattr(settings, "POSTGRES_URI", "postgresql://stub")
+        monkeypatch.setattr(settings, "PARSE_CACHE_LOCK_WAIT", lock_wait)
+        monkeypatch.setattr(parse_cache, "get_redis_instance", lambda: None)
+        monkeypatch.setattr(parse_cache.ParseCache, "lookup", lambda *a: None)
+        monkeypatch.setattr(parse_cache.ParseCache, "load_pages", lambda *a: dict(checkpoint))
+
+        def store_pages(cache, sha, pages):
+            writes.append(dict(pages))
+            checkpoint.update(pages)
+            return True
+
+        monkeypatch.setattr(parse_cache.ParseCache, "store_pages", store_pages)
+        monkeypatch.setattr(parse_cache.ParseCache, "drop_pages", lambda *a: checkpoint.clear())
+        monkeypatch.setattr(parse_cache.ParseCache, "store", lambda *a: True)
+        monkeypatch.setattr(bulk, "_sleep", lambda seconds: None)
+        reader = bulk.SimpleDirectoryReader(
+            input_files=[str(pdf)], file_extractor={".pdf": parser}, parse_cache_user="alice", build_structure=False,
+        )
+        if separate_runs:
+            # A new parser and reader have no attempt-local progress to reuse.
+            with pytest.raises(op.OcrRateLimitedError):
+                reader._read_file(pdf)
+            assert set(checkpoint) == {0, 1, 2, 3}
+            parser = op.NativeOcrPdfParser(engine=engine)
+            reader = bulk.SimpleDirectoryReader(
+                input_files=[str(pdf)], file_extractor={".pdf": parser},
+                parse_cache_user="alice", build_structure=False,
+            )
+        docs = reader.load_data()
+        assert engine.sent == [0, 1, 2, 3, 4, 4]
+        assert set(writes[0]) == {0, 1, 2, 3}
+        assert "page 4 recognised words" in docs[0].text
+
     def test_indices_of_pages_without_text_layer(self, tmp_path):
         pytest.importorskip("pypdf")
         from pypdf import PdfWriter
@@ -881,9 +932,9 @@ class TestScannedPageProbeImageGate:
 
 @pytest.mark.unit
 class TestTesseractLanguagePacks:
-    def test_missing_pack_with_exit_zero_is_a_typed_error(self, monkeypatch):
+    def test_missing_pack_with_exit_zero_keeps_text_and_reports_the_pack(self, monkeypatch):
         """tesseract drops a missing pack, exits 0 and OCRs with the rest — that must not pass silently."""
-        monkeypatch.setattr(op.shutil, "which", lambda name: "/usr/bin/tesseract")
+        monkeypatch.setattr(op, "check_languages", lambda langs: op.LanguageSelection(("eng", "chi_sim"), {}))
 
         def fake_run(cmd, input=None, capture_output=None, timeout=None, check=None):
             return subprocess.CompletedProcess(
@@ -893,23 +944,8 @@ class TestTesseractLanguagePacks:
 
         monkeypatch.setattr(op.subprocess, "run", fake_run)
         engine = op.TesseractEngine(languages=["eng", "chi_sim"])
-        with pytest.raises(op.OcrUnavailableError, match="chi_sim"):
-            engine.ocr_image(Image.new("RGB", (10, 10), "white"))
-
-    def test_list_langs_is_parsed(self, monkeypatch):
-        op.tesseract_languages.cache_clear()
-        monkeypatch.setattr(op.shutil, "which", lambda name: "/usr/bin/tesseract")
-
-        def fake_run(cmd, capture_output=None, timeout=None, check=None):
-            return subprocess.CompletedProcess(
-                cmd, 0, stdout=b"List of available languages in /usr/share/tessdata/ (3):\nchi_sim\neng\nosd\n", stderr=b""
-            )
-
-        monkeypatch.setattr(op.subprocess, "run", fake_run)
-        try:
-            assert op.tesseract_languages() == frozenset({"chi_sim", "eng", "osd"})
-        finally:
-            op.tesseract_languages.cache_clear()
+        assert engine.ocr_image(Image.new("RGB", (10, 10), "white")) == "English only"
+        assert engine.language_warning == {"unavailable": ["chi_sim"]}
 
 
 @pytest.mark.unit

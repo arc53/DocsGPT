@@ -4,6 +4,7 @@ import threading
 from unittest.mock import Mock, patch
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
 
 from docsgpt.agents.tools.internal_search import (
     InternalSearchTool,
@@ -17,6 +18,7 @@ from tests.retriever.lexical_fakes import FakeLexicalStore, chunk
 pytestmark = pytest.mark.unit
 
 SOURCE = "33333333-3333-3333-3333-333333333333"
+OTHER = "66666666-6666-6666-6666-666666666666"
 DOC = "44444444-4444-4444-4444-444444444444"
 
 
@@ -76,6 +78,30 @@ class TestExcerptedHits:
 
 
 class TestListDocuments:
+    def test_url_titles_follow_each_sources_own_link_setting(self) -> None:
+        """One page can include enabled, hidden and unavailable source settings."""
+        rows = [
+            CatalogueRow(id="a", source_id="on", title="HTTPS://visible.example.com/report", filename="report.pdf"),
+            CatalogueRow(id="b", source_id="off", title="HTTPS://hidden.example.com/report", path="files/report.pdf"),
+            CatalogueRow(id="c", source_id="off", title="HTTP://hidden.example.com/guide"),
+            CatalogueRow(id="d", source_id="unknown", title="https://unknown.example.com/setup", filename="setup.md"),
+            CatalogueRow(id="e", source_id="off", title="Ordinary title", filename="guide.md"),
+        ]
+        labels = {"on": {"show_links": True}, "off": {"show_links": False}}
+        sources = ["on", "off", "unknown"]
+        tool = _tool(source={"active_docs": sources})
+        by_source = [[row for row in rows if row.source_id == sid] for sid in sources]
+        with patch.object(catalogue, "load_rows", side_effect=[(group, len(group)) for group in by_source]), patch(
+            "docsgpt.connectors.attribution.connector_labels_and_names", return_value=(labels, {}),
+        ) as lookup:
+            result = tool.execute_action("list_documents")
+        assert 'title: "HTTPS://visible.example.com/report"' in result
+        assert "hidden.example.com" not in result and "unknown.example.com" not in result
+        assert '"files/report.pdf"' in result and '"Untitled"' in result and '"setup.md"' in result
+        assert 'title: "Ordinary title"' in result
+        assert all(f"document: {row.id}" in result for row in rows)
+        lookup.assert_called_once_with(sources)
+
     def test_a_page_with_facets_and_ids(self):
         with patch.object(catalogue, "load_rows", return_value=(_rows(), 3)):
             result = _tool().execute_action("list_documents", doc_type="pdf")
@@ -116,6 +142,35 @@ def _store():
     return FakeLexicalStore([chunk(report, DOC, "MODEL0X_IK10_Report", ordinal=0)])
 
 
+class TestTheCatalogueCannotBeRead:
+    """A lookup that failed is not a document that doesn't exist, and an error that ends the run ends it."""
+
+    CALLS = (
+        ("search", {"query": "q", "doc_ids": ["a.pdf"]}, "Looking up 'a.pdf' failed, so nothing was searched."),
+        ("read_document", {"file": "a.pdf"}, "Reading failed: an internal error occurred."),
+        ("read_document", {"file": DOC}, "Reading failed: an internal error occurred."),
+    )
+
+    @pytest.mark.parametrize("action, kwargs, message", CALLS)
+    def test_it_says_so(self, action, kwargs, message):
+        with patch("docsgpt.storage.db.session.db_readonly", side_effect=RuntimeError("down")):
+            assert _tool().execute_action(action, **kwargs).startswith(message)
+
+    @pytest.mark.parametrize("action, kwargs", [call[:2] for call in CALLS] + [("list_documents", {})])
+    def test_a_run_out_of_time_ends(self, action, kwargs):
+        with patch("docsgpt.storage.db.session.db_readonly", side_effect=SoftTimeLimitExceeded()):
+            with pytest.raises(SoftTimeLimitExceeded):
+                _tool().execute_action(action, **kwargs)
+
+    def test_a_match_in_another_source_is_still_used(self):
+        rows = _rows(1)
+        loads = {SOURCE: None, OTHER: (rows, 1)}
+        with patch.object(catalogue, "load_rows", side_effect=lambda source_id, *args, **kwargs: loads[source_id]):
+            assert catalogue.resolve_document([SOURCE, OTHER], "MODEL0X_IK10_Report.pdf") == rows
+            with pytest.raises(RuntimeError):
+                catalogue.resolve_document([SOURCE], "MODEL0X_IK10_Report.pdf")
+
+
 class TestReadDocument:
     def _read(self, rows, **kwargs):
         store = _store()
@@ -129,6 +184,11 @@ class TestReadDocument:
         tool, result = self._read(_rows(1), file="MODEL0X_IK10_Report.pdf", query="CPU processor")
         assert result.startswith("[1] ") and "SSC339G" in result
         assert tool.retrieved_docs and tool.config["citation_registry"]
+
+    def test_a_number_after_it_means_what_it_showed(self):
+        tool, _ = self._read(_rows(1), file="MODEL0X_IK10_Report.pdf", query="CPU processor")
+        tool.config["citation_registry"] = None
+        assert tool._document_ids("[1]").ids == [DOC]
 
     def test_by_document_id(self):
         _, result = self._read(_rows(1), file=DOC, query="CPU")

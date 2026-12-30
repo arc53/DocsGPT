@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 
 import {
   buildUsageChart,
@@ -6,11 +6,10 @@ import {
   type UsageBucket,
 } from './usageChartData';
 
-// Chart.js colors resolve against a live DOM; the shapes under test do not.
-vi.mock('./UsageChart', () => ({
-  seriesColor: (index: number) => `color-${index}`,
-  usageColors: () => ({ prompt: 'prompt-color', generated: 'generated-color' }),
-}));
+const palette = {
+  series: ['c1', 'c2', 'c3', 'c4', 'c5', 'c6', 'c7', 'c8'],
+  other: 'grey',
+};
 
 const bucket = (overrides: Partial<UsageBucket>): UsageBucket => ({
   bucket: '2026-01-01',
@@ -24,13 +23,18 @@ const bucket = (overrides: Partial<UsageBucket>): UsageBucket => ({
 
 describe('buildUsageChart', () => {
   it('splits prompt and generated tokens when ungrouped', () => {
-    const chart = buildUsageChart([bucket({})], 'none', 'tokens');
+    const chart = buildUsageChart([bucket({})], 'none', 'tokens', palette);
     expect(chart.datasets.map((d) => d.label)).toEqual(['Prompt', 'Generated']);
     expect(chart.datasets[0].data).toEqual([100]);
   });
 
   it('plots a single series for cost', () => {
-    const chart = buildUsageChart([bucket({ cost: 2.5 })], 'none', 'cost');
+    const chart = buildUsageChart(
+      [bucket({ cost: 2.5 })],
+      'none',
+      'cost',
+      palette,
+    );
     expect(chart.datasets).toHaveLength(1);
     expect(chart.datasets[0].data).toEqual([2.5]);
   });
@@ -43,6 +47,7 @@ describe('buildUsageChart', () => {
       ],
       'model',
       'tokens',
+      palette,
     );
     expect(chart.datasets.map((d) => d.label)).toEqual(['gpt-a', 'gpt-b']);
     expect(chart.datasets[1].data).toEqual([10]);
@@ -56,6 +61,7 @@ describe('buildUsageChart', () => {
       ],
       'model',
       'tokens',
+      palette,
     );
     expect(chart.labels).toHaveLength(2);
     // 'a' has no row on the second day: a zero, not a shifted bar.
@@ -64,40 +70,40 @@ describe('buildUsageChart', () => {
   });
 
   it('labels a group with no key rather than dropping the row', () => {
-    const chart = buildUsageChart([bucket({})], 'model', 'tokens');
+    const chart = buildUsageChart([bucket({})], 'model', 'tokens', palette);
     expect(chart.datasets[0].label).toBe('unknown');
   });
 
-  it('folds more than five groups into four plus Other in chart-5', () => {
-    const keys = ['a', 'b', 'c', 'd', 'e', 'f', 'g'];
+  it('draws prompt in chart-1 and generated in chart-2', () => {
+    const chart = buildUsageChart([bucket({})], 'none', 'tokens', palette);
+    expect(chart.datasets.map((d) => d.backgroundColor)).toEqual(['c1', 'c2']);
+  });
+
+  it('folds more than eight groups into eight colours and a grey Other', () => {
+    const keys = ['a', 'b', 'c', 'd', 'e', 'f', 'g', 'h', 'i', 'j'];
     const chart = buildUsageChart(
+      // 'a' and 'j' are the two smallest.
       keys.map((key, i) =>
-        // 'a' is the smallest; b..e are the four largest.
         bucket({ group_key: key, prompt_tokens: i === 0 ? 1 : 100 - i * 10 }),
       ),
       'model',
       'tokens',
+      palette,
     );
     expect(chart.datasets.map((d) => d.label)).toEqual([
-      'b',
-      'c',
-      'd',
-      'e',
+      ...keys.slice(1, 9),
       'Other',
     ]);
     expect(chart.datasets.map((d) => d.backgroundColor)).toEqual([
-      'color-0',
-      'color-1',
-      'color-2',
-      'color-3',
-      'color-4',
+      ...palette.series,
+      'grey',
     ]);
-    // Other sums a, f and g (prompt 1, 50, 40, plus 20 generated each).
-    expect(chart.datasets[4].data).toEqual([1 + 50 + 40 + 60]);
+    // Other sums a and j (prompt 1 and 10, plus 20 generated each).
+    expect(chart.datasets[8].data).toEqual([1 + 10 + 40]);
   });
 
   it('handles an empty series', () => {
-    const chart = buildUsageChart([], 'model', 'cost');
+    const chart = buildUsageChart([], 'model', 'cost', palette);
     expect(chart.labels).toEqual([]);
     expect(chart.datasets).toEqual([]);
   });

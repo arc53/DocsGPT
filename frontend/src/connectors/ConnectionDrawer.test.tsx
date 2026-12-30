@@ -21,6 +21,7 @@ const connectors = vi.hoisted(() => ({
   })),
   setup: vi.fn(),
   renameConnection: vi.fn(),
+  refreshTools: vi.fn(),
   setWrites: vi.fn(),
   setToolPermissions: vi.fn(),
   disconnect: vi.fn(),
@@ -604,6 +605,35 @@ describe('ConnectionDrawer', () => {
     await act(async () =>
       menuItem('settings.connectors.detail.syncNow').click(),
     );
+    const toast = selectActionToast(
+      store.getState() as Parameters<typeof selectActionToast>[0],
+    );
+    expect(toast?.variant).toBe('destructive');
+    expect(toast?.message).toBe(message);
+  });
+
+  it.each([
+    [
+      'the plain failure',
+      undefined,
+      'settings.connectors.detail.refreshFailed',
+    ],
+    [
+      'the failure with the SSE advice',
+      'try_sse_transport',
+      'settings.connectors.detail.refreshFailed settings.connectors.detail.refreshFailedSseHint',
+    ],
+  ])('toasts %s when tools cannot be refreshed', async (_, hint, message) => {
+    connectors.getConnection.mockResolvedValue({
+      success: true,
+      connection: { ...DETAIL, auth_kind: 'mcp_oauth' },
+    });
+    connectors.refreshTools.mockResolvedValue({ success: false, hint });
+    await render();
+    const refresh = Array.from(document.querySelectorAll('button')).find((b) =>
+      b.textContent?.includes('settings.connectors.detail.refreshTools'),
+    )!;
+    await act(async () => refresh.click());
     const toast = selectActionToast(
       store.getState() as Parameters<typeof selectActionToast>[0],
     );
@@ -1450,6 +1480,78 @@ describe('ConnectionDrawer', () => {
       });
       await render(NOTION, ACCOUNT);
       expect(button('settings.connectors.detail.addTools')).toBeUndefined();
+    });
+  });
+
+  it('reconnects the saved MCP endpoint and transport on the selected account', async () => {
+    const mcp = {
+      server_url: 'https://mcp.example.com/events',
+      auth_type: 'oauth',
+      transport_type: 'sse',
+    };
+    connectors.getConnection.mockResolvedValue({
+      success: true,
+      connection: {
+        ...DETAIL,
+        server_url: 'https://mcp.example.com',
+        auth_kind: 'mcp_oauth',
+        status: 'reconnect_needed',
+        sources: [],
+        tools: [{ ...DETAIL.tools[0], mcp_config: mcp }],
+      },
+    });
+    const onConnect = vi.fn();
+    await render(DRIVE, { onConnect });
+    await act(async () =>
+      button('settings.connectors.status.reconnect').click(),
+    );
+    expect(onConnect).toHaveBeenCalledWith(DRIVE, {
+      mode: 'reconnect',
+      connectionId: DETAIL.id,
+      mcpServer: { ...mcp, id: 'tool-1', displayName: 'Drive search' },
+    });
+  });
+
+  it('lets a manager retest a custom MCP server without first disconnecting it', async () => {
+    const mcp = {
+      server_url: 'https://mcp.example.com/events',
+      auth_type: 'none',
+      transport_type: 'auto',
+    };
+    connectors.getConnection.mockResolvedValue({
+      success: true,
+      connection: {
+        ...DETAIL,
+        connector_key: 'custom_mcp',
+        server_url: 'https://mcp.example.com',
+        auth_kind: 'none',
+        sources: [],
+        tools: [{ ...DETAIL.tools[0], mcp_config: mcp }],
+      },
+    });
+    const custom = {
+      ...DRIVE,
+      key: 'custom_mcp',
+      publisher: 'custom' as const,
+    };
+    const onConnect = vi.fn();
+    await render(custom, {
+      onConnect,
+      own: false,
+      extra: [{ ...DETAIL, connector_key: 'custom_mcp' }],
+    });
+    await openAccountMenu();
+    const reconnect = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="menuitem"]'),
+    ).find(
+      (item) => item.textContent === 'settings.connectors.status.reconnect',
+    );
+    expect(reconnect).toBeDefined();
+    await act(async () => reconnect!.click());
+    expect(onConnect).toHaveBeenCalledWith(custom, {
+      mode: 'reconnect',
+      connectionId: DETAIL.id,
+      mcpServer: { ...mcp, id: 'tool-1', displayName: 'Drive search' },
     });
   });
 

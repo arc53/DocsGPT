@@ -308,6 +308,12 @@ type ActionMenuProps = {
       size?: ActionMenuSize;
       /** The trigger's glyph: ActionBar's » overflow is `ChevronsRight`. */
       icon?: LucideIcon;
+      /**
+       * The menu's last action just succeeded (Copy link): the host sets it
+       * for 2 seconds, and the trigger shows a full-contrast tick, as
+       * CopyButton does. It keeps its name and still opens the menu.
+       */
+      confirmed?: boolean;
       tooltip?: undefined;
     }
   | {
@@ -325,6 +331,7 @@ type ActionMenuProps = {
       triggerTestId?: undefined;
       size?: undefined;
       icon?: undefined;
+      confirmed?: undefined;
     }
 );
 
@@ -354,6 +361,7 @@ type ActionMenuProps = {
  * @param triggerTestId A `data-testid` for the three-dots trigger.
  * @param menuWidth The menu panel's width.
  * @param icon The three-dots trigger's glyph.
+ * @param confirmed Shows a full-contrast tick in the glyph's place.
  */
 function ActionMenu({
   options,
@@ -369,10 +377,12 @@ function ActionMenu({
   triggerTestId,
   size = 'row',
   menuWidth = 'default',
-  icon: Icon = EllipsisVertical,
+  icon = EllipsisVertical,
+  confirmed = false,
 }: ActionMenuProps) {
   // Toolbar and panel triggers stand on a plain surface: ghost-muted, tooltip below.
   const plain = size !== 'row';
+  const Icon = confirmed ? CheckIcon : icon;
   // The first of the trailing run of destructive options (its length when
   // the last option is not destructive).
   let ruleAt = options.length;
@@ -416,7 +426,8 @@ function ActionMenu({
                   aria-label={triggerLabel}
                   disabled={disabled}
                   data-testid={triggerTestId}
-                  className={className}
+                  data-confirmed={confirmed || undefined}
+                  className={cn(confirmed && 'text-foreground', className)}
                   onClick={stopPropagation}
                   onKeyDown={stopPropagation}
                 >

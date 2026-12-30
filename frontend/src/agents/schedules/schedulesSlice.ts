@@ -1,4 +1,10 @@
-import { createAsyncThunk, createSlice, PayloadAction } from '@reduxjs/toolkit';
+import {
+  createAsyncThunk,
+  createSlice,
+  miniSerializeError,
+  PayloadAction,
+  type SerializedError,
+} from '@reduxjs/toolkit';
 
 import payerService from '../../api/services/payerService';
 import schedulesService from '../../api/services/schedulesService';
@@ -102,17 +108,40 @@ export const loadAllSchedules = createAsyncThunk<
   return r.schedules;
 });
 
+/**
+ * A refused save, as `unwrap` rejects with it: the message, the server's
+ * `code` and, for `schedule_too_frequent`, the minimum gap between runs.
+ */
+export type ScheduleSaveError = SerializedError & {
+  min_interval_seconds?: number;
+};
+
+const serializeSaveError = (error: unknown): ScheduleSaveError => {
+  // A `ScheduleApiError` carries the answer's body.
+  const minimum = (error as { body?: { min_interval_seconds?: unknown } })?.body
+    ?.min_interval_seconds;
+  return {
+    ...miniSerializeError(error),
+    ...(typeof minimum === 'number' ? { min_interval_seconds: minimum } : {}),
+  };
+};
+
 export const createSchedule = createAsyncThunk<
   Schedule,
   {
     agentId: string;
     payload: ScheduleCreatePayload;
     token: string | null;
-  }
->('schedules/create', async ({ agentId, payload, token }) => {
-  const r = await schedulesService.create(agentId, payload, token);
-  return r.schedule;
-});
+  },
+  { serializedErrorType: ScheduleSaveError }
+>(
+  'schedules/create',
+  async ({ agentId, payload, token }) => {
+    const r = await schedulesService.create(agentId, payload, token);
+    return r.schedule;
+  },
+  { serializeError: serializeSaveError },
+);
 
 export const updateSchedule = createAsyncThunk<
   Schedule,
@@ -120,11 +149,16 @@ export const updateSchedule = createAsyncThunk<
     id: string;
     payload: ScheduleUpdatePayload;
     token: string | null;
-  }
->('schedules/update', async ({ id, payload, token }) => {
-  const r = await schedulesService.update(id, payload, token);
-  return r.schedule;
-});
+  },
+  { serializedErrorType: ScheduleSaveError }
+>(
+  'schedules/update',
+  async ({ id, payload, token }) => {
+    const r = await schedulesService.update(id, payload, token);
+    return r.schedule;
+  },
+  { serializeError: serializeSaveError },
+);
 
 export const setSchedulePaused = createAsyncThunk<
   Schedule,

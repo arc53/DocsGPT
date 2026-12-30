@@ -841,7 +841,8 @@ class TestValidateRequest:
 class TestResumeMarkResuming:
     """Resumed runs atomically claim state instead of deleting it eagerly."""
 
-    def test_resume_claims_state_once_and_does_not_delete(self, monkeypatch, pg_conn):
+    @pytest.mark.parametrize("deadline", [None, "2026-12-24T20:30:00.123456+00:00"])
+    def test_resume_claims_state_once_and_does_not_delete(self, monkeypatch, pg_conn, deadline):
         """``resume_from_tool_actions`` consumes one atomic claim."""
         from docsgpt.api.answer.services import (
             continuation_service as cont_mod,
@@ -856,7 +857,7 @@ class TestResumeMarkResuming:
         cont_service = MagicMock()
         cont_service.claim_state.return_value = {
             "messages": [],
-            "pending_tool_calls": [],
+            "pending_tool_calls": [{"call_id": "c1", "pause_type": "awaiting_approval", "name": "send_message"}],
             "tools_dict": {},
             "tool_schemas": [],
             "agent_config": {
@@ -903,13 +904,16 @@ class TestResumeMarkResuming:
         sp.conversation_id = "00000000-0000-0000-0000-000000000001"
         sp.agent_config = {}
 
+        action = {"call_id": "c1", "decision": "denied"}
+        if deadline:
+            action["expires_at"] = deadline
         sp.resume_from_tool_actions(
-            tool_actions=[],
+            tool_actions=[action],
             conversation_id="00000000-0000-0000-0000-000000000001",
         )
 
         cont_service.claim_state.assert_called_once_with(
-            "00000000-0000-0000-0000-000000000001", "alice", call_ids=[]
+            "00000000-0000-0000-0000-000000000001", "alice", call_ids=["c1"], expires_at=deadline
         )
         cont_service.delete_state.assert_not_called()
 
@@ -1086,7 +1090,10 @@ class TestResumeMarkResuming:
 
         @contextmanager
         def _fake_db_readonly():
-            yield MagicMock()
+            conn = MagicMock()
+            # A personal conversation has no team principal for model lookup.
+            conn.execute.return_value.scalar.return_value = None
+            yield conn
 
         monkeypatch.setattr(sp_mod, "db_readonly", _fake_db_readonly)
         monkeypatch.setattr(sp_mod, "AgentsRepository", lambda conn: fake_repo)
@@ -1095,6 +1102,8 @@ class TestResumeMarkResuming:
         sp = sp_mod.StreamProcessor.__new__(sp_mod.StreamProcessor)
         sp.data = {"api_key": "agent-key-1"}
         sp.decoded_token = None
+        # The key's own hidden conversation, as the owner reads it.
+        sp._conversation_reads = {"owner-1": {"api_key": "agent-key-1", "visibility": "hidden"}}
         sp.initial_user_id = None
         sp.conversation_id = conv_id
         sp.agent_config = {}
@@ -1104,7 +1113,7 @@ class TestResumeMarkResuming:
 
         fake_repo.find_by_key.assert_called_once_with("agent-key-1")
         # The lookup + claim now key on the owner id, not None.
-        cont_service.claim_state.assert_called_once_with(conv_id, "owner-1", call_ids=[])
+        cont_service.claim_state.assert_called_once_with(conv_id, "owner-1", call_ids=[], expires_at=None)
         assert sp.initial_user_id == "owner-1"
         assert sp.decoded_token == {"sub": "owner-1"}
 

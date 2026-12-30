@@ -6,6 +6,8 @@ The search tools used to restart at ``[1]`` on every call, which made a
 ``[2]`` written after a tool call open the wrong source.
 """
 
+import hashlib
+import json
 from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
@@ -237,15 +239,75 @@ class TestNumberingWithLinksHidden:
         assert '[3] "doc3.pdf"' in out
         assert [doc["source"] for doc in resumed] == ["doc1.pdf", "install.md", "doc3.pdf"]
 
-    @pytest.mark.parametrize("paused_with, resumed_with", [(True, False), (False, True)])
-    def test_a_switch_turned_during_a_pause_keeps_the_number(self, paused_with, resumed_with):
-        # One document: its ``source`` was its address when the turn paused and is its path now, or the reverse.
+    @pytest.mark.parametrize("paused_with", [True, False])
+    @pytest.mark.parametrize("title", ["Install", "HTTPS://docs.example.com/install"])
+    @pytest.mark.parametrize("legacy", [False, True])
+    def test_a_switch_turned_during_a_pause_keeps_the_citation(
+        self, paused_with: bool, title: str, legacy: bool,
+    ) -> None:
+        """The saved passage keeps its number and labels. Only new hits use the new setting."""
         from docsgpt.connectors.attribution import client_sources
 
-        resumed = client_sources([_doc(1), _retrieved(paused_with)])
-        out = _internal_tool([_retrieved(resumed_with)], resumed).execute_action("search", query="q")
-        assert '[2] "Install"' in out
-        assert len(resumed) == 2
+        page = {"source": PAGE["source"], "title": title} if legacy else {**PAGE, "title": title}
+        before = client_sources([_doc(1), _retrieved(paused_with, page)])
+        resumed = json.loads(json.dumps(before))
+        repeat = _retrieved(not paused_with, page)
+        new = _retrieved(not paused_with, page, text="Next step.")
+        out = _internal_tool([repeat, new], resumed).execute_action("search", query="q")
+        assert '[2] "' in out and '[3] "' in out
+        assert client_sources(resumed) == [*before, *client_sources([new])]
+        assert ("url" in resumed[1]) is paused_with
+        assert ("url" in resumed[2]) is not paused_with
+        assert "docs.example.com" not in json.dumps(resumed[2 if paused_with else 1])
+
+    @pytest.mark.parametrize("paused_with", [True, False])
+    @pytest.mark.parametrize("url_field", ["source", "title", "url", "link"])
+    def test_distinct_legacy_pages_with_the_same_hidden_labels_keep_separate_numbers(
+        self, paused_with: bool, url_field: str,
+    ) -> None:
+        """Two originals can have the same path, file name, title and passage after masking."""
+        from docsgpt.connectors.attribution import client_sources
+
+        pages = [
+            {"source": "install.md", "title": "Install", "filename": "install.md",
+             url_field: f"HTTPS://private.example.com/{section}/install.md"}
+            for section in ("one", "two")
+        ]
+        before = client_sources([_retrieved(paused_with, page) for page in pages])
+        registry = json.loads(json.dumps(before))
+        hits = [_retrieved(not paused_with, page) for page in pages]
+        assert [register_citation(registry, hit) for hit in reversed(hits)] == [2, 1]
+        assert registry == before
+        hidden = hits if paused_with else before
+        assert "private.example.com" not in json.dumps(hidden)
+        assert hidden[0]["source"] == hidden[1]["source"]
+        assert hidden[0]["title"] == hidden[1]["title"]
+        assert register_citation([hidden[0]], hidden[1]) == 2
+
+    def test_an_older_pause_with_the_original_address_keeps_its_number(self) -> None:
+        """An earlier version saved the address but no legacy document key."""
+        saved = {
+            "source_id": "docsgpt/indexes/src-1/", "source": PAGE["source"], "url": PAGE["source"],
+            "title": "Install", "filename": "install", "text": "Install...", "chunk_key": chunk_key(PAGE_TEXT),
+        }
+        registry = [saved.copy()]
+        assert register_citation(registry, _retrieved(False, {"source": PAGE["source"], "title": "Install"})) == 1
+        assert registry == [saved]
+
+    def test_the_key_of_a_hidden_address_cannot_be_recomputed_by_a_reader(self, monkeypatch) -> None:
+        """The key reaches clients while links are off, so a guessed address must not confirm itself."""
+        from docsgpt.connectors.attribution import client_sources
+
+        address = "https://private.example.com/install"
+        page = {"source": address, "title": "Install"}
+        monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY", "one-deployment")
+        (sent,) = client_sources([_retrieved(False, page)])
+        guess = json.dumps((sent["source_id"], address, "Install", address)).encode()
+        assert sent["legacy_doc_key"] != hashlib.sha256(guess).hexdigest()
+        # Every process of the deployment makes the same key; another deployment makes its own.
+        assert client_sources([_retrieved(False, page)])[0]["legacy_doc_key"] == sent["legacy_doc_key"]
+        monkeypatch.setattr(settings, "ENCRYPTION_SECRET_KEY", "another-deployment")
+        assert client_sources([_retrieved(False, page)])[0]["legacy_doc_key"] != sent["legacy_doc_key"]
 
     def test_a_legacy_page_keeps_its_number(self):
         # Crawled before pages had a path or a document id: its title stands in for its address.
