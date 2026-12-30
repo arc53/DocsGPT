@@ -28,7 +28,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS
-from docsgpt.parser.file.tabular_parser import detect_separator
+from docsgpt.parser.file.tabular_parser import _SAMPLE_CHARS, detect_separator
 from docsgpt.utils import safe_filename
 
 logger = logging.getLogger(__name__)
@@ -203,7 +203,10 @@ def _csv_lines(data: bytes, delimiter: Optional[str] = None) -> Dict[str, Any]:
     """Each row is a line; without a ``delimiter``, the one the file was written with is detected."""
     out = _Lines()
     text = data.decode("utf-8-sig", errors="replace")
-    for cells in csv.reader(io.StringIO(text), delimiter=delimiter or detect_separator(text)):
+    if delimiter is None:
+        # The same sample as the source parser, so both split a file the same way.
+        delimiter = detect_separator(text[:_SAMPLE_CHARS], truncated=len(text) > _SAMPLE_CHARS)
+    for cells in csv.reader(io.StringIO(text), delimiter=delimiter):
         out.row(cells)
     return out.result()
 

@@ -645,6 +645,17 @@ def test_semicolon_csv_keeps_its_decimal_commas():
 
 
 @pytest.mark.unit
+def test_csv_separator_comes_from_the_start_of_the_file():
+    # The last row has no amount, but it is past the part that detection reads.
+    data = f"item;amount\nBolt;12,50\n{'x' * 70_000};1,00\nNut\n".encode()
+
+    out = extract_document_lines(data, "orders.csv")
+
+    assert out["lines"][:2] == ["item | amount", "Bolt | 12,50"]
+    assert out["tables"][0]["header"] == ["item", "amount"]
+
+
+@pytest.mark.unit
 def test_markdown_tables_from_the_fallback_parser_become_rows(monkeypatch):
     markdown = "# Deck\n\n| Item | Qty |\n|---|---:|\n| Bolt | 10 |\n\nClosing"
     monkeypatch.setattr(document_lines, "_parse_with_configured_parser", lambda data, name, suffix: markdown)
