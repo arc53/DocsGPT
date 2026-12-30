@@ -417,6 +417,9 @@
         "searchCallsCount": "1回の回答あたりのナレッジ検索回数",
         "searchCallsDescription": "1回の回答でエージェントのナレッジを検索する回数の上限です。超えると、エージェントは見つかった内容で回答します。0 で制限なし。オフにするとこのインスタンスの設定を使います。",
         "searchCallsRange": "{{min, number}}～{{max, number}} 回の範囲で入力してください。",
+        "searchModel": "検索モデル",
+        "searchModelDescription": "高速なモデルが先にエージェントのソースを調べて該当箇所を選ぶため、エージェントのモデルが検索する回数が減ります。オフにすると、エージェントのモデルが自分で検索します。",
+        "searchModelOff": "オフ",
         "systemPromptOverride": "プロンプトの上書きを許可",
         "systemPromptOverrideDescription": "v1 API呼び出し元がこのエージェントのシステムプロンプトを置き換えることを許可します",
         "tokenLimit": "トークン上限",
@@ -4045,6 +4048,7 @@
         "mcp_miro": "Miro のボードを検索し、内容やコメントを読み、図を作成してコメントに返信します。",
         "mcp_neon": "Neon の Postgres プロジェクト、ブランチ、スキーマを調べ、SQL を実行します。",
         "mcp_notion": "Notion のページやデータベースを検索、閲覧、更新します。",
+        "mcp_posthog": "PostHog の分析をクエリし、フィーチャーフラグ、実験、エラーを管理します。",
         "mcp_resend": "メールを送信し、連絡先、オーディエンス、ドメインを管理します。",
         "mcp_sentry": "Sentry の課題、イベント、リリースを調べます。",
         "mcp_stripe": "Stripe の顧客、支払い、サブスクリプションを調べます。",
@@ -5332,8 +5336,14 @@
             "agentic_tool": "オンデマンド検索ツール",
             "prefetch": "コンテキストに事前取得"
           },
+          "followUp": "フォローアップの質問",
+          "followUpHint": "フォローアップの質問を検索に変える方法です。前の質問を加える方法はモデルを呼び出さないため、より高速です。",
+          "followUps": {
+            "as_typed": "入力のまま検索",
+            "model": "チャットのモデルで言い換える",
+            "previous_question": "前の質問を加えて検索"
+          },
           "note": "これらの変更は即時に反映されます。再インデックスは不要です。",
-          "rephraseQuery": "検索前にクエリを言い換える",
           "retriever": "リトリーバー",
           "retrieverHint": "ハイブリッドはキーワード検索とベクトル検索を組み合わせます。GraphRAGはこのソース上にナレッジグラフを構築し、マルチホップの質問に対応します。",
           "retrievers": {
@@ -6307,6 +6317,8 @@
       "loadError": "ツールを読み込めませんでした。",
       "manageInConnectors": "コネクタで管理",
       "manageTools": "ツールへ移動",
+      "maxResultTokens": "結果の最大トークン数",
+      "maxResultTokensDefault": "共通の上限を使用",
       "mcp": {
         "aTeammate": "チームメンバー",
         "addServer": "MCP サーバーを追加",

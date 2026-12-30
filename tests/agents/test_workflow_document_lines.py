@@ -382,6 +382,31 @@ def test_documents_that_fit_pass_the_size_check(monkeypatch, parse_queue):
 
 
 @pytest.mark.unit
+def test_ocr_off_result_is_cached_with_warning_and_not_reused_when_enabled(monkeypatch, parse_queue):
+    from docsgpt.core.settings import settings
+
+    redis = _FakeRedis()
+    monkeypatch.setattr("docsgpt.cache.get_redis_instance", lambda: redis)
+    monkeypatch.setattr(settings, "OCR_ENABLED", False)
+    aid, rec = _artifact("application/pdf", "scan.pdf", data=b"%PDF", sha256="off-scan")
+    _patch_repo(monkeypatch, {aid: rec})
+    parse_queue.replies[aid] = {
+        "status": "ok", "lines": ["(p.1) text"], "tables": [], "ocr_skipped": {"reason": "off", "pages": 1},
+    }
+    first = _engine([aid])
+    first._materialize_node_attachments(_lines_config(), "Node", [])
+    second = _engine([aid])
+    second._materialize_node_attachments(_lines_config(), "Node", [])
+    assert len(parse_queue.calls) == 1
+    assert second.state["documents"][0]["ocr_skipped"] == {"reason": "off", "pages": 1}
+    assert "Extraction is incomplete" in second.state["documents"][0]["text"]
+    monkeypatch.setattr(settings, "OCR_ENABLED", True)
+    third = _engine([aid])
+    third._materialize_node_attachments(_lines_config(), "Node", [])
+    assert len(parse_queue.calls) == 2
+
+
+@pytest.mark.unit
 def test_line_text_is_cached_by_content_hash_across_runs(monkeypatch, parse_queue):
     redis = _FakeRedis()
     monkeypatch.setattr("docsgpt.cache.get_redis_instance", lambda: redis)
@@ -418,6 +443,28 @@ def test_lines_read_without_the_ocr_they_need_are_not_cached(monkeypatch, parse_
     whole = _engine([second_id])._materialize_node_attachments(_lines_config(), "Node", [])
     assert len(parse_queue.calls) == 2
     assert "page two" in whole[0]["content"] and len(redis.store) == 1
+
+
+@pytest.mark.unit
+def test_partial_document_warning_reaches_workflow_consumers(monkeypatch, parse_queue):
+    aid, rec = _artifact("application/pdf", "scan.pdf", data=b"%PDF")
+    _patch_repo(monkeypatch, {aid: rec})
+    warning = {"reason": "failed", "pages": 1}
+    parse_queue.replies[aid] = {
+        "status": "ok", "lines": ["(p.1) text"], "tables": [], "ocr_skipped": warning,
+    }
+    engine = _engine([aid])
+    attachments = engine._materialize_node_attachments(_lines_config(), "Node", [])
+    assert "incomplete" in attachments[0]["content"].lower()
+    assert engine.state["documents"][0]["ocr_skipped"] == warning
+    assert engine.snapshot_state()["documents"][0]["ocr_skipped"] == warning
+    assert engine._format_template("{{ documents[0].ocr_skipped.reason }}") == "failed"
+    rendered = engine._format_template("{{ documents[0].text }}|{{ agent.documents[0].text }}")
+    assert rendered.count("Extraction is incomplete") == 2
+    assert rendered.count("[D1:L1] (p.1) text") == 2
+    entry = engine.state["documents"][0]
+    assert entry["text"].splitlines()[:entry["line_count"]] == ["[D1:L1] (p.1) text"]
+    assert attachments[0]["content"].count("Extraction is incomplete") == 1
 
 
 @pytest.mark.unit

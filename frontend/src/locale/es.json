@@ -436,6 +436,9 @@
         "searchCallsCount": "Búsquedas de conocimiento por respuesta",
         "searchCallsDescription": "Máximo de búsquedas en el conocimiento del agente en una respuesta. Al superarlo, el agente responde con lo que encontró. 0 no fija ningún límite. Desactivado, se usa el ajuste de esta instancia.",
         "searchCallsRange": "Introduce entre {{min, number}} y {{max, number}} búsquedas.",
+        "searchModel": "Modelo de búsqueda",
+        "searchModelDescription": "Un modelo rápido que primero revisa las fuentes del agente y elige los pasajes, para que el modelo del agente tenga que buscar menos. Desactivado, el modelo del agente busca por sí mismo.",
+        "searchModelOff": "Desactivado",
         "systemPromptOverride": "Permitir sobrescribir el prompt",
         "systemPromptOverrideDescription": "Permitir que los llamadores de la API v1 reemplacen el prompt del sistema de este agente",
         "tokenLimit": "Límite de tokens",
@@ -4233,6 +4236,7 @@
         "mcp_miro": "Busca tableros de Miro, lee contenido y comentarios, crea diagramas y responde a comentarios.",
         "mcp_neon": "Explora proyectos, ramas y esquemas de Postgres en Neon, y ejecuta SQL.",
         "mcp_notion": "Busca, lee y actualiza páginas y bases de datos de Notion.",
+        "mcp_posthog": "Consulta analíticas de PostHog y gestiona banderas de funcionalidad, experimentos y errores.",
         "mcp_resend": "Envía correos electrónicos y gestiona contactos, audiencias y dominios.",
         "mcp_sentry": "Consulta incidencias, eventos y versiones de Sentry.",
         "mcp_stripe": "Consulta clientes, pagos y suscripciones en Stripe.",
@@ -5588,8 +5592,14 @@
             "agentic_tool": "Herramienta de búsqueda bajo demanda",
             "prefetch": "Precargar en el contexto"
           },
+          "followUp": "Preguntas de seguimiento",
+          "followUpHint": "Cómo se convierte una pregunta de seguimiento en una búsqueda. Añadir la pregunta anterior no requiere llamar al modelo, así que es más rápido.",
+          "followUps": {
+            "as_typed": "Buscar tal como se escribió",
+            "model": "Reformular con el modelo del chat",
+            "previous_question": "Buscar añadiendo la pregunta anterior"
+          },
           "note": "Estos cambios surten efecto de inmediato, sin necesidad de reindexar.",
-          "rephraseQuery": "Reformular la consulta antes de buscar",
           "retriever": "Recuperador",
           "retrieverHint": "Híbrido combina búsqueda por palabras clave + vectorial. GraphRAG construye un grafo de conocimiento sobre esta fuente para preguntas de varios saltos.",
           "retrievers": {
@@ -6609,6 +6619,8 @@
       "loadError": "No se pudieron cargar tus herramientas.",
       "manageInConnectors": "Gestionar en Conectores",
       "manageTools": "Ir a Herramientas",
+      "maxResultTokens": "Máximo de tokens de resultado",
+      "maxResultTokensDefault": "Usar el límite global",
       "mcp": {
         "aTeammate": "un compañero",
         "addServer": "Añadir servidor MCP",

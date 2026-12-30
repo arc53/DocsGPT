@@ -157,6 +157,8 @@ _TOOL_SPAN_STATUS = {
 
 #: Tools whose calls count against the turn's search limit (``INTERNAL_SEARCH_MAX_CALLS``).
 SEARCH_TOOLS = frozenset({"internal_search"})
+#: The tools that only look things up in an agent's sources.
+KNOWLEDGE_TOOLS = SEARCH_TOOLS | {"graph_search"}
 #: The result of a search call made past the turn's search limit (not run).
 SEARCH_LIMIT_RESULT = "This search was not run: the search limit for this turn was reached."
 
@@ -1050,6 +1052,8 @@ class ToolExecutor:
         self.context_room_tokens: Optional[int] = None
         self.context_epoch = 0
         self.client_tools: Optional[List[Dict]] = None
+        # Tool rows read while building one turn, shared by its executors (``_stored_tools``); None reads its own.
+        self.shared_tools: Optional[Dict[tuple, Dict[str, Dict]]] = None
         # Set by the chat turn (``docsgpt.background.context.bind_turn``): a
         # slow call may then be handed off to a background job. None runs
         # every call in the foreground.
@@ -1177,21 +1181,38 @@ class ToolExecutor:
         If *client_tools* have been set on this executor, they are
         automatically merged into the returned dict.
         """
+        tools = {
+            key: tool for key, tool in self._stored_tools().items()
+            if not self._held_in_team(tool) and (self.offers_visuals or tool.get("name") != SHOW_VISUAL)
+        }
+        if self.client_tools:
+            self.merge_client_tools(tools, self.client_tools)
+        return tools
+
+    def _stored_tools(self) -> Dict[str, Dict]:
+        """The tools the database holds for this context, before the caller's own rules.
+
+        Building one turn resolves the same tools for the prompt and again for
+        the agent, so executors handed one ``shared_tools`` read them once.
+        An executor uses it for its first read only: a later one (a turn may
+        run for minutes) reads the database again.
+        """
+        shared, self.shared_tools = self.shared_tools, None
         if self.allowed_tool_ids is not None:
-            tools = self._get_tools_by_ids(self.allowed_tool_ids)
-        elif self.user_api_key:
+            return self._get_tools_by_ids(self.allowed_tool_ids)
+        # What the resolvers below read.
+        key = (self.user_api_key, self.agent_id, self.user, self.workspace_team_id, self.headless, self.offers_visuals)
+        if shared is not None and key in shared:
+            return copy.deepcopy(shared[key])
+        if self.user_api_key:
             tools = self._get_tools_by_api_key(self.user_api_key)
         elif self.agent_id:
             # A draft agent has no key yet; it still runs with only its own tools.
             tools = self._get_tools_by_agent_id(self.agent_id)
         else:
             tools = self._get_user_tools(self.user or "local")
-        tools = {
-            key: tool for key, tool in tools.items()
-            if not self._held_in_team(tool) and (self.offers_visuals or tool.get("name") != SHOW_VISUAL)
-        }
-        if self.client_tools:
-            self.merge_client_tools(tools, self.client_tools)
+        if shared is not None:
+            shared[key] = copy.deepcopy(tools)
         return tools
 
     def _held_in_team(self, tool: Any) -> bool:

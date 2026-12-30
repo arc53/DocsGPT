@@ -17,6 +17,7 @@ from typing import Dict, Tuple
 #: ``[project.optional-dependencies]`` in pyproject.toml.
 EXTRAS: Dict[str, Tuple[str, ...]] = {
     "docling": ("docling", "rapidocr"),
+    "oceanbase": ("pyobvector",),
     "milvus": ("pymilvus",),
     "elasticsearch": ("elasticsearch",),
     # VECTOR_STORE=mongodb and scripts/db/backfill.py
