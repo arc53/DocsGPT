@@ -3,15 +3,15 @@ import {
   DocsBody,
   DocsPage,
   MarkdownCopyButton,
-  PageLastUpdate,
   ViewOptionsPopover,
 } from 'fumadocs-ui/layouts/docs/page';
 import { notFound } from 'next/navigation';
 
 import { PageJsonLd } from '../../../components/PageJsonLd';
 import { SiteFooter } from '../../../components/SiteFooter';
+import { WebsiteLink } from '../../../components/WebsiteLink';
 import { getMDXComponents } from '../../../mdx-components';
-import { SITE_URL, lastUpdatedOf, pageMetadata, routeOf, timestampOf } from '../../../page-meta';
+import { SITE_URL, displayDate, lastUpdatedOf, pageMetadata, routeOf } from '../../../page-meta';
 import { source } from '../../../lib/source';
 
 const GITHUB = 'https://github.com/arc53/DocsGPT';
@@ -29,6 +29,16 @@ function EditLink({ path }) {
   );
 }
 
+// Fumadocs' PageLastUpdate fills the date in with JavaScript after the page
+// loads, so a crawler that runs none reads "Last updated on" and no date.
+function LastUpdated({ date }) {
+  return (
+    <p className="text-sm text-fd-muted-foreground">
+      Last updated on <time dateTime={date}>{displayDate(date)}</time>
+    </p>
+  );
+}
+
 export default async function Page(props) {
   const params = await props.params;
   const route = routeOf(params.slug);
@@ -39,7 +49,7 @@ export default async function Page(props) {
   const MDX = page.data.body;
   // "Last updated" reads the frontmatter's lastUpdated, not git, so it moves
   // only when an author says the content changed (see docs/AGENTS.md).
-  const timestamp = timestampOf(lastUpdatedOf(page.data));
+  const lastUpdated = lastUpdatedOf(page.data);
 
   const markdownUrl = route === '/' ? '/llms.mdx' : `/llms.mdx${route}`;
   // The page's own "# Title" heading opens the body, so it stays out of "On this page".
@@ -60,9 +70,10 @@ export default async function Page(props) {
       <DocsBody>
         <MDX components={getMDXComponents({ a: createRelativeLink(source, page) })} />
       </DocsBody>
+      <WebsiteLink route={page.data.website} />
       <div className="flex flex-row flex-wrap items-center justify-between gap-4 empty:hidden">
         <EditLink path={page.path} />
-        {timestamp && <PageLastUpdate date={new Date(timestamp)} />}
+        {lastUpdated && <LastUpdated date={lastUpdated} />}
       </div>
       <SiteFooter />
     </DocsPage>

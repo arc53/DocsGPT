@@ -9,11 +9,10 @@ Composition happens **here, at load time**, not through Jinja ``{% include %}``:
 
 * ``TemplateEngine`` runs a ``SandboxedEnvironment`` with no loader, so adding
   one would open a file-read surface reachable from user-authored templates.
-* ``StreamProcessor._get_required_tool_actions`` parses the *raw* prompt text to
-  decide which tools to pre-execute. With template inheritance the child file
-  would not contain ``{{ tools.memory.memory_view }}``, so memory prefetch would
-  silently stop working. Composing first keeps that parser seeing the whole
-  prompt.
+* ``prompt_tool_values`` parses the *raw* prompt text to decide which tools to
+  pre-execute. With template inheritance the child file would not contain
+  ``{{ tools.memory.memory_view }}``, so memory prefetch would silently stop
+  working. Composing first keeps that parser seeing the whole prompt.
 
 The ``tests/test_prompt_composer.py`` goldens pin the composed output byte
 for byte, so a fragment edit shows up as a reviewed golden change.

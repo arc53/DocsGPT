@@ -412,6 +412,7 @@ const endpoints = {
     SOURCE_DEFAULTS: '/api/admin/defaults/sources',
     AGENT_DEFAULTS: '/api/admin/defaults/agents',
     MODEL_DEFAULTS: '/api/admin/defaults/models',
+    VISUALS_MODE: '/api/admin/defaults/visuals',
     GUARDRAILS: '/api/admin/guardrails',
   },
   CONVERSATION: {
@@ -434,6 +435,12 @@ const endpoints = {
     DELETE: (id: string) => `/api/delete_conversation?id=${id}`,
     DELETE_ALL: '/api/delete_all_conversations',
     UPDATE: '/api/update_conversation_name',
+    VISUAL: (id: string, shareToken?: string) =>
+      shareToken
+        ? `/api/visuals/${id}?share_token=${encodeURIComponent(shareToken)}`
+        : `/api/visuals/${id}`,
+    VISUAL_FRAME: (scripts: boolean) =>
+      scripts ? '/api/visual' : '/api/visual?scripts=off',
   },
 };
 

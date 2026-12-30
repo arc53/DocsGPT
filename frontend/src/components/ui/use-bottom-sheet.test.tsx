@@ -275,6 +275,69 @@ describe('bottom sheet stops', () => {
   });
 });
 
+describe('a drawing in a bottom sheet', () => {
+  it('has one stop, as high as it is, and follows what grows in it', async () => {
+    let grow = () => {};
+    const observed: Element[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        constructor(look: () => void) {
+          grow = look;
+        }
+        observe = (element: Element) => observed.push(element);
+        disconnect() {}
+      },
+    );
+    contentHeight = 700;
+    await render({ fitContent: true });
+    expect(sheet().style.height).toBe('700px');
+    expect(handle().hasAttribute('aria-expanded')).toBe(false);
+    expect(observed.at(-1)).toBe(body().firstElementChild);
+    contentHeight = 1200;
+    act(() => grow());
+    expect(sheet().style.height).toBe('796px');
+    observed.length = 0;
+    await render();
+    expect(observed).toEqual([]);
+  });
+
+  it.each([
+    [true, false],
+    [false, true],
+  ])(
+    'moves the view and not the sheet while zoomed in (a drawing: %s)',
+    async (fitContent, moves) => {
+      await render({ fitContent });
+      Object.assign(viewport, { scale: 2 });
+      const move = drag(body(), true);
+      move('down', 0, 0);
+      expect(move('move', 100, 20).defaultPrevented).toBe(moves);
+      move('up', 100, 30);
+      expect(onDismiss).toHaveBeenCalledTimes(moves ? 1 : 0);
+    },
+  );
+
+  it('lets a mouse select its text, and a finger pull at it', async () => {
+    await render();
+    const text = document.createElement('p');
+    text.dataset.sheetText = '';
+    await act(async () => {
+      body().append(text);
+    });
+    const mouse = drag(text);
+    mouse('down', 0, 0);
+    mouse('move', 100, 20);
+    mouse('up', 100, 30);
+    expect(onDismiss).not.toHaveBeenCalled();
+    const finger = drag(text, true);
+    finger('down', 0, 100);
+    finger('move', 100, 120);
+    finger('up', 100, 130);
+    expect(onDismiss).toHaveBeenCalledOnce();
+  });
+});
+
 describe('bottom sheet gestures', () => {
   it('keeps the handle tap eligible for a click on touch screens', async () => {
     await render();

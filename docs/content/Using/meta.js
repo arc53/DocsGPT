@@ -4,6 +4,7 @@ export default {
   title: 'Using DocsGPT',
   pages: [
     'web-app',
+    'visuals',
     'activity',
     'sharing',
     'teams-and-sharing',

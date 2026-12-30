@@ -45,6 +45,7 @@ _EXACT: dict[str, str] = {
     "source_defaults_set": "config",
     "agent_defaults_set": "config",
     "model_defaults_set": "config",
+    "visuals_set": "config",
     "guardrails_settings_set": "config",
 }
 

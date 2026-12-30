@@ -76,6 +76,40 @@ describe('CopyButton', () => {
     expect(button().textContent).toContain('conversation.copied');
   });
 
+  describe('with a text that is still to be read', () => {
+    afterEach(() => vi.unstubAllGlobals());
+
+    it('starts to write at once', async () => {
+      const write = vi.fn(async () => {});
+      vi.stubGlobal('navigator', { clipboard: { write } });
+      vi.stubGlobal(
+        'ClipboardItem',
+        class {
+          constructor(public data: Record<string, Promise<Blob>>) {}
+        },
+      );
+      let finish: (text: string) => void = () => {};
+      const read = () => new Promise<string>((resolve) => (finish = resolve));
+      act(() => root.render(<CopyButton textToCopy={read} />));
+      await click();
+      expect(write).toHaveBeenCalledOnce();
+      finish('late');
+      const [[[item]]] = write.mock.calls as unknown as [
+        [[{ data: Record<string, Promise<Blob>> }]],
+      ];
+      expect(await (await item.data['text/plain']).text()).toBe('late');
+      expect(button().dataset.copied).toBe('true');
+    });
+
+    it('waits for it where the browser can only write a text', async () => {
+      vi.stubGlobal('ClipboardItem', undefined);
+      act(() => root.render(<CopyButton textToCopy={async () => 'late'} />));
+      await click();
+      expect(copyMock).toHaveBeenCalledWith('late');
+      expect(button().dataset.copied).toBe('true');
+    });
+  });
+
   it('ignores clicks while copied and resets after the timeout', async () => {
     act(() =>
       root.render(<CopyButton textToCopy="hello" copiedDuration={1000} />),

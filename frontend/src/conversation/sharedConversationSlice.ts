@@ -228,12 +228,18 @@ export const sharedConversationSlice = createSlice({
       const { queries, title, identifier, date } = action.payload;
       // A share carries the saved order as lengths; the bubble needs the text.
       state.queries = queries.map((query) => {
-        const { person_request: stored, ...rest } = query as Query & {
+        const {
+          person_request: stored,
+          slider_values: sliderValues,
+          ...rest
+        } = query as Query & {
           person_request?: unknown;
+          slider_values?: Query['sliderValues'];
         };
         const personRequest = readChatRequest(stored);
         return {
           ...rest,
+          ...(sliderValues ? { sliderValues } : {}),
           segments: hydrateSegments(
             query.segments,
             query.response,

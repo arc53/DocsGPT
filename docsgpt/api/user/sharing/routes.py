@@ -21,6 +21,7 @@ from docsgpt.storage.db.repositories.shared_conversations import (
 )
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.utils import check_required_fields
+from docsgpt.visuals.sliders import question_parts
 from docsgpt.workspaces.outside import CODE_TEAM_LOCKED, POLICY_LOCKED, may_take_outside, outside_minimum, team_policy
 
 logger = logging.getLogger(__name__)
@@ -632,6 +633,7 @@ class GetPubliclySharedConversations(Resource):
                 conversation_queries = []
                 for msg in snapshot_messages(messages, shared.get("first_n_queries")):
                     query = public_turn(msg)
+                    query.update(question_parts(query["prompt"]))
                     attachments = msg.get("attachments") or []
                     if attachments:
                         attachment_details = []

@@ -77,6 +77,21 @@ describe('TraceWaterfall selection', () => {
   });
 });
 
+describe('TraceWaterfall bars', () => {
+  it('draws a guardrail in red only when it failed', async () => {
+    const guardrail = { ...trace.spans[0], kind: 'guardrail' };
+    const spans = [guardrail, { ...guardrail, id: 's-2', status: 'error' }];
+    await act(async () =>
+      root.render(<TraceWaterfall trace={{ ...trace, spans } as Trace} />),
+    );
+    const [healthy, failed] =
+      container.querySelectorAll<HTMLElement>('[role="treeitem"]');
+    expect(healthy.querySelector('.bg-chart-6')).not.toBeNull();
+    expect(healthy.querySelector('.bg-chart-5, .bg-destructive')).toBeNull();
+    expect(failed.querySelector('.bg-destructive')).not.toBeNull();
+  });
+});
+
 describe('TraceWaterfall row shape', () => {
   const tree = {
     ...trace,
