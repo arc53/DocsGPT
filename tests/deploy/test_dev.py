@@ -257,6 +257,21 @@ class TestPlan:
         assert ui.command == [str(Path(npm).absolute()), "run", "dev"]
         assert ui.cwd == tmp_path / "frontend"
 
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX follows a symlink before the .. after it")
+    def test_the_ui_runs_the_npm_found_through_a_symlink(self, tmp_path, monkeypatch):
+        (tmp_path / "frontend" / "node_modules").mkdir(parents=True)
+        (tmp_path / "real" / "nested").mkdir(parents=True)
+        npm = tmp_path / "real" / "bin" / "npm"
+        npm.parent.mkdir()
+        npm.write_text("#!/bin/sh\n", encoding="utf-8")
+        npm.chmod(0o755)
+        (tmp_path / "link").symlink_to(tmp_path / "real" / "nested")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("PATH", "link/../bin")
+        ui = dev.plan(_args(ui=True), tmp_path, watching=False)[-1]
+        assert os.path.isabs(ui.command[0])
+        assert os.path.samefile(ui.command[0], npm)
+
 
 class TestRun:
     def _spawn(self, processes):
