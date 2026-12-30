@@ -143,6 +143,14 @@ def test_text_output_for_plain_text():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16", "utf-32"])
+def test_plain_text_is_read_in_the_encoding_of_its_byte_order_mark(encoding):
+    """``utf-8`` writes no mark; the others start with theirs."""
+    out = parse_document_bytes("Caf\u00e9\n".encode(encoding), "note.txt", include_tables=False)
+    assert out["content"] == "Caf\u00e9\n"
+
+
+@pytest.mark.unit
 def test_markdown_output_default():
     out = parse_document_bytes(b"# Title\n", "note.txt", include_tables=False)
     assert out["output"] == "markdown"

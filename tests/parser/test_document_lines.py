@@ -629,6 +629,19 @@ def test_text_mime_without_a_known_extension_reads_as_text():
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize(
+    ("name", "source"),
+    [("notes.txt", "| Item | Qty |\n| --- | --- |\n| Caf\u00e9 | 10 |\n"), ("items.csv", "Item,Qty\r\nCaf\u00e9,10\r\n")],
+)
+def test_byte_order_mark_picks_the_encoding(name, source, encoding):
+    out = extract_document_lines(f"\ufeff{source}".encode(encoding), name)
+
+    assert out["lines"] == ["Item | Qty", "Caf\u00e9 | 10"]
+    assert out["tables"] == [{"first_line": 1, "last_line": 2, "header": ["Item", "Qty"]}]
+
+
+@pytest.mark.unit
 def test_csv_rows_become_table_lines():
     out = extract_document_lines(b'Item,Qty\n"Bolt, steel",10\n', "items.csv")
 

@@ -9,7 +9,7 @@ from docsgpt import utils
 from docsgpt.parser.file.bulk import SimpleDirectoryReader
 from docsgpt.parser.file.markdown_parser import MarkdownParser
 from docsgpt.parser.file.rst_parser import RstParser
-from docsgpt.parser.file.tabular_parser import CSVParser
+from docsgpt.parser.file.tabular_parser import CSVParser, PandasCSVParser
 
 TEXT = "Caf\u00e9 \u2014 \u65e5\u672c\u8a9e \u201csmart quotes\u201d"
 
@@ -150,3 +150,32 @@ def test_strict_raises_on_malformed_utf_8(
     path.write_bytes(raw)
     with pytest.raises(UnicodeDecodeError):
         parser_cls().parse_file(path, errors="strict")
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le", "utf-16-be", "utf-32-le", "utf-32-be"])
+@pytest.mark.parametrize(
+    ("name", "source", "expected"),
+    [
+        pytest.param("notes.txt", f"{TEXT}\r\nend\r\n", f"{TEXT}\nend\n", id="plain-text"),
+        pytest.param("doc.md", f"# Title\n\n{TEXT}\n", f"\n\nTitle\n\n{TEXT}\n\n", id="markdown"),
+        pytest.param("doc.rst", f"Title\n=====\n\n{TEXT}\n", f"\n\nTitle - Chunk 1\n{TEXT}", id="rst"),
+    ],
+)
+def test_byte_order_mark_picks_the_encoding(
+    tmp_path: Path, name: str, source: str, expected: str, encoding: str
+) -> None:
+    """A file saved with a byte order mark reads like the same file without one."""
+    path = tmp_path / name
+    path.write_bytes(f"\ufeff{source}".encode(encoding))
+    docs = SimpleDirectoryReader(input_files=[str(path)]).load_data()
+    assert [doc.text for doc in docs] == [expected]
+
+
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le", "utf-16-be"])
+@pytest.mark.parametrize("parser_cls", [CSVParser, PandasCSVParser])
+def test_byte_order_mark_picks_the_csv_encoding(tmp_path: Path, parser_cls: type, encoding: str) -> None:
+    """The separator and the cells of a CSV file are read in the encoding its byte order mark names."""
+    path = tmp_path / "data.csv"
+    path.write_bytes(f"\ufeffname;note\r\nx;{TEXT}\r\n".encode(encoding))
+    lines = _joined(parser_cls().parse_file(path)).splitlines()
+    assert [line.removeprefix("HEADERS: ") for line in lines] == ["name, note", f"x, {TEXT}"]

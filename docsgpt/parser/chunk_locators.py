@@ -443,10 +443,12 @@ def _csv_rows(file: Any) -> Iterator[Tuple[int, Sequence[Any]]]:
     """A CSV's non-empty records, numbered by record, empty lines counted."""
     import csv
 
+    from docsgpt.parser.file.base_parser import file_text_encoding
     from docsgpt.parser.file.tabular_parser import detect_file_separator
 
-    separator = detect_file_separator(file, encoding="utf-8-sig")
-    with open(file, "r", encoding="utf-8-sig", errors="replace", newline="") as handle:
+    encoding = file_text_encoding(file)
+    separator = detect_file_separator(file, encoding=encoding)
+    with open(file, "r", encoding=encoding, errors="replace", newline="") as handle:
         for number, record in enumerate(csv.reader(handle, delimiter=separator), start=1):
             if record:
                 yield number, record

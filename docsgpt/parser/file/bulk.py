@@ -11,6 +11,7 @@ from docsgpt.parser.file.base_parser import (
     DocumentParseError,
     NoTextLayerError,
     TransientParseError,
+    file_text_encoding,
     module_available,
 )
 from docsgpt.parser.file.docs_parser import DocxParser, PDFParser
@@ -857,7 +858,7 @@ class SimpleDirectoryReader(BaseReader):
             )
         # do standard read
         started = _monotonic()
-        with open(input_file, "r", encoding="utf-8", errors=self.errors) as f:
+        with open(input_file, "r", encoding=file_text_encoding(input_file), errors=self.errors) as f:
             text = f.read()
         self._note_parse(input_file, None, cached=False, started=started)
         return text, {}

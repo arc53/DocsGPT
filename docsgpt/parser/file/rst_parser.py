@@ -8,7 +8,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Optional, Tuple, Union
 
 from docsgpt.parser.chunk_locators import LAYOUT_KEY, PARSED_TEXT_JOINER, section_spans
-from docsgpt.parser.file.base_parser import BaseParser
+from docsgpt.parser.file.base_parser import BaseParser, file_text_encoding
 
 
 class RstParser(BaseParser):
@@ -277,7 +277,7 @@ class RstParser(BaseParser):
             self, filepath: Path, errors: str = "ignore", max_tokens: Optional[int] = 1000
     ) -> Tuple[List[Tuple[Optional[str], str]], List[List[str]]]:
         """Parse file into tuples, with each tuple's heading path."""
-        with open(filepath, "r", encoding="utf-8", errors=errors) as f:
+        with open(filepath, "r", encoding=file_text_encoding(filepath), errors=errors) as f:
             content = f.read()
         if self._remove_hyperlinks:
             content = self.remove_hyperlinks(content)

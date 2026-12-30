@@ -1,10 +1,9 @@
-import codecs
 import json
 import re
 from typing import Any, Dict, List, Union
 from pathlib import Path
 
-from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError
+from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError, text_encoding
 
 # With ensure_ascii=False a lone surrogate (from a "\ud800" escape in the file)
 # comes out raw and the text can't be encoded as UTF-8, so it is written back
@@ -98,13 +97,7 @@ class JSONParser(BaseParser):
         """
         try:
             raw = Path(file).read_bytes()
-            if raw.startswith((codecs.BOM_UTF32_BE, codecs.BOM_UTF32_LE)):
-                encoding = "utf-32"
-            elif raw.startswith((codecs.BOM_UTF16_BE, codecs.BOM_UTF16_LE)):
-                encoding = "utf-16"
-            else:
-                encoding = "utf-8-sig"
-            data = json.loads(raw.decode(encoding), **self._json_config)
+            data = json.loads(raw.decode(text_encoding(raw)), **self._json_config)
         except (UnicodeDecodeError, ValueError, RecursionError) as exc:
             raise DocumentParseError(
                 f"Failed to parse {Path(file).name}: not valid JSON ({exc})."

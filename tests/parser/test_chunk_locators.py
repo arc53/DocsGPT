@@ -14,6 +14,7 @@ from docsgpt.parser.chunk_locators import (
     markdown_table_row_spans,
     page_spans,
     segment_spans,
+    spreadsheet_rows,
 )
 from docsgpt.parser.chunking import Chunker
 from docsgpt.parser.chunking_strategies import (
@@ -304,6 +305,13 @@ class TestLayoutsFromText:
         spans = markdown_table_row_spans("| a | b |\n| --- | --- |\n| 1 | 2 |\n", source, sheets=False)
         layout = Layout(spans=layout_from_metadata({"rows": spans}))
         assert layout.loc(0, 100) == {"row_start": 1, "row_end": 2}
+
+    @pytest.mark.parametrize("encoding", ["utf-8", "utf-8-sig", "utf-16"])
+    def test_csv_rows_are_read_in_the_encoding_of_the_byte_order_mark(self, tmp_path, encoding):
+        path = tmp_path / "data.csv"
+        path.write_bytes("name;note\r\n\r\nx;Caf\u00e9\r\n".encode(encoding))
+        [(sheet, rows)] = spreadsheet_rows(path)
+        assert (sheet, list(rows)) == (None, [(1, ["name", "note"]), (3, ["x", "Caf\u00e9"])])
 
     def test_audio_segments_are_found_in_order(self):
         segments = [

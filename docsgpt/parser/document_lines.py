@@ -27,13 +27,14 @@ from datetime import date, datetime, time
 from pathlib import Path
 from typing import Any, Dict, Iterable, List, Optional
 
+from docsgpt.parser.file.base_parser import text_encoding
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS
 from docsgpt.utils import safe_filename
 
 logger = logging.getLogger(__name__)
 
 # Bumped when extraction semantics change.
-FORMAT_VERSION = 5
+FORMAT_VERSION = 6
 
 CELL_SEPARATOR = " | "
 
@@ -164,7 +165,7 @@ def _extract_document_lines(data: bytes, filename: str, mime_type: Optional[str]
 
     try:
         if is_text:
-            return _text_lines(data.decode("utf-8", errors="replace"))
+            return _text_lines(data.decode(text_encoding(data), errors="replace"))
         if suffix in _CSV_SUFFIXES:
             return _csv_lines(data, delimiter="\t" if suffix == ".tsv" else ",")
         if suffix == ".docx":
@@ -200,7 +201,7 @@ def _markdown_cells(line: str) -> List[str]:
 
 def _csv_lines(data: bytes, delimiter: str) -> Dict[str, Any]:
     out = _Lines()
-    text = data.decode("utf-8-sig", errors="replace")
+    text = data.decode(text_encoding(data), errors="replace")
     for cells in csv.reader(io.StringIO(text), delimiter=delimiter):
         out.row(cells)
     return out.result()
@@ -445,7 +446,7 @@ def _parse_with_configured_parser(data: bytes, safe_name: str, suffix: str) -> s
     try:
         tmp_path.write_bytes(data)
         if parser is None:
-            return tmp_path.read_text(errors="ignore")
+            return tmp_path.read_text(encoding=text_encoding(data), errors="ignore")
         text = _parse_to_text(parser, tmp_path)
         # Read before the file is removed: the parser reports it by path.
         skipped = _ocr_skipped_note(parser, tmp_path).get("ocr_skipped")

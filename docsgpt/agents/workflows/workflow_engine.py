@@ -2258,6 +2258,7 @@ class WorkflowEngine:
                 parse may run, shared across the node's documents.
         """
         from docsgpt.parser.document_reader import truncate_text_head_tail
+        from docsgpt.parser.file.base_parser import text_encoding
         from docsgpt.storage.storage_creator import StorageCreator
 
         # An uploaded chat attachment was already parsed (and possibly OCR'd) when it
@@ -2287,7 +2288,7 @@ class WorkflowEngine:
                 )
                 return None
             try:
-                text = data.decode("utf-8", errors="replace")
+                text = data.decode(text_encoding(data), errors="replace")
             except Exception:
                 return None
             # Bound the inlined text to a head+tail window so a large-but-under-cap
