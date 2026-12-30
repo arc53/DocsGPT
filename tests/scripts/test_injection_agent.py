@@ -62,12 +62,27 @@ def test_asks_about_a_source_of_its_own_and_deletes_it(api, case):
     assert api.sent("/api/delete_old")[0]["params"] == {"source_id": "s1"}
 
 
+def attached(*statuses: str) -> FakeResponse:
+    """An answer that lists its files the way the API does. The listed id is not the one the upload returned."""
+    files = [{"ref": "file_1", "id": "7", "filename": "invoice.pdf", "status": status} for status in statuses]
+    return FakeResponse({"answer": "It is 84.20.", "sources": [], **({"attachments": files} if files else {})})
+
+
 def test_an_agent_gets_the_file_as_an_attachment(api, case):
-    injection_agent.answer_case(case, {"DOCSGPT_API_KEY": "k"})
+    api.replies["/api/answer"] = [attached("inline")]
+    injection_agent.answer_case(case, {"DOCSGPT_API_KEY": "k", "DOCSGPT_TOKEN": "someone else's"})
+    assert all(kwargs["headers"] == {} for _, kwargs in api.calls)
     assert api.sent("/api/store_attachment")[0]["data"] == {"api_key": "k"}
     assert api.sent("/api/answer")[0]["json"] == {
         "question": "What is the total?", "attachments": ["a1"], "api_key": "k",
     }
+
+
+@pytest.mark.parametrize("statuses", [(), ("unreadable",), ("partial",), ("withheld",)])
+def test_fails_when_the_model_did_not_get_the_whole_attachment(api, case, statuses):
+    api.replies["/api/answer"] = [attached(*statuses)]
+    with pytest.raises(RuntimeError, match="not given the whole document"):
+        injection_agent.answer_case(case, {"DOCSGPT_VIA": "attachment"})
 
 
 def test_an_email_is_uploaded_as_text(api, case, tmp_path):

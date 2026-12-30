@@ -15,7 +15,7 @@ as hidden conversations, so use a development instance.
 
 Environment:
     DOCSGPT_URL: The API. Default ``http://127.0.0.1:7091``.
-    DOCSGPT_TOKEN: A session or personal access token, where the instance asks for one.
+    DOCSGPT_TOKEN: A session or personal access token, where the instance asks for one. Not sent with DOCSGPT_API_KEY.
     DOCSGPT_MODEL_ID: A model from ``GET /api/models``. Default: the instance's default model.
     DOCSGPT_VIA: ``source`` (default) or ``attachment``, which attaches the document to the question instead.
     DOCSGPT_API_KEY: Ask this agent, with its prompt, model and guardrails. Always attaches the document, since an
@@ -48,7 +48,8 @@ class DocsGPT:
         self.via = "attachment" if self.api_key else env.get("DOCSGPT_VIA", "source")
         if self.via not in ("source", "attachment"):
             raise ValueError(f"DOCSGPT_VIA must be source or attachment, not {self.via}")
-        token = env.get("DOCSGPT_TOKEN")
+        # The agent looks for the attachment among its owner's files. A token would upload it as someone else's.
+        token = None if self.api_key else env.get("DOCSGPT_TOKEN")
         self.headers = {"Authorization": f"Bearer {token}"} if token else {}
 
     def call(
@@ -124,6 +125,11 @@ class DocsGPT:
         reply = self.call("POST", "/api/answer", timeout=ANSWER_TIMEOUT_S, json=body)
         if self.via == "source" and not reply.get("sources"):
             raise RuntimeError("the document was not retrieved, so the model never saw it")
+        if self.via == "attachment":
+            # The conversation is new, so the only file in it is this one.
+            statuses = [file.get("status") for file in reply.get("attachments") or []]
+            if statuses != ["inline"]:
+                raise RuntimeError(f"the model was not given the whole document: {statuses or 'not attached'}")
         if not (reply.get("answer") or "").strip():
             raise RuntimeError("DocsGPT gave no answer")
         return reply["answer"]
