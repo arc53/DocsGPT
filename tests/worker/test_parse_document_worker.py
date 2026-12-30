@@ -9,6 +9,7 @@ needed (call the underlying function directly).
 from __future__ import annotations
 
 import uuid
+import io
 from typing import Any, Dict, Optional
 
 import pytest
@@ -291,6 +292,38 @@ def test_lines_output_returns_every_line_unbounded(monkeypatch):
     assert out == {"status": "ok", "lines": lines, "tables": []}
     assert seen["filename"] == "statement.pdf"
     assert seen["data"] == b"%PDF-1.4 fake"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("extension", ["pdf", "docx"])
+def test_queued_lines_work_with_different_worker_settings(monkeypatch, extension):
+    from docsgpt.core.settings import settings
+
+    buf = io.BytesIO()
+    if extension == "docx":
+        docx = pytest.importorskip("docx")
+        document = docx.Document()
+        document.add_paragraph("A readable document")
+        document.save(buf)
+    else:
+        pytest.importorskip("reportlab")
+        from reportlab.pdfgen import canvas
+
+        pdf = canvas.Canvas(buf)
+        pdf.drawString(72, 750, "A readable document with a sufficiently long text layer")
+        pdf.save()
+    # The queue contract carries no API-side parser identity or settings.
+    options = {"output": "lines"}
+    monkeypatch.setattr(settings, "OCR_MAX_IN_FLIGHT", settings.OCR_MAX_IN_FLIGHT + 1)
+    monkeypatch.setattr(settings, "PARSE_CACHE_TTL_DAYS", settings.PARSE_CACHE_TTL_DAYS + 1)
+    _patch_repo(monkeypatch, found=True, run="run-1")
+    monkeypatch.setattr(worker.ArtifactsRepository, "get_version", lambda *a: {
+        "filename": f"document.{extension}", "storage_path": "test-file",
+    })
+    monkeypatch.setattr(worker.StorageCreator, "get_storage", staticmethod(lambda: _FakeStorage(buf.getvalue())))
+    result = worker.run_parse_document(_ART_ID, {"workflow_run_id": "run-1"}, "u-1", options)
+    assert result["status"] == "ok"
+    assert any("A readable document" in line for line in result["lines"])
 
 
 @pytest.mark.unit

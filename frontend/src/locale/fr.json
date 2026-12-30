@@ -436,6 +436,9 @@
         "searchCallsCount": "Recherches de connaissances par réponse",
         "searchCallsDescription": "Nombre maximal de recherches dans les connaissances de l’agent par réponse. Au-delà, l’agent répond avec ce qu’il a trouvé. 0 ne fixe aucune limite. Désactivé, le réglage de cette instance s’applique.",
         "searchCallsRange": "Saisissez entre {{min, number}} et {{max, number}} recherches.",
+        "searchModel": "Modèle de recherche",
+        "searchModelDescription": "Un modèle rapide qui parcourt d’abord les sources de l’agent et choisit les passages, pour que le modèle de l’agent ait moins de recherches à faire. Désactivé, le modèle de l’agent effectue lui-même les recherches.",
+        "searchModelOff": "Désactivé",
         "systemPromptOverride": "Autoriser le remplacement du prompt",
         "systemPromptOverrideDescription": "Permettre aux appelants de l’API v1 de remplacer le prompt système de cet agent",
         "tokenLimit": "Limite de jetons",
@@ -4232,6 +4235,7 @@
         "mcp_miro": "Trouvez des tableaux Miro, lisez leur contenu et leurs commentaires, créez des diagrammes et répondez aux commentaires.",
         "mcp_neon": "Explorez les projets, branches et schémas Neon Postgres, et exécutez du SQL.",
         "mcp_notion": "Recherchez, lisez et modifiez des pages et bases de données Notion.",
+        "mcp_posthog": "Interrogez les analyses PostHog et gérez les feature flags, expériences et erreurs.",
         "mcp_resend": "Envoyez des e-mails et gérez contacts, audiences et domaines.",
         "mcp_sentry": "Consultez les tickets, événements et versions Sentry.",
         "mcp_stripe": "Consultez les clients, paiements et abonnements dans Stripe.",
@@ -5587,8 +5591,14 @@
             "agentic_tool": "Outil de recherche à la demande",
             "prefetch": "Préchargement dans le contexte"
           },
+          "followUp": "Questions de suivi",
+          "followUpHint": "Comment une question de suivi devient une recherche. Ajouter la question précédente ne nécessite aucun appel au modèle, c’est donc plus rapide.",
+          "followUps": {
+            "as_typed": "Rechercher telle quelle",
+            "model": "Reformuler avec le modèle du chat",
+            "previous_question": "Rechercher en ajoutant la question précédente"
+          },
           "note": "Ces modifications prennent effet immédiatement, sans réindexation.",
-          "rephraseQuery": "Reformuler la requête avant la recherche",
           "retriever": "Moteur de récupération",
           "retrieverHint": "Hybride combine recherche par mots-clés et recherche vectorielle. GraphRAG construit un graphe de connaissances sur cette source pour les questions à plusieurs sauts.",
           "retrievers": {
@@ -6608,6 +6618,8 @@
       "loadError": "Impossible de charger vos outils.",
       "manageInConnectors": "Gérer dans les connecteurs",
       "manageTools": "Aller aux outils",
+      "maxResultTokens": "Nombre maximal de jetons du résultat",
+      "maxResultTokensDefault": "Utiliser la limite globale",
       "mcp": {
         "aTeammate": "un coéquipier",
         "addServer": "Ajouter un serveur MCP",

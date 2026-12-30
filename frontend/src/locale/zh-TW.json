@@ -417,6 +417,9 @@
         "searchCallsCount": "每次回答的知識搜尋次數",
         "searchCallsDescription": "一次回答中搜尋代理知識的最大次數。超過後，代理根據已找到的內容回答。0 表示不設上限。關閉則使用此執行個體的設定。",
         "searchCallsRange": "請輸入 {{min, number}} 到 {{max, number}} 之間的搜尋次數。",
+        "searchModel": "搜尋模型",
+        "searchModelDescription": "由快速模型先查閱代理的來源並挑選相關段落，減少代理自己的模型需要進行的搜尋。關閉則由代理的模型自行搜尋。",
+        "searchModelOff": "關閉",
         "systemPromptOverride": "允許覆蓋提示詞",
         "systemPromptOverrideDescription": "允許 v1 API 呼叫者替換此代理的系統提示詞",
         "tokenLimit": "權杖上限",
@@ -4044,6 +4047,7 @@
         "mcp_miro": "尋找 Miro 白板、閱讀內容和留言、建立圖表並回覆留言。",
         "mcp_neon": "查看 Neon Postgres 專案、分支和結構描述，並執行 SQL。",
         "mcp_notion": "搜尋、閱讀和更新 Notion 頁面與資料庫。",
+        "mcp_posthog": "查詢 PostHog 分析，並管理功能旗標、實驗和錯誤。",
         "mcp_resend": "傳送電子郵件並管理聯絡人、受眾和網域。",
         "mcp_sentry": "查看 Sentry 問題、事件和發行版本。",
         "mcp_stripe": "查看 Stripe 中的客戶、付款和訂閱。",
@@ -5331,8 +5335,14 @@
             "agentic_tool": "隨選搜尋工具",
             "prefetch": "預先載入至脈絡"
           },
+          "followUp": "追問",
+          "followUpHint": "如何將追問轉換為搜尋。加上前一個問題無需呼叫模型，因此更快。",
+          "followUps": {
+            "as_typed": "依輸入原文搜尋",
+            "model": "用對話的模型改寫",
+            "previous_question": "加上前一個問題一起搜尋"
+          },
           "note": "這些變更立即生效，無需重新索引。",
-          "rephraseQuery": "搜尋前改寫查詢",
           "retriever": "檢索器",
           "retrieverHint": "混合檢索結合關鍵字與向量搜尋。GraphRAG 會為此來源建立知識圖譜，適合需要多步推理的問題。",
           "retrievers": {
@@ -6306,6 +6316,8 @@
       "loadError": "無法載入你的工具。",
       "manageInConnectors": "在連接器中管理",
       "manageTools": "前往工具",
+      "maxResultTokens": "最大結果權杖數",
+      "maxResultTokensDefault": "使用全域上限",
       "mcp": {
         "aTeammate": "一位隊友",
         "addServer": "新增 MCP 伺服器",

@@ -4,6 +4,7 @@ import threading
 from unittest.mock import Mock, patch
 
 import pytest
+from celery.exceptions import SoftTimeLimitExceeded
 
 from docsgpt.agents.tools.internal_search import (
     InternalSearchTool,
@@ -17,6 +18,7 @@ from tests.retriever.lexical_fakes import FakeLexicalStore, chunk
 pytestmark = pytest.mark.unit
 
 SOURCE = "33333333-3333-3333-3333-333333333333"
+OTHER = "66666666-6666-6666-6666-666666666666"
 DOC = "44444444-4444-4444-4444-444444444444"
 
 
@@ -140,6 +142,35 @@ def _store():
     return FakeLexicalStore([chunk(report, DOC, "MODEL0X_IK10_Report", ordinal=0)])
 
 
+class TestTheCatalogueCannotBeRead:
+    """A lookup that failed is not a document that doesn't exist, and an error that ends the run ends it."""
+
+    CALLS = (
+        ("search", {"query": "q", "doc_ids": ["a.pdf"]}, "Looking up 'a.pdf' failed, so nothing was searched."),
+        ("read_document", {"file": "a.pdf"}, "Reading failed: an internal error occurred."),
+        ("read_document", {"file": DOC}, "Reading failed: an internal error occurred."),
+    )
+
+    @pytest.mark.parametrize("action, kwargs, message", CALLS)
+    def test_it_says_so(self, action, kwargs, message):
+        with patch("docsgpt.storage.db.session.db_readonly", side_effect=RuntimeError("down")):
+            assert _tool().execute_action(action, **kwargs).startswith(message)
+
+    @pytest.mark.parametrize("action, kwargs", [call[:2] for call in CALLS] + [("list_documents", {})])
+    def test_a_run_out_of_time_ends(self, action, kwargs):
+        with patch("docsgpt.storage.db.session.db_readonly", side_effect=SoftTimeLimitExceeded()):
+            with pytest.raises(SoftTimeLimitExceeded):
+                _tool().execute_action(action, **kwargs)
+
+    def test_a_match_in_another_source_is_still_used(self):
+        rows = _rows(1)
+        loads = {SOURCE: None, OTHER: (rows, 1)}
+        with patch.object(catalogue, "load_rows", side_effect=lambda source_id, *args, **kwargs: loads[source_id]):
+            assert catalogue.resolve_document([SOURCE, OTHER], "MODEL0X_IK10_Report.pdf") == rows
+            with pytest.raises(RuntimeError):
+                catalogue.resolve_document([SOURCE], "MODEL0X_IK10_Report.pdf")
+
+
 class TestReadDocument:
     def _read(self, rows, **kwargs):
         store = _store()
@@ -153,6 +184,11 @@ class TestReadDocument:
         tool, result = self._read(_rows(1), file="MODEL0X_IK10_Report.pdf", query="CPU processor")
         assert result.startswith("[1] ") and "SSC339G" in result
         assert tool.retrieved_docs and tool.config["citation_registry"]
+
+    def test_a_number_after_it_means_what_it_showed(self):
+        tool, _ = self._read(_rows(1), file="MODEL0X_IK10_Report.pdf", query="CPU processor")
+        tool.config["citation_registry"] = None
+        assert tool._document_ids("[1]").ids == [DOC]
 
     def test_by_document_id(self):
         _, result = self._read(_rows(1), file=DOC, query="CPU")

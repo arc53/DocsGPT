@@ -48,6 +48,7 @@ const FLOW_LABELS: Record<string, string> = {
   title: 'Title generation',
   compression: 'History compression',
   rag_condense: 'Question condensing',
+  rag_scout: 'Search model',
   fallback: 'Provider fallback',
   // Requests to a remote OCR engine while reading scanned files.
   ocr: 'OCR',
