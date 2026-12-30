@@ -279,7 +279,7 @@ def plan(
             raise DeployError("npm is not on PATH, so the frontend dev server cannot start.")
         # On Windows npm is npm.CMD, which Popen cannot start by the bare name.
         # Absolute, because the child starts in frontend/, where a relative PATH entry would not resolve.
-        npm = os.path.abspath(npm)
+        npm = str(Path(npm).absolute())
         children.append(Child(name="ui", command=[npm, "run", "dev"], cwd=frontend, env=dict(environment)))
 
     return children
