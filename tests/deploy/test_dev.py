@@ -246,7 +246,7 @@ class TestPlan:
 
     @pytest.mark.parametrize(
         "npm",
-        ["/usr/local/bin/npm", r"C:\nodejs\npm.CMD", r"C:\Program Files\nodejs\npm.CMD"],
+        ["/usr/local/bin/npm", r"C:\nodejs\npm.CMD", r"C:\Program Files\nodejs\npm.CMD", "bin/npm"],
     )
     def test_the_ui_runs_in_the_frontend_directory(self, tmp_path, monkeypatch, npm):
         (tmp_path / "frontend" / "node_modules").mkdir(parents=True)
@@ -254,7 +254,7 @@ class TestPlan:
         children = dev.plan(_args(ui=True), tmp_path, watching=False)
         ui = children[-1]
         assert ui.name == "ui"
-        assert ui.command == [npm, "run", "dev"]
+        assert ui.command == [os.path.abspath(npm), "run", "dev"]
         assert ui.cwd == tmp_path / "frontend"
 
 
