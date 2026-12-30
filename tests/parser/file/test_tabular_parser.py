@@ -291,6 +291,22 @@ def test_a_whole_number_next_to_a_gap_keeps_its_form(tmp_path):
     assert "12.0" not in text
 
 
+@pytest.mark.parametrize(
+    "text, expected",
+    [
+        ("part,owner\n00123,Alice\n123,Bob\n", ["00123, Alice", "123, Bob"]),
+        ("id,price\n9007199254740992,1.25\n9007199254740993,2.50\n", ["9007199254740992, 1.25", "9007199254740993, 2.50"]),
+    ],
+)
+def test_pandas_csv_keeps_numeric_looking_cells_as_written(tmp_path, text, expected):
+    """Reading them as numbers made two different ids come out the same."""
+    path = tmp_path / "parts.csv"
+    path.write_text(text)
+
+    assert PandasCSVParser().parse_file(path).splitlines()[1:] == expected
+    assert PandasCSVParser(concat_rows=False).parse_file(path) == expected
+
+
 def test_the_caller_can_ask_for_the_default_na_list(tmp_path):
     path = tmp_path / "status.csv"
     path.write_text("Code,Status\nA1,N/A\nA2,ok\n")
