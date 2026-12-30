@@ -149,6 +149,29 @@ class TestExcerptOf:
         shown = excerpt_of(text, "cpu", size=300)
         assert "SSC339G" in shown and len(shown) < 700
 
+    def test_without_a_child_handles_crlf_line_endings(self):
+        lines = [f"Row {n:03d} filler text" for n in range(250)]
+        lines[230] = "Row 230 CPU processor SSC339G SigmaStar"
+        shown = excerpt_of("\r\n".join(lines), "CPU processor SSC339G", size=300)
+        assert "SSC339G" in shown
+        assert shown.startswith("[...]\n") and shown.endswith("\n[...]")
+        assert len(shown) <= 300 + excerpts.HIT_SLACK + 20
+
+    def test_without_a_child_handles_bare_cr_line_endings(self):
+        lines = [f"Row {n:03d} filler text" for n in range(250)]
+        lines[230] = "Row 230 CPU processor SSC339G SigmaStar"
+        shown = excerpt_of("\r".join(lines), "CPU processor SSC339G", size=300)
+        assert "SSC339G" in shown
+        assert shown.startswith("[...]\n") and shown.endswith("\n[...]")
+        assert len(shown) <= 300 + excerpts.HIT_SLACK + 20
+
+    def test_without_a_child_at_end_with_trailing_crlf_omits_trailing_ellipsis(self):
+        lines = [f"Row {n:03d} filler text" for n in range(250)]
+        lines[-1] = "Row 249 CPU processor SSC339G SigmaStar"
+        shown = excerpt_of("\r\n".join(lines) + "\r\n", "CPU processor SSC339G", size=300)
+        assert "SSC339G" in shown
+        assert shown.startswith("[...]\n") and not shown.endswith("[...]")
+
 
 def test_document_start():
     text, first = document_start([_row(1, "a\nb"), _row(2, "c")], size=3)
