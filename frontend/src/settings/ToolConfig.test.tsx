@@ -531,6 +531,54 @@ describe('ToolConfig', () => {
     }
   });
 
+  it('saves a positive result budget and restores the default when cleared', async () => {
+    updateTool.mockResolvedValue({ ok: true });
+    function EditableTool() {
+      const [tool, setTool] = useState<UserToolType | APIToolType>(apiTool);
+      return (
+        <ToolConfig tool={tool} setTool={setTool} handleGoBack={() => {}} />
+      );
+    }
+    await act(async () => root.render(<EditableTool />));
+    await act(async () => {
+      container
+        .querySelector<HTMLButtonElement>(
+          'button[aria-expanded][aria-controls]',
+        )
+        ?.click();
+    });
+    const input = container.querySelector<HTMLInputElement>(
+      'input[type="number"]',
+    )!;
+    expect(input.value).toBe('');
+    expect(input.labels?.[0]?.textContent).toBe(
+      'settings.tools.maxResultTokens',
+    );
+    const setValue = Object.getOwnPropertyDescriptor(
+      HTMLInputElement.prototype,
+      'value',
+    )!.set!;
+    const edit = async (value: string) => {
+      await act(async () => {
+        setValue.call(input, value);
+        input.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    };
+    await edit('3000');
+    await edit('3.5');
+    await act(async () => buttonByText('settings.tools.save')?.click());
+    expect(
+      updateTool.mock.calls.at(-1)?.[0].config.actions.list.max_result_tokens,
+    ).toBe(3000);
+
+    await edit('');
+    await act(async () => buttonByText('settings.tools.save')?.click());
+    const saved = updateTool.mock.calls.at(-1)?.[0].config.actions.list;
+    expect(JSON.parse(JSON.stringify(saved))).not.toHaveProperty(
+      'max_result_tokens',
+    );
+  });
+
   it('renders Actions as a section title with the API buttons as its actions', async () => {
     await render(apiTool);
     const heading = Array.from(container.querySelectorAll('h2')).find(

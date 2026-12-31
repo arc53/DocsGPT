@@ -63,7 +63,7 @@ For example, if a report grows from 40 MiB to 60 MiB under the default limit, se
 
 DocsGPT checks extensions and listed sizes before it counts files against `INGEST_MAX_FILES` or downloads anything. It then checks the MIME type, the response length and the actual bytes of each object S3 returns, even if the listing omitted the size. A file exactly at the size limit is allowed. Changing the size or type rules makes the next sync check the bucket again.
 
-A sync stops before replacing the index if the new and retained text together exceed the token limit, or if DocsGPT can't verify all the chunks it needs to keep. Check the vector store or reduce the source size and retry. On stores that clear the live index before rebuilding (Milvus, Elasticsearch and MongoDB), a full rebuild stops if it would put a retained copy at risk. Make the replacement eligible or explicitly remove the copy before retrying.
+A sync stops before replacing the index if the new and retained text together exceed the token limit, or if DocsGPT can't verify all the chunks it needs to keep. Check the vector store or reduce the source size and retry. On stores that clear the live index before rebuilding (Milvus, Elasticsearch, MongoDB and OceanBase), a full rebuild stops if it would put a retained copy at risk. Make the replacement eligible or explicitly remove the copy before retrying.
 
 ## Limits
 
@@ -75,7 +75,9 @@ A sync stops before replacing the index if the new and retained text together ex
 - An Amazon S3 sync skips the types listed in `INGEST_EXCLUDE_TYPES`, which matches file extensions, MIME types and MIME families: by default video, audio, archives, executables and disk images.
 - When a new version of an indexed Amazon S3 file is skipped for its size or type, the older copy stays searchable, so answers can use outdated text (see [Skipped files and older copies](#skipped-files-and-older-copies)).
 - The token limit of an Amazon S3 source (`INGEST_MAX_TOKENS`) includes the text of retained older copies. A sync past it stops and keeps the previous index.
-- On Milvus, Elasticsearch and MongoDB, a full rebuild of an Amazon S3 source that holds a retained older copy, for example after a change of its chunking settings, stops and keeps the previous index (see [How the limits are checked](#how-the-limits-are-checked)).
+- On Milvus, Elasticsearch, MongoDB and OceanBase, a full rebuild of an Amazon S3 source that holds a retained older copy, for example after a change of its chunking settings, stops and keeps the previous index (see [How the limits are checked](#how-the-limits-are-checked)).
 - An Amazon S3 custom endpoint URL must be on the public internet unless the operator lists its host in `SAFE_URL_ALLOWED_HOSTS`; a loopback endpoint must be entered and listed by IP address (such as `127.0.0.1`), since `localhost` is always refused. DocsGPT addresses a custom endpoint path-style.
+- Every address an Amazon S3 custom endpoint's name resolves to must be allowed, each time DocsGPT connects. If one isn't, the sync stops with `Invalid S3 endpoint_url` and keeps what it had indexed.
+- DocsGPT connects to an Amazon S3 custom endpoint directly, without the proxy in `HTTP_PROXY` or `HTTPS_PROXY`. Without a custom endpoint the proxy is used.
 - When an S3-compatible service ends a bucket listing early, the sync keeps the files it did not reach and tries them again next time (see [Sync into Knowledge](#sync-into-knowledge)).
 - The limits every connector shares, such as sync schedules and source size caps, are in [Connectors](/Sources/Connectors#limits).
