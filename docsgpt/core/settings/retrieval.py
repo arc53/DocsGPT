@@ -12,7 +12,7 @@ from docsgpt.core.settings._shared import SettingsGroup, normalize_choice
 class RetrievalSettings(SettingsGroup):
     """Which vector store answers searches and how retrieval fans out across sources."""
 
-    VECTOR_STORE: Literal["faiss", "elasticsearch", "mongodb", "qdrant", "milvus", "pgvector"] = Field(
+    VECTOR_STORE: Literal["faiss", "elasticsearch", "mongodb", "qdrant", "milvus", "pgvector", "oceanbase"] = Field(
         default="faiss", description="Vector store backend."
     )
     RETRIEVAL_MAX_PARALLEL_SOURCES: int = Field(

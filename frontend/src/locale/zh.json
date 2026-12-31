@@ -417,6 +417,9 @@
         "searchCallsCount": "每次回答的知识搜索次数",
         "searchCallsDescription": "一次回答中搜索智能体知识的最大次数。超过后，智能体根据已找到的内容回答。0 表示不设上限。关闭则使用此实例的设置。",
         "searchCallsRange": "请输入 {{min, number}} 到 {{max, number}} 之间的搜索次数。",
+        "searchModel": "搜索模型",
+        "searchModelDescription": "由快速模型先查阅智能体的来源并挑选相关段落，减少智能体自己的模型需要进行的搜索。关闭则由智能体的模型自行搜索。",
+        "searchModelOff": "关闭",
         "systemPromptOverride": "允许覆盖提示词",
         "systemPromptOverrideDescription": "允许 v1 API 调用者替换此智能体的系统提示词",
         "tokenLimit": "令牌上限",
@@ -4040,8 +4043,10 @@
         "mcp_excalidraw": "绘制图表并获取可在 Excalidraw 中编辑的链接。",
         "mcp_linear": "将问题和文档同步到知识库，并让智能体查找、创建和更新问题。",
         "mcp_miro": "查找 Miro 白板、阅读内容和评论、创建图表并回复评论。",
+        "mcp_motherduck": "浏览 MotherDuck 数据库和架构，并运行 SQL。",
         "mcp_neon": "查看 Neon Postgres 项目、分支和架构，并运行 SQL。",
         "mcp_notion": "搜索、阅读和更新 Notion 页面与数据库。",
+        "mcp_posthog": "查询 PostHog 分析，并管理功能标志、实验和错误。",
         "mcp_resend": "发送电子邮件并管理联系人、受众和域名。",
         "mcp_sentry": "查看 Sentry 问题、事件和发布版本。",
         "mcp_stripe": "查看 Stripe 中的客户、付款和订阅。",
@@ -5327,8 +5332,14 @@
             "agentic_tool": "按需搜索工具",
             "prefetch": "预取到上下文"
           },
+          "followUp": "追问",
+          "followUpHint": "如何将追问转换为搜索。加上前一个问题无需调用模型，因此更快。",
+          "followUps": {
+            "as_typed": "按输入原文搜索",
+            "model": "用对话的模型改写",
+            "previous_question": "加上前一个问题一起搜索"
+          },
           "note": "这些更改立即生效，无需重新索引。",
-          "rephraseQuery": "搜索前改写查询",
           "retriever": "检索器",
           "retrieverHint": "混合检索结合关键词与向量搜索。GraphRAG 会在此来源上构建知识图谱，用于多跳问题。",
           "retrievers": {
@@ -6302,6 +6313,8 @@
       "loadError": "无法加载你的工具。",
       "manageInConnectors": "在连接器中管理",
       "manageTools": "前往工具",
+      "maxResultTokens": "最大结果令牌数",
+      "maxResultTokensDefault": "使用全局限制",
       "mcp": {
         "aTeammate": "一位队友",
         "addServer": "添加 MCP 服务器",

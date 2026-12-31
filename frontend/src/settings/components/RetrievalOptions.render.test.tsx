@@ -50,6 +50,72 @@ describe('RetrievalOptions disclosure', () => {
     expect(body!.getAttribute('data-state')).toBe('open');
   });
 
+  it('picks how a follow-up question is searched', () => {
+    const onChange = vi.fn();
+    const key = 'settings.sources.retrievalOptions.retrieval.followUps';
+    const draw = (
+      retrieval: Partial<RetrievalOptionsValue['retrieval']>,
+      queryOnly = false,
+    ) =>
+      act(() => {
+        root.render(
+          <RetrievalOptions
+            value={{
+              ...DEFAULT_RETRIEVAL_OPTIONS,
+              retrieval: {
+                ...DEFAULT_RETRIEVAL_OPTIONS.retrieval,
+                ...retrieval,
+              },
+            }}
+            onChange={onChange}
+            alwaysOpen
+            queryOnly={queryOnly}
+          />,
+        );
+      });
+    const trigger = () =>
+      container.querySelector<HTMLButtonElement>('#retrieval-rephrase');
+    const pick = (search: string) => {
+      act(() => {
+        trigger()!.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            bubbles: true,
+            button: 0,
+            pointerType: 'mouse',
+          }),
+        );
+      });
+      const option = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="option"]'),
+      ).find((o) => o.textContent === `${key}.${search}`)!;
+      act(() => option.click());
+      return onChange.mock.calls.at(-1)![0].retrieval;
+    };
+
+    draw({});
+    expect(trigger()!.textContent).toBe(`${key}.model`);
+    expect(pick('previous_question')).toMatchObject({
+      rephrase_query: true,
+      rephrase_with: 'previous_question',
+    });
+    draw({ rephrase_with: 'previous_question' });
+    expect(trigger()!.textContent).toBe(`${key}.previous_question`);
+    // Searched as typed, it keeps what it searched with.
+    expect(pick('as_typed')).toMatchObject({
+      rephrase_query: false,
+      rephrase_with: 'previous_question',
+    });
+    draw({ rephrase_query: false, rephrase_with: 'previous_question' });
+    expect(trigger()!.textContent).toBe(`${key}.as_typed`);
+    expect(pick('model')).toMatchObject({
+      rephrase_query: true,
+      rephrase_with: 'model',
+    });
+    // A test has no earlier question.
+    draw({}, true);
+    expect(trigger()).toBeNull();
+  });
+
   it('offers the file-link switch only where the source has links', () => {
     const onChange = vi.fn();
     act(() => {
