@@ -14,7 +14,7 @@ from docsgpt.core import log_context
 from docsgpt.core.settings import settings
 from docsgpt.llm.base import BaseLLM, optional_int
 from docsgpt.llm.credential_scope import OPENAI_DEFAULT_BASE_URL, check_credential_scope
-from docsgpt.llm.deadlines import provider_event, stream_commit
+from docsgpt.llm.deadlines import call_started, provider_event, stream_commit
 from docsgpt.llm.tool_images import (
     IMAGES_KEY,
     data_url,
@@ -1990,6 +1990,21 @@ class OpenAILLM(BaseLLM):
         for tc in tool_calls:
             self._reasoning_for_calls[tc.id] = reasoning_items
 
+    def _record_cut_off_response(self, response, tool_calls, reasoning_items):
+        """Keep the state of a response the output cap cut off; its input was accepted and stored.
+
+        One that ends in tool calls is not chained onto: what the provider
+        stored of the last call is half its arguments.
+        """
+        self._record_responses_metadata(response)
+        self._last_reasoning_items = reasoning_items
+        self._last_finish_reason = "length"
+        if tool_calls:
+            self._remember_reasoning(tool_calls, reasoning_items)
+            self._last_response_id = None
+            self._imported_response_id = None
+            self._chain_reset_hint = "previous_call_failed"
+
     def _parse_responses_output(self, response):
         """Walk a non-streaming Responses ``output`` array into
         ``(content, tool_calls, reasoning_items)``."""
@@ -2071,14 +2086,11 @@ class OpenAILLM(BaseLLM):
                     self._responses_status_error(response)
                     or "Responses API incomplete: unknown reason"
                 )
-            # Cut off by the output cap: the input was accepted and stored.
-            self._record_responses_metadata(response)
-            self._last_reasoning_items = reasoning_items
-            self._last_finish_reason = "length"
+            self._record_cut_off_response(response, tool_calls, reasoning_items)
             if tools:
                 return _RespChoice(
                     finish_reason="length",
-                    message=_RespMessage(content=content or None, tool_calls=None),
+                    message=_RespMessage(content=content or None, tool_calls=tool_calls or None),
                 )
             return content or ""
         status_error = self._responses_status_error(response)
@@ -2137,6 +2149,14 @@ class OpenAILLM(BaseLLM):
         response = self._create_with_tool_fallback(create, params, model)
 
         func_calls = {}
+
+        def called():
+            """The calls streamed so far, in output order."""
+            return [
+                _RespToolCall(id=call["call_id"], index=position, name=call["name"], arguments=call["arguments"])
+                for position, (_, call) in enumerate(sorted(func_calls.items()))
+            ]
+
         reasoning_items = []
         refusal_delta_seen = False
         # A ``response.failed`` whose ``error`` is empty: Azure sends the
@@ -2176,6 +2196,8 @@ class OpenAILLM(BaseLLM):
                             "name": getattr(item, "name", "") or "",
                             "arguments": "",
                         }
+                        if func_calls[index]["name"] in self._announced_tools:
+                            yield call_started(func_calls[index]["name"], len(func_calls) - 1)
                 elif etype == "response.function_call_arguments.delta":
                     index = getattr(event, "output_index", None)
                     if index in func_calls:
@@ -2203,15 +2225,7 @@ class OpenAILLM(BaseLLM):
                     status_error = self._responses_status_error(completed_response)
                     if status_error:
                         raise RuntimeError(status_error)
-                    tool_calls = [
-                        _RespToolCall(
-                            id=func_calls[index]["call_id"],
-                            index=position,
-                            name=func_calls[index]["name"],
-                            arguments=func_calls[index]["arguments"],
-                        )
-                        for position, index in enumerate(sorted(func_calls))
-                    ]
+                    tool_calls = called()
                     # An abandoned stream must not overwrite the chain state
                     # the fallback or next call relies on.
                     with stream_commit():
@@ -2231,13 +2245,12 @@ class OpenAILLM(BaseLLM):
                     details = getattr(incomplete_response, "incomplete_details", None)
                     reason = getattr(details, "reason", None)
                     if reason == "max_output_tokens":
+                        tool_calls = called()
                         with stream_commit():
-                            self._record_responses_metadata(incomplete_response)
-                            self._last_reasoning_items = reasoning_items
-                            self._last_finish_reason = "length"
+                            self._record_cut_off_response(incomplete_response, tool_calls, reasoning_items)
                         yield _RespChoice(
                             finish_reason="length",
-                            delta=_RespDelta(tool_calls=None),
+                            delta=_RespDelta(tool_calls=tool_calls or None),
                         )
                         return
                     status_error = self._responses_status_error(incomplete_response)

@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
+from docsgpt.core.run_budget import RunDeadlineExceeded
 from docsgpt.retriever import catalogue
 from docsgpt.retriever.catalogue import (
     CatalogueRow,
@@ -376,6 +377,9 @@ class TestCatalogRows:
 
     def test_bad_ids_and_failures_read_nothing(self, pg_conn):
         assert catalogue.load_rows("not-a-source") is None
+        with patch("docsgpt.storage.db.session.db_readonly", side_effect=RunDeadlineExceeded()):
+            with pytest.raises(RunDeadlineExceeded):
+                catalogue.load_rows("11111111-1111-1111-1111-111111111111")
         with patch("docsgpt.storage.db.session.db_readonly", side_effect=RuntimeError("down")):
             assert catalogue.load_rows("11111111-1111-1111-1111-111111111111") is None
 
@@ -419,7 +423,11 @@ class TestEdges:
         assert found["total"] == 26
 
     def test_a_name_that_parses_to_nothing_resolves_nothing(self):
-        assert resolve_document([SOURCE], "---") == []
+        with patch.object(catalogue, "load_rows", return_value=([], 3)) as load:
+            assert resolve_document([SOURCE], "---") == []
+        assert [set(call.kwargs) & {"verbatim_name", "exact_name"} for call in load.call_args_list] == [
+            {"verbatim_name"},
+        ], "only the name as written is looked up"
 
     def test_dates_without_a_datetime(self):
         assert catalogue._date_of(None, None) == ""

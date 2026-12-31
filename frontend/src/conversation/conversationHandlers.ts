@@ -13,6 +13,7 @@ import {
   ClientCapability,
   FEEDBACK,
   RetrievalPayload,
+  SliderValue,
 } from './conversationModels';
 import { noteQuotaError, noteTurnFinished } from '../payer/usageSlice';
 import {
@@ -467,9 +468,10 @@ export function applySelectedKnowledge(
 /**
  * What the web app can render, sent with every ``/stream`` request. ``forms``:
  * it draws clarifying questions as cards and resumes the turn with the
- * answer; without it the server never offers the model questions.
+ * answer; without it the server never offers the model questions. ``visuals``:
+ * it draws visuals in the answer; the server decides whether they are on.
  */
-export const CLIENT_CAPABILITIES: ClientCapability[] = ['forms'];
+const CLIENT_CAPABILITIES: ClientCapability[] = ['forms', 'visuals'];
 
 export function handleFetchAnswer(
   question: string,
@@ -485,6 +487,7 @@ export function handleFetchAnswer(
   idempotencyKey?: string,
   activeFolders: string[] = [],
   skipPauseExpiresAt?: string,
+  sliderValues?: SliderValue[],
 ): Promise<
   | {
       result: any;
@@ -517,6 +520,7 @@ export function handleFetchAnswer(
     // explicitly opts into the sidebar; save_conversation alone no longer
     // lists it.
     visibility: save_conversation ? 'listed' : 'hidden',
+    capabilities: ['visuals'],
   };
 
   if (skipPauseExpiresAt !== undefined)
@@ -530,6 +534,8 @@ export function handleFetchAnswer(
   if (attachments && attachments.length > 0) {
     payload.attachments = attachments;
   }
+
+  if (sliderValues?.length) payload.slider_values = sliderValues;
 
   applySelectedKnowledge(payload, selectedDocs, activeFolders);
   const headers: Record<string, string> = {};
@@ -584,6 +590,7 @@ export function handleFetchAnswerSteaming(
   idempotencyKey?: string,
   activeFolders: string[] = [],
   skipPauseExpiresAt?: string,
+  sliderValues?: SliderValue[],
 ): Promise<Answer> {
   const payload: RetrievalPayload = {
     question: question,
@@ -611,6 +618,8 @@ export function handleFetchAnswerSteaming(
   if (attachments && attachments.length > 0) {
     payload.attachments = attachments;
   }
+
+  if (sliderValues?.length) payload.slider_values = sliderValues;
 
   applySelectedKnowledge(payload, selectedDocs, activeFolders);
 

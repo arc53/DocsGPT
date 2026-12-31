@@ -966,6 +966,23 @@
       }
     }
   },
+  "show_visual.show_visual": {
+    "type": "object",
+    "required": [
+      "title"
+    ],
+    "properties": {
+      "title": {
+        "type": "string"
+      },
+      "html": {
+        "type": "string"
+      },
+      "mermaid": {
+        "type": "string"
+      }
+    }
+  },
   "telegram.telegram_send_image": {
     "type": "object",
     "required": [

@@ -4,11 +4,12 @@ import logging
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from concurrent.futures import TimeoutError as FutureTimeout
-from typing import Any, Dict, List, Optional, Tuple
+from typing import Any, Dict, List, NamedTuple, Optional, Tuple
 
 from docsgpt.agents.citations import register_citation
 from docsgpt.agents.tools.action_contracts import contract, scalar
 from docsgpt.agents.tools.base import Tool
+from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.core.settings import settings
 from docsgpt.retriever.base import SearchOutcome, named_sources, quote_source_name
 from docsgpt.retriever.dispatcher import Dispatcher, build_dispatcher
@@ -134,6 +135,36 @@ def _named(label: str, source_ids, names: Dict[str, str]) -> str:
     """
     line = named_sources(label, source_ids, names)
     return f" {line}" if line else ""
+
+
+class _NamedDocuments(NamedTuple):
+    """What a call's ``doc_ids`` means (``InternalSearchTool._document_ids``).
+
+    Attributes:
+        ids: The document ids, each once, in the order they were given.
+        unknown: Entries that name no document.
+        failed: Entries whose lookup failed, so whether they name a document is not known.
+        cut: Names with more documents than the filter had room for.
+    """
+
+    ids: List[str]
+    unknown: List[str]
+    failed: List[str]
+    cut: List[str]
+
+    @property
+    def unresolved(self) -> str:
+        """Which entries gave no document and why, as the start of a sentence; ``""`` when all did."""
+        parts = [f"no document of these sources is {_quoted(self.unknown)}"] if self.unknown else []
+        parts += [f"looking up {_quoted(self.failed)} failed"] if self.failed else []
+        text = ", and ".join(parts)
+        return text[:1].upper() + text[1:]
+
+
+def _quoted(entries: List[str]) -> str:
+    """``'a', 'b' or 'c'``: the first few entries of a call's ``doc_ids``, each cut to a readable length."""
+    shown = [f"'{entry[:120]}'" for entry in entries[:5]]
+    return shown[0] if len(shown) == 1 else f"{', '.join(shown[:-1])} or {shown[-1]}"
 
 
 def _filter_note(document_filter: DocumentFilter, filtered_after) -> str:
@@ -272,7 +303,7 @@ class InternalSearchTool(Tool):
     when and what to search. Supports multiple searches per session.
 
     Search can be narrowed to documents (D28): ``doc_ids`` (the ids hits
-    show), ``name_contains`` (words of the title, file name or path;
+    show; a hit's number or a file name is read too), ``name_contains`` (words of the title, file name or path;
     ``path_filter`` is its old name, still accepted, D43),
     ``date_from``/``date_to`` (origin date) and, when sources have a
     ``directory_structure``, ``path_prefix`` plus the ``list_files`` action
@@ -286,6 +317,8 @@ class InternalSearchTool(Tool):
     def __init__(self, config: Dict):
         self.config = config
         self.retrieved_docs: List[Dict] = []
+        # The hits of the last result that showed any, in the order it numbered them.
+        self._last_shown: List[Dict] = []
         self._retriever = None
         self._directory_structure: Optional[Dict] = None
         self._dir_structure_loaded = False
@@ -426,7 +459,10 @@ class InternalSearchTool(Tool):
             future = pool.submit(context.run, retriever.search, query)
             try:
                 return future.result(timeout=timeout)
-            except FutureTimeout:
+            except FutureTimeout as exc:
+                if is_budget_exhausted(exc):
+                    # The run's own deadline is a TimeoutError too.
+                    raise
                 logger.warning("internal_search timed out after %ss", timeout)
                 self._retriever = None
                 return None
@@ -438,9 +474,15 @@ class InternalSearchTool(Tool):
 
         if not query:
             return "Error: 'query' parameter is required."
+        named = self._document_ids(kwargs.get("doc_ids"))
+        if named.unresolved and not named.ids:
+            return (
+                f"{named.unresolved}, so nothing was searched. "
+                "Search again without doc_ids, or with name_contains and words of the name."
+            )
         try:
             document_filter = DocumentFilter.parse(
-                doc_ids=kwargs.get("doc_ids"),
+                doc_ids=named.ids,
                 path_prefix=kwargs.get("path_prefix"),
                 date_from=kwargs.get("date_from"),
                 date_to=kwargs.get("date_to"),
@@ -460,6 +502,8 @@ class InternalSearchTool(Tool):
             finally:
                 retriever.document_filter = None
         except Exception as e:
+            if is_budget_exhausted(e):
+                raise
             logger.error(f"Internal search failed: {e}", exc_info=True)
             return "Search failed: an internal error occurred."
         if docs is None:
@@ -474,6 +518,14 @@ class InternalSearchTool(Tool):
         outcome = getattr(retriever, "last_outcome", None)
         failed = outcome.failed if isinstance(outcome, SearchOutcome) else ()
         note = _filter_note(document_filter, getattr(retriever, "last_filter_after", ()))
+        if named.unresolved:
+            note += f" {named.unresolved}; the others given were searched."
+        if named.cut:
+            note += (
+                f" More documents than one search takes ({MAX_DOC_IDS}) are named {_quoted(named.cut)}, so some of "
+                "them were not searched; give fewer names, or narrow with path_prefix or name_contains instead of "
+                "doc_ids."
+            )
         documents, too_broad = _filter_reports(retriever)
         # A source whose name matched too many documents was not searched, so
         # it is never "searched with no match": the too-broad note covers it.
@@ -524,6 +576,7 @@ class InternalSearchTool(Tool):
         for doc in docs:
             if doc not in self.retrieved_docs:
                 self.retrieved_docs.append(doc)
+        self._last_shown = list(docs)
 
         # Format results for the LLM. Inside an agent the labels come from
         # the answer's shared registry, so ``[n]`` is the n-th source the
@@ -551,6 +604,68 @@ class InternalSearchTool(Tool):
                 "these results come only from the others." + _named("Could not be searched", failed, names)
             )
         return result
+
+    def _document_ids(self, given) -> _NamedDocuments:
+        """The document ids ``doc_ids`` means, and what became of the entries that gave none.
+
+        A model often sends what a result shows instead of its id: the
+        ``[n]`` of a hit, or the file name. Both are read, so the search runs
+        rather than coming back as an error for the model to try again.
+
+        Args:
+            given: The call's ``doc_ids``: ids, hit numbers or names, as a list or one of them.
+
+        Returns:
+            _NamedDocuments: More than ``MAX_DOC_IDS`` ids come back as sent, for the filter's own error.
+        """
+        from docsgpt.retriever.catalogue import resolve_document
+
+        ids: Dict[str, None] = {}  # In order, each once.
+        unknown, failed, cut = [], [], []
+        registry = self.config.get("citation_registry")
+        # ``[n]`` is the answer's n-th source, or without an answer to number them the last result's n-th hit.
+        shown = registry if isinstance(registry, list) else self._last_shown
+        # An empty value is a filter left out; entries that are all blank are a filter that means nothing.
+        entries = given if isinstance(given, (list, tuple, set)) else [] if given in (None, "") else [given]
+        named = [entry for entry in dict.fromkeys(str(value).strip() for value in entries) if entry]
+        if entries and not named:
+            unknown.append("(blank)")
+        lookups = 0
+        for entry in named:
+            try:
+                ids[str(uuid.UUID(entry))] = None
+                continue
+            except ValueError:
+                # Not an id: a hit's number or a file name, read below.
+                pass
+            number = entry.strip("[]")
+            if number.isascii() and number.isdigit() and 0 < int(number) <= len(shown):
+                doc_id = shown[int(number) - 1].get("doc_id")
+                if doc_id:
+                    ids[str(doc_id)] = None
+                    continue
+            lookups += 1
+            if lookups > MAX_DOC_IDS:
+                cut.append(entry)
+                continue
+            try:
+                # One past the cap tells a name that fills it from one with more.
+                found = [row.id for row in resolve_document(self._source_ids(), entry, limit=MAX_DOC_IDS + 1)]
+            except Exception as exc:
+                if is_budget_exhausted(exc):
+                    raise
+                logger.warning("doc_ids lookup by name failed", exc_info=True)
+                failed.append(entry)
+                continue
+            if not found:
+                unknown.append(entry)
+            # A name that is not unique adds what the filter still has room for.
+            new = [doc_id for doc_id in found if doc_id not in ids]
+            room = max(0, MAX_DOC_IDS - len(ids))
+            ids.update(dict.fromkeys(new[:room]))
+            if len(new) > room:
+                cut.append(entry)
+        return _NamedDocuments(list(ids), unknown, failed, cut)
 
     def _source_ids(self) -> List[str]:
         """The sources this tool searches (``active_docs``)."""
@@ -606,7 +721,9 @@ class InternalSearchTool(Tool):
                 patterns=self._name_patterns(),
                 offset=offset,
             )
-        except Exception:
+        except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
             logger.error("list_documents failed", exc_info=True)
             return "Listing failed: an internal error occurred."
         if not found["documents"]:
@@ -661,8 +778,12 @@ class InternalSearchTool(Tool):
         return "\n".join(lines)
 
     def _read_target(self, file: str) -> Tuple[List, str]:
-        """The documents a ``read_document`` call names, and why none could be read (``""`` when one can)."""
-        from docsgpt.retriever.catalogue import CatalogueRow, load_rows, resolve_document
+        """The documents a ``read_document`` call names, and why none could be read (``""`` when one can).
+
+        Raises:
+            RuntimeError: None was found, but a source's catalog could not be read.
+        """
+        from docsgpt.retriever.catalogue import CatalogueRow, load_rows, lookup_failed, resolve_document
 
         sources = self._source_ids()
         try:
@@ -670,11 +791,15 @@ class InternalSearchTool(Tool):
         except ValueError:
             doc_id = None
         if doc_id:
+            unread = False
             for source_id in sources:
                 loaded = load_rows(source_id, DocumentFilter(doc_ids=frozenset({doc_id})), require_complete=False)
+                unread = unread or lookup_failed(source_id, loaded)
                 matches = [row for row in (loaded or ([], 0))[0] if row.id == doc_id]
                 if matches:
                     return matches, ""
+            if unread:
+                raise RuntimeError("a source's document catalogue could not be read")
             return [], f"No document of these sources has the id {doc_id}."
         rows: List[CatalogueRow] = resolve_document(sources, file, limit=READ_LIST_MATCHES + 1)
         if not rows:
@@ -711,7 +836,9 @@ class InternalSearchTool(Tool):
         query = kwargs.get("query") if isinstance(kwargs.get("query"), str) else ""
         try:
             rows, reason = self._read_target(file)
-        except Exception:
+        except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
             logger.error("read_document lookup failed", exc_info=True)
             return "Reading failed: an internal error occurred."
         if reason:
@@ -726,7 +853,9 @@ class InternalSearchTool(Tool):
                 chunks = ordered_chunks(read[:READ_MAX_CHUNKS])
                 if chunks:
                     documents.append((row, chunks))
-        except Exception:
+        except Exception as exc:
+            if is_budget_exhausted(exc):
+                raise
             logger.error("read_document failed", exc_info=True)
             return "Reading failed: an internal error occurred."
         if not documents:
@@ -764,6 +893,8 @@ class InternalSearchTool(Tool):
         if callable(screen):
             entries = screen(entries)
         registry = self.config.get("citation_registry")
+        if entries:
+            self._last_shown = list(entries)
         formatted = []
         for i, entry in enumerate(entries, 1):
             if entry not in self.retrieved_docs:
@@ -1028,8 +1159,8 @@ def filter_parameters(has_directory_structure: bool) -> Dict[str, Dict]:
             "type": "array",
             "items": {"type": "string"},
             "description": (
-                f"Optional: search only these documents, by the document ids earlier results show "
-                f"(at most {MAX_DOC_IDS})."
+                f"Optional: search only these documents, by the document ids earlier results show, or by "
+                f"their exact file names (at most {MAX_DOC_IDS})."
             ),
             "filled_by_llm": True,
             "required": False,

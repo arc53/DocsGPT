@@ -1,6 +1,8 @@
 const mermaidMock = vi.hoisted(() => ({
   initialize: vi.fn(),
   render: vi.fn(),
+  detectType: () => 'flowchart-v2',
+  mermaidAPI: { defaultConfig: {} },
 }));
 
 vi.mock('mermaid', () => ({ default: mermaidMock }));
@@ -56,8 +58,8 @@ describe('renderMermaidDiagram', () => {
       ],
     );
     expect(mermaidMock.render.mock.calls).toEqual([
-      ['conversation-diagram', 'flowchart LR\nA --> B'],
-      ['artifact-diagram', 'flowchart LR\nB --> C'],
+      ['conversation-diagram', 'flowchart LR\nA --> B', expect.anything()],
+      ['artifact-diagram', 'flowchart LR\nB --> C', expect.anything()],
     ]);
   });
 
@@ -82,14 +84,44 @@ describe('renderMermaidDiagram', () => {
       1,
       'theme-diagram',
       code,
+      expect.anything(),
     );
     expect(mermaidMock.render).toHaveBeenNthCalledWith(
       2,
       'theme-diagram',
       code,
+      expect.anything(),
     );
     expect(
-      mermaidMock.initialize.mock.calls.map(([config]) => config.theme),
-    ).toEqual(['default', 'dark']);
+      mermaidMock.initialize.mock.calls.map(
+        ([config]) => config.themeVariables.darkMode,
+      ),
+    ).toEqual([false, true]);
   });
+
+  it.each(['draws', 'fails'])(
+    'gives Mermaid a place that adds nothing to the page, and takes it away when it %s',
+    async (how) => {
+      let place: HTMLElement | undefined;
+      let whileDrawing: unknown;
+      mermaidMock.render.mockImplementation(async (_id, _code, element) => {
+        place = element;
+        whileDrawing = [place!.isConnected, place!.className];
+        if (how === 'fails') throw new Error('Parse error');
+        return { svg: '<svg></svg>' };
+      });
+
+      const drawing = renderMermaidDiagram({
+        id: 'diagram',
+        code: 'flowchart LR',
+        isDarkTheme: false,
+        securityLevel: 'strict',
+      });
+      if (how === 'fails') await expect(drawing).rejects.toThrow('Parse error');
+      else await expect(drawing).resolves.toEqual({ svg: '<svg></svg>' });
+
+      expect(whileDrawing).toEqual([true, 'invisible fixed inset-0']);
+      expect(place!.isConnected).toBe(false);
+    },
+  );
 });

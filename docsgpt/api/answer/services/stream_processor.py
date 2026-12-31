@@ -59,12 +59,19 @@ from docsgpt.core.model_utils import (
     model_is_usable,
     resolve_dispatch_provider,
 )
-from docsgpt.agents.client_capabilities import FORMS, parse_capabilities
+from docsgpt.agents.client_capabilities import FORMS, VISUALS, parse_capabilities
 from docsgpt.agents.prompt_tools import prompt_tool_values
+from docsgpt.agents.search_scout import outcome_after, scout_documents, scouts
 from docsgpt.agents.tools.ask_user import is_awaiting_answer, offered_questions
 from docsgpt.agents.tools.wiki import apply_resume_caller_rules, outside_edits_allowed
+from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.core.settings import settings
-from docsgpt.guardrails.config import AgentConfig, context_window_limit_of, history_token_limit_of
+from docsgpt.guardrails.config import (
+    AgentConfig,
+    context_window_limit_of,
+    history_token_limit_of,
+    search_model_of,
+)
 from sqlalchemy import text as sql_text
 
 from docsgpt.storage.db.base_repository import looks_like_uuid
@@ -86,6 +93,8 @@ from docsgpt.utils import (
     calculate_doc_token_budget,
     limit_chat_history,
 )
+from docsgpt.visuals import mode as visuals_mode
+from docsgpt.visuals.pages import with_visual_texts
 from docsgpt.workspaces.context import WORKSPACE_HEADER, WORKSPACE_PARAM, parse_workspace_ref
 from docsgpt.workspaces.principal import canonical_team_id, is_principal_id, principal_id, team_of_principal
 from docsgpt.workspaces.roles import team_role_for
@@ -501,7 +510,9 @@ class SourceUse(NamedTuple):
     agentic_sources: Optional[list]
 
 
-def plan_source_use(agent_type: Optional[str], agentic_sources: list) -> SourceUse:
+def plan_source_use(
+    agent_type: Optional[str], agentic_sources: list, search_model: Optional[str] = None
+) -> SourceUse:
     """Decide pre-fetch and the search tool's scope from the tool-exposed sources (D11).
 
     With no source opted into the search tool (``agentic_tool`` or
@@ -509,15 +520,19 @@ def plan_source_use(agent_type: Optional[str], agentic_sources: list) -> SourceU
     search every source on demand, while classic agents pre-fetch every
     source and get no search tool. Otherwise both pre-fetch the ``prefetch``
     subset and search the ``agentic_tool`` subset; a ``prefetch_and_tool``
-    source is in both.
+    source is in both. With a search model, every source is searched before
+    the answer whatever its exposure; the search tool's scope stays the same.
 
     Args:
         agent_type: The agent's type.
         agentic_sources: ``per_source_list(..., "agentic_tool")``.
+        search_model: The agent's ``config.search_model``.
 
     Returns:
         The run's ``SourceUse``.
     """
+    if scouts(agent_type, search_model):
+        return SourceUse(True, None, agentic_sources or None)
     if agentic_sources:
         return SourceUse(True, PREFETCH, agentic_sources)
     if agent_type in SEARCHING_AGENT_TYPES:
@@ -828,6 +843,10 @@ class StreamProcessor:
         # Which sources the pre-fetch searched and which failed to (see
         # ``pre_fetch_docs``); None when no pre-fetch ran.
         self.search_outcome: Optional[SearchOutcome] = None
+        # The tool rows this build read, shared by the executors it makes (``ToolExecutor.shared_tools``).
+        self._shared_tools: Dict[tuple, Dict[str, Dict]] = {}
+        # Whether the agent's search model chose ``retrieved_docs`` (``_scouted_documents``).
+        self.documents_scouted = False
         self.agent_config = {}
         # The workflow builder's Preview of its canvas graph, decided once by
         # ``_is_builder_preview`` while the agent is configured.
@@ -905,6 +924,27 @@ class StreamProcessor:
     def _client_draws_forms(self) -> bool:
         """Whether the client draws question forms; without them a turn has no ``ask_user``."""
         return FORMS in self.client_capabilities
+
+    def _offers_visuals(self, agent_config: Dict[str, Any]) -> bool:
+        """Whether this turn may show visuals (``show_visual``).
+
+        Only a chat turn of a client that draws them, while the instance has them on: never a new question on
+        a shared page, nor an answer that must be structured output.
+
+        Args:
+            agent_config: The turn's agent. A paused turn saves its ``agent_type`` as the class name.
+
+        Returns:
+            True when an agentless chat gets the tool, and an agent that has it keeps it.
+        """
+        kind = str(agent_config.get("agent_type") or "").strip().lower().removesuffix("agent")
+        return (
+            VISUALS in self.client_capabilities
+            and kind in QUESTION_AGENT_TYPES
+            and not self.share_link_id
+            and not (agent_config.get("json_schema") or agent_config.get("json_object"))
+            and visuals_mode.current() != visuals_mode.OFF
+        )
 
     def initialize(self):
         """Initialize all required components for processing.
@@ -992,7 +1032,7 @@ class StreamProcessor:
             # Sources by exposure (D11), decided the same way for a headless run:
             # see ``plan_source_use``.
             _, agentic_sources = self._exposure_partition()
-            use = plan_source_use(agent_type, agentic_sources)
+            use = plan_source_use(agent_type, agentic_sources, self._search_model())
             docs_together, docs_list = None, None
             if use.prefetch:
                 docs_together, docs_list = self.pre_fetch_docs(question, exposure=use.exposure)
@@ -1185,6 +1225,7 @@ class StreamProcessor:
             )
             if not conversation:
                 raise ValueError("Conversation not found or unauthorized")
+            read = conversation
             # A summary that doesn't say whose snapshot it holds is from before
             # they did, when a question through a link began a chat of its own.
             conversation = without_other_snapshots(
@@ -1206,7 +1247,7 @@ class StreamProcessor:
 
             # Check if compression is enabled and needed
             if settings.ENABLE_CONVERSATION_COMPRESSION:
-                self._handle_compression(conversation)
+                self._handle_compression(conversation, read)
             else:
                 # Original behavior - load all history (include metadata if present)
                 self.history = [
@@ -1320,8 +1361,14 @@ class StreamProcessor:
                 return index - 1
         return len(queries) - 1
 
-    def _handle_compression(self, conversation: Dict[str, Any]):
-        """Handle conversation compression logic using orchestrator."""
+    def _handle_compression(self, conversation: Dict[str, Any], read: Optional[Dict[str, Any]] = None):
+        """Handle conversation compression logic using orchestrator.
+
+        Args:
+            conversation: The conversation without what this turn leaves out.
+            read: The conversation as it was just read, so the orchestrator
+                doesn't read it again; None makes it read its own.
+        """
         try:
             # initial_user_id for conversation access; model_user_id
             # for BYOM context-window / provider lookups.
@@ -1340,6 +1387,7 @@ class StreamProcessor:
                 skip_failed_turns=bool(self.share_link_id),
                 snapshot=snapshot_id(self.share_link_id, self._link_snapshot),
                 unrecorded_summaries=not self.share_link_id,
+                conversation=read,
             )
 
             if not result.success:
@@ -2307,10 +2355,11 @@ class StreamProcessor:
                 conversation = link_conversation(conn, link)
                 if conversation is not None and not chat_link_paused(conn, conversation):
                     self._link_snapshot = snapshot_history(conn, link)
-                    return
-        raise ChatWorkspaceError(
-            404, "share_link_not_found", "This link might be broken, or the shared chat is no longer there."
-        )
+        if self._link_snapshot is None:
+            raise ChatWorkspaceError(
+                404, "share_link_not_found", "This link might be broken, or the shared chat is no longer there."
+            )
+        self._link_snapshot = with_visual_texts(self._link_snapshot, str(link["conversation_id"]))
 
     def _refuse_other_key_conversation(self, owner: Optional[str], agent_id: Optional[str]) -> None:
         """Refuse a key request that names a chat its agent's key may not carry on.
@@ -2972,6 +3021,7 @@ class StreamProcessor:
             docs = retriever.search(question)
             self.search_outcome = search_outcome_of(retriever, source_ids)
             logger.info(f"Pre-fetch retrieved {len(docs) if docs else 0} documents")
+            docs = self._scouted_documents(question, docs, exposure)
 
             if not docs:
                 logger.info("Pre-fetch: No documents returned from search")
@@ -2984,8 +3034,81 @@ class StreamProcessor:
 
             return docs_together, docs
         except Exception as e:
+            if is_budget_exhausted(e) and not getattr(e, "stops_run", False):
+                # The run is out of time: that ends it, rather than leaving it without documents.
+                raise
             logger.error(f"Failed to pre-fetch docs: {str(e)}", exc_info=True)
             return None, None
+
+    def _search_model(self) -> Optional[str]:
+        """The agent's ``config.search_model``, or None."""
+        config = self.agent_config.get("config") if isinstance(self.agent_config, dict) else None
+        return search_model_of(config)
+
+    def _scouted_documents(self, question: str, docs: Optional[list], exposure: Optional[str]) -> Optional[list]:
+        """The pre-fetched documents as the agent's search model left them; ``docs`` itself without one.
+
+        Args:
+            question: The user's message.
+            docs: What the pre-fetch found.
+            exposure: The exposure the pre-fetch was scoped to.
+        """
+        search_model = self._search_model()
+        if not question or not scouts(self.agent_config.get("agent_type"), search_model):
+            return docs
+        outcome = self.search_outcome
+        if not docs and outcome is not None and not outcome.answered:
+            # No source could be searched, and the scout would search the same ones.
+            return docs
+        sources = self._build_per_source_list(exposure=exposure)
+        try:
+            report = scout_documents(
+                question,
+                docs,
+                search_model=search_model,
+                search_config=self._search_config(
+                    source=(
+                        self.source if exposure is None
+                        else self._source_for_docs([entry["id"] for entry in sources])
+                    ),
+                    sources=sources,
+                ),
+                chat_history=self.history,
+            )
+        except Exception as exc:
+            if not getattr(exc, "stops_run", False):
+                raise
+            # A used-up limit: the agent's own first call stops on it too, where the turn can say so.
+            return docs
+        if report is None:
+            return docs
+        self.documents_scouted = report.finished
+        if outcome is not None:
+            self.search_outcome = outcome_after(outcome, report)
+        return report.documents
+
+    def _search_config(self, **scope: Any) -> Dict[str, Any]:
+        """The retriever, model and identity fields a search on this turn's behalf runs with.
+
+        Args:
+            **scope: Fields to add: the sources searched, the provider in use.
+        """
+        return {
+            "retriever_name": self.retriever_config.get("retriever_name", "classic"),
+            "chunks": self.retriever_config.get("chunks", 6),
+            "doc_token_limit": self.retriever_config.get("doc_token_limit", 50000),
+            "model_id": self.model_id,
+            "model_user_id": self.model_user_id,
+            # Agent owner: internal_search resolves the agent's sources as
+            # their owner so a team member running a shared agent can read
+            # nested-source structure (the sources aren't theirs).
+            "source_owner_id": self.agent_config.get("user_id"),
+            "user_api_key": self.agent_config["user_api_key"],
+            "agent_id": self.agent_id,
+            "decoded_token": self.decoded_token,
+            "request_id": self.request_id or self.data.get("request_id"),
+            **scope,
+        }
 
     def pre_fetch_tools(self) -> Optional[Dict[str, Any]]:
         """Pre-fetch tool data for template rendering before agent creation.
@@ -3020,6 +3143,8 @@ class StreamProcessor:
         )
         # In-chat tools come from the chat's workspace (read by ToolExecutor).
         executor.workspace_team_id = getattr(self, "workspace_team_id", None)
+        executor.offers_visuals = self._offers_visuals(self.agent_config)
+        executor.shared_tools = self._shared_tools
         return executor
 
     def _local_timezone(self) -> Optional[str]:
@@ -3384,6 +3509,9 @@ class StreamProcessor:
         if live:
             allowed = AgentConfig.parse(live.get("config")).api_write_allowlist
             tool_executor.api_write_allowlist.intersection_update(allowed)
+        tool_executor.offers_visuals = self._offers_visuals(
+            {**agent_config, "json_schema": json_schema, "json_object": json_object}
+        )
         with run_reader(self._run_reader):
             tools_dict = restore_tools(tool_executor, tools_dict, credentials)
         apply_resume_caller_rules(
@@ -3770,6 +3898,9 @@ class StreamProcessor:
         # the turn without ``ask_user``, as before questions existed.
         if str(agent_type or "").strip().lower() in QUESTION_AGENT_TYPES:
             tool_executor.offers_questions = self._client_draws_forms()
+        tool_executor.offers_visuals = self._offers_visuals(self.agent_config)
+        # The rows the prompt's rendering just read, not a third read of them.
+        tool_executor.shared_tools = self._shared_tools
         # Pass client-side tools so they get merged in get_tools()
         client_tools = self.data.get("client_tools")
         if client_tools:
@@ -3823,6 +3954,7 @@ class StreamProcessor:
             # "searched, nothing found" kept it from calling its search tool.
             "sources_were_searched": bool(search_outcome and search_outcome.searched),
             "search_outcome": search_outcome,
+            "documents_scouted": self.documents_scouted,
             "decoded_token": self.decoded_token,
             "attachments": self.attachments,
             "json_schema": self.agent_config.get("json_schema"),
@@ -3863,21 +3995,7 @@ class StreamProcessor:
             agentic_sources,
             self.all_sources,
             self.source,
-            retriever_name=self.retriever_config.get("retriever_name", "classic"),
-            chunks=self.retriever_config.get("chunks", 6),
-            doc_token_limit=self.retriever_config.get("doc_token_limit", 50000),
-            model_id=self.model_id,
-            model_user_id=self.model_user_id,
-            # Agent owner — internal_search resolves the agent's sources as
-            # their owner so a team member running a shared agent can read
-            # nested-source structure (the sources aren't theirs).
-            source_owner_id=self.agent_config.get("user_id"),
-            user_api_key=self.agent_config["user_api_key"],
-            agent_id=self.agent_id,
-            llm_name=provider or settings.LLM_PROVIDER,
-            api_key=system_api_key,
-            decoded_token=self.decoded_token,
-            request_id=self.request_id or self.data.get("request_id"),
+            **self._search_config(llm_name=provider or settings.LLM_PROVIDER, api_key=system_api_key),
         )
         if retriever_config is not None:
             agent_kwargs["retriever_config"] = retriever_config

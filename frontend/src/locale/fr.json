@@ -436,6 +436,9 @@
         "searchCallsCount": "Recherches de connaissances par réponse",
         "searchCallsDescription": "Nombre maximal de recherches dans les connaissances de l’agent par réponse. Au-delà, l’agent répond avec ce qu’il a trouvé. 0 ne fixe aucune limite. Désactivé, le réglage de cette instance s’applique.",
         "searchCallsRange": "Saisissez entre {{min, number}} et {{max, number}} recherches.",
+        "searchModel": "Modèle de recherche",
+        "searchModelDescription": "Un modèle rapide qui parcourt d’abord les sources de l’agent et choisit les passages, pour que le modèle de l’agent ait moins de recherches à faire. Désactivé, le modèle de l’agent effectue lui-même les recherches.",
+        "searchModelOff": "Désactivé",
         "systemPromptOverride": "Autoriser le remplacement du prompt",
         "systemPromptOverrideDescription": "Permettre aux appelants de l’API v1 de remplacer le prompt système de cet agent",
         "tokenLimit": "Limite de jetons",
@@ -810,6 +813,10 @@
       "upload": {
         "clickToUpload": "Cliquez pour importer",
         "dragAndDrop": " ou glissez-déposez"
+      },
+      "visuals": {
+        "elsewhere": "Les visiteurs du widget, les bots et l’API reçoivent du texte et des tableaux.",
+        "notHere": "Les agents de recherche et ceux dotés d’un schéma de réponse JSON n’affichent pas de visuels."
       }
     },
     "guardrailEvents": {
@@ -1849,11 +1856,13 @@
     "errors": {
       "agentUnavailable": "Cet agent ne vous est pas accessible. Son lien a peut-être été désactivé ou remplacé : demandez le lien actuel à son propriétaire.",
       "clientDisconnect": "La réponse s’est arrêtée avant de produire quoi que ce soit. Réessayez.",
+      "clientDisconnectPart": "La réponse s’est arrêtée avant la fin. Réessayez.",
       "contextLength": "Ce message et ses fichiers joints sont trop volumineux pour la fenêtre de contexte du modèle. Envoyez moins de fichiers ou des fichiers plus petits.",
       "contextLengthKnowledge": "Ce message et ses fichiers joints sont trop volumineux pour la fenêtre de contexte du modèle. Envoyez moins de fichiers ou des fichiers plus petits, ou faites-en une source de connaissances dans laquelle le chat peut chercher au lieu de les envoyer en entier.",
       "contextLengthSized": "Ce message et ses fichiers joints nécessitent environ {{needed, number}} jetons, soit plus que ce que le modèle peut accepter ({{available, number}} jetons). Envoyez moins de fichiers ou des fichiers plus petits.",
       "contextLengthSizedKnowledge": "Ce message et ses fichiers joints nécessitent environ {{needed, number}} jetons, soit plus que ce que le modèle peut accepter ({{available, number}} jetons). Envoyez moins de fichiers ou des fichiers plus petits, ou faites-en une source de connaissances dans laquelle le chat peut chercher au lieu de les envoyer en entier.",
       "conversationNotFound": "Ce chat n’existe pas ou vous n’y avez plus accès.",
+      "modelLimit": "Le modèle a atteint sa limite d’utilisation. Réessayez plus tard ou choisissez un autre modèle.",
       "modelUnavailable": "Aucun modèle utilisable n’est sélectionné. Choisissez un modèle disponible ou demandez à un administrateur de vérifier les paramètres de l’agent et du modèle par défaut.",
       "noAnswer": "Le modèle a continué à réfléchir sans commencer de réponse, il a donc été arrêté. Réessayez ou choisissez un autre modèle.",
       "requestCheckFailed": "Impossible de vérifier si ce chat attend la réponse d’une personne, donc rien n’a été modifié. Réessayez.",
@@ -1862,6 +1871,7 @@
       "serverError": "Veuillez réessayer plus tard. Nous vous prions de nous excuser pour la gêne occasionnée.",
       "shareLinkNotFound": "Ce lien ne fonctionne plus ici. Rechargez la page et réessayez.",
       "stopped": "Vous avez arrêté cette réponse avant qu’elle ne commence. Réessayez pour en obtenir une.",
+      "stoppedPart": "Vous avez arrêté cette réponse.",
       "timeLimit": "Arrêté : limite de temps atteinte. La progression a été enregistrée.",
       "workflowLoopModelUnavailable": "L’élément {{item}} sur {{total}} a échoué dans la boucle « {{loop}} ». Le modèle de l’étape « {{step}} » est indisponible. Ouvrez cette étape dans l’éditeur de workflows, choisissez un autre modèle et enregistrez le workflow.",
       "workflowModelUnavailable": "Le modèle de l’étape « {{step}} » est indisponible. Ouvrez cette étape dans l’éditeur de workflows, choisissez un autre modèle et enregistrez le workflow."
@@ -1874,14 +1884,17 @@
       "removeDislike": "Retirer le je n’aime pas",
       "removeLike": "Retirer le j’aime"
     },
+    "incompleteTitle": "La réponse est incomplète",
     "inlineSteps": {
       "arguments": "Arguments",
+      "code": "Code",
       "denied": "Refusé par l’utilisateur",
       "failed": "échec",
       "notRun": "non exécuté",
       "notRunExpired": "Non exécuté : la demande d’approbation a expiré.",
       "notRunMovedOn": "Non exécuté : la conversation a continué avant l’approbation.",
       "response": "Réponse",
+      "result": "Résultat",
       "running": "Exécution…"
     },
     "loadingAudio": "Chargement de l’audio",
@@ -1957,6 +1970,11 @@
     "scrollToStart": "Défiler jusqu’au début",
     "selectModel": "Sélectionner un modèle",
     "send": "Envoyer",
+    "sliderValues": {
+      "label": "Valeurs des curseurs",
+      "remove": "Retirer les valeurs des curseurs",
+      "results": "Résultats"
+    },
     "sources": {
       "forAnswer_many": "{{count}} sources pour cette réponse",
       "forAnswer_one": "{{count}} source pour cette réponse",
@@ -2031,6 +2049,7 @@
       "creatingArtifact": "Création d’un artefact…",
       "cryptoPrice": "Vérification du cours de {{symbol}} en {{currency}}…",
       "dbSchema": "Lecture du schéma de la base de données…",
+      "drawingVisual": "Dessin d’un visuel…",
       "generating": "Génération…",
       "memoryDelete": "Suppression de {{path}} de la mémoire…",
       "memoryList": "Liste de la mémoire…",
@@ -2102,6 +2121,10 @@
     },
     "toolChip": {
       "accessingMemory": "Mémoire consultée",
+      "analyzedFile": "{{name}} analysé",
+      "analyzedFiles_many": "{{count}} fichiers analysés",
+      "analyzedFiles_one": "{{count}} fichier analysé",
+      "analyzedFiles_other": "{{count}} fichiers analysés",
       "attachmentsImage": "Image {{ref}} affichée",
       "attachmentsList": "Fichiers listés",
       "attachmentsRead": "{{ref}} lu",
@@ -2114,6 +2137,7 @@
       "creatingArtifact": "Artefact créé",
       "cryptoPrice": "Cours de {{symbol}} en {{currency}} vérifié",
       "dbSchema": "Schéma de la base de données lu",
+      "drawingVisual": "Dessin d’un visuel",
       "memoryDelete": "{{path}} supprimé de la mémoire",
       "memoryList": "Mémoire listée",
       "memoryRead": "{{path}} lu dans la mémoire",
@@ -2145,6 +2169,28 @@
       "usingTool": "{{tool}} utilisé",
       "wikiList": "Pages wiki listées",
       "wikiRead": "Page wiki {{path}} lue"
+    },
+    "visual": {
+      "again": "Afficher à nouveau",
+      "asText": "Voici ce qu’il contient, en texte :",
+      "chart": "Afficher en graphique",
+      "csv": "Télécharger en CSV",
+      "failed": "Impossible de dessiner ce visuel.",
+      "field": "Ce visuel demandait un mot de passe, une carte ou un fichier. Ce champ a été retiré.",
+      "frameTitle": "{{title}} (visuel)",
+      "froze": "Ce visuel a figé la page la dernière fois, il n’a donc pas démarré tout seul.",
+      "internet": "Ce visuel a besoin d’un élément venant d’internet{{site}}, il n’a donc pas pu être dessiné.",
+      "left": "Ce visuel a essayé d’ouvrir une autre page, il a donc été arrêté.",
+      "more": "Autres actions pour le visuel",
+      "off": "Les visuels sont désactivés.",
+      "part": "Une partie de ce visuel n’a pas fonctionné.",
+      "partInternet": "Une partie de ce visuel a besoin d’internet{{site}} et n’est pas affichée.",
+      "png": "Télécharger en PNG",
+      "reload": "Recharger",
+      "reported": "Message du visuel :",
+      "slow": "Ce visuel ralentissait votre navigateur, il a donc été arrêté.",
+      "still": "Les curseurs et les boutons de ce visuel sont désactivés ici.",
+      "table": "Afficher en tableau"
     },
     "voice": {
       "fileFallback": "{{message}} Choisissez ou enregistrez un fichier audio à la place.",
@@ -2825,17 +2871,10 @@
   "loading": "Chargement…",
   "manageAgents": "Gérer les agents",
   "mermaid": {
-    "code": "Code",
-    "codeTitle": "Code Mermaid",
-    "decreaseZoom": "Zoom arrière",
-    "download": "Télécharger",
     "downloadAs": "Télécharger en {{format}}",
-    "downloadOptions": "Options de téléchargement",
-    "increaseZoom": "Zoom avant",
-    "loading": "Chargement du diagramme…",
-    "renderFailed": "Échec du rendu du diagramme : {{message}}",
-    "resetZoom": "Réinitialiser le zoom",
-    "viewCode": "Voir le code"
+    "showCode": "Afficher le code",
+    "showDrawing": "Afficher le dessin",
+    "title": "Diagramme"
   },
   "modals": {
     "addAction": {
@@ -4053,7 +4092,6 @@
           "shareOfMessages_one": "Part de {{formatted}} message",
           "shareOfMessages_other": "Part de {{formatted}} messages",
           "tone": "Sentiment",
-          "tooltipItem": "{{name}} : {{value}}",
           "topics": "Sujets",
           "whyNot": "Pourquoi la réponse est incomplète"
         },
@@ -4195,8 +4233,10 @@
         "mcp_excalidraw": "Dessinez des diagrammes et obtenez un lien Excalidraw modifiable.",
         "mcp_linear": "Synchronisez tickets et documents dans Connaissances, et laissez les agents rechercher, créer et modifier des tickets.",
         "mcp_miro": "Trouvez des tableaux Miro, lisez leur contenu et leurs commentaires, créez des diagrammes et répondez aux commentaires.",
+        "mcp_motherduck": "Parcourez les bases de données et schémas MotherDuck, et exécutez du SQL.",
         "mcp_neon": "Explorez les projets, branches et schémas Neon Postgres, et exécutez du SQL.",
         "mcp_notion": "Recherchez, lisez et modifiez des pages et bases de données Notion.",
+        "mcp_posthog": "Interrogez les analyses PostHog et gérez les feature flags, expériences et erreurs.",
         "mcp_resend": "Envoyez des e-mails et gérez contacts, audiences et domaines.",
         "mcp_sentry": "Consultez les tickets, événements et versions Sentry.",
         "mcp_stripe": "Consultez les clients, paiements et abonnements dans Stripe.",
@@ -5552,8 +5592,14 @@
             "agentic_tool": "Outil de recherche à la demande",
             "prefetch": "Préchargement dans le contexte"
           },
+          "followUp": "Questions de suivi",
+          "followUpHint": "Comment une question de suivi devient une recherche. Ajouter la question précédente ne nécessite aucun appel au modèle, c’est donc plus rapide.",
+          "followUps": {
+            "as_typed": "Rechercher telle quelle",
+            "model": "Reformuler avec le modèle du chat",
+            "previous_question": "Rechercher en ajoutant la question précédente"
+          },
           "note": "Ces modifications prennent effet immédiatement, sans réindexation.",
-          "rephraseQuery": "Reformuler la requête avant la recherche",
           "retriever": "Moteur de récupération",
           "retrieverHint": "Hybride combine recherche par mots-clés et recherche vectorielle. GraphRAG construit un graphe de connaissances sur cette source pour les questions à plusieurs sauts.",
           "retrievers": {
@@ -6573,6 +6619,8 @@
       "loadError": "Impossible de charger vos outils.",
       "manageInConnectors": "Gérer dans les connecteurs",
       "manageTools": "Aller aux outils",
+      "maxResultTokens": "Nombre maximal de jetons du résultat",
+      "maxResultTokensDefault": "Utiliser la limite globale",
       "mcp": {
         "aTeammate": "un coéquipier",
         "addServer": "Ajouter un serveur MCP",
@@ -6725,7 +6773,11 @@
       "urlPlaceholder": "Saisissez l’URL",
       "useInMyChatsAria": "Utiliser {{toolName}} dans mes conversations",
       "value": "Valeur",
-      "view": "Afficher"
+      "view": "Afficher",
+      "visuals": {
+        "description": "Affiche des graphiques et de petits calculateurs dans une réponse.",
+        "name": "Visuels"
+      }
     },
     "usage": {
       "agentsAndWorkflows": "{{agents}} et {{workflows}} l’utilisent",

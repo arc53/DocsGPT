@@ -38,6 +38,7 @@ const render = (props: {
   toolCalls?: ToolCallsType[];
   segments?: AnswerSegment[];
   isStreaming?: boolean;
+  drawingVisual?: boolean;
   suppressStatusLine?: boolean;
 }): string =>
   renderToStaticMarkup(
@@ -273,6 +274,12 @@ describe('calls that never ran', () => {
     ).toContain('failed');
     expect(detail(refused)).toContain('memory never receives secrets.');
   });
+
+  it('shows no response for a failed call that gave no reason', () => {
+    const html = detail(search({ status: 'error', result: '' as never }));
+    expect(html).toContain('Arguments');
+    expect(html).not.toContain('Response');
+  });
 });
 
 describe('a tool script call', () => {
@@ -298,6 +305,85 @@ describe('a tool script call', () => {
   it('leaves a code argument of another tool as JSON', () => {
     const html = detail(search({ arguments: { code: 'x = 1' } }));
     expect(html).toContain('&quot;code&quot;');
+  });
+});
+
+describe('a code run', () => {
+  const code = 'import pandas as pd\nprint(1)';
+  const opened = (overrides: Partial<ToolCallsType>) => {
+    const root = document.createElement('div');
+    root.innerHTML = renderToStaticMarkup(
+      <I18nextProvider i18n={testI18n}>
+        <ToolCallDetail
+          toolCall={search({
+            tool_name: 'code_executor',
+            action_name: 'run_code',
+            arguments: { code, inputs: ['F1'] },
+            ...overrides,
+          })}
+        />
+      </I18nextProvider>,
+    );
+    const titles = [...root.querySelectorAll('span.font-medium')];
+    const blocks = [...root.querySelectorAll('pre')];
+    return {
+      titles: titles.map((node) => node.textContent),
+      blocks: blocks.map((node) => node.textContent),
+      text: root.textContent,
+    };
+  };
+
+  it('shows its code and what it printed', () => {
+    const run = { files: ['fees.csv'], output: '212 rows\nNordline 3600' };
+    expect(opened({ run })).toMatchObject({
+      titles: ['Code', 'Result'],
+      blocks: [code, run.output],
+    });
+  });
+
+  it('keeps a long file name within the text column', () => {
+    const name = `${'late-fees-'.repeat(20)}.csv`;
+    const html = render({
+      toolCalls: [
+        search({
+          tool_name: 'code_executor',
+          action_name: 'run_code',
+          run: { files: [name], output: '' },
+        }),
+      ],
+      segments: [{ kind: 'tool', call_id: 'c1' }],
+    });
+    expect(html).toContain(`title="Analyzed ${name}"`);
+    expect(html).toContain('max-w-[calc(100%-2.125rem)]');
+  });
+
+  it('shows only its code when it printed nothing', () => {
+    expect(opened({ run: { files: [], output: '' } })).toMatchObject({
+      titles: ['Code'],
+      blocks: [code],
+    });
+  });
+
+  it('shows what a failed run printed, then why it failed', () => {
+    const run = { files: [], output: '212 rows', error: "KeyError: 'fee'" };
+    expect(opened({ status: 'error', run }).blocks).toEqual([
+      code,
+      '212 rows',
+      "KeyError: 'fee'",
+    ]);
+  });
+
+  it('says that a run cut off by the end of the answer was stopped', () => {
+    expect(opened({ status: 'pending' })).toMatchObject({
+      titles: ['Code', 'Result'],
+      blocks: [code],
+      text: expect.stringContaining('Stopped'),
+    });
+  });
+
+  it('shows the saved result of a run that has no summary', () => {
+    const result = { stdout_tail: '212 rows' };
+    expect(opened({ result }).blocks[1]).toContain('"stdout_tail": "212 rows"');
   });
 });
 
@@ -354,6 +440,26 @@ describe('AnswerFlow activity indicator', () => {
     });
     expect(html).not.toContain('Thinking…');
     expect(html).toContain('shimmer-text');
+  });
+
+  it('says that a visual is being drawn, also right after reasoning', () => {
+    const html = render({
+      thought: 'A chart fits best.',
+      isStreaming: true,
+      drawingVisual: true,
+    });
+    expect(html).toContain('Drawing a visual…');
+    expect(html.match(/shimmer-text/g)).toHaveLength(1);
+  });
+
+  it('says so too while the model writes a Mermaid diagram', () => {
+    const message = 'The way:\n\n```mermaid\nflowchart TD\n  A --> B';
+    expect(render({ message, isStreaming: true })).toContain(
+      'Drawing a visual…',
+    );
+    expect(
+      render({ message: `${message}\n\`\`\`\n`, isStreaming: true }),
+    ).toContain('Generating…');
   });
 
   it('says it is generating once answer text has started', () => {

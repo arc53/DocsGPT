@@ -616,6 +616,16 @@ def _no_stored_floor(monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _no_stored_visuals_mode(monkeypatch):
+    """Run with ``INLINE_VISUALS`` deciding, and without reading an admin's choice from a database.
+
+    Like ``_no_stored_floor``; ``docsgpt.visuals.mode.invalidate()`` brings the read back.
+    """
+    monkeypatch.setattr("docsgpt.visuals.mode._mode", None)
+    monkeypatch.setattr("docsgpt.visuals.mode._expires", float("inf"))
+
+
+@pytest.fixture(autouse=True)
 def _no_content_score_store(monkeypatch):
     """Keep prompt-injection scoring off any database and broker.
 

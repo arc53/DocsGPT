@@ -83,6 +83,8 @@ Set `"stream_options": {"include_usage": true}` to get a chunk with `usage` (pro
 
 Standard OpenAI sampling parameters are forwarded to the model. When omitted, the agent's configured defaults apply. Supported: `temperature`, `max_tokens` (or `max_completion_tokens`), `top_p`, `frequency_penalty`, `presence_penalty`, `stop`, `seed`. When the request has `tools`, `tool_choice` and `parallel_tool_calls` are forwarded too.
 
+When `max_tokens` cuts the answer off, `finish_reason` is `length`. A tool call that was cut off with it is not run and not returned.
+
 Options DocsGPT can't honor are rejected with HTTP `400` (`invalid_request_error`) rather than ignored: `n` other than `1`, `logprobs` set to anything but `false`, and a `stream_options` that is not an object. `null` is accepted for all three.
 
 ```json
