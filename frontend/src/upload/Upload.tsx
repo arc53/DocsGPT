@@ -9,6 +9,7 @@ import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector, useStore } from 'react-redux';
 
 import type { RootState } from '../store';
+import { reportAccountRefusalText } from '../api/accountRefusal';
 import userService from '../api/services/userService';
 import { Alert, AlertAction, AlertDescription } from '../components/ui/alert';
 import { Avatar } from '../components/ui/avatar';
@@ -946,6 +947,7 @@ function Upload({
           handleTaskFailure(clientTaskId);
         }
       } else {
+        reportAccountRefusalText(xhr.status, xhr.responseText);
         handleTaskFailure(
           clientTaskId,
           refusalMessage(
@@ -1056,6 +1058,7 @@ function Upload({
           handleTaskFailure(clientTaskId);
         }
       } else {
+        reportAccountRefusalText(xhr.status, xhr.responseText);
         handleTaskFailure(
           clientTaskId,
           refusalMessage(
