@@ -248,6 +248,14 @@ describe('sameAgent', () => {
   });
 });
 
+describe('sameAgent search model', () => {
+  it('reads a cleared search model as none, and tells a changed one apart', () => {
+    const saved: { config: AgentConfig } = { config: {} };
+    expect(sameAgent({ config: { search_model: null } }, saved)).toBe(true);
+    expect(sameAgent({ config: { search_model: 'fast' } }, saved)).toBe(false);
+  });
+});
+
 describe('withAnalytics', () => {
   it('replaces only analytics in the saved config', () => {
     const saved = {

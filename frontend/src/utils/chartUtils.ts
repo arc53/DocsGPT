@@ -1,5 +1,6 @@
-import { Chart as ChartJS } from 'chart.js';
 import { useEffect, useMemo, useState } from 'react';
+
+import type { Plugin } from 'chart.js';
 
 /**
  * Resolve a CSS custom property to a concrete colour string.
@@ -21,27 +22,29 @@ export function readCssVar(name: string, fallback: string): string {
 }
 
 /**
- * Build the hover fill for a bar: the same colour at 80% opacity.
+ * The same colour, less opaque: a bar's hover fill, a quiet grid line.
  *
  * `color-mix()` accepts any CSS colour string (hex, `oklch()`, ...), which the
  * theme tokens are. Canvas `fillStyle` parses it in current engines. Where the
- * browser doesn't support `color-mix()`, a 6-digit hex gets an `cc` alpha and
+ * browser doesn't support `color-mix()`, a 6-digit hex gets an alpha pair and
  * anything else keeps its base colour, so the canvas never receives a string
  * it would silently ignore.
  *
  * @param color A resolved CSS colour.
+ * @param percent How much of the colour stays.
  * @returns A colour string the canvas accepts.
  */
-export function hoverColor(color: string): string {
-  const mixed = `color-mix(in oklch, ${color} 80%, transparent)`;
+export function fadeColor(color: string, percent: number): string {
+  const mixed = `color-mix(in oklch, ${color} ${percent}%, transparent)`;
   if (typeof CSS !== 'undefined' && CSS.supports?.('color', mixed)) {
     return mixed;
   }
-  return /^#[0-9a-f]{6}$/i.test(color) ? `${color}cc` : color;
+  const alpha = Math.round(percent * 2.55).toString(16);
+  return /^#[0-9a-f]{6}$/i.test(color) ? `${color}${alpha}` : color;
 }
 
 /**
- * Data-series tokens (DESIGN.md: `chart-1`..`chart-5`, data series only).
+ * Data-series tokens (DESIGN.md: `chart-1`..`chart-8`, data series only).
  * Fallbacks are the light-theme values from src/index.css.
  */
 export const SERIES_TOKENS: [string, string][] = [
@@ -50,37 +53,49 @@ export const SERIES_TOKENS: [string, string][] = [
   ['--chart-3', '#079455'],
   ['--chart-4', '#ca8a04'],
   ['--chart-5', '#ef4444'],
+  ['--chart-6', '#513c81'],
+  ['--chart-7', '#215e3c'],
+  ['--chart-8', '#22458f'],
 ];
 
 export type ChartPalette = {
   primary: string;
   series: string[];
+  /** The sum of every series past the eight. */
+  other: string;
   success: string;
   warning: string;
   destructive: string;
   info: string;
-  /** Grid lines and axis borders. */
+  /** Grid lines. */
   border: string;
-  /** Tick labels and legend text. */
+  /** A number written on the chart. */
+  foreground: string;
+  /** Tick labels. */
   mutedForeground: string;
+  /** The app font. */
+  font: string;
 };
 
 /**
  * Resolve every colour the charts use from the current theme tokens.
  *
- * @returns Concrete colour strings for the canvas: brand, the five series
- *   colours, the status colours, and the axis chrome.
+ * @returns Concrete strings for the canvas: brand, the eight series colours
+ *   and Other, the status colours, and the axis chrome with its font.
  */
 export function readChartPalette(): ChartPalette {
   return {
     primary: readCssVar('--primary', '#7d54d1'),
     series: SERIES_TOKENS.map(([name, fallback]) => readCssVar(name, fallback)),
+    other: readCssVar('--chart-other', '#6b6b6b'),
     success: readCssVar('--success', '#079455'),
     warning: readCssVar('--warning', '#ca8a04'),
     destructive: readCssVar('--destructive', '#ef4444'),
     info: readCssVar('--info', '#2563eb'),
     border: readCssVar('--border', '#d9d9d9'),
+    foreground: readCssVar('--foreground', '#171717'),
     mutedForeground: readCssVar('--muted-foreground', '#6b6b6b'),
+    font: readCssVar('--font-sans', 'sans-serif'),
   };
 }
 
@@ -120,85 +135,93 @@ export function useChartPalette(): ChartPalette {
   return useMemo(() => readChartPalette(), [themeVersion]);
 }
 
-const getOrCreateLegendList = (
-  chart: ChartJS,
-  id: string,
-): HTMLUListElement => {
-  const legendContainer = document.getElementById(id);
-  let listContainer = legendContainer?.querySelector('ul') as HTMLUListElement;
+/** The gap between the parts of a stacked column, in px. */
+const STACK_GAP = 2;
+/** Columns under this width (30 days in half a page) get a gap of 1px. */
+const WIDE_COLUMN = 16;
+/** Narrower columns (90 days on a phone) have no gaps: they'd be all gap. */
+const MIN_GAP_WIDTH = 4;
 
-  if (!listContainer) {
-    listContainer = document.createElement('ul');
-    listContainer.style.display = 'flex';
-    listContainer.style.flexDirection = 'row';
-    // Several long labels wrap as whole items onto the next line, kept at the
-    // end like a single row.
-    listContainer.style.flexWrap = 'wrap';
-    listContainer.style.justifyContent = 'flex-end';
-    listContainer.style.rowGap = '4px';
-    listContainer.style.margin = '0';
-    listContainer.style.padding = '0';
-
-    legendContainer?.appendChild(listContainer);
-  }
-
-  return listContainer;
+type BarMarksOptions = {
+  color: string;
+  font: string;
+  format: (value: number) => string;
 };
 
-export const htmlLegendPlugin = {
-  id: 'htmlLegend',
-  afterUpdate(chart: ChartJS, args: any, options: { containerID: string }) {
-    const ul = getOrCreateLegendList(chart, options.containerID);
+/**
+ * What the bar charts draw over their bars: a gap between the parts of a
+ * stacked column, and the number of the highest column (of the highest bar,
+ * when they stand side by side). A chart with parts below zero gets no
+ * number: a sum of both has no place on the drawing. The gap and the rim
+ * around the number are cut out of the drawing, so they show whatever
+ * surface the chart is on.
+ */
+export const barMarksPlugin: Plugin<'bar', BarMarksOptions> & {
+  descriptors: { _scriptable: false };
+} = {
+  id: 'barMarks',
+  // `format` is a function to call, not an option to resolve per context.
+  descriptors: { _scriptable: false },
+  afterDatasetsDraw(chart, _args, { color, font, format }) {
+    const { ctx } = chart;
+    const stacked = chart.options.scales?.x?.stacked;
+    const metas = chart.getSortedVisibleDatasetMetas();
+    const columns = (chart.data.labels ?? []).map((_, i) =>
+      metas.map((meta) => ({
+        value: Number(chart.data.datasets[meta.index].data[i]) || 0,
+        bar: meta.data[i] as unknown as Record<
+          'x' | 'y' | 'base' | 'width',
+          number
+        >,
+      })),
+    );
 
-    while (ul.firstChild) {
-      ul.firstChild.remove();
+    if (stacked) {
+      for (const column of columns) {
+        for (const sign of [1, -1]) {
+          const parts = column.filter(({ value }) => value * sign > 0);
+          // The last part ends the column, so nothing is cut off it.
+          for (const { bar } of parts.slice(0, -1)) {
+            if (bar.width < MIN_GAP_WIDTH) continue;
+            if (Math.abs(bar.base - bar.y) <= STACK_GAP + 1) continue;
+            const gap = bar.width < WIDE_COLUMN ? 1 : STACK_GAP;
+            ctx.clearRect(
+              bar.x - bar.width / 2 - 1,
+              sign > 0 ? bar.y : bar.y - gap,
+              bar.width + 2,
+              gap,
+            );
+          }
+        }
+      }
     }
 
-    const items =
-      chart.options.plugins?.legend?.labels?.generateLabels?.(chart) || [];
-
-    items.forEach((item: any) => {
-      const li = document.createElement('li');
-      li.style.alignItems = 'center';
-      li.style.cursor = 'pointer';
-      li.style.display = 'flex';
-      li.style.flexDirection = 'row';
-      li.style.marginLeft = '10px';
-      // A label never breaks inside itself ("Fully / answered").
-      li.style.whiteSpace = 'nowrap';
-
-      li.onclick = () => {
-        chart.setDatasetVisibility(
-          item.datasetIndex,
-          !chart.isDatasetVisible(item.datasetIndex),
-        );
-        chart.update();
-      };
-
-      const boxSpan = document.createElement('span');
-      boxSpan.style.background = item.fillStyle;
-      boxSpan.style.borderColor = item.strokeStyle;
-      boxSpan.style.borderWidth = item.lineWidth + 'px';
-      boxSpan.style.display = 'inline-block';
-      boxSpan.style.flexShrink = '0';
-      boxSpan.style.height = '10px';
-      boxSpan.style.marginRight = '10px';
-      boxSpan.style.width = '10px';
-      boxSpan.style.borderRadius = '10px';
-
-      const textContainer = document.createElement('p');
-      textContainer.style.fontSize = '12px';
-      textContainer.style.color = item.fontColor;
-      textContainer.style.margin = '0';
-      textContainer.style.padding = '0';
-      textContainer.style.textDecoration = item.hidden ? 'line-through' : '';
-
-      const text = document.createTextNode(item.text);
-      textContainer.appendChild(text);
-
-      li.appendChild(boxSpan);
-      li.appendChild(textContainer);
-      ul.appendChild(li);
-    });
+    if (columns.flat().some(({ value }) => value < 0)) return;
+    const highest = (stacked ? columns : columns.flat().map((bar) => [bar]))
+      .map((parts) => ({
+        value: parts.reduce((sum, { value }) => sum + value, 0),
+        x: parts[0]?.bar.x,
+        y: Math.min(...parts.map(({ bar }) => bar.y)),
+      }))
+      .reduce((best, column) => (column.value > best.value ? column : best), {
+        value: 0,
+        x: 0,
+        y: 0,
+      });
+    if (!highest.value) return;
+    const text = format(highest.value);
+    ctx.save();
+    ctx.font = `500 12px ${font}`;
+    ctx.textAlign = 'center';
+    const half = ctx.measureText(text).width / 2;
+    const x = Math.min(Math.max(highest.x, half), chart.width - half);
+    ctx.lineWidth = 4;
+    ctx.lineJoin = 'round';
+    ctx.globalCompositeOperation = 'destination-out';
+    ctx.strokeText(text, x, highest.y - 6);
+    ctx.globalCompositeOperation = 'source-over';
+    ctx.fillStyle = color;
+    ctx.fillText(text, x, highest.y - 6);
+    ctx.restore();
   },
 };

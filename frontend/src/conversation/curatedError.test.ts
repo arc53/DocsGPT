@@ -68,11 +68,22 @@ describe('curatedErrorText', () => {
     expect(curatedErrorText(t, 'x', 'server_error')).toBe(
       'conversation.errors.serverError',
     );
+    expect(curatedErrorText(t, 'x', 'model_limit')).toBe(
+      'conversation.errors.modelLimit',
+    );
     expect(curatedErrorText(t, 'x', 'client_disconnect')).toBe(
       'conversation.errors.clientDisconnect',
     );
     expect(curatedErrorText(t, 'x', 'stopped')).toBe(
       'conversation.errors.stopped',
+    );
+    // Below a part of the answer they can't say that nothing was written.
+    const part = { hasPart: true };
+    expect(curatedErrorText(t, 'x', 'stopped', undefined, part)).toBe(
+      'conversation.errors.stoppedPart',
+    );
+    expect(curatedErrorText(t, 'x', 'client_disconnect', undefined, part)).toBe(
+      'conversation.errors.clientDisconnectPart',
     );
     expect(curatedErrorText(t, 'x', 'no_answer')).toBe(
       'conversation.errors.noAnswer',

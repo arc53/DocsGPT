@@ -1773,6 +1773,63 @@ describe('NewAgent form', () => {
     ).toBe('agents.form.toolsPopup.attachedHint');
   });
 
+  describe('visuals', () => {
+    const visuals = {
+      id: 'v',
+      name: 'show_visual',
+      display_name: 'Visuals',
+      default: true,
+      builtin: true,
+    };
+    const memory = { id: 'm', name: 'memory', display_name: 'Memory' };
+    const row = () => container.querySelector('[data-item="v"]');
+    const toggle = () =>
+      click(container.querySelector<HTMLElement>('[data-toggle="v"]')!);
+
+    it('are offered but not on, and say who gets text once ticked', async () => {
+      mocks.tools = [memory, visuals];
+      await renderEdit({});
+      expect(row()).not.toBeNull();
+      expect(container.textContent).not.toContain('agents.form.visuals');
+      await toggle();
+      expect(container.textContent).toContain('agents.form.visuals.elsewhere');
+      await click(buttonByText('agents.form.buttons.save'));
+      const form = mocks.updateAgent.mock.calls.at(-1)![1];
+      expect(form.get('tools')).toBe('["v"]');
+    });
+
+    it.each([
+      { agent_type: 'research' },
+      { json_schema: { type: 'object', properties: {} } },
+    ])('are not offered where they cannot show: %j', async (agent) => {
+      mocks.tools = [memory, visuals];
+      await renderEdit(agent);
+      expect(row()).toBeNull();
+    });
+
+    it('stay on an agent that cannot show them, which says so and can take them off', async () => {
+      mocks.tools = [memory, visuals];
+      await renderEdit({
+        agent_type: 'research',
+        tools: ['v'],
+        tool_details: [visuals],
+      });
+      expect(container.textContent).toContain('agents.form.visuals.notHere');
+      await toggle();
+      expect(container.textContent).not.toContain('agents.form.visuals');
+    });
+
+    it('stay ticked while an admin has them off, and the editor says so', async () => {
+      mocks.tools = [memory];
+      await renderEdit({ tools: ['v'], tool_details: [visuals] });
+      expect(container.textContent).toContain('conversation.visual.off');
+      expect(row()?.getAttribute('data-description')).not.toBe(
+        'agents.form.toolsPopup.attachedHint',
+      );
+      expect(buttonByText('actions.discard')).toBeUndefined();
+    });
+  });
+
   // The sponsor confirmation asks before anything runs with an editor's
   // access, so the form keeps no attach note; who added what is on the
   // picker rows.
@@ -2391,6 +2448,168 @@ describe('NewAgent form', () => {
       'true',
     );
     expect(buttonByText('agents.form.buttons.save').disabled).toBe(false);
+  });
+
+  describe('search model', () => {
+    const POLICY = { allowed_actions: ['edit', 'view', 'edit_policy'] };
+    const row = () => {
+      const label = Array.from(container.querySelectorAll('label')).find(
+        (el) => el.textContent === 'agents.form.advanced.searchModel',
+      );
+      return label
+        ? (document.getElementById(label.htmlFor) as HTMLButtonElement)
+        : null;
+    };
+    /** Open the row's list: its options' names. */
+    const options = async () => {
+      await act(async () => {
+        row()!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+      });
+      return Array.from(
+        document.querySelectorAll<HTMLElement>('[role="option"]'),
+      );
+    };
+    const pick = async (name: string) =>
+      click((await options()).find((o) => o.textContent === name)!);
+    const save = () => buttonByText('agents.form.buttons.save');
+    const OFF = 'agents.form.advanced.searchModelOff';
+
+    beforeEach(() => {
+      mocks.models = [
+        { id: 'main', display_name: 'Main' },
+        { id: 'fast', display_name: 'Fast' },
+      ];
+      mocks.hiddenModels = [
+        { id: 'old', display_name: 'Old', hidden: true },
+        { id: 'older', display_name: 'Older', hidden: true },
+      ];
+    });
+
+    it('is off until picked, and saves beside the rest of the config', async () => {
+      await renderEdit({ ...POLICY, config: { api_write_allowlist: ['t:a'] } });
+      await openAdvanced();
+      expect(row()!.textContent).toBe(OFF);
+      expect((await options()).map((o) => o.textContent)).toEqual([
+        OFF,
+        'Main',
+        'Fast',
+      ]);
+      await click(
+        Array.from(
+          document.querySelectorAll<HTMLElement>('[role="option"]'),
+        ).find((o) => o.textContent === 'Fast')!,
+      );
+      expect(row()!.textContent).toBe('Fast');
+      await click(save());
+      expect(sentConfig()).toMatchObject({
+        api_write_allowlist: ['t:a'],
+        search_model: 'fast',
+      });
+    });
+
+    it('keeps the saved one through a save of something else', async () => {
+      await renderEdit({ ...POLICY, config: { search_model: 'fast' } });
+      await openAdvanced();
+      expect(row()!.textContent).toBe('Fast');
+      await typeName('Renamed');
+      await click(save());
+      expect(sentConfig()).toMatchObject({ search_model: 'fast' });
+    });
+
+    it('leaves nothing to save once it is off again', async () => {
+      await renderEdit({ ...POLICY, config: {} });
+      await openAdvanced();
+      const discard = () => buttonByText('actions.discard');
+      await pick('Fast');
+      expect(discard()).toBeDefined();
+      await pick(OFF);
+      expect(discard()).toBeUndefined();
+    });
+
+    it('lists a hidden model only where it is the saved one', async () => {
+      await renderEdit({ ...POLICY, config: { search_model: 'old' } });
+      await openAdvanced();
+      expect(row()!.textContent).toBe('Old');
+      await pick('Fast');
+      // Still there to go back to, until the change is saved.
+      const names = (await options()).map((o) => o.textContent);
+      expect(names).toContain('Old');
+      expect(names).not.toContain('Older');
+    });
+
+    it('shows a saved model that is gone as unavailable, and clears it', async () => {
+      await renderEdit({ ...POLICY, config: { search_model: 'gone' } });
+      await openAdvanced();
+      expect(row()!.textContent).toBe(
+        'agents.form.modelsPopup.unavailableLabel',
+      );
+      await pick(OFF);
+      expect(row()!.textContent).toBe(OFF);
+      await click(save());
+      expect(sentConfig()).toMatchObject({ search_model: null });
+    });
+
+    it("does not call the owner's custom model unavailable to an editor", async () => {
+      const id = '7b0c7f0e-7a55-4c1e-9d7f-0a4c3f1d2e3b';
+      mocks.models = [
+        ...mocks.models,
+        { id: 'own', display_name: 'My own', source: 'user' },
+      ];
+      await renderEdit({
+        ...POLICY,
+        access: 'editor',
+        ownership: 'team',
+        config: { search_model: id },
+      });
+      await openAdvanced();
+      expect(row()!.textContent).toBe('agents.form.refusedModels.unlisted');
+      // The editor's own custom models aren't the owner's to run.
+      expect((await options()).map((o) => o.textContent)).toEqual([
+        OFF,
+        'Main',
+        'Fast',
+      ]);
+    });
+
+    it('takes a refused search model off with the refused models', async () => {
+      await renderEdit({ ...POLICY, config: { search_model: 'fast' } });
+      await typeName('Renamed');
+      mocks.updateAgent.mockImplementationOnce(() =>
+        jsonResponse(
+          { error: 'custom_model_personal_only', models: ['fast'] },
+          false,
+        ),
+      );
+      await click(save());
+      await click(buttonByText('agents.form.refusedModels.remove'));
+      await openAdvanced();
+      expect(row()!.textContent).toBe(OFF);
+    });
+
+    it('is read-only without edit_policy', async () => {
+      await renderEdit({
+        allowed_actions: ['edit', 'view'],
+        config: { search_model: 'fast' },
+      });
+      await openAdvanced();
+      expect(row()!.textContent).toBe('Fast');
+      expect(row()!.disabled).toBe(true);
+    });
+
+    it('is left out for a research agent, which keeps what it stored', async () => {
+      await renderEdit({
+        ...POLICY,
+        agent_type: 'research',
+        config: { search_model: 'fast' },
+      });
+      await openAdvanced();
+      expect(row()).toBeNull();
+      await typeName('Renamed');
+      await click(save());
+      expect(sentConfig()).toMatchObject({ search_model: 'fast' });
+    });
   });
 
   it('edits the starters and saves them cleaned', async () => {

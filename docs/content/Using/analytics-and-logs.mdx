@@ -59,7 +59,7 @@ The summary cards total the period:
 The charts below them:
 
 - **Messages**: questions per interval.
-- **Token usage**: **Prompt tokens** and **Generated tokens** per interval. **Group by** keeps the **Total** (the default) or splits the bars **By model**, **By agent** (not on an agent's Analytics) or **By flow**, which is what the tokens were spent on, such as chat, a scheduled run or a graph build. More than five groups fold into **Other**. **Background tokens** adds tokens spent outside a user's request, such as title generation, history compression and query rephrasing; it's off by default.
+- **Token usage**: **Prompt tokens** and **Generated tokens** per interval. **Group by** keeps the **Total** (the default) or splits the bars **By model**, **By agent** (not on an agent's Analytics) or **By flow**, which is what the tokens were spent on, such as chat, a scheduled run or a graph build. With more than eight groups, the eight largest keep their own colour and the rest are added up as **Other**. **Background tokens** adds tokens spent outside a user's request, such as title generation, history compression and query rephrasing; it's off by default.
 - **Scheduled runs**: **Completed**, **Failed** and **Skipped** runs of [agent schedules](/Agents/schedules) per interval.
 - **Tool usage**: **Successful** and **Failed** calls for each tool.
 - **User feedback**: **Positive feedback** and **Negative feedback** per interval.
@@ -377,6 +377,7 @@ The tool calls the API at the address this web app uses. Agent tools can't call 
 - Analytics charts and Insights look back 90 days at most, over fixed periods in UTC: the last hour, 24 hours, or 7, 15, 30 or 90 days. There is no custom date range.
 - Insights leaves out the periods longer than its results are kept (`ANALYTICS_RETENTION_DAYS`, 90 days by default), except the one already picked (see [Analytics](#analytics)).
 - Insights compares a period with the one before it only while results for both are kept, so at the default of 90 days the **90 days** period never shows a change (see [The figures](#the-figures)).
+- A token usage chart shows at most eight groups; the smaller ones are added up as **Other** (see [Analytics](#analytics)).
 
 **Insights**
 

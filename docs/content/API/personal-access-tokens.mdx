@@ -149,7 +149,7 @@ curl -H "Authorization: Bearer $DOCSGPT_TOKEN" \
 
 `GET /api/workflow_runs` lists the runs you started, newest first, with the same status and timing fields. Filter it with `agent_id`, `since` (an ISO 8601 moment), `status` (`pending`, `running`, `completed` or `failed`) and `limit` (1 to 100, default 20).
 
-With `artifacts:read` the token downloads a file the run produced from its `download_url`. Without the scope the download answers `403` with `"error": "insufficient_scope"`. `artifacts:read` also lets an unrestricted token list, read and download its other artifacts through `/api/artifacts` and `/api/artifacts/<id>/download`; deleting or restoring an artifact still needs a session.
+With `artifacts:read` the token downloads a file the run produced from its `download_url`. Without the scope the download answers `403` with `"error": "insufficient_scope"`. `artifacts:read` also lets an unrestricted token list, read and download its other artifacts through `/api/artifacts` and `/api/artifacts/<id>/download`, and read a [visual](/Using/visuals) shown in an answer in your chats with `GET /api/visuals/<id>` (the id is in the answer's tool call, under `visual`); deleting or restoring an artifact still needs a session.
 
 A run is read by the person who started it; anyone else's run, and a run outside a restricted token's agents, answers `404`.
 
@@ -173,7 +173,7 @@ A `write` scope includes the matching `read` scope.
 | `analytics:read` | View usage analytics and logs |
 | `teams:read` | View teams, members and resource shares, and list your workspaces (`GET /api/workspaces`) |
 | `runs:read` | View the workflow runs you started: status, steps, final state and the files they produced |
-| `artifacts:read` | Download files your workflow runs produced, and view and download your artifacts |
+| `artifacts:read` | Download files your workflow runs produced, view and download your artifacts, and read the visuals in your answers (`/api/visuals/<id>`) |
 | `chat:run` | Ask agents, search sources and list an agent's starters (`/api/answer`, `/stream`, `/api/search`, `/api/agent_starters`); used for benchmarking |
 
 `agents:keys` is separate from `agents:write` on purpose. Creating, publishing or adopting an agent mints its API key; a token without `agents:keys` gets the key back masked (`1234...90ab`), because an agent key keeps working after the token that saw it is revoked. Put differently: a deployment token that updates agents does not need to be able to read or rotate the secrets other systems use to call them.
@@ -325,7 +325,7 @@ The tool calls the API at the address this web app uses. Agent tools can't call 
 - Personal access tokens work only with `AUTH_TYPE=oidc` or with authentication off, not with `simple_jwt` or `session_jwt`, and `PAT_ENABLED=false` stops every token at once. See [Operator settings](#operator-settings).
 - A personal access token can't create, list, regenerate or revoke tokens; that takes a signed-in session. A team can't hold a token.
 - A personal access token never carries the `admin` role and can't reach the admin API, connectors and connections, remote devices, changes to teams and what is shared with them, conversation sharing, speech-to-text and text-to-speech, `/v1`, the live event stream, Activity (including reading, answering or cancelling a request), stopping a running answer, Draft with DocsGPT, the agent webhook trigger or moves between Personal and a team. See [Scopes](#scopes).
-- A personal access token's resource restrictions cover only agents, sources, prompts, tools and workflows, with at most 200 ids per family. A restricted token can't create in that family or reach conversations, analytics or message replay (a token restricted only on agents still reads its listed agents' topics), and a tools restriction can't be combined with `chat:run`. See [Resource restrictions](#resource-restrictions).
+- A personal access token's resource restrictions cover only agents, sources, prompts, tools and workflows, with at most 200 ids per family. A restricted token can't create in that family or reach conversations, [visuals](/Using/visuals), analytics or message replay (a token restricted only on agents still reads its listed agents' topics), and a tools restriction can't be combined with `chat:run`. See [Resource restrictions](#resource-restrictions).
 - A personal access token expires after `PAT_DEFAULT_LIFETIME_DAYS` (90 by default) unless created with another lifetime, at most `PAT_MAX_LIFETIME_DAYS` (365 by default). A longer lifetime is refused with `400`, and a token that never expires needs `PAT_ALLOW_NON_EXPIRING=true`.
 - Each user holds at most `PAT_MAX_PER_USER` live personal access tokens (25 by default); creating one more is refused with `409`. A token's name is at most 100 characters and unique among the user's live tokens.
 - A revoked personal access token stops on the next request and can't be regenerated. An admin's **revoke sessions** (force-logout) revokes all of that user's tokens, and a deactivated user's tokens stop until the user is reactivated. See [Expiry and revocation](#expiry-and-revocation).

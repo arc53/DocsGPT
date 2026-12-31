@@ -88,6 +88,7 @@ import {
 import { lastShownIndex } from './shownQueries';
 import { ToolCallsType } from './types';
 import { readJobArtifacts } from './artifactChips';
+import { hasAnswerPart, noteVisualStart } from './visualCall';
 import {
   applyLoopItem,
   applyWorkflowStep,
@@ -129,17 +130,17 @@ export function readStoredError(
   return { ...stored, message: stored.message || FAILED_FALLBACK };
 }
 
-// Timeouts and workflows can save the work completed before an error.
+// What the reader saw before an error stays: the text, a visual, and the steps
+// a timeout saved.
 // A terminated producer may instead have left its reservation placeholder.
 function keepsFailedAnswer(
   code: string | undefined,
-  workflowRunId: string | undefined,
-  response: unknown,
+  response: string | undefined,
+  toolCalls: ToolCallsType[] | undefined,
 ): boolean {
   if (response === TERMINATED_RESPONSE_PLACEHOLDER) return false;
   return (
-    code === 'time_limit' ||
-    (Boolean(workflowRunId) && typeof response === 'string' && response !== '')
+    code === 'time_limit' || hasAnswerPart({ response, tool_calls: toolCalls })
   );
 }
 
@@ -156,6 +157,7 @@ export function mapServerQueryToClient(raw: any): Query {
   const sources = Array.isArray(raw?.sources) ? raw.sources : undefined;
   const query: Query = {
     prompt: raw?.prompt ?? '',
+    sliderValues: raw?.slider_values ?? undefined,
     feedback: toClientFeedback(raw?.feedback),
     thought: raw?.thought ?? undefined,
     sources: sources && sources.length > 0 ? sources : undefined,
@@ -189,8 +191,7 @@ export function mapServerQueryToClient(raw: any): Query {
   }
   if (
     isTerminalComplete ||
-    (isFailed &&
-      keepsFailedAnswer(query.errorCode, query.workflow_run_id, raw?.response))
+    (isFailed && keepsFailedAnswer(query.errorCode, raw?.response, toolCalls))
   ) {
     query.response = raw?.response ?? '';
     // The order the parts streamed in, saved with the message.
@@ -510,6 +511,8 @@ type FetchAnswerArgs = {
   indx?: number;
   attachmentIds?: string[];
   skipPauseExpiresAt?: string;
+  /** Told when the server refused the skip, so nothing was sent. */
+  onRefused?: () => void;
 };
 
 export const fetchAnswer = createAsyncThunk<Answer, FetchAnswerArgs>(
@@ -555,6 +558,7 @@ async function answerQuestion(
   // else mint and persist so a later retry can re-send it.
   const targetIndexForKey =
     indx ?? Math.max(state.conversation.queries.length - 1, 0);
+  const { sliderValues } = state.conversation.queries[targetIndexForKey] ?? {};
   let idempotencyKey =
     state.conversation.queries[targetIndexForKey]?.idempotencyKey;
   if (!idempotencyKey) {
@@ -758,6 +762,11 @@ async function answerQuestion(
             currentConversationId ===
             (getState() as RootState).conversation.conversationId
           ) {
+            noteVisualStart(
+              data,
+              (getState() as RootState).conversation.queries[targetIndex],
+              (query) => dispatch(updateQuery({ index: targetIndex, query })),
+            );
             if (data.type === 'end') {
               dispatch(conversationSlice.actions.setStatus('idle'));
               // Only update research status if this query has research data
@@ -967,6 +976,7 @@ async function answerQuestion(
         idempotencyKey,
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
         arg.skipPauseExpiresAt,
+        sliderValues,
       );
     } else {
       const answer = await handleFetchAnswer(
@@ -983,6 +993,7 @@ async function answerQuestion(
         idempotencyKey,
         (state.preference.selectedFolders ?? []).map((folder) => folder.id),
         arg.skipPauseExpiresAt,
+        sliderValues,
       ).catch((error: unknown) => {
         if (!(error instanceof ApiError)) throw error;
         if (error.code === NOT_PENDING_CODE) rejectedSkip = error.message;
@@ -1045,6 +1056,7 @@ async function answerQuestion(
           dispatch(addAttachment(file));
         }
       }
+      arg.onRefused?.();
       dispatch(conversationSlice.actions.setStatus('failed'));
       dispatch(
         conversationSlice.actions.raiseError({
@@ -1643,6 +1655,11 @@ async function sendToolActions(
       )
         return;
 
+      noteVisualStart(
+        data,
+        (getState() as RootState).conversation.queries[targetIndex],
+        (query) => dispatch(updateQuery({ index: targetIndex, query })),
+      );
       if (data.type === 'end') {
         dispatch(conversationSlice.actions.setStatus('idle'));
         // Through the shared refresh, so a generated title announced while
@@ -1811,6 +1828,7 @@ export const conversationSlice = createSlice({
       delete state.queries[index].sources;
       delete state.queries[index].tool_calls;
       delete state.queries[index].segments;
+      delete state.queries[index].drawingVisual;
       delete state.queries[index].error;
       delete state.queries[index].errorCode;
       delete state.queries[index].errorParams;
@@ -2136,6 +2154,8 @@ export const conversationSlice = createSlice({
       const status = tail?.status as MessageStatus | undefined;
       query.messageStatus = status;
       query.lastHeartbeatAt = tail?.last_heartbeat_at ?? query.lastHeartbeatAt;
+      // A tail doesn't tell what is being written now.
+      delete query.drawingVisual;
       // Even a failed run can settle a pause in another tab. Its saved
       // calls (including an empty list) replace our waiting decisions.
       if (
@@ -2152,13 +2172,7 @@ export const conversationSlice = createSlice({
         );
         query.error = stored.message;
         setErrorDetail(query, stored.code, stored.params);
-        if (
-          !keepsFailedAnswer(
-            stored.code,
-            tail?.workflow_run_id ?? query.workflow_run_id,
-            tail?.response,
-          )
-        ) {
+        if (!keepsFailedAnswer(stored.code, tail?.response, query.tool_calls)) {
           delete query.response;
           return;
         }

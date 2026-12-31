@@ -417,6 +417,9 @@
         "searchCallsCount": "1回の回答あたりのナレッジ検索回数",
         "searchCallsDescription": "1回の回答でエージェントのナレッジを検索する回数の上限です。超えると、エージェントは見つかった内容で回答します。0 で制限なし。オフにするとこのインスタンスの設定を使います。",
         "searchCallsRange": "{{min, number}}～{{max, number}} 回の範囲で入力してください。",
+        "searchModel": "検索モデル",
+        "searchModelDescription": "高速なモデルが先にエージェントのソースを調べて該当箇所を選ぶため、エージェントのモデルが検索する回数が減ります。オフにすると、エージェントのモデルが自分で検索します。",
+        "searchModelOff": "オフ",
         "systemPromptOverride": "プロンプトの上書きを許可",
         "systemPromptOverrideDescription": "v1 API呼び出し元がこのエージェントのシステムプロンプトを置き換えることを許可します",
         "tokenLimit": "トークン上限",
@@ -783,6 +786,10 @@
       "upload": {
         "clickToUpload": "クリックしてアップロード",
         "dragAndDrop": " またはドラッグ＆ドロップ"
+      },
+      "visuals": {
+        "elsewhere": "ウィジェットの訪問者、ボット、APIにはテキストと表で回答します。",
+        "notHere": "リサーチエージェントとJSON応答スキーマを使うエージェントでは、ビジュアルは表示されません。"
       }
     },
     "guardrailEvents": {
@@ -1785,11 +1792,13 @@
     "errors": {
       "agentUnavailable": "このエージェントは利用できません。リンクが無効化されたか、置き換えられた可能性があります。所有者に現在のリンクを確認してください。",
       "clientDisconnect": "応答が生成される前に中断されました。もう一度お試しください。",
+      "clientDisconnectPart": "応答が途中で中断されました。もう一度お試しください。",
       "contextLength": "このメッセージと添付ファイルは、モデルのコンテキストウィンドウに収まりません。ファイルの数を減らすか、小さいファイルを送ってください。",
       "contextLengthKnowledge": "このメッセージと添付ファイルは、モデルのコンテキストウィンドウに収まりません。ファイルの数を減らすか小さいファイルを送るか、ファイル全体を送る代わりに、チャットが検索できるナレッジソースにしてください。",
       "contextLengthSized": "このメッセージと添付ファイルには約 {{needed, number}} トークンが必要で、モデルが扱える量（{{available, number}} トークン）を超えています。ファイルの数を減らすか、小さいファイルを送ってください。",
       "contextLengthSizedKnowledge": "このメッセージと添付ファイルには約 {{needed, number}} トークンが必要で、モデルが扱える量（{{available, number}} トークン）を超えています。ファイルの数を減らすか小さいファイルを送るか、ファイル全体を送る代わりに、チャットが検索できるナレッジソースにしてください。",
       "conversationNotFound": "このチャットは存在しないか、アクセスできなくなりました。",
+      "modelLimit": "モデルの利用上限に達しました。後でもう一度試すか、別のモデルを選んでください。",
       "modelUnavailable": "利用できるモデルが選択されていません。利用可能なモデルを選択するか、エージェントとデフォルトモデルの設定を確認するよう管理者に依頼してください。",
       "noAnswer": "モデルが回答を始めないまま推論を続けたため、停止しました。もう一度試すか、別のモデルを選んでください。",
       "requestCheckFailed": "このチャットが誰かの回答を待っているか確認できなかったため、何も変更していません。もう一度お試しください。",
@@ -1798,6 +1807,7 @@
       "serverError": "しばらくしてからもう一度お試しください。ご不便をおかけして申し訳ありません。",
       "shareLinkNotFound": "このリンクはここでは使えなくなりました。ページを再読み込みして、もう一度お試しください。",
       "stopped": "何も書かれる前にこの応答を停止しました。もう一度お試しください。",
+      "stoppedPart": "この応答を停止しました。",
       "timeLimit": "制限時間に達したため停止しました。ここまでの進行状況は保存されています。",
       "workflowLoopModelUnavailable": "ループ「{{loop}}」の全{{total}}件中{{item}}件目でエラーが発生しました。ステップ「{{step}}」のモデルを利用できません。ワークフロービルダーでこのステップを開き、別のモデルを選択してワークフローを保存してください。",
       "workflowModelUnavailable": "ステップ「{{step}}」のモデルを利用できません。ワークフロービルダーでこのステップを開き、別のモデルを選択してワークフローを保存してください。"
@@ -1810,14 +1820,17 @@
       "removeDislike": "低評価を取り消す",
       "removeLike": "高評価を取り消す"
     },
+    "incompleteTitle": "応答は途中で止まっています",
     "inlineSteps": {
       "arguments": "引数",
+      "code": "コード",
       "denied": "ユーザーによって拒否されました",
       "failed": "失敗",
       "notRun": "未実行",
       "notRunExpired": "未実行：承認リクエストの有効期限が切れました。",
       "notRunMovedOn": "未実行：承認される前に会話が先に進みました。",
       "response": "レスポンス",
+      "result": "結果",
       "running": "実行中…"
     },
     "loadingAudio": "音声を読み込み中",
@@ -1891,6 +1904,11 @@
     "scrollToStart": "先頭までスクロール",
     "selectModel": "モデルを選択",
     "send": "送信",
+    "sliderValues": {
+      "label": "スライダーの値",
+      "remove": "スライダーの値を削除",
+      "results": "結果"
+    },
     "sources": {
       "forAnswer": "この回答のソース{{count}}件",
       "fromConnector": "{{name}} から",
@@ -1960,6 +1978,7 @@
       "creatingArtifact": "アーティファクトを作成中…",
       "cryptoPrice": "{{symbol}} の {{currency}} 価格を確認中…",
       "dbSchema": "データベーススキーマを読み込み中…",
+      "drawingVisual": "ビジュアルを描画中…",
       "generating": "生成中…",
       "memoryDelete": "メモリから {{path}} を削除中…",
       "memoryList": "メモリを一覧表示中…",
@@ -2031,6 +2050,8 @@
     },
     "toolChip": {
       "accessingMemory": "メモリにアクセス済み",
+      "analyzedFile": "{{name}} を分析しました",
+      "analyzedFiles_other": "{{count}} 件のファイルを分析しました",
       "attachmentsImage": "画像 {{ref}} を表示しました",
       "attachmentsList": "ファイルを一覧表示しました",
       "attachmentsRead": "{{ref}} を読み込みました",
@@ -2043,6 +2064,7 @@
       "creatingArtifact": "アーティファクト作成済み",
       "cryptoPrice": "{{symbol}} の {{currency}} 価格を確認済み",
       "dbSchema": "データベーススキーマを読み込み済み",
+      "drawingVisual": "ビジュアルの描画",
       "memoryDelete": "メモリから {{path}} を削除済み",
       "memoryList": "メモリを一覧表示済み",
       "memoryRead": "メモリから {{path}} を読み込み済み",
@@ -2074,6 +2096,28 @@
       "usingTool": "{{tool}} を使用済み",
       "wikiList": "Wiki ページを一覧表示済み",
       "wikiRead": "Wiki ページ {{path}} を読み込み済み"
+    },
+    "visual": {
+      "again": "もう一度表示",
+      "asText": "内容をテキストで表示します：",
+      "chart": "グラフで表示",
+      "csv": "CSVでダウンロード",
+      "failed": "このビジュアルを描画できませんでした。",
+      "field": "このビジュアルはパスワード、カード、またはファイルを求めていました。その入力欄は削除されました。",
+      "frameTitle": "{{title}}（ビジュアル）",
+      "froze": "このビジュアルは前回ページをフリーズさせたため、自動では開始しませんでした。",
+      "internet": "このビジュアルはインターネット上のデータ{{site}}を必要とするため、描画できませんでした。",
+      "left": "このビジュアルは別のページを開こうとしたため、停止しました。",
+      "more": "ビジュアルのその他の操作",
+      "off": "ビジュアルはオフになっています。",
+      "part": "このビジュアルの一部が動作しませんでした。",
+      "partInternet": "このビジュアルの一部はインターネット{{site}}を必要とするため、表示されません。",
+      "png": "PNGでダウンロード",
+      "reload": "再読み込み",
+      "reported": "ビジュアルからの報告：",
+      "slow": "このビジュアルはブラウザーの動作を遅くしていたため、停止しました。",
+      "still": "このビジュアルのスライダーとボタンは、ここでは使えません。",
+      "table": "表で表示"
     },
     "voice": {
       "fileFallback": "{{message}} 代わりに音声ファイルを選択するか録音してください。",
@@ -2685,17 +2729,10 @@
   "loading": "読み込み中...",
   "manageAgents": "エージェント管理",
   "mermaid": {
-    "code": "コード",
-    "codeTitle": "Mermaid コード",
-    "decreaseZoom": "ズームアウト",
-    "download": "ダウンロード",
     "downloadAs": "{{format}} でダウンロード",
-    "downloadOptions": "ダウンロードオプション",
-    "increaseZoom": "ズームイン",
-    "loading": "図を読み込み中...",
-    "renderFailed": "図を描画できませんでした: {{message}}",
-    "resetZoom": "ズームをリセット",
-    "viewCode": "コードを表示"
+    "showCode": "コードで表示",
+    "showDrawing": "図で表示",
+    "title": "図"
   },
   "modals": {
     "addAction": {
@@ -3871,7 +3908,6 @@
           "shareOfMessages_one": "メッセージ {{formatted}} 件に占める割合",
           "shareOfMessages_other": "メッセージ {{formatted}} 件に占める割合",
           "tone": "感情",
-          "tooltipItem": "{{name}}: {{value}}",
           "topics": "トピック",
           "whyNot": "完全に回答されなかった理由"
         },
@@ -4009,8 +4045,10 @@
         "mcp_excalidraw": "図を描き、Excalidraw で編集できるリンクを取得します。",
         "mcp_linear": "課題とドキュメントをナレッジに同期し、エージェントが課題を検索、作成、更新できるようにします。",
         "mcp_miro": "Miro のボードを検索し、内容やコメントを読み、図を作成してコメントに返信します。",
+        "mcp_motherduck": "MotherDuck のデータベースとスキーマを参照し、SQL を実行します。",
         "mcp_neon": "Neon の Postgres プロジェクト、ブランチ、スキーマを調べ、SQL を実行します。",
         "mcp_notion": "Notion のページやデータベースを検索、閲覧、更新します。",
+        "mcp_posthog": "PostHog の分析をクエリし、フィーチャーフラグ、実験、エラーを管理します。",
         "mcp_resend": "メールを送信し、連絡先、オーディエンス、ドメインを管理します。",
         "mcp_sentry": "Sentry の課題、イベント、リリースを調べます。",
         "mcp_stripe": "Stripe の顧客、支払い、サブスクリプションを調べます。",
@@ -4087,7 +4125,7 @@
         "defaultKey": "サービスを接続する前に、管理者が ENCRYPTION_SECRET_KEY を設定する必要があります。"
       },
       "fieldHints": {
-        "github_access_token": "fine-grained トークンに Contents と Metadata の読み取り権限を付与します。エージェントに変更を許可する場合は、Issues と Pull requests の読み取りと書き込みも付与します。<link>GitHub でトークンを作成</link>",
+        "github_access_token": "fine-grained トークンに Contents と Metadata の読み取り権限を付与します。エージェントに変更を許可する場合は、変更を許可する対象（Issues、Pull requests、または Contents（ファイル））にのみ、読み取りと書き込みも付与します。<link>GitHub でトークンを作成</link>",
         "mcp_supabase_project_ref": "Supabase ダッシュボードの Project Settings > General からコピーしてください。この接続はこのプロジェクトにのみアクセスします。",
         "ntfy_server_url": "設定すると、すべてのメッセージとアクセストークンはこのサーバーに送られます。空の場合、トークンは ntfy.sh にのみ送られます。",
         "telegram_chat_id": "メッセージはこのチャットにのみ送られます。ボットを追加してメッセージを送り、<link>getUpdates</link> でチャット ID を確認します。"
@@ -5298,8 +5336,14 @@
             "agentic_tool": "オンデマンド検索ツール",
             "prefetch": "コンテキストに事前取得"
           },
+          "followUp": "フォローアップの質問",
+          "followUpHint": "フォローアップの質問を検索に変える方法です。前の質問を加える方法はモデルを呼び出さないため、より高速です。",
+          "followUps": {
+            "as_typed": "入力のまま検索",
+            "model": "チャットのモデルで言い換える",
+            "previous_question": "前の質問を加えて検索"
+          },
           "note": "これらの変更は即時に反映されます。再インデックスは不要です。",
-          "rephraseQuery": "検索前にクエリを言い換える",
           "retriever": "リトリーバー",
           "retrieverHint": "ハイブリッドはキーワード検索とベクトル検索を組み合わせます。GraphRAGはこのソース上にナレッジグラフを構築し、マルチホップの質問に対応します。",
           "retrievers": {
@@ -6273,6 +6317,8 @@
       "loadError": "ツールを読み込めませんでした。",
       "manageInConnectors": "コネクタで管理",
       "manageTools": "ツールへ移動",
+      "maxResultTokens": "結果の最大トークン数",
+      "maxResultTokensDefault": "共通の上限を使用",
       "mcp": {
         "aTeammate": "チームメンバー",
         "addServer": "MCP サーバーを追加",
@@ -6422,7 +6468,11 @@
       "urlPlaceholder": "URLを入力",
       "useInMyChatsAria": "{{toolName}} を自分のチャットで使用",
       "value": "値",
-      "view": "表示"
+      "view": "表示",
+      "visuals": {
+        "description": "回答の中にグラフや小さな計算ツールを表示します。",
+        "name": "ビジュアル"
+      }
     },
     "usage": {
       "agentsAndWorkflows": "{{agents}}と{{workflows}}で使用",

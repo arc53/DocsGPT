@@ -7,7 +7,8 @@
  *
  * - `normalizeMathFences` moves formula text off a ``$$`` fence line, which
  *   remark-math would read as the fence's metadata;
- * - `healStreamingMarkdown` closes what a half-streamed answer has left open;
+ * - `healStreamingMarkdown` closes what a half-streamed answer has left open,
+ *   and holds back a diagram that is still being written;
  * - `splitAnswerBlocks` cuts the answer into its top-level blocks, so a
  *   streaming answer re-renders only the block that is still growing.
  */
@@ -31,7 +32,8 @@ export const answerSyntaxPlugins: PluggableList = [
 
 // A line's container prefix (blockquote markers, indentation) and the rest.
 const LINE = /^((?:[ \t]*>)*[ \t]*)([\s\S]*)$/;
-const FENCE_OPEN = /^(`{3,}|~{3,})/;
+// Backticks that close on their line are inline code.
+const FENCE_OPEN = /^(`{3,}(?=[^`]*$)|~{3,})/;
 const DOLLAR_FENCE = /^\$\$\s*$/;
 
 function splitLine(line: string): [prefix: string, rest: string] {
@@ -101,9 +103,15 @@ const INLINE_CODE = /(`+)[\s\S]*?(?:\1|$)/g;
 // `head` is everything before that formula, `math` the formula closed. A ``$$``
 // or line-start ``\[`` block gets its closing fence, an inline ``$$`` its
 // closing ``$$``, and one with nothing after it yet is held back. Inside a code
-// fence nothing is touched: a shell's `$$` is not math.
-function splitOpenMath(content: string): { head: string; math: string } {
+// fence nothing is touched: a shell's `$$` is not math. A fence is held back
+// while its first line is being written, and a mermaid one until it is closed.
+function splitOpenMath(content: string): {
+  head: string;
+  math: string;
+  inDiagram?: boolean;
+} {
   let fence: string | null = null;
+  let fenceStart = 0;
   let block: { close: string; prefix: string; start: number } | null = null;
   let offset = 0;
 
@@ -117,6 +125,7 @@ function splitOpenMath(content: string): { head: string; math: string } {
       if (closed) block = null;
     } else if (FENCE_OPEN.test(rest)) {
       fence = FENCE_OPEN.exec(rest)![1];
+      fenceStart = offset;
     } else if (DOLLAR_FENCE.test(rest)) {
       block = { close: '$$', prefix, start: offset };
     } else if (rest.startsWith('\\[') && !rest.includes('\\]')) {
@@ -124,7 +133,17 @@ function splitOpenMath(content: string): { head: string; math: string } {
     }
     offset += line.length + 1;
   }
-  if (fence) return { head: content, math: '' };
+  if (fence) {
+    const [opening, ...body] = content.slice(fenceStart).split('\n');
+    // An indented one belongs to a list, where it stays code.
+    const inDiagram = /^(?:`+|~+)\s*mermaid(?!\S)/.test(opening);
+    const isHeldBack = inDiagram || !body.length;
+    return {
+      head: isHeldBack ? content.slice(0, fenceStart) : content,
+      math: '',
+      inDiagram,
+    };
+  }
   if (block) {
     return {
       head: content.slice(0, block.start),
@@ -161,6 +180,11 @@ const REMEND_OPTIONS = {
   singleTilde: false,
 };
 
+/** Whether a half-streamed answer is in the middle of a mermaid fence. */
+export function isWritingDiagram(content: string): boolean {
+  return content.includes('mermaid') && !!splitOpenMath(content).inDiagram;
+}
+
 /**
  * Closes what a half-streamed answer leaves open (``**bold``, `` `code``,
  * ``$$`` and ``\[`` math), so it renders as it will once complete instead of
@@ -190,7 +214,7 @@ function lineStart(content: string, offset: number): number {
   return /^[ \t]*$/.test(content.slice(start, offset)) ? start : offset;
 }
 
-// A mermaid fence is drawn once it is closed; until then it streams as code.
+// A mermaid fence is drawn once it is closed; one left open is shown as code.
 function isDiagram(node: RootContent, source: string): boolean {
   if (node.type !== 'code' || node.lang !== 'mermaid') return false;
   const lines = source.trimEnd().split('\n');

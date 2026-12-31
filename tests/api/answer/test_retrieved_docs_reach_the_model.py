@@ -265,3 +265,115 @@ class TestParentTextReachesPrompt:
         )
         # The child is within the parent, but must not be added as a second passage.
         assert full_prompt.count(self.CHILD) == 1
+
+
+@pytest.mark.unit
+class TestSearchModel:
+    """The agent's search model gets what the pre-fetch found, and its choice is what the agent answers from."""
+
+    def _fetch(self, monkeypatch, report, docs=DOCS, failed=(), **agent_config):
+        from docsgpt.retriever.base import SearchOutcome
+
+        sp = _processor()
+        sp.agent_config = {
+            "agent_type": "classic", "user_id": "owner", "user_api_key": "key",
+            "config": {"search_model": "fast"}, **agent_config,
+        }
+        sp.model_id, sp.model_user_id, sp.agent_id, sp.request_id = "main", "owner", "agent", "req"
+        sp.decoded_token = {"sub": "caller"}
+        sp.history = [{"prompt": "earlier", "response": "..."}]
+        sp.documents_scouted = False
+        scout = MagicMock(side_effect=[report])
+        monkeypatch.setattr("docsgpt.api.answer.services.stream_processor.scout_documents", scout)
+        retriever = MagicMock(chunks=2, doc_token_limit=50000, last_outcome=SearchOutcome.of(["src-1"], failed))
+        retriever.search.return_value = docs
+        with patch.object(sp, "create_retriever", return_value=retriever):
+            _, found = sp.pre_fetch_docs("Which clause?")
+        return sp, found, scout
+
+    def test_its_choice_replaces_what_the_prefetch_found(self, monkeypatch):
+        from docsgpt.agents.search_scout import ScoutReport
+
+        chosen = [{"text": "Clause 12", "filename": "other.pdf"}]
+        sp, found, scout = self._fetch(monkeypatch, ScoutReport(chosen, True))
+
+        assert found == chosen and sp.retrieved_docs == chosen and sp.documents_scouted is True
+        [call] = scout.call_args_list
+        assert call.args == ("Which clause?", DOCS)
+        assert call.kwargs["search_model"] == "fast" and call.kwargs["chat_history"] == sp.history
+        config = call.kwargs["search_config"]
+        assert config["sources"] == sp.all_sources and config["source"] == sp.source
+        assert (config["model_user_id"], config["source_owner_id"], config["user_api_key"]) == ("owner", "owner", "key")
+        assert config["decoded_token"] == {"sub": "caller"} and config["request_id"] == "req"
+
+    def test_an_unfinished_choice_is_used_and_not_announced(self, monkeypatch):
+        from docsgpt.agents.search_scout import ScoutReport
+
+        sp, found, _ = self._fetch(monkeypatch, ScoutReport(DOCS[:1], False))
+        assert found == DOCS[:1] and sp.documents_scouted is False
+
+    def test_without_an_answer_from_it_the_prefetch_stands(self, monkeypatch):
+        sp, found, _ = self._fetch(monkeypatch, None)
+        assert found == DOCS and sp.documents_scouted is False
+
+    def test_it_runs_when_the_prefetch_found_nothing(self, monkeypatch):
+        from docsgpt.agents.search_scout import ScoutReport
+
+        _, found, scout = self._fetch(monkeypatch, ScoutReport(DOCS, True), docs=[])
+        assert found == DOCS and scout.call_count == 1
+
+    def test_a_source_it_reached_is_no_longer_reported_unsearched(self, monkeypatch):
+        from docsgpt.agents.search_scout import ScoutReport
+        from docsgpt.retriever.base import SearchOutcome
+
+        found = [{"text": "Clause 12", "source_id": "src-1"}]
+        # The first search of one source failed, another answered.
+        monkeypatch.setattr(SearchOutcome, "answered", ("other",))
+        sp, _, _ = self._fetch(monkeypatch, ScoutReport(found, True), failed=["src-1"])
+        assert sp.search_outcome == SearchOutcome(("src-1",), ())
+
+    def test_a_used_up_limit_keeps_the_prefetch_for_the_agent_to_stop_on(self, monkeypatch):
+        class _Spent(Exception):
+            stops_run = True
+
+        sp, found, _ = self._fetch(monkeypatch, _Spent())
+        assert found == DOCS and sp.documents_scouted is False
+
+    def test_a_run_out_of_time_ends(self, monkeypatch):
+        from docsgpt.core.run_budget import RunDeadlineExceeded
+
+        with pytest.raises(RunDeadlineExceeded):
+            self._fetch(monkeypatch, RunDeadlineExceeded())
+
+    @pytest.mark.parametrize("change", [
+        {"config": {}}, {"config": None}, {"agent_type": "research"}, {"agent_type": "workflow"},
+    ])
+    def test_an_agent_without_one_never_asks(self, monkeypatch, change):
+        _, found, scout = self._fetch(monkeypatch, None, **change)
+        assert found == DOCS
+        scout.assert_not_called()
+
+    def test_sources_that_could_not_be_searched_are_not_tried_again(self, monkeypatch):
+        _, _, scout = self._fetch(monkeypatch, None, docs=[], failed=["src-1"])
+        scout.assert_not_called()
+
+    def test_the_model_is_told_the_sources_were_searched(self):
+        agent = TestDocumentsLandInTheUserTurn()._agent(retrieved_docs=DOCS, documents_scouted=True)
+        user = agent._build_messages("SYSTEM", "Which clause?")[-1]["content"]
+        assert ClassicAgent.SCOUTED_NOTE in user
+        assert user.index("</documents>") < user.index(ClassicAgent.SCOUTED_NOTE) < user.index("Which clause?")
+        plain = TestDocumentsLandInTheUserTurn()._agent(retrieved_docs=DOCS)
+        assert ClassicAgent.SCOUTED_NOTE not in plain._build_messages("SYSTEM", "Which clause?")[-1]["content"]
+
+    @pytest.mark.parametrize("tools, only", [
+        ({"a": {"name": "internal_search", "actions": []}}, True),
+        ({"a": {"name": "internal_search", "actions": []}, "b": {"name": "graph_search", "actions": []}}, True),
+        ({"a": {"name": "internal_search", "actions": []}, "b": {"name": "memory", "actions": []}}, False),
+        ({"a": {"name": "internal_search", "actions": [], "client_side": True}}, False),
+        ({}, False),
+    ])
+    def test_an_agent_knows_when_searching_is_all_its_tools_do(self, tools, only):
+        agent = TestDocumentsLandInTheUserTurn()._agent(retrieved_docs=[])
+        agent.tool_executor.prepare_tools_for_llm.return_value = []
+        agent._prepare_tools(tools)
+        assert agent.only_searches is only

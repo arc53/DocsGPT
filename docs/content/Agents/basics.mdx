@@ -158,6 +158,31 @@ Set the per-agent values in the agent form under **Advanced settings**: **Tool r
 
 **Content filters.** Some providers refuse a request when a tool result trips their content filter, for example legal text in a retrieved document flagged as a jailbreak attempt. When the call after a tool round is refused that way, and nothing of the answer has been shown yet, that round's results are withheld (each is replaced with a note that the provider's filter refused it) and the model answers once more without tools from the rest. This happens at most once per turn; a second refusal fails the turn as before. The notes the agent adds to the conversation are worded as plain statements, not commands, so they don't look like an injection attempt to such filters.
 
+## Search model [#search-model]
+
+By default the agent's own model does the searching: each search costs a round of that model, which adds up when the model is large or slow. A **search model** is a second, faster model that does this part. It reads what the first search found, runs up to two rounds of searches, reads and file listings of its own (up to five at once), picks the passages that matter, and hands them to the agent's model, which writes the answer.
+
+Choose it in the agent form under **Advanced settings** > **Search model**, or set `config.search_model` to a model ID through the [Agents API](/API/agent-api#letting-api-callers-make-changes) or in an imported agent YAML file. Off (the default, `null`) leaves the searching to the agent's model. Changing it needs permission to edit the agent's policy.
+
+```json
+{
+  "config": {
+    "search_model": "gemini-3.1-flash-lite"
+  }
+}
+```
+
+With a search model set:
+
+- **Every source is searched before the answer**, whatever its [exposure](/Sources/Per-source-configuration#exposure-prefetch-vs-agentic-tool). Sources offered as a search tool stay available to the agent's model, so it can still look for something that is missing.
+- **The agent's model searches less.** When the search model found what the question asks for, and searching its sources is all the agent's tools do, the agent's model gets one round of searches of its own. A question the search model could cover only in part, an agent with other tools, and an agent with its own **Tool rounds** value keep their usual limit.
+- **Its searches are its own.** They don't count towards the agent's **Knowledge searches** limit, which covers what the agent's model does. The search model's fixed bounds above apply instead.
+- **It never blocks an answer.** The search model has 15 seconds in total (`SEARCH_MODEL_TIMEOUT_SECONDS`). When it runs out of time or fails, the agent answers from what was found by then.
+- **It reads passages and file names** from the agent's sources, the question and the last three turns of the conversation, before the agent's [guardrails](/Agents/guardrails) check retrieved content. Choose a model that may see that content.
+- **Its tokens count towards usage** like the agent's own, listed as **Search model** in the admin usage view.
+
+Pick a model that is fast and follows instructions well. It suits agents whose model is slow and usually searches several times before it answers. The search model runs for every message, so a question the agent's model would answer without searching takes a few seconds longer. Compare both on your own questions before you turn it on for everyone.
+
 ## Navigating and Managing Agents in DocsGPT
 
 You can easily access and manage your agents through the DocsGPT user interface. Recently used agents appear at the top of the left sidebar for quick access. The grid button next to the **Agents** heading (**Manage Agents**) takes you to the main Agents page. While you have no pinned or published agents, the sidebar shows a **Manage Agents** row instead of the list.
@@ -229,6 +254,7 @@ The seeded agents are owned by the `__system__` user. The web app doesn't list t
 
 - The agent form offers the **Classic** and **Research** types, and a workflow agent is chosen when you create the agent. The Agentic type and an agent's chunk count (default 6) are set only through the [Agents API](/API/agent-api) or an imported agent YAML file.
 - A Classic or Agentic agent's turn runs at most 25 tool-call rounds (`MAX_TOOL_ITERATIONS`) and 20 `internal_search` calls (`INTERNAL_SEARCH_MAX_CALLS`) by default, with no time limit, then the model answers with what it has. An agent can set its own limits under **Advanced settings**: 1 to 200 rounds, up to 1,000 searches and up to 86,400 seconds, where 0 turns the search or time limit off. See [Limits on a turn's tool calls](#tool-call-limits).
+- A [search model](#search-model) works for Classic and Agentic agents, not for Research or workflow agents. It takes at most 15 seconds (`SEARCH_MODEL_TIMEOUT_SECONDS`), is asked at most 3 times with up to 5 searches after each of the first two, and hands over at most 14 passages. When it found what was asked, an agent that only searches its sources, and sets no **Tool rounds** of its own, gets one more round of searches.
 - A Research agent plans at most 6 research steps (`RESEARCH_MAX_STEPS`; 2 for a simple question and 4 for a moderate one at the default) and runs at most 5 rounds of tool calls in each (`RESEARCH_MAX_STEP_ROUNDS`). It stops researching after 300 seconds (`RESEARCH_TIMEOUT_SECONDS`) or 100,000 tokens (`RESEARCH_TOKEN_BUDGET`) and writes its report from what it found. These budgets are instance settings: an agent can't have its own. See [Research Agent](#3-research-agent).
 - A Research agent's steps don't run a tool action that needs approval, unless a schedule ticks the tool under **Tools that need approval**; the step is told why and carries on. See [Research Agent](#3-research-agent).
 - In the web app, a tool call that needs approval or a clarifying question waits 3 days (72 hours) for an answer. In a chat that uses a personal agent's API key, the chat widget included, it waits 30 minutes. After that the turn ends and the call never runs.

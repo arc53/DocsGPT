@@ -1,4 +1,4 @@
-import { useId, type ReactNode } from 'react';
+import type { ReactNode } from 'react';
 
 import { Card } from '@/components/ui/card';
 import { EmptyState } from '@/components/ui/empty-state';
@@ -16,8 +16,8 @@ type ChartPanelProps = {
   actions?: ReactNode;
   /** In flow under the title row: the panel's headline figure. */
   summary?: ReactNode;
-  /** The chart, given the id of the legend container it draws into. */
-  chart?: (legendId: string) => ReactNode;
+  /** The chart, with its legend; it takes the height the panel has left. */
+  chart?: ReactNode;
   /**
    * In flow, in place of a chart: a body that sizes itself, such as share
    * bars when there is too little to draw over time.
@@ -36,11 +36,10 @@ type ChartPanelProps = {
 };
 
 /**
- * One chart panel on Analytics and Insights. The panel fills its grid row,
- * whose height the panel beside it may set; the chart is positioned out of
- * flow, so it fills that height without driving it (a canvas in flow grows
- * its own row). The panels sit straight under the page's h1, so the title
- * is an h2.
+ * One chart panel, on Analytics, Insights and Admin usage. The panel fills
+ * its grid row, whose height the panel beside it may set, and grows with a
+ * legend of many names. The panels sit straight under the page's h1, so the
+ * title is an h2.
  */
 export default function ChartPanel({
   title,
@@ -55,10 +54,9 @@ export default function ChartPanel({
   className,
   'data-testid': testId,
 }: ChartPanelProps) {
-  const legendId = useId();
   const heading = <SectionHeader as="h2" size="xs" title={title} />;
   let body: ReactNode;
-  // Out of flow like the chart, so its bars stand on the panel's floor.
+  // Out of flow, so its bars stand on the panel's floor.
   if (loading)
     body = (
       <div className="absolute inset-0">
@@ -79,21 +77,12 @@ export default function ChartPanel({
     body = <EmptyState size="sm" illustration="none" title={empty} />;
   else if (children)
     body = <div className="flex flex-col gap-3">{children}</div>;
-  else
-    body = (
-      <div className="absolute inset-0 flex flex-col">
-        <div
-          id={legendId}
-          className="flex flex-row flex-wrap items-center justify-end"
-        ></div>
-        <div className="relative min-h-0 flex-1">{chart?.(legendId)}</div>
-      </div>
-    );
+  else body = chart;
   return (
     <Card
       variant="subtle"
       padding="lg"
-      className={cn('h-full min-h-[345px] w-full overflow-hidden', className)}
+      className={cn('min-h-[345px] w-full overflow-hidden', className)}
       data-testid={testId}
     >
       {actions ? (
@@ -105,7 +94,9 @@ export default function ChartPanel({
         heading
       )}
       {!loading && !error && !empty && summary}
-      <div className="relative min-h-[245px] w-full flex-1">{body}</div>
+      <div className="relative flex min-h-[245px] w-full flex-1 flex-col">
+        {body}
+      </div>
     </Card>
   );
 }
