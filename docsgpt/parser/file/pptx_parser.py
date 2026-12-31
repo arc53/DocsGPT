@@ -7,9 +7,14 @@ from typing import Any, Dict, List, Union
 
 from docsgpt.parser.file.base_parser import BaseParser
 
+# python-pptx writes a line break inside a paragraph (`<a:br>`, Shift+Enter in
+# PowerPoint) as a vertical tab. It is not a line break in Markdown, most
+# viewers render it as nothing, and `str.splitlines()` splits on it.
+_SOFT_LINE_BREAK = "\v"
+
 # A GFM row ends at a line break and its columns are separated by pipes, so
 # neither can survive inside a cell.
-_CELL_BREAK = re.compile(r"\s*(?:\r\n|\r|\n)\s*")
+_CELL_BREAK = re.compile(r"\s*[\r\n\v]\s*")
 _CELL_PIPE = re.compile(r"(?<!\\)(\\*)\|")
 
 
@@ -97,17 +102,17 @@ class PPTXParser(BaseParser):
             return [self._table_to_markdown(shape.table)]
 
         text = getattr(shape, "text", "") or ""
-        text = text.strip()
+        text = text.replace(_SOFT_LINE_BREAK, "\n").strip()
         return [text] if text else []
 
     @staticmethod
     def _escape_cell(text: str) -> str:
         """Make a cell's text safe between the pipes of a GFM row.
 
-        A cell with more than one paragraph carries a line break, which would end
-        the row in the middle of it, and a pipe would add a column. The backslash
-        run in front of a pipe is doubled first, so a backslash the cell already
-        contains cannot consume the escape.
+        A cell with more than one paragraph, or a line break inside one, carries a
+        line break, which would end the row in the middle of it, and a pipe would
+        add a column. The backslash run in front of a pipe is doubled first, so a
+        backslash the cell already contains cannot consume the escape.
         """
         text = _CELL_BREAK.sub(" ", text.strip())
         return _CELL_PIPE.sub(lambda match: match.group(1) * 2 + r"\|", text)

@@ -143,6 +143,49 @@ def test_a_cell_cannot_break_the_table_row(tmp_path):
     ]
 
 
+def test_a_line_break_inside_a_paragraph_is_a_newline(tmp_path):
+    """python-pptx gives a Shift+Enter break as a vertical tab, which reads as no
+    separator at all: "Quarterly\\vResults" is shown as "QuarterlyResults"."""
+    pytest.importorskip("pptx")
+    from pptx.util import Inches
+
+    def build(slide):
+        box = slide.shapes.add_textbox(Inches(0.5), Inches(0.2), Inches(4), Inches(0.5))
+        paragraph = box.text_frame.paragraphs[0]
+        paragraph.add_run().text = "Quarterly"
+        paragraph.add_line_break()
+        paragraph.add_run().text = "Results"
+
+    text = PPTXParser().parse_file(_deck_path(tmp_path, build))
+
+    assert text == "Quarterly\nResults"
+
+
+def test_a_line_break_inside_a_cell_cannot_break_the_table_row(tmp_path):
+    """`str.splitlines()` splits on a vertical tab, so the row would end mid-cell."""
+    pytest.importorskip("pptx")
+    from pptx.util import Inches
+
+    def build(slide):
+        table = slide.shapes.add_table(2, 2, Inches(0.5), Inches(0.5), Inches(6), Inches(1.2)).table
+        table.cell(0, 0).text = "Step"
+        table.cell(0, 1).text = "Notes"
+        table.cell(1, 0).text = "one"
+        paragraph = table.cell(1, 1).text_frame.paragraphs[0]
+        paragraph.add_run().text = "first line"
+        paragraph.add_line_break()
+        paragraph.add_run().text = "second line"
+
+    text = PPTXParser().parse_file(_deck_path(tmp_path, build))
+
+    assert "\v" not in text
+    assert text.splitlines() == [
+        "| Step | Notes |",
+        "| --- | --- |",
+        "| one | first line second line |",
+    ]
+
+
 def test_text_inside_a_group_is_extracted(tmp_path):
     """A group carries no text of its own; its children do."""
     pytest.importorskip("pptx")
