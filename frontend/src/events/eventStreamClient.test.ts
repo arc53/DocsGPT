@@ -1,6 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { onAccountDeactivated } from '../api/accountRefusal';
 import {
   connectEventStream,
   type EventStreamHealth,
@@ -190,21 +189,40 @@ describe('connectEventStream', () => {
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
 
-  it('reports a deactivated account, and no other 403', async () => {
-    const deactivated = vi.fn();
-    const off = onAccountDeactivated(deactivated);
-    const refuse = (error: string) =>
-      fetchMock.mockImplementation(async () =>
-        Response.json({ error }, { status: 403 }),
-      );
-    refuse('insufficient_scope');
-    const conn = connect();
-    await vi.advanceTimersByTimeAsync(5_000);
-    expect(deactivated).not.toHaveBeenCalled();
-    refuse('account_deactivated');
-    await vi.advanceTimersByTimeAsync(60_000);
-    expect(deactivated).toHaveBeenCalled();
+  it("hands a 403's error code to the caller", async () => {
+    fetchMock.mockImplementation(async () =>
+      Response.json({ error: 'account_deactivated' }, { status: 403 }),
+    );
+    const onForbidden = vi.fn();
+    const conn = connect({ onForbidden });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(onForbidden).toHaveBeenCalledWith('account_deactivated');
     conn.close();
-    off();
+  });
+
+  it('retries when the body of a 403 never ends', async () => {
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+      const { body } = openBody(init.signal as AbortSignal);
+      return new Response(body, { status: 403 });
+    });
+    const conn = connect();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    conn.close();
+  });
+
+  it('says nothing about a 403 once the stream is closed', async () => {
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+      const { body } = openBody(init.signal as AbortSignal);
+      return new Response(body, { status: 403 });
+    });
+    const onForbidden = vi.fn();
+    const conn = connect({ onForbidden });
+    await vi.advanceTimersByTimeAsync(100);
+    conn.close();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onForbidden).not.toHaveBeenCalled();
   });
 });
