@@ -1,7 +1,7 @@
 import { envVar } from '@/env';
 import './locale/i18n';
 
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 import { Outlet, Route, Routes, useLocation } from 'react-router-dom';
@@ -12,6 +12,7 @@ import Admin from './admin';
 import Agents from './agents';
 import SharedAgentGate from './agents/SharedAgentGate';
 import { selectWorkflowPreviewOpen } from './agents/workflow/workflowPreviewSlice';
+import { onAccountDeactivated } from './api/accountRefusal';
 import DocsGPTMark from './assets/logo-b.svg';
 import DocsGPTMarkWhite from './assets/logo-w.svg';
 import ActionButtons from './components/ActionButtons';
@@ -71,6 +72,9 @@ function AuthWrapper({ children }: { children: React.ReactNode }) {
   } = useTokenAuth();
   useDataInitializer(isAuthLoading || oidcFailed, authType);
   const [isDarkTheme] = useDarkTheme();
+  // Every request is refused from then on, so the app gives way to the reason.
+  const [accountDeactivated, setAccountDeactivated] = useState(false);
+  useEffect(() => onAccountDeactivated(() => setAccountDeactivated(true)), []);
 
   if (authConfigFailed) {
     // Retry both startup config reads on this page without assuming SSO.
@@ -86,11 +90,25 @@ function AuthWrapper({ children }: { children: React.ReactNode }) {
       </main>
     );
   }
-  if (oidcFailed) {
+  if (accountDeactivated && authType !== 'oidc') {
+    return (
+      <main className="bg-background flex min-h-dvh flex-col justify-center p-4">
+        <EmptyState
+          illustration="none"
+          tone="destructive"
+          titleAs="h1"
+          title={t('auth.accountDisabled')}
+          onRetry={() => window.location.reload()}
+        />
+      </main>
+    );
+  }
+  // With SSO the same screen also offers to sign in with another account.
+  if (oidcFailed || accountDeactivated) {
     const message =
       oidcErrorCode === 'not_authorized'
         ? t('auth.notAuthorized')
-        : oidcErrorCode === 'account_disabled'
+        : accountDeactivated || oidcErrorCode === 'account_disabled'
           ? t('auth.accountDisabled')
           : oidcErrorCode === 'auth_unavailable'
             ? t('auth.unavailable')

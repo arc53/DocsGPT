@@ -12,6 +12,7 @@ from docsgpt.parser.connectors.base import ConnectorAuthError
 from docsgpt.parser.file.base_parser import DocumentParseError
 from docsgpt.parser.ingest_limits import IngestTooLarge
 from docsgpt.parser.remote.github_loader import GitHubRateLimited
+from docsgpt.parser.remote.s3_loader import S3EndpointRefused
 from docsgpt.worker import (
     AttachmentRejectedError,
     agent_webhook_worker,
@@ -201,7 +202,8 @@ def ingest(
 
 # A GitHub rate limit lasts up to an hour: retrying after 60/120/240 s
 # cannot help, so the failed event tells the user when to try again instead.
-@celery.task(**durable_task(dont_autoretry_for=(*NO_RETRY, GitHubRateLimited)))
+# Nor can it help an S3 endpoint at an address that isn't allowed.
+@celery.task(**durable_task(dont_autoretry_for=(*NO_RETRY, GitHubRateLimited, S3EndpointRefused)))
 @with_ingest_slot
 @with_idempotency(task_name="ingest_remote", on_poison=_emit_ingest_poison_event)
 def ingest_remote(

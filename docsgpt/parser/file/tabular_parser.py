@@ -23,7 +23,7 @@ CANDIDATE_SEPARATORS = (",", ";", "\t", "|")
 
 # How much of the file the detection looks at. A separator that holds for the
 # first rows holds for the file.
-_SAMPLE_CHARS = 64 * 1024
+CSV_SAMPLE_CHARS = 64 * 1024
 _SAMPLE_ROWS = 20
 
 # The read_csv options that change where a field ends. They mean the same to
@@ -119,10 +119,10 @@ def detect_file_separator(
     """
     try:
         with open(file, "r", encoding=encoding or "utf-8", errors="replace", newline="") as handle:
-            sample = handle.read(_SAMPLE_CHARS + 1)
+            sample = handle.read(CSV_SAMPLE_CHARS + 1)
     except OSError:
         return ","
-    return detect_separator(sample[:_SAMPLE_CHARS], truncated=len(sample) > _SAMPLE_CHARS, dialect=dialect)
+    return detect_separator(sample[:CSV_SAMPLE_CHARS], truncated=len(sample) > CSV_SAMPLE_CHARS, dialect=dialect)
 
 
 # pandas reads the literal strings ``N/A``, ``NA``, ``n/a``, ``NULL``, ``None``,
@@ -132,6 +132,10 @@ def detect_file_separator(
 # means something. A genuinely empty cell is still empty, and ``pandas_config``
 # can turn the default list back on.
 _KEEP_LITERAL_NA = {"keep_default_na": False}
+
+# A CSV cell is already text. Letting pandas infer numbers rewrites it: ``00123``
+# becomes ``123``, and a long id next to a decimal column is rounded as a float.
+_CSV_DEFAULTS = {**_KEEP_LITERAL_NA, "dtype": str}
 
 # Workbook formats pandas would read with xlrd (.xls), pyxlsb (.xlsb) or odfpy
 # (.ods), none of which is installed. calamine reads all three. .xlsx and .xlsm
@@ -451,7 +455,8 @@ class PandasCSVParser(BaseParser):
             Refer to https://pandas.pydata.org/docs/reference/api/pandas.read_csv.html
             for more information.
             Set to empty dict by default: the separator is then detected from
-            the file and pandas infers the table head and dtypes on its own.
+            the file, pandas infers the table head, and every cell keeps the
+            text it has in the file (pass a `dtype` to convert columns).
             
         header_period (int): Controls how headers are included in output:
             - 0: Headers only at the beginning
@@ -492,7 +497,7 @@ class PandasCSVParser(BaseParser):
         except ImportError:
             raise ValueError("pandas module is required to read CSV files.")
 
-        pandas_config = {**_KEEP_LITERAL_NA, **self._pandas_config}
+        pandas_config = {**_CSV_DEFAULTS, **self._pandas_config}
         if "sep" not in pandas_config and "delimiter" not in pandas_config:
             dialect = {key: pandas_config[key] for key in _DIALECT_OPTIONS if key in pandas_config}
             pandas_config["sep"] = detect_file_separator(file, pandas_config.get("encoding"), dialect)

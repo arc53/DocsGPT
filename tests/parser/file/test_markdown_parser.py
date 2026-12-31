@@ -1,3 +1,5 @@
+import time
+import tracemalloc
 from pathlib import Path
 from unittest.mock import mock_open, patch
 
@@ -436,3 +438,150 @@ def test_markdown_inline_backticks_cannot_match_across_fence() -> None:
 def test_markdown_escaped_backticks_do_not_open_a_matched_code_span() -> None:
     content = r"Escaped \` <!-- remove -->here \`."
     assert MarkdownParser().markdown_to_tups(content) == [(None, r"Escaped \` here \`.")]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "```cpp\nsort(a, b, [](T x, T y) { return x.rank() < y.rank(); });\n```",
+        "```js\nhandlers[event.type](event);\n```",
+        "~~~python\nresult = OPERATIONS[name](left, right)\n~~~",
+        "````md\n```\n[docs](https://example.com)\n```\n````",
+        "```js\nhandlers[a](b);\n\nhandlers[c](d);",
+        "1. Step\n\n    ```js\n    handlers[a](b);\n\n    handlers[c](d);\n    ```",
+        "- ```js\n  handlers[a](b);\n\n  handlers[c](d);\n  ```",
+        "> ```js\n> handlers[a](b);\n>\n> handlers[c](d);\n> ```",
+        "Example:\n\n    handlers[a](b);\n\n    handlers[c](d);",
+        "Example:\n\n\thandlers[a](b);",
+        "Call `funcs[0](x)` here.",
+        "Call ``funcs[`0`](x)`` here.",
+        "Wrapped `code\nfuncs[0](x)` here.",
+        "[0] is `funcs[0](x)`.",
+        "Path C:\\\\`funcs[0](x)` ok.",
+        "[text](u `funcs[0](x)`)",
+        "\\[text](u `funcs[0](x)`)",
+        "[text](u`a b`)",
+        "- item\n\n      x[i](y)",
+        "1. item\n\n   - nested\n\n\t\t x[i](y)",
+        "> Example:\n>\n>     x[i](y)",
+        "> - ```\n>   x[i](y)\n>\n>   x[i](y)",
+    ],
+    ids=[
+        "backtick-fence", "handler-call", "tilde-fence", "fence-in-longer-fence", "unclosed-fence", "fence-in-list",
+        "fence-on-list-marker", "fence-in-quote", "indented-block", "tab-indented-block", "inline", "double-backtick",
+        "wrapped-inline", "bracket-before-inline", "after-escaped-backslash",
+        "inline-in-parentheses", "inline-in-parentheses-after-escaped-bracket", "inline-joined-to-address",
+        "indented-block-in-list", "indented-block-in-nested-list", "indented-block-in-quote",
+        "fence-in-list-in-quote",
+    ],
+)
+def test_markdown_remove_hyperlinks_leaves_code_alone(code: str) -> None:
+    link = "See [the guide](https://example.com/guide)."
+    content = f"{link}\n\n{code}"
+    assert MarkdownParser().remove_hyperlinks(content) == f"See the guide.\n\n{code}"
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ("[a](u) and [b](v)", "a and b"),
+        ("[`run()`](https://example.com)", "`run()`"),
+        ("a stray ` and [a](u)", "a stray ` and a"),
+        ("a stray ` here\n\n[a](u) and `x`", "a stray ` here\n\na and `x`"),
+        ("```\ncode\n```\n[a](u)", "```\ncode\n```\na"),
+        ("- ```\n  code\n  ```\n\n[a](u)", "- ```\n  code\n  ```\n\na"),
+        ("- item\n\n    more [a](u)", "- item\n\n    more a"),
+        ("text\n    wrapped [a](u)", "text\n    wrapped a"),
+        ("- item\n\ntext\n\n    x[i](y)\n\n[a](u)", "- item\n\ntext\n\n    x[i](y)\n\na"),
+        ("```\r\nx[i](y)\r\n```\r\n[a](u)\r\n", "```\r\nx[i](y)\r\n```\r\na\r\n"),
+        ('[a](u "Use ` here") and `code` (tail)', "a and `code` (tail)"),
+        ("[a](u) `x[i](y)` [b](v)", "a `x[i](y)` b"),
+        ("See [Foo](https://en.wikipedia.org/wiki/Foo_(bar)) now (or later).", "See Foo now (or later)."),
+        ('[a](u "x) y") and [b](v (title)) end', "a and b end"),
+        ("[a](u_(v) and [b](w)", "a and b"),
+        ("[a](u_(v_(w))) end", "a end"),
+        ('[a](u_(v_(w)) "t") end', "a end"),
+        ("[a](u `b`) and [c](v)", "[a](u `b`) and c"),
+        ("- [ ] see [a](u)", "- [ ] see a"),
+        ("[1] and [a [b] c](u)", "[1] and a [b] c"),
+        ("[![logo](x.png)](u) end", "!logo end"),
+        ("[a](u\\()suffix)", "asuffix)"),
+        ("[a](u\\()`x[i](y)`)", "a`x[i](y)`)"),
+        ("[a](u\\)_(v)) end", "a end"),
+        ('[a](u "x \\") y") end', "a end"),
+        ("[a](C:\\) (tail)", "a (tail)"),
+        ("[a]( u_(v) ) end", "a end"),
+        ("an escaped \\` and [a](u) and `", "an escaped \\` and a and `"),
+        ("# Title `\nSee [a](u) and `x`.", "# Title `\nSee a and `x`."),
+        ("Title `\n---\nSee [a](u) and `x`.", "Title `\n---\nSee a and `x`."),
+        ("- one `\n- [a](u) and `x`", "- one `\n- a and `x`"),
+        ("text `\n> [a](u) and `x`", "text `\n> a and `x`"),
+        ("> > ```\n> > x[i](y)\n>\n> See [a](u).", "> > ```\n> > x[i](y)\n>\n> See a."),
+        ("- - ```\n    x[i](y)\n  See [a](u).", "- - ```\n    x[i](y)\n  See a."),
+        ("- item\n\n  - nested\n\n    more [a](u)", "- item\n\n  - nested\n\n    more a"),
+    ],
+    ids=[
+        "two-links", "code-label", "stray-backtick", "stray-backtick-before-paragraph", "after-fence",
+        "after-list-fence", "list-paragraph", "wrapped-paragraph", "indented-block-after-list", "crlf",
+        "backtick-in-link-title", "code-between-links", "parentheses-in-address",
+        "parentheses-in-title", "unpaired-parenthesis-in-address",
+        "nested-parentheses-in-address", "nested-parentheses-before-title", "link-after-code-in-parentheses",
+        "link-in-task-list", "brackets-in-label", "linked-image",
+        "escaped-parenthesis", "escaped-parenthesis-before-code", "escaped-and-paired-parentheses",
+        "escaped-quote-in-title", "backslash-before-end", "spaces-around-address", "escaped-backtick", "stray-backtick-in-heading",
+        "stray-backtick-in-setext-heading", "stray-backtick-in-list-item", "stray-backtick-before-quote",
+        "after-fence-in-inner-quote", "after-fence-in-inner-list", "nested-list-paragraph",
+    ],
+)
+def test_markdown_remove_hyperlinks_still_cleans_prose(content: str, expected: str) -> None:
+    assert MarkdownParser().remove_hyperlinks(content) == expected
+
+
+@pytest.mark.parametrize(
+    "target",
+    ["data:image/png;base64," + "A" * 500_000, "\\(" * 250_000, "(a)" * 160_000, 'u "' + "\\" * 500_000 + '"'],
+    ids=["embedded-image", "escapes", "parentheses", "title"],
+)
+def test_markdown_remove_hyperlinks_needs_little_memory_for_a_long_target(target: str) -> None:
+    content = f"![logo]({target}) end"
+    tracemalloc.start()
+    try:
+        cleaned = MarkdownParser().remove_hyperlinks(content)
+        peak = tracemalloc.get_traced_memory()[1]
+    finally:
+        tracemalloc.stop()
+    assert cleaned == "!logo end"
+    assert peak < 10 * len(content)
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        "[" * 60_000 + "[text](u `x`)",
+        "[a](" * 20_000 + "`x`",
+        "[a](x" * 20_000 + ")",
+        "[a](" + "(" * 100_000,
+        "[a](u 't" * 50_000,
+    ],
+    ids=["brackets", "targets-before-code", "one-closed-target", "parentheses", "titles"],
+)
+def test_markdown_remove_hyperlinks_reads_unfinished_links_once(content: str) -> None:
+    started = time.process_time()
+    MarkdownParser().remove_hyperlinks(content)
+    assert time.process_time() - started < 5
+
+
+def test_markdown_parse_file_cleans_a_link_after_code_in_parentheses(tmp_path: Path) -> None:
+    path = tmp_path / "guide.md"
+    path.write_text("# Guide\n\n[text](u `hello`) and [guide](v)\n", encoding="utf-8")
+    text = "".join(MarkdownParser().parse_file(path))
+    assert "[text](u `hello`) and guide" in text
+
+
+def test_markdown_parse_file_keeps_code_that_looks_like_a_link(tmp_path: Path) -> None:
+    code = "```js\nhandlers[event.type](event);\n```"
+    path = tmp_path / "events.md"
+    path.write_text(f"# Events\n\nSee [the guide](https://example.com).\n\n{code}\n", encoding="utf-8")
+    text = "".join(MarkdownParser().parse_file(path))
+    assert code in text
+    assert "See the guide." in text
