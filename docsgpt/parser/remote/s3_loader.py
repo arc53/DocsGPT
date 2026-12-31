@@ -22,6 +22,7 @@ from docsgpt.parser.parse_record import incomplete_ocr
 from docsgpt.parser.remote.base import GONE_STATUSES, BaseRemote
 from docsgpt.parser.remote.remote_documents import remote_identity
 from docsgpt.parser.schema.base import Document
+from docsgpt.security.safe_url import UnsafeUserUrlError, check_connections
 from docsgpt.storage.db.document_identity import document_facts, s3_key, upstream_time
 
 try:
@@ -156,6 +157,34 @@ def _user_metadata(metadata: Any) -> Optional[List[Dict[str, str]]]:
     if not isinstance(metadata, dict):
         return None
     return [{"name": str(name), "value": str(value)} for name, value in sorted(metadata.items())]
+
+
+def _check_client_connections(client: Any) -> None:
+    """Make every connection of an S3 client go to an address that passed the check for user-supplied URLs.
+
+    botocore has no public setting for the connections it opens, so this
+    reaches for the client's own HTTP session: its CA bundle, timeouts and
+    pool size stay as configured. A botocore that keeps them elsewhere raises
+    ``AttributeError`` here instead of connecting unchecked.
+
+    Args:
+        client: The client, before its first request.
+    """
+    check_connections(client._endpoint.http_session._manager)
+    client.meta.events.register_first("needs-retry.s3", _raise_refused_address)
+
+
+def _raise_refused_address(caught_exception: Optional[Exception] = None, **_: Any) -> None:
+    """End a request whose endpoint resolved to a refused address: a retry would only repeat the answer.
+
+    A botocore ``needs-retry`` handler; any other outcome is left to botocore's own.
+
+    Raises:
+        ValueError: The endpoint's host may not be connected to, worded as at the start of a load.
+    """
+    refused = getattr(caught_exception, "kwargs", {}).get("error")
+    if isinstance(refused, UnsafeUserUrlError):
+        raise ValueError(f"Invalid S3 endpoint_url: {refused}") from caught_exception
 
 
 # Plain-text suffixes the loader reads directly (no document parser).
@@ -344,12 +373,15 @@ class S3Loader(BaseRemote):
 
             client_kwargs["endpoint_url"] = normalized_endpoint
             # Use path-style addressing for S3-compatible services
-            # (DigitalOcean Spaces, MinIO, etc.)
-            client_kwargs["config"] = Config(s3={"addressing_style": "path"})
+            # (DigitalOcean Spaces, MinIO, etc.). No proxy, whatever the
+            # environment says: it would resolve the endpoint's name itself.
+            client_kwargs["config"] = Config(s3={"addressing_style": "path"}, proxies={})
         else:
             logger.info("Using default AWS S3 endpoint")
 
         self.s3_client = boto3.client("s3", **client_kwargs)
+        if endpoint_url:
+            _check_client_connections(self.s3_client)
         logger.info("S3 client initialized successfully")
 
         return corrected_bucket
