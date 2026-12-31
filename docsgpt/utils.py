@@ -651,6 +651,8 @@ _HTML_TAGS = frozenset(
 _TAG_RE = re.compile(r"<(/?)([A-Za-z][\w.:-]*)((?:\s[^<>]*?)?)(/?)>")
 _CLOSING_TAG_RE = re.compile(r"</([A-Za-z][\w.:-]*)\s*>")
 _ATTRIBUTE_RE = re.compile(r"\s[\w:.-]+\s*=")
+_UNDERSCORE_OR_NEWLINE_RE = re.compile(r"[_\n]")
+_WORD_CHAR_RE = re.compile(r"\w")
 
 
 def _strip_html_comments(text: str) -> str:
@@ -664,6 +666,32 @@ def _strip_html_comments(text: str) -> str:
         parts.append(" ")
         position = end + 3
     parts.append(text[position:])
+    return "".join(parts)
+
+
+def _strip_underscore_emphasis(text: str) -> str:
+    """Remove ``_italic_`` markers, keeping underscores inside words; one pass, so linear.
+
+    Gives the same result as ``re.sub(r"(?<!\\w)_(.*?)_(?!\\w)", r"\\1", text)``,
+    without rescanning the rest of the line from every opener that has no closer.
+    """
+    dropped, opener = [], None
+    for match in _UNDERSCORE_OR_NEWLINE_RE.finditer(text):
+        position = match.start()
+        if text[position] == "\n":
+            opener = None
+        elif opener is not None and not _WORD_CHAR_RE.match(text, position + 1):
+            dropped += [opener, position]
+            opener = None
+        elif opener is None and (position == 0 or not _WORD_CHAR_RE.match(text, position - 1)):
+            opener = position
+    if not dropped:
+        return text
+    parts, start = [], 0
+    for position in dropped:
+        parts.append(text[start:position])
+        start = position + 1
+    parts.append(text[start:])
     return "".join(parts)
 
 
@@ -710,7 +738,7 @@ def clean_text_for_tts(text: str) -> str:
     text = re.sub(r"(\*\*|__)(.*?)\1", r"\2", text)  ## **bold** __bold__
     text = re.sub(r"\*(.*?)\*", r"\1", text)  ## *italic*
     # An underscore inside a word (snake_case, MAX_TOKENS) is not emphasis.
-    text = re.sub(r"(?<!\w)_(.*?)_(?!\w)", r"\1", text)  ## _italic_
+    text = _strip_underscore_emphasis(text)  ## _italic_
     text = re.sub(r"^#{1,6}\s+", "", text, flags=re.MULTILINE)  ## # headers
     text = re.sub(r"^>\s+", "", text, flags=re.MULTILINE)  ## > blockquotes
     text = re.sub(r"^[ \t]*[-\*\+]\s+", "", text, flags=re.MULTILINE)  ## - * + lists

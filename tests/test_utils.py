@@ -891,8 +891,9 @@ class TestCleanTextForTts:
             "[a](" * 50_000,  # unmatched link url
             "<a" * 100_000,  # unmatched html tag
             "<!--a" * 40_000,  # unclosed html comment
+            "_a " * 50_000,  # unmatched _italic_ openers
         ],
-        ids=["bracket", "brace", "image", "link", "tag", "comment"],
+        ids=["bracket", "brace", "image", "link", "tag", "comment", "underscore"],
     )
     def test_unmatched_delimiters_clean_in_linear_time(self, text):
         # Each pattern used to rescan the rest of the text from every
