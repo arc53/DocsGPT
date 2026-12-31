@@ -148,6 +148,26 @@ class TestAttachmentsFragment:
         assert "## Attached files" not in self._render([], set())
 
 
+class TestMermaidRule:
+    """Where the model can show visuals, that tool says when to draw a diagram."""
+
+    RULE = "Only use a mermaid diagram when"
+
+    def _render(self, **context):
+        from docsgpt.api.answer.services.prompt_renderer import PromptRenderer
+
+        return PromptRenderer().render_prompt(prompt_content=compose_preset("default"), **context)
+
+    @pytest.mark.parametrize("context", [{}, {"enabled_tools": set()}, {"enabled_tools": {"memory"}}])
+    def test_in_the_prompt_without_the_tool(self, context):
+        assert f"language tag.\n- {self.RULE}" in self._render(**context)
+
+    def test_left_to_the_tool_where_it_is_offered(self):
+        rendered = self._render(enabled_tools={"memory", "show_visual"})
+        assert "mermaid" not in rendered
+        assert "language tag.\n- Never write a download link" in rendered
+
+
 class TestLongRunningWorkSection:
     def _render(self):
         from docsgpt.api.answer.services.prompt_renderer import PromptRenderer

@@ -881,7 +881,8 @@ class TestRawGenStream:
             }
         ]
 
-    def test_tool_use_with_no_input_deltas_gets_empty_object(self, llm):
+    def test_tool_use_with_no_input_deltas_has_no_arguments(self, llm):
+        """The handler tells a tool without parameters from a call that was cut off before them."""
         llm.anthropic.messages.stream_events = [
             ev_block_start(
                 0, types.SimpleNamespace(type="tool_use", id="c1", name="ping", input={})
@@ -893,7 +894,7 @@ class TestRawGenStream:
             llm._raw_gen_stream(llm, model="m", messages=[{"role": "user", "content": "q"}])
         )
         tool_chunk = next(c for c in chunks if isinstance(c, dict) and c.get("type") == "tool_use")
-        assert tool_chunk["arguments"] == "{}"
+        assert tool_chunk["arguments"] == ""
 
     def test_calls_close_on_response(self, llm):
         list(llm._raw_gen_stream(llm, model="m", messages=[{"role": "user", "content": "q"}]))

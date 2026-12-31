@@ -27,7 +27,13 @@ vi.mock('../api/services/conversationService', () => ({
   default: { getSharedConversation },
 }));
 vi.mock('../components/MessageInput', () => ({ default: () => null }));
-vi.mock('./ConversationMessages', () => ({ default: () => null }));
+vi.mock('./ConversationMessages', async () => {
+  const { useContext } = await import('react');
+  const { ShareTokenContext } = await import('./visualPage');
+  return {
+    default: () => <output>{useContext(ShareTokenContext)}</output>,
+  };
+});
 
 import { SharedConversation } from './SharedConversation';
 
@@ -112,6 +118,12 @@ describe('SharedConversation page', () => {
     Array.from(container.querySelectorAll('button')).find(
       (b) => b.textContent === 'retry',
     );
+
+  it('opens the visuals of the chat with its own link', async () => {
+    getSharedConversation.mockReturnValue(loaded());
+    await open();
+    expect(container.querySelector('output')?.textContent).toBe('abc');
+  });
 
   it('titles the chat with the Title role', async () => {
     getSharedConversation.mockReturnValue(loaded());

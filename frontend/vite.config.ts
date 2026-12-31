@@ -59,6 +59,8 @@ export default defineConfig(({ mode }) => {
       dedupe: ['@radix-ui/react-dismissable-layer'],
     },
     server: {
+      // The second one is for visualFrame.test.ts.
+      fs: { allow: ['.', '../docsgpt/visuals/frame_src'] },
       // Extra dev hosts (e.g. a tailscale name) come from VITE_ALLOWED_HOSTS in
       // an untracked .env.local; machine-specific names stay out of the repo.
       allowedHosts: env.VITE_ALLOWED_HOSTS
@@ -78,6 +80,8 @@ export default defineConfig(({ mode }) => {
       globals: true,
       include: ['src/**/*.test.{ts,tsx}'],
       setupFiles: ['./vitest.setup.ts'],
+      // Style sheets are empty in tests, but for one read as text.
+      css: { include: /\.css\?raw$/ },
     },
   };
 });

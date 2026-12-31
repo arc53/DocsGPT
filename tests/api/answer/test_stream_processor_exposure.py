@@ -272,3 +272,34 @@ class TestNonAgentSourceConfig:
         assert sp.all_sources[0]["id"] == "s1"
         assert sp.all_sources[0]["retrieval"].exposure == "agentic_tool"
         assert sp.all_sources[0]["retrieval"].chunks == 7
+
+
+@pytest.mark.unit
+class TestSearchModelPlan:
+    """With a search model every source is searched up front; the search tool keeps its scope."""
+
+    SOURCES = [
+        {"id": "a", "retrieval": RetrievalConfig()},
+        {"id": "b", "retrieval": RetrievalConfig(exposure="agentic_tool")},
+    ]
+
+    @pytest.mark.parametrize("agent_type", ["classic", "react", "agentic"])
+    def test_every_source_is_searched_first(self, agent_type):
+        use = plan_source_use(agent_type, per_source_list(self.SOURCES, "agentic_tool"), "fast")
+        assert (use.prefetch, use.exposure) == (True, None)
+        assert [e["id"] for e in use.agentic_sources] == ["b"]
+        assert plan_source_use(agent_type, [], "fast").agentic_sources is None
+
+    @pytest.mark.parametrize("agent_type", ["research", "workflow"])
+    def test_an_agent_type_that_does_not_use_it_plans_as_before(self, agent_type):
+        agentic = per_source_list(self.SOURCES, "agentic_tool")
+        assert plan_source_use(agent_type, agentic, "fast") == plan_source_use(agent_type, agentic)
+
+    def test_the_processor_reads_it_from_the_agents_config(self):
+        sp = TestBuildAgentExposure()._agentic_processor()
+        sp.agent_config["config"] = {"search_model": "fast"}
+        sp.all_sources = self.SOURCES
+        sp.build_agent("q")
+        sp.pre_fetch_docs.assert_called_once_with("q", exposure=None)
+        _, kwargs = sp.create_agent.call_args
+        assert [e["id"] for e in kwargs["agentic_sources"]] == ["b"]

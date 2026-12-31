@@ -107,7 +107,7 @@ Admins get a dashboard backed by a REST surface under `/api/admin` (every endpoi
 | `GET` | `/api/admin/overview` | Instance overview counts. |
 | `GET` | `/api/admin/users` | List users with the email on file (paginated; the `user_id` filter matches the user id or the email). |
 | `GET` | `/api/admin/users/<id>` | Drill into a single user, with their user id and the email on file. |
-| `PATCH` | `/api/admin/users/<id>` | Activate / deactivate a user (deactivation revokes their sessions). |
+| `PATCH` | `/api/admin/users/<id>` | Activate / deactivate a user (deactivation revokes their sessions and refuses their requests). |
 | `POST` | `/api/admin/users/<id>/role` | Grant the admin role (a manual grant; idempotent). |
 | `DELETE` | `/api/admin/users/<id>/role` | Revoke a manual admin grant. Returns `409` for the last admin and `200 {"revoked": false}` for a group-derived grant. For that grant, remove the user from the group at the IdP and confirm the provider returns an updated list at sign-in or renewal. |
 | `POST` | `/api/admin/users/<id>/revoke-sessions` | Force-logout a user and revoke all of their personal access tokens. |
@@ -129,9 +129,10 @@ Admins get a dashboard backed by a REST surface under `/api/admin` (every endpoi
 | `GET` `PUT` | `/api/admin/defaults/sources` | **Admin → Defaults**, new sources: the [retrieval settings new sources start with](/Sources/Per-source-configuration#defaults-for-new-sources), relevance included, and what the relevance model costs per answer on this server. Saving never changes an existing source. |
 | `GET` `PUT` | `/api/admin/defaults/agents` | **Admin → Defaults**, new agents: the [guardrails new agents start with](/Agents/guardrails#defaults-for-new-agents). Saving never changes an existing agent. |
 | `GET` `PUT` | `/api/admin/defaults/models` | **Admin → Defaults**, models: the instance [task model](/Using/web-app#task-model), a built-in model for users who picked none (`{"task_model_id": null}` or a blank id clears it; spaces around an id are ignored). It applies at once. A stored model that can no longer run reads as `task_model_id: null` with `task_model_unavailable: true`, and the page shows **Unavailable model** until it is replaced. `task_model_error` is `{"model_id", "code", "at"}` when the model that runs for users without a choice failed a draft because its provider refused the key (code `model_auth`), else `null`; the page then marks it **· key refused**, and a draft that works on it or any change here clears it. |
+| `GET` `PUT` | `/api/admin/defaults/visuals` | **Admin → Defaults**, visuals: whether answers show visuals. `mode` is `on`, `no_scripts` or `off`. Until an admin saves one, `INLINE_VISUALS` decides. It applies to every chat, older answers included. |
 
 <Callout type="info">
-Deactivating a user (from the dashboard or through [SCIM](/Deploying/OIDC-SSO#scim-user-provisioning)) blocks their sign-in, revokes their live sessions and disables their personal access tokens. It takes effect under `AUTH_TYPE=oidc`, the only mode with separate accounts to deactivate.
+Deactivating a user (from the dashboard or through [SCIM](/Deploying/OIDC-SSO#scim-user-provisioning)) blocks their sign-in, revokes their live sessions and disables their personal access tokens. Every signed-in request of a deactivated account is refused with `403` and `"error": "account_deactivated"`, whatever the `AUTH_TYPE`, and the web app says that the account is disabled. A session that was also revoked gets `401` with `"error": "token_revoked"` instead, and has to sign in again once the account is reactivated. With `AUTH_TYPE` unset there is one user and no account to deactivate.
 </Callout>
 
 ## Teams
@@ -348,6 +349,7 @@ Admin, team, token and data-plane actions are appended to the `auth_events` tabl
 | `source_defaults_set` | `config` | An admin changes the default retrieval settings for new sources under **Admin → Defaults**. The metadata lists each changed field as `[old, new]`. |
 | `agent_defaults_set` | `config` | An admin changes the default guardrails for new agents under **Admin → Defaults**, each changed field as `[old, new]`. |
 | `model_defaults_set` | `config` | An admin changes the instance task model under **Admin → Defaults**, as `[old, new]`. |
+| `visuals_set` | `config` | An admin changes whether answers show visuals under **Admin → Defaults**, as `[old, new]`. |
 | `guardrails_settings_set` | `config` | An admin changes the floor or the MCP tool-description warnings under **Admin → Guardrails**, each changed field as `[old, new]`. |
 | `source.created`, `source.updated`, `source.deleted`, `source.reingested`, `source.wiki_settings_updated` | `data` | Knowledge source changes. `source.updated` is a new name or description. |
 | `source.wiki_page_created`, `source.wiki_page_edited`, `source.wiki_page_renamed`, `source.wiki_page_deleted`, `source.wiki_page_restored` | `data` | A [wiki page](/Sources/Wiki-sources#page-history) changes. The actor is the person, or `system:api_key` for a run by an outside caller: an agent used through its widget or API key, a webhook run, a schedule set through the API or a public link and, in a workflow, a public-link visitor. The metadata has the `source_id`, `page_id`, `path` (and `from_path` for a rename), `version`, `channel`, and for an agent's change its `agent_id`, `message_id` and `conversation_id`, where the run has them (a workflow's step has no conversation). A restore also has `restored_from`. Pages made by a conversion are covered by the copy's `source.created` event. |
@@ -401,6 +403,7 @@ Two guardrail columns are deliberately never projected into the feed or the expo
 - The admin dashboard and its API refuse to revoke the admin role of the only admin (`409`), and an admin can't deactivate their own account. An IdP group change, or `docsgpt grant-admin <user_id> --revoke` on the server, can still remove the last admin.
 - Revoking the admin role in DocsGPT removes only a manual grant; an admin who holds the role through `OIDC_ADMIN_GROUPS` stays admin until the IdP sends a group list without an admin group (see [Admin via OIDC groups](#admin-via-oidc-groups)).
 - A team always keeps at least one team admin and its owner, and a team that still owns items, connections or custom models can't be deleted (see [Managing a team](#managing-a-team)).
+- An account's status is read from PostgreSQL on every signed-in request. If the read fails, the error is logged and the request goes on. A response already streaming when the account is deactivated runs to its end.
 - Force-logout revokes all of a user's live sessions and all of their personal access tokens; it doesn't stop agent API keys or public links the user set up.
 - The audit log records sign-ins and the changes in the [event list](#audit-log), not reads: opening a chat, running a search or downloading a file writes no audit event (a team chat export and revealing a monitor's webhook secret are the reads it records).
 - The audit log records prompt and tool changes made in Settings or through the same API routes. A prompt or tool added or removed another way, such as by an agent import or a connector's setup, has no event of its own, and an edit is recorded by the names of what changed, never by a prompt's text or a setting's value (see [Audit log](#audit-log)).

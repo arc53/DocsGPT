@@ -7,10 +7,10 @@ chats can't match, whoever started them. A member who left keeps their
 chats in the file; the team principal's chats (key, widget and link
 traffic) are in it as ``via: "outside"``.
 
-What a message line keeps: the prompt and answer, when, the model, source
-titles, tool names, attachment file names and the feedback. Reasoning, tool
-arguments and results (which can hold secrets) and attachment contents are
-never written.
+What a message line keeps: the prompt and answer (its visuals as text and
+tables), when, the model, source titles, tool names, attachment file names
+and the feedback. Reasoning, tool arguments and results (which can hold
+secrets) and attachment contents are never written.
 """
 
 from __future__ import annotations
@@ -30,6 +30,7 @@ from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.teams import TeamsRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
 from docsgpt.storage.db.session import db_readonly, db_session
+from docsgpt.visuals.pages import answer_markdown
 from docsgpt.workspaces.principal import PRINCIPAL_PREFIX, is_principal_id
 
 from .routes import _current_user, _user_labels, team_admin_refusal, teams_ns
@@ -108,7 +109,7 @@ def _messages(conn, conversation_ids: list[str]) -> dict[str, list[dict]]:
     rows = conn.execute(
         text(
             "SELECT conversation_id, prompt, response, timestamp, model_id, sources, tool_calls, attachments, "
-            "feedback FROM conversation_messages WHERE conversation_id = ANY(CAST(:ids AS uuid[])) "
+            "feedback, message_metadata FROM conversation_messages WHERE conversation_id = ANY(CAST(:ids AS uuid[])) "
             "ORDER BY conversation_id, position"
         ),
         {"ids": conversation_ids},
@@ -127,7 +128,7 @@ def _messages(conn, conversation_ids: list[str]) -> dict[str, list[dict]]:
     for row in rows:
         out.setdefault(str(row["conversation_id"]), []).append({
             "prompt": row["prompt"],
-            "response": row["response"],
+            "response": answer_markdown(conn, row),
             "created_at": _iso(row["timestamp"]),
             "model_id": row["model_id"],
             "sources": _source_titles(row["sources"]),

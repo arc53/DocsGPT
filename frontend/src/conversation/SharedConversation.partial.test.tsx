@@ -39,14 +39,17 @@ vi.mock('./ConversationBubble', () => ({
   default: ({
     type,
     message,
+    error,
     retryBtn,
   }: {
     type: string;
     message?: string;
+    error?: string;
     retryBtn?: React.ReactNode;
   }) => (
     <div data-bubble={`${type}: ${message}`}>
       {message}
+      {error && <p data-bubble={`ERROR: ${error}`} />}
       {retryBtn}
     </div>
   ),

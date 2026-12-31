@@ -17,6 +17,7 @@ from sqlalchemy import text
 
 from docsgpt.api.pat.tokens import expand_scopes
 from docsgpt.storage.db.repositories.agents import AgentsRepository
+from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
 from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
 from docsgpt.storage.db.repositories.teams import TeamsRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
@@ -218,6 +219,40 @@ class TestFile:
         for secret in ("SECRET-REASONING", "SECRET-ARGS", "SECRET-RESULT", "SECRET-CHUNK-TEXT",
                        "SECRET-ATTACHMENT-BODY"):
             assert secret not in raw
+
+    def test_an_answer_has_its_visuals_as_text_and_tables_where_they_were(self, client, db, export_on):
+        tid = _team(db)
+        text_before, text_after = "Here 😀 they are. ", "Fees doubled."
+        conv = _chat(db, "eddie", tid, "Fees", messages=[("Show them", text_before + text_after), ("Again", "")])
+        chart = "<table data-chart=columns><tr><th>Month<th>Fee<tr><td>Jan<td>4,200</table><script>PAGE()</script>"
+        order = [{"kind": "text", "length": len(text_before) + 1}, {"kind": "tool", "call_id": "c"},
+                 {"kind": "text", "length": len(text_after)}]
+        for position, metadata in ((0, {"segments": order}), (1, {})):
+            message = str(db.execute(
+                text("SELECT id FROM conversation_messages WHERE conversation_id = CAST(:c AS uuid) AND position = :p"),
+                {"c": conv, "p": position},
+            ).scalar())
+            visual = ArtifactsRepository(db).create_visual(
+                "eddie", conversation_id=conv, message_id=message, title="Late fees", html=chart
+            )
+            db.execute(
+                text("UPDATE conversation_messages SET tool_calls = CAST(:calls AS jsonb), "
+                     "message_metadata = CAST(:metadata AS jsonb) WHERE id = CAST(:id AS uuid)"),
+                {"id": message, "metadata": json.dumps(metadata), "calls": json.dumps([
+                    {"tool_name": "show_visual", "call_id": "c", "visual": {"id": visual, "title": "Late fees"}},
+                ])},
+            )
+        resp = _export(client, tid)
+        table = "| Month | Fee |\n| --- | --- |\n| Jan | 4,200 |"
+        assert [message["response"] for message in _lines(resp)[1]["messages"]] == [
+            f"Here 😀 they are.\n\n{table}\n\nFees doubled.", table,
+        ]
+        assert "PAGE()" not in resp.data.decode()
+
+        db.execute(text("DELETE FROM artifacts"))
+        db.execute(text("UPDATE conversation_messages SET tool_calls = jsonb_set(tool_calls, '{0,visual,title}', :t)"),
+                   {"t": '"![Late](//a.example)"'})
+        assert _lines(_export(client, tid))[1]["messages"][1]["response"] == "!\\[Late](//a.example)"
 
     def test_no_personal_chat_and_no_other_teams_chat_even_for_the_same_person(self, client, db, export_on):
         tid = _team(db)

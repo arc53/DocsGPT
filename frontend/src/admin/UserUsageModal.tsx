@@ -22,7 +22,7 @@ import { EmptyState } from '../components/ui/empty-state';
 import StatCard from '@/components/StatCard';
 import { LoadError, fmtNumber, fmtUsd, userName } from './AdminUI';
 import { useChartPalette } from '../utils/chartUtils';
-import UsageChart, { usageColors } from './UsageChart';
+import UsageChart from './UsageChart';
 
 type Bucket = {
   bucket: string;
@@ -48,6 +48,7 @@ const FLOW_LABELS: Record<string, string> = {
   title: 'Title generation',
   compression: 'History compression',
   rag_condense: 'Question condensing',
+  rag_scout: 'Search model',
   fallback: 'Provider fallback',
   // Requests to a remote OCR engine while reading scanned files.
   ocr: 'OCR',
@@ -148,19 +149,18 @@ export default function UserUsageModal({
 
   const series: Bucket[] = data?.series ?? [];
   const chartData = useMemo(() => {
-    const colors = usageColors(palette);
     return {
       labels: series.map((bucket) => formatDate(bucket.bucket)),
       datasets: [
         {
           label: 'Prompt',
           data: series.map((bucket) => bucket.prompt_tokens),
-          backgroundColor: colors.prompt,
+          backgroundColor: palette.series[0],
         },
         {
           label: 'Generated',
           data: series.map((bucket) => bucket.generated_tokens),
-          backgroundColor: colors.generated,
+          backgroundColor: palette.series[1],
         },
       ],
     };
@@ -217,25 +217,15 @@ export default function UserUsageModal({
             />
           </div>
 
-          <Card variant="outline" className="h-66">
-            <div className="flex items-center justify-between">
-              <SectionHeader as="h3" size="xs" title="Daily tokens" />
-              <div id="admin-user-usage-legend" className="flex" />
-            </div>
-            <div className="relative h-48 w-full">
-              {series.length === 0 ? (
-                <p className="text-muted-foreground mt-8 text-sm">
-                  No usage in this period.
-                </p>
-              ) : (
-                <UsageChart
-                  data={chartData}
-                  legendID="admin-user-usage-legend"
-                  gridColor={palette.border}
-                  tickColor={palette.mutedForeground}
-                />
-              )}
-            </div>
+          <Card variant="outline">
+            <SectionHeader as="h3" size="xs" title="Daily tokens" />
+            {series.length === 0 ? (
+              <p className="text-muted-foreground text-sm">
+                No usage in this period.
+              </p>
+            ) : (
+              <UsageChart data={chartData} />
+            )}
           </Card>
 
           <SplitTable title="Model" rows={data?.by_model ?? []} />

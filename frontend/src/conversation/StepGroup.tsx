@@ -46,6 +46,7 @@ function toolFailure(call: ToolCallsType): string {
   if (call.status !== 'error') return '';
   return (
     call.error?.trim() ||
+    call.run?.error ||
     (typeof call.result === 'string'
       ? call.result
       : JSON.stringify(call.result ?? {}, null, 2))
@@ -137,7 +138,7 @@ export function NotRunBadge({ toolCall }: { toolCall: ToolCallsType }) {
   );
 }
 
-/** A call's Arguments and Response panels, opened from its row. */
+/** What a call was given and what came back, opened from its row. */
 export function ToolCallDetail({
   toolCall,
   isLive,
@@ -149,10 +150,16 @@ export function ToolCallDetail({
 }) {
   const { t } = useTranslation();
   const isRunning = isToolCallRunning(toolCall);
-  const args =
-    scriptCode(toolCall) ?? JSON.stringify(shownArguments(toolCall), null, 2);
+  const notRun = toolCall.status === 'denied';
+  const code = scriptCode(toolCall);
+  const args = code ?? JSON.stringify(shownArguments(toolCall), null, 2);
   const failure = toolFailure(toolCall);
-  const result = JSON.stringify(toolCall.result ?? {}, null, 2);
+  // The raw result of a failed call is its failure already.
+  const result =
+    toolCall.run?.output ??
+    (toolCall.status === 'error'
+      ? ''
+      : JSON.stringify(toolCall.result ?? {}, null, 2));
 
   return (
     <div
@@ -162,49 +169,61 @@ export function ToolCallDetail({
       )}
     >
       <CodePanel
-        title={t('conversation.inlineSteps.arguments')}
+        title={t(
+          code === null
+            ? 'conversation.inlineSteps.arguments'
+            : 'conversation.inlineSteps.code',
+        )}
         copyText={args}
       >
         <CodeBlock surface="bare" maxHeight="lg">
           {args}
         </CodeBlock>
       </CodePanel>
-      <CodePanel
-        title={t('conversation.inlineSteps.response')}
-        copyText={toolCall.status === 'error' ? failure : result}
-      >
-        {isRunning && (
-          <p
-            className={cn(
-              'text-xs',
-              isLive ? 'shimmer-text' : 'text-muted-foreground',
-            )}
-          >
-            {t(
-              isLive
-                ? 'conversation.inlineSteps.running'
-                : 'conversation.workflow.stopped',
-            )}
-          </p>
-        )}
-        {toolCall.status === 'error' && (
-          <CodeBlock surface="bare" tone="destructive">
-            {failure}
-          </CodeBlock>
-        )}
-        {toolCall.status === 'denied' && (
-          <p className="text-muted-foreground text-xs">
-            {deniedText(toolCall, t)}
-          </p>
-        )}
-        {!isRunning &&
-          toolCall.status !== 'error' &&
-          toolCall.status !== 'denied' && (
+      {(isRunning || notRun || result || failure) && (
+        <CodePanel
+          title={t(
+            code === null
+              ? 'conversation.inlineSteps.response'
+              : 'conversation.inlineSteps.result',
+          )}
+          copyText={[result, failure].filter(Boolean).join('\n')}
+        >
+          {isRunning && (
+            <p
+              className={cn(
+                'text-xs',
+                isLive ? 'shimmer-text' : 'text-muted-foreground',
+              )}
+            >
+              {t(
+                isLive
+                  ? 'conversation.inlineSteps.running'
+                  : 'conversation.workflow.stopped',
+              )}
+            </p>
+          )}
+          {notRun && (
+            <p className="text-muted-foreground text-xs">
+              {deniedText(toolCall, t)}
+            </p>
+          )}
+          {!isRunning && !notRun && result && (
             <CodeBlock surface="bare" maxHeight="lg">
               {result}
             </CodeBlock>
           )}
-      </CodePanel>
+          {failure && (
+            <CodeBlock
+              surface="bare"
+              tone="destructive"
+              className={result ? 'mt-2' : undefined}
+            >
+              {failure}
+            </CodeBlock>
+          )}
+        </CodePanel>
+      )}
     </div>
   );
 }
