@@ -57,7 +57,9 @@ vi.mock('../components/FilePicker', () => ({
   FilePicker: () => <div data-testid="file-picker" />,
 }));
 
-import notificationsReducer from '../notifications/notificationsSlice';
+import notificationsReducer, {
+  sseEventReceived,
+} from '../notifications/notificationsSlice';
 import { setRequestWorkspace } from '../workspace/requestWorkspace';
 import workspaceReducer, { PERSONAL_ROW } from '../workspace/workspaceSlice';
 import connectorsReducer from './connectorsSlice';
@@ -254,7 +256,9 @@ describe('ConnectWizard for a team', () => {
     document.body.querySelector('[data-slot="modal-header"] h2')?.textContent;
   const button = (label: string) =>
     Array.from(
-      document.body.querySelectorAll<HTMLButtonElement>('button'),
+      document.body.querySelectorAll<HTMLButtonElement>(
+        'button, a[data-variant=link]',
+      ),
     ).find((b) => b.textContent?.trim() === label);
   const click = async (label: string) => {
     const target = button(label);
@@ -377,7 +381,7 @@ describe('ConnectWizard for a team', () => {
     await render(drive, {}, { reloaded: [teamDrive({ can_pick: false })] });
     await click('settings.connectors.wizard.signIn(Google Drive)');
     expect(title()).toBe('settings.connectors.wizard.doneTitle(Google Drive)');
-    expect(button('settings.connectors.syncContent')).toBeUndefined();
+    expect(button('actions.syncNow')).toBeUndefined();
     expect(document.querySelector('[data-testid="google-picker"]')).toBe(null);
   });
 
@@ -484,6 +488,71 @@ describe('ConnectWizard for a team', () => {
       });
     });
 
+    it('reconnects a preset with the team account and its saved transport through OAuth', async () => {
+      const preset: ConnectorDefinition = {
+        ...customMcp,
+        key: 'mcp:rates',
+        name: 'Rates',
+        publisher: 'preset',
+        auth_kind: 'mcp_oauth',
+        mcp_url: 'https://rates.example.com/events',
+      };
+      const account = { ...teamMcp, connector_key: preset.key };
+      const open = vi.spyOn(window, 'open').mockReturnValue(null);
+      userApi.testMCPConnection.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ requires_oauth: true, task_id: 'task-mcp' }),
+      });
+      userApi.saveMCPServer.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          id: savedTool.id,
+          connection_id: account.id,
+        }),
+      });
+      try {
+        const store = await render(
+          preset,
+          {
+            mode: 'reconnect',
+            connectionId: account.id,
+            mcpToolId: savedTool.id,
+            mcpTransport: 'sse',
+          },
+          { connections: [account] },
+        );
+        await click('settings.connectors.wizard.signIn(Rates)');
+        await act(async () => {
+          store.dispatch(
+            sseEventReceived({
+              id: 'evt-team',
+              type: 'mcp.oauth.completed',
+              scope: { kind: 'mcp_oauth', id: 'task-mcp' },
+              payload: { tools: [] },
+            }),
+          );
+        });
+        for (const request of [
+          userApi.testMCPConnection,
+          userApi.saveMCPServer,
+        ]) {
+          expect(request).toHaveBeenCalledTimes(1);
+          expect(request.mock.calls[0][0]).toMatchObject({
+            owner: 'team',
+            connection_id: account.id,
+            config: { server_url: preset.mcp_url, transport_type: 'sse' },
+          });
+          expect(request.mock.calls[0][0]).not.toHaveProperty('id');
+        }
+        expect(
+          userApi.saveMCPServer.mock.calls[0][0].config.oauth_task_id,
+        ).toBe('task-mcp');
+      } finally {
+        open.mockRestore();
+      }
+    });
+
     it("ends on the summary of the team's account, with its tool", async () => {
       const onClose = vi.fn();
       await render(
@@ -502,7 +571,10 @@ describe('ConnectWizard for a team', () => {
       expect(text()).toContain('settings.connectors.wizard.doneSummaryNone');
       expect(text()).toContain('settings.connectors.wizard.toolsHeading');
       // Nothing to sync from a server, so it never offers to.
-      expect(button('settings.connectors.syncContent')).toBeUndefined();
+      expect(button('actions.syncNow')).toBeUndefined();
+      expect(
+        button('settings.connectors.wizard.tryInChat')?.getAttribute('href'),
+      ).toBe('/c/new');
       await click('settings.connectors.wizard.tryInChat');
       expect(onClose).toHaveBeenCalledWith(true, []);
     });
@@ -513,6 +585,9 @@ describe('ConnectWizard for a team', () => {
         { mode: 'done', connectionId: 'conn-mcp' },
         { connections: [teamMcp] },
       );
+      await click('settings.connectors.wizard.toolsHeading');
+      expect(text()).toContain('settings.connectors.wizard.permissionChanges');
+      expect(service.setToolPermissions).not.toHaveBeenCalled();
       const always = document.body.querySelector<HTMLButtonElement>(
         '[data-permission="always"]',
       );

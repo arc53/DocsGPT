@@ -18,6 +18,7 @@ import ConfirmationModal from '@/modals/ConfirmationModal';
  *     possible.
  *   submitLabel: Save's label (Save as copy after a conflict).
  *   error: The error for a refused save, or a function of the rejection.
+ *   externalError: A failure from an inline save that also affects this dialog.
  *   onClose: Close the dialog (Cancel, and before leaving).
  *   onLeave: Leave without saving.
  */
@@ -26,6 +27,7 @@ export default function UnsavedChangesDialog({
   onSave,
   submitLabel,
   error,
+  externalError,
   onClose,
   onLeave,
 }: {
@@ -33,6 +35,7 @@ export default function UnsavedChangesDialog({
   onSave?: () => Promise<void>;
   submitLabel?: string;
   error?: string | ((reason: unknown) => string);
+  externalError?: string;
   onClose: () => void;
   onLeave: () => void;
 }) {
@@ -74,6 +77,7 @@ export default function UnsavedChangesDialog({
       submitLabel={submitLabel ?? t('components.unsavedChanges.save')}
       handleSubmit={onSave}
       error={error}
+      externalError={externalError}
       extra={{
         kind: 'action',
         label: t('components.unsavedChanges.dontSave'),

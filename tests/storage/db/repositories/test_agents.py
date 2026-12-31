@@ -100,6 +100,23 @@ class TestGet:
         fetched = repo.get_by_legacy_id("507f1f77bcf86cd799439011", "user-1")
         assert fetched["id"] == created["id"]
 
+    def test_get_for_update_returns_any_owners_agent(self, pg_conn):
+        """Unscoped like ``get_by_id``: the caller has already checked access."""
+        repo = _repo(pg_conn)
+        created = repo.create("user-1", "a", "draft")
+        assert repo.get_for_update(str(created["id"]))["id"] == created["id"]
+
+    @pytest.mark.parametrize("agent_id", ["", "not-a-uuid", "507f1f77bcf86cd799439011"])
+    def test_get_for_update_answers_none_for_an_id_that_is_not_a_uuid(self, pg_conn, agent_id):
+        """A legacy or malformed id never reaches the ``CAST(... AS uuid)``, which would abort the transaction."""
+        repo = _repo(pg_conn)
+        assert repo.get_for_update(agent_id) is None
+        # The transaction is still usable afterwards.
+        assert repo.get("00000000-0000-0000-0000-000000000000", "user-1") is None
+
+    def test_get_for_update_answers_none_for_a_missing_agent(self, pg_conn):
+        assert _repo(pg_conn).get_for_update("00000000-0000-0000-0000-000000000000") is None
+
 
 class TestFindByKey:
     def test_finds_agent_by_key(self, pg_conn):

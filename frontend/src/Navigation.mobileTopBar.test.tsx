@@ -99,6 +99,28 @@ describe('Navigation: the phone top bar', () => {
       );
     });
 
+  it('keeps the closed sidebar out of the tab order', () => {
+    const store = makeStore();
+    store.dispatch(setConversations({ data: [], loading: false }));
+    render(store);
+    const sidebar = container.querySelector('#app-sidebar');
+    expect(sidebar?.hasAttribute('inert')).toBe(true);
+    expect(
+      sidebar?.querySelector('a[href="/c/new"] svg.lucide-square-pen'),
+    ).not.toBeNull();
+    const links = sidebar!.querySelectorAll<HTMLAnchorElement>(
+      'a[target="_blank"][href^="https://"]',
+    );
+    expect(links.length).toBeGreaterThanOrEqual(3);
+    for (const link of links) {
+      expect(link.getAttribute('aria-label')).toBeTruthy();
+      expect(link.getAttribute('aria-description')).toBe(
+        'conversation.opensInNewTab',
+      );
+      expect(link.dataset.shape).toBe('pill');
+    }
+  });
+
   // An old chat, opened from a link or search: not in the sidebar's page.
   it('gets the open chat and its stored name when the sidebar has not loaded it', async () => {
     vi.spyOn(conversationService, 'getConversation').mockResolvedValue({

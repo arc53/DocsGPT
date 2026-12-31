@@ -166,14 +166,21 @@ describe('toSourcePickerItems', () => {
       [{ ...s3, status: 'reconnect_needed' } as Connection],
     );
     const html = items.map((item) =>
-      renderToStaticMarkup(<>{item.descriptionNode}</>),
+      renderToStaticMarkup(
+        <>
+          {item.status}
+          {item.description}
+        </>,
+      ),
     );
     expect(html[0]).toContain('settings.sources.ingestFailed');
     expect(html[0]).toContain('23/10/2026, 13:36');
     expect(html[1]).toContain('settings.sources.ingestProcessing');
-    expect(html[2]).toContain('settings.connectors.status.reconnect');
+    expect(html[2]).toContain('settings.connectors.status.needsReconnecting');
     // A badged row's line is still searched.
-    expect(items[0].keywords).toEqual(['23/10/2026, 13:36']);
+    expect(items[0].description).toBe('23/10/2026, 13:36');
+    expect(html[0]).toContain('data-status-level="danger"');
+    expect(html[1]).toContain('data-status-level="progress"');
     // A healthy row keeps the plain line.
     expect(items[3].descriptionNode).toBeUndefined();
     expect(items[3].description).toContain('tokenCount');

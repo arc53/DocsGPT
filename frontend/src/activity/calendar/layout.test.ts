@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest';
 import {
   blockCount,
   blockState,
+  blockEvent,
   eventClass,
   hourRange,
   layoutDay,
@@ -85,6 +86,20 @@ describe('layoutDay', () => {
 });
 
 describe('blockState', () => {
+  it('keeps the pause or request context when colouring a block', () => {
+    const paused = event(9, {
+      state: 'paused',
+      autopaused: true,
+      consecutive_failure_count: 3,
+    });
+    const denied = event(10, { state: 'failed', error_type: 'request_denied' });
+    const failed = event(11, { state: 'failed', error_type: 'agent_error' });
+    expect(eventClass(blockEvent([paused]))).toBe(STATE_CLASS.failed);
+    expect(blockEvent([failed, paused])).toBe(paused);
+    expect(eventClass(blockEvent([denied]))).toBe(STATE_CLASS.skipped);
+    expect(blockEvent([denied, failed])).toBe(failed);
+  });
+
   it('shows the worst state of the day', () => {
     expect(
       blockState([

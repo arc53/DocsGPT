@@ -82,9 +82,9 @@ class TestOcrCheck:
 
     def test_tesseract_without_the_binary_names_the_install(self, settings, monkeypatch, capsys):
         settings.OCR_ENGINE = "tesseract"
-        monkeypatch.setattr(op.TesseractEngine, "available", staticmethod(lambda: False))
+        monkeypatch.setattr(op.shutil, "which", lambda name: None)
         assert ocr_check.main([]) == 1
-        assert "tesseract" in capsys.readouterr().out
+        assert "INSTALL_TESSERACT=true" in capsys.readouterr().out
 
     def test_warns_when_ocr_is_off(self, settings, monkeypatch, capsys):
         settings.OCR_ENABLED = False

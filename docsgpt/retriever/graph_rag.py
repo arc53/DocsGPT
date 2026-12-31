@@ -251,11 +251,11 @@ class GraphRAGRetriever(BaseRetriever):
         prompt="",
         chunks=6,
         doc_token_limit=50000,
-        model_id="docsgpt-local",
+        model_id=None,
         user_api_key=None,
         agent_id=None,
-        llm_name=settings.LLM_PROVIDER,
-        api_key=settings.API_KEY,
+        llm_name=None,
+        api_key=None,
         decoded_token=None,
         model_user_id=None,
         defer_rephrase=False,
@@ -296,6 +296,19 @@ class GraphRAGRetriever(BaseRetriever):
     def search_query(self) -> str:
         """The query this retrieval searched with (see ``ClassicRAG.search_query``)."""
         return self._classic.search_query
+
+    def _search_question(self) -> str:
+        """The query the graph sources are searched with, by their rephrase settings (``ClassicRAG.question_for``).
+
+        It is embedded once for all of them, so sources that don't agree on the
+        setting are searched with the model's rewrite, the default.
+        """
+        overrides = getattr(self, "per_source_retrieval", None) or {}
+        chosen = [overrides.get(source_id) for source_id in getattr(self, "vectorstores", None) or []]
+        choices = {cfg.follow_up if cfg is not None else "model" for cfg in chosen}
+        if len(choices) != 1 or choices == {"model"}:
+            return self._classic._get_rephrased_question()
+        return self._classic.question_for(chosen[0])
 
     def _embed_query(self, question: str) -> List[float]:
         embedding = get_embeddings()
@@ -527,7 +540,7 @@ class GraphRAGRetriever(BaseRetriever):
                 "score_threshold": self._score_threshold(source_id),
             }
             post_filter = ClassicRAG._apply_scope(scope, search_kwargs)
-            hits = store.search_with_scores(self._classic._get_rephrased_question(), **search_kwargs)
+            hits = store.search_with_scores(self._search_question(), **search_kwargs)
             if post_filter:
                 hits = keep_hits(hits, scope)
         except Exception as e:
@@ -918,9 +931,7 @@ class GraphRAGRetriever(BaseRetriever):
         if graphed:
             # Embedded once for the whole retrieval, not once per graph source.
             try:
-                query_embedding = self._embed_query(
-                    self._classic._get_rephrased_question()
-                )
+                query_embedding = self._embed_query(self._search_question())
             except Exception as e:
                 logging.error(
                     f"GraphRAG query embedding failed, falling back: {e}",
@@ -1031,12 +1042,7 @@ class GraphRAGRetriever(BaseRetriever):
         ) as span:
             if query:
                 self.original_question = query
-                self._classic.original_question = query
-                self._classic._rephrased_question = None
-                self._classic.question = self._classic._rephrase_query()
-                self._classic._rephrased_question = self._classic.question
+                self._classic.reset_question(query)
             docs = self._get_data()
-            describe_documents(
-                span, docs, query=self._classic._rephrased_question or self.original_question
-            )
+            describe_documents(span, docs, query=self.search_query)
             return docs

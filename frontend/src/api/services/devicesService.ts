@@ -1,5 +1,6 @@
 import apiClient from '../client';
 import endpoints from '../endpoints';
+import { withDeadline } from '../withDeadline';
 import { ApiError, readRefusal, requestFailed } from './apiError';
 
 export type ApprovalMode = 'ask' | 'full';
@@ -12,6 +13,8 @@ export interface Device {
   arch?: string | null;
   cli_version?: string | null;
   approval_mode: ApprovalMode;
+  /** Absent on older servers that do not support conditional updates. */
+  settings_revision?: number;
   description?: string | null;
   status: 'active' | 'revoked';
   paired_at?: string | null;
@@ -44,6 +47,7 @@ export interface AuditEntry {
   approval_mode: string;
   decision: string;
   decision_reason?: string | null;
+  error?: string | null;
   exit_code?: number | null;
   duration_ms?: number | null;
   issued_at: string;
@@ -74,25 +78,48 @@ const json = async (response: Response | unknown) => {
   return r.json();
 };
 
+// A refusal is known as soon as headers arrive. The deadline can still
+// expire while reading its optional error code.
+const requestDevice = (
+  request: (signal: AbortSignal) => Promise<Response>,
+): Promise<Device> => {
+  let refusedStatus: number | undefined;
+  return withDeadline(async (signal) => {
+    const response = await request(signal);
+    if (!signal.aborted && response.ok === false)
+      refusedStatus = response.status;
+    return (await json(response)) as Device;
+  }).catch((error) => {
+    if (error?.name === 'AbortError' && refusedStatus !== undefined)
+      throw new DevicesApiError(refusedStatus);
+    throw error;
+  });
+};
+
 const devicesService = {
   list: async (token: string | null): Promise<{ devices: Device[] }> => {
     const r = await apiClient.get(endpoints.USER.DEVICES, token);
     return (await json(r)) as { devices: Device[] };
   },
 
-  get: async (id: string, token: string | null): Promise<Device> => {
-    const r = await apiClient.get(endpoints.USER.DEVICE(id), token);
-    return (await json(r)) as Device;
-  },
+  get: (id: string, token: string | null): Promise<Device> =>
+    requestDevice((signal) =>
+      apiClient.get(endpoints.USER.DEVICE(id), token, {}, signal),
+    ),
 
-  update: async (
+  update: (
     id: string,
-    payload: Partial<Pick<Device, 'name' | 'description' | 'approval_mode'>>,
+    payload: Partial<
+      Pick<
+        Device,
+        'name' | 'description' | 'approval_mode' | 'settings_revision'
+      >
+    >,
     token: string | null,
-  ): Promise<Device> => {
-    const r = await apiClient.patch(endpoints.USER.DEVICE(id), payload, token);
-    return (await json(r)) as Device;
-  },
+  ): Promise<Device> =>
+    requestDevice((signal) =>
+      apiClient.patch(endpoints.USER.DEVICE(id), payload, token, {}, signal),
+    ),
 
   revoke: async (
     id: string,

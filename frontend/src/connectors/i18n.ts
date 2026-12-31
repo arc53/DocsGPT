@@ -52,6 +52,7 @@ export const accountLine = (
 /** An action's name in words: `get_triage_responsibility` → "Get triage responsibility". */
 export const actionTitle = (name: string) => {
   const words = name.replace(/[_-]+/g, ' ').trim();
+  if (!words) return name;
   return words.charAt(0).toUpperCase() + words.slice(1);
 };
 

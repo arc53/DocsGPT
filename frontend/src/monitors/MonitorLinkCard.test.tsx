@@ -1,3 +1,6 @@
+import { chooseSecret, openMonitorMenu, modalAction } from './testing';
+import { TooltipProvider } from '@/components/ui/tooltip';
+import { sseEventReceived } from '@/notifications/notificationsSlice';
 import { configureStore } from '@reduxjs/toolkit';
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
@@ -10,6 +13,7 @@ vi.mock('react-i18next', () => ({
 const service = vi.hoisted(() => ({
   revealSecret: vi.fn(),
   setSecret: vi.fn(),
+  setExposure: vi.fn(),
 }));
 vi.mock('../api/services/monitorsService', () => ({ default: service }));
 
@@ -113,6 +117,7 @@ describe('MonitorLinkCard', () => {
   beforeEach(() => {
     service.revealSecret.mockReset();
     service.setSecret.mockReset();
+    service.setExposure.mockReset();
     store = makeStore();
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -128,15 +133,17 @@ describe('MonitorLinkCard', () => {
     await act(async () =>
       root.render(
         <Provider store={store}>
-          <MonitorLinkCard
-            link={{
-              kind: 'webhook',
-              monitorId: 'm-1',
-              url: URL,
-              signature,
-              ...link,
-            }}
-          />
+          <TooltipProvider>
+            <MonitorLinkCard
+              link={{
+                kind: 'webhook',
+                monitorId: 'm-1',
+                url: URL,
+                signature,
+                ...link,
+              }}
+            />
+          </TooltipProvider>
         </Provider>,
       ),
     );
@@ -144,34 +151,135 @@ describe('MonitorLinkCard', () => {
   const badge = () =>
     container.querySelector('[data-testid="monitor-link-state"]')?.textContent;
 
-  const button = (label: string) =>
-    Array.from(container.querySelectorAll('button')).find(
-      (b) => b.textContent === label,
-    );
+  it('shows a real pause in chat and offers secret actions in its menu', async () => {
+    store = makeStore([monitor({ status: 'paused', paused_kind: 'budget' })]);
+    await render('github');
+    expect(badge()).toBe('monitors.status.paused');
+    expect(
+      container.querySelector('[data-status-level="warning"]'),
+    ).not.toBeNull();
+    expect(container.textContent).toContain('monitors.paused.budget');
+    expect(
+      container.querySelector('button[aria-haspopup="menu"]'),
+    ).not.toBeNull();
+  });
 
   it('reveals the secret on request, and hides it again', async () => {
     service.revealSecret.mockResolvedValue({ state: 'ok', secret: 's3cret' });
     await render('github');
     expect(container.textContent).toContain(URL);
     expect(container.textContent).not.toContain('s3cret');
-    await act(async () => button('monitors.linkCard.revealSecret')!.click());
+    await chooseSecret(container, 'revealSecret');
     expect(service.revealSecret).toHaveBeenCalledWith('m-1', 'tok');
     expect(
       container.querySelector('[data-testid="monitor-link-secret"]')
         ?.textContent,
     ).toBe('s3cret');
     expect(container.textContent).toContain('monitors.linkCard.secretNote');
-    await act(async () => button('monitors.linkCard.hideSecret')!.click());
+    await chooseSecret(container, 'hideSecret');
     expect(container.textContent).not.toContain('s3cret');
   });
 
-  it('says why a secret could not be shown', async () => {
-    service.revealSecret.mockResolvedValue({ state: 'limited' });
-    await render('hmac_sha256');
-    await act(async () => button('monitors.linkCard.revealSecret')!.click());
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
-      'monitors.linkCard.revealLimited',
-    );
+  it.each([
+    ['limited', 'warning', 'revealLimited'],
+    ['missing', 'info', 'revealMissing'],
+    ['error', 'danger', 'revealFailed'],
+  ])(
+    'reports %s reveal errors and permits retry',
+    async (state, level, key) => {
+      service.revealSecret
+        .mockResolvedValueOnce({ state })
+        .mockResolvedValueOnce({ state: 'ok', secret: 'test-value' });
+      await render('hmac_sha256');
+      await chooseSecret(container, 'revealSecret');
+      expect(container.querySelector('[role="alert"]')?.textContent).toBe(
+        'monitors.linkCard.' + key,
+      );
+      expect(
+        container.querySelector('[role="alert"]')?.getAttribute('data-level'),
+      ).toBe(level);
+      await chooseSecret(container, 'revealSecret');
+      expect(container.querySelector('[role="alert"]')).toBeNull();
+      expect(
+        container.querySelector('[data-testid="monitor-link-secret"]')
+          ?.textContent,
+      ).toBe('test-value');
+    },
+  );
+
+  it('does not expose a secret when the warning is cancelled', async () => {
+    await render('github');
+    await chooseSecret(container, 'exposeSecret');
+    await modalAction('cancelSecret');
+    expect(service.setExposure).not.toHaveBeenCalled();
+  });
+
+  it('announces an exposure failure and permits retry', async () => {
+    service.setExposure.mockResolvedValueOnce(false).mockResolvedValue(true);
+    await render('github');
+    await chooseSecret(container, 'exposeSecret');
+    await modalAction('exposeConfirm');
+    expect(
+      container.querySelector('[role="alert"][data-level="danger"]')
+        ?.textContent,
+    ).toBe('monitors.linkCard.exposeFailed');
+    await chooseSecret(container, 'exposeSecret');
+    await modalAction('exposeConfirm');
+    expect(
+      container.querySelector('[data-testid="monitor-secret-exposed"]'),
+    ).not.toBeNull();
+  });
+
+  it('can hide a secret exposed before opening the card', async () => {
+    service.setExposure.mockResolvedValue(true);
+    store = makeStore([
+      monitor({
+        links: [
+          {
+            id: 'webhook',
+            kind: 'webhook',
+            signature: 'github',
+            secret_exposed: true,
+            has_secret: true,
+            expires_at: null,
+            hit_count: 0,
+            max_hits: 10,
+            last_hit_at: null,
+            revoked: false,
+            decided: false,
+          },
+        ],
+      }),
+    ]);
+    await render('github');
+    await chooseSecret(container, 'unexposeSecret');
+    expect(service.setExposure).toHaveBeenLastCalledWith('m-1', false, 'tok');
+  });
+
+  it('drops revealed text on a live ending', async () => {
+    service.revealSecret.mockResolvedValue({
+      state: 'ok',
+      secret: 'test-value',
+    });
+    await render('github');
+    await chooseSecret(container, 'revealSecret');
+    expect(JSON.stringify(store.getState())).not.toContain('test-value');
+    act(() => {
+      store.dispatch(
+        sseEventReceived({
+          type: 'monitor.updated',
+          payload: {
+            monitor_id: 'm-1',
+            status: 'cancelled',
+            wakes_left: 0,
+            conversation_id: 'c1',
+            last_checked_at: null,
+          },
+        }),
+      );
+    });
+    expect(container.textContent).not.toContain('test-value');
+    expect(badge()).toBe('monitors.linkCard.state.ended');
   });
 
   it('lets the owner paste the secret Stripe created, and never shows it unasked', async () => {
@@ -181,9 +289,13 @@ describe('MonitorLinkCard', () => {
       'monitors.linkCard.senderSecretNote',
     );
     // No secret yet, so nothing to reveal.
-    expect(button('monitors.linkCard.revealSecret')).toBeUndefined();
-    await act(async () => button('monitors.linkCard.setSecret')!.click());
-    const input = container.querySelector(
+    expect(
+      (await openMonitorMenu(container)).map((item) => item.textContent),
+    ).toEqual(['monitors.linkCard.setSecret']);
+    await act(async () =>
+      document.querySelector<HTMLElement>('[role="menuitem"]')!.click(),
+    );
+    const input = document.querySelector(
       'input[type="password"]',
     ) as HTMLInputElement;
     expect(input).not.toBeNull();
@@ -195,19 +307,21 @@ describe('MonitorLinkCard', () => {
       setValue.call(input, '  whsec_from_stripe_123456  ');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    await act(async () => button('monitors.linkCard.saveSecret')!.click());
+    await modalAction('saveSecret');
     expect(service.setSecret).toHaveBeenCalledWith(
       'm-1',
       'whsec_from_stripe_123456',
       'tok',
     );
-    expect(container.querySelector('input[type="password"]')).toBeNull();
+    expect(document.querySelector('input[type="password"]')).toBeNull();
     expect(container.querySelector('[role="status"]')?.textContent).toBe(
       'monitors.linkCard.secretSaved',
     );
     expect(container.textContent).not.toContain('whsec_from_stripe');
     // Saved: now it can be revealed.
-    expect(button('monitors.linkCard.revealSecret')).toBeDefined();
+    expect(
+      (await openMonitorMenu(container)).map((item) => item.textContent),
+    ).toContain('monitors.linkCard.revealSecret');
   });
 
   it('says why a pasted secret was refused', async () => {
@@ -216,8 +330,8 @@ describe('MonitorLinkCard', () => {
       message: 'a Stripe endpoint signing secret starts with whsec_',
     });
     await render('slack');
-    await act(async () => button('monitors.linkCard.setSecret')!.click());
-    const input = container.querySelector(
+    await chooseSecret(container, 'setSecret');
+    const input = document.querySelector(
       'input[type="password"]',
     ) as HTMLInputElement;
     const setValue = Object.getOwnPropertyDescriptor(
@@ -228,16 +342,20 @@ describe('MonitorLinkCard', () => {
       setValue.call(input, 'nope');
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
-    await act(async () => button('monitors.linkCard.saveSecret')!.click());
-    expect(container.querySelector('[role="alert"]')?.textContent).toBe(
-      'monitors.linkCard.setSecretInvalid',
-    );
-    expect(container.querySelector('input[type="password"]')).not.toBeNull();
+    await modalAction('saveSecret');
+    expect(
+      document.querySelector(
+        '[role="dialog"] [role="alert"][data-level="danger"]',
+      )?.textContent,
+    ).toBe('monitors.linkCard.setSecretInvalid');
+    expect(document.querySelector('input[type="password"]')).not.toBeNull();
   });
 
   it('offers no set for a secret DocsGPT created', async () => {
     await render('github');
-    expect(button('monitors.linkCard.setSecret')).toBeUndefined();
+    expect(
+      (await openMonitorMenu(container)).map((item) => item.textContent),
+    ).not.toContain('monitors.linkCard.setSecret');
     expect(container.textContent).not.toContain(
       'monitors.linkCard.senderSecretNote',
     );
@@ -245,7 +363,7 @@ describe('MonitorLinkCard', () => {
 
   it('offers no reveal for an unsigned link', async () => {
     await render('none');
-    expect(button('monitors.linkCard.revealSecret')).toBeUndefined();
+    expect(container.querySelector('button[aria-haspopup="menu"]')).toBeNull();
     expect(container.textContent).toContain(URL);
   });
 
@@ -254,7 +372,7 @@ describe('MonitorLinkCard', () => {
       monitor({ status: 'completed', paused_reason: 'expired' }),
     ]);
     await render('github');
-    expect(button('monitors.linkCard.revealSecret')).toBeUndefined();
+    expect(container.querySelector('button[aria-haspopup="menu"]')).toBeNull();
     expect(badge()).toBe('monitors.linkCard.state.ended');
   });
 
@@ -271,7 +389,7 @@ describe('MonitorLinkCard', () => {
     expect(container.textContent).toContain(APPROVE);
     expect(container.textContent).toContain('monitors.linkCard.expires');
     expect(badge()).toBe('monitors.linkCard.state.pending');
-    expect(button('monitors.linkCard.revealSecret')).toBeUndefined();
+    expect(container.querySelector('button[aria-haspopup="menu"]')).toBeNull();
   });
 
   it('says when the approval was decided', async () => {
@@ -297,7 +415,7 @@ describe('linkState', () => {
       'ended',
     );
     expect(linkState('webhook', monitor({ status: 'paused' }), now)).toBe(
-      'active',
+      'paused',
     );
     expect(linkState('approval', monitor({ status: 'cancelled' }), now)).toBe(
       'ended',

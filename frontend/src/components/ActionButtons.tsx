@@ -36,17 +36,18 @@ export default function ActionButtons({
         {showShare && conversationId && (
           <>
             <IconButton
+              place="chrome"
               label={t('actionButtons.share')}
               side="bottom"
               variant="ghost-muted"
-              size="icon"
-              shape="pill"
               onClick={() => setShareModalState(true)}
             >
               <Share aria-hidden />
             </IconButton>
             {isShareModalOpen && (
               <ShareConversationModal
+                // The dialog's link and settings are one chat's.
+                key={conversationId}
                 close={() => setShareModalState(false)}
                 conversationId={conversationId}
               />

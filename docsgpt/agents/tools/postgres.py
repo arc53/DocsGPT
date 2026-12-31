@@ -4,6 +4,7 @@ import psycopg
 
 from docsgpt.agents.tools.action_contracts import arr, contract, obj, scalar
 from docsgpt.agents.tools.base import Tool
+from docsgpt.connectors.postgres import InvalidPostgresConnection, connection_params
 
 logger = logging.getLogger(__name__)
 
@@ -19,22 +20,26 @@ class PostgresTool(Tool):
         self.config = config
         self.connection_string = config.get("token", "")
 
-    def execute_action(self, action_name, **kwargs):
+    def execute_action(self, action_name: str, **kwargs: object) -> dict:
+        """Run an action with the current connection settings and return a tool result."""
         actions = {
             "postgres_execute_sql": self._execute_sql,
             "postgres_get_schema": self._get_schema,
         }
         if action_name not in actions:
             raise ValueError(f"Unknown action: {action_name}")
-        return actions[action_name](**kwargs)
+        try:
+            return actions[action_name](**kwargs)
+        except InvalidPostgresConnection as exc:
+            return {"status_code": 400, "message": str(exc), "error": str(exc)}
 
-    def _execute_sql(self, sql_query):
+    def _execute_sql(self, sql_query: str) -> dict:
         """
         Executes an SQL query against the PostgreSQL database using a connection string.
         """
         conn = None
         try:
-            conn = psycopg.connect(self.connection_string)
+            conn = psycopg.connect(**connection_params(self.connection_string))
             cur = conn.cursor()
             cur.execute(sql_query)
             conn.commit()
@@ -61,19 +66,18 @@ class PostgresTool(Tool):
                 "response_data": response_data,
             }
 
-        except psycopg.Error as e:
-            error_message = f"Database error: {e}"
-            logger.error("PostgreSQL execute_sql error: %s", e)
+        except psycopg.Error as exc:
+            logger.error("PostgreSQL execute_sql failed (%s)", type(exc).__name__)
             return {
                 "status_code": 500,
                 "message": "Failed to execute SQL query.",
-                "error": error_message,
+                "error": "Database error. Check the connection and query.",
             }
         finally:
             if conn:
                 conn.close()
 
-    def _get_schema(self, db_name=None):
+    def _get_schema(self, db_name: str | None = None) -> dict:
         """
         Retrieves the schema of the PostgreSQL database using a connection string.
 
@@ -83,7 +87,7 @@ class PostgresTool(Tool):
         """
         conn = None
         try:
-            conn = psycopg.connect(self.connection_string)
+            conn = psycopg.connect(**connection_params(self.connection_string))
             cur = conn.cursor()
 
             cur.execute(
@@ -125,13 +129,12 @@ class PostgresTool(Tool):
                 "schema": schema_data,
             }
 
-        except psycopg.Error as e:
-            error_message = f"Database error: {e}"
-            logger.error("PostgreSQL get_schema error: %s", e)
+        except psycopg.Error as exc:
+            logger.error("PostgreSQL get_schema failed (%s)", type(exc).__name__)
             return {
                 "status_code": 500,
                 "message": "Failed to retrieve database schema.",
-                "error": error_message,
+                "error": "Database error. Check the connection and schema permissions.",
             }
         finally:
             if conn:
@@ -141,7 +144,7 @@ class PostgresTool(Tool):
         "postgres_execute_sql": contract(
             obj(
                 {
-                    "status_code": scalar("integer", "200 on success, 500 on a database error."),
+                    "status_code": scalar("integer", "200 on success, 400 for invalid settings, 500 on DB error."),
                     "message": scalar("string"),
                     "response_data": obj(
                         {
@@ -151,7 +154,7 @@ class PostgresTool(Tool):
                         },
                         description="Only on success.",
                     ),
-                    "error": scalar("string", "Only on a database error."),
+                    "error": scalar("string", "Only on a settings or database error."),
                 },
                 required=["status_code", "message"],
             ),
@@ -160,7 +163,7 @@ class PostgresTool(Tool):
         "postgres_get_schema": contract(
             obj(
                 {
-                    "status_code": scalar("integer", "200 on success, 500 on a database error."),
+                    "status_code": scalar("integer", "200 on success, 400 for invalid settings, 500 on DB error."),
                     "message": scalar("string"),
                     "schema": {
                         "type": "object",
@@ -176,7 +179,7 @@ class PostgresTool(Tool):
                             )
                         ),
                     },
-                    "error": scalar("string", "Only on a database error."),
+                    "error": scalar("string", "Only on a settings or database error."),
                 },
                 required=["status_code", "message"],
             ),

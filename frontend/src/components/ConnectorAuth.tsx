@@ -278,7 +278,12 @@ const ConnectorAuth: React.FC<ConnectorAuthProps> = ({
           </AlertDescription>
         </Alert>
       ) : (
-        <Button type="button" onClick={handleAuth} className="w-full">
+        <Button
+          place="row"
+          type="button"
+          onClick={handleAuth}
+          className="w-full"
+        >
           {icon}
           {label}
         </Button>

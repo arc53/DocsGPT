@@ -85,7 +85,7 @@ const AskPersonNode = ({ data, selected }: NodeProps<AskPersonNodeData>) => {
             style={{ height: ROW_HEIGHT }}
           >
             <span
-              className="text-warning truncate text-xs font-medium"
+              className="text-muted-foreground truncate text-xs font-medium"
               title={answer.label}
             >
               {answer.label}

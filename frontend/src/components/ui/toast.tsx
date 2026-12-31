@@ -194,9 +194,8 @@ function ToastViewport({
         <div data-slot="toast-more" className="flex justify-end">
           <Button
             type="button"
-            variant="secondary"
-            size="xs"
-            shape="pill"
+            variant="outline"
+            place="row"
             onClick={() => setExpanded((open) => !open)}
           >
             {expanded

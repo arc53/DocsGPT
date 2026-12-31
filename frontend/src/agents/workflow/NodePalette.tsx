@@ -1,10 +1,12 @@
-import { type DragEvent } from 'react';
+import { type DragEvent, type Ref } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { SectionHeader } from '@/components/ui/section-header';
+import { InlineMessage } from '@/components/ui/inline-message';
 import { cn, focusRing } from '@/lib/utils';
 
 import { NODE_META, nodeToneClass, type WorkflowNodeType } from './nodeTones';
+import type { WorkflowLimits } from './limits';
 
 interface PaletteEntry {
   type: WorkflowNodeType;
@@ -40,10 +42,8 @@ const GROUPS: { group: PaletteEntry['group']; titleKey: string }[] = [
   { group: 'logic', titleKey: 'agents.workflow.builder.logicNodes' },
 ];
 
-interface NodePaletteItemProps {
+interface NodePaletteItemProps extends NodePaletteProps {
   entry: PaletteEntry;
-  onAdd: (nodeType: WorkflowNodeType) => void;
-  onDragStart: (e: DragEvent, nodeType: string) => void;
 }
 
 /**
@@ -52,10 +52,16 @@ interface NodePaletteItemProps {
  *
  * Args:
  *   entry: The palette entry to render.
+ *   disabled: Whether the panel covers the canvas.
  *   onAdd: Adds a node of the entry's type beside the selection.
  *   onDragStart: Starts dragging a node of the entry's type onto the canvas.
  */
-function NodePaletteItem({ entry, onAdd, onDragStart }: NodePaletteItemProps) {
+function NodePaletteItem({
+  entry,
+  disabled,
+  onAdd,
+  onDragStart,
+}: NodePaletteItemProps) {
   const { t } = useTranslation();
   const { icon: Icon, labelKey } = NODE_META[entry.type];
   const label = (
@@ -64,11 +70,12 @@ function NodePaletteItem({ entry, onAdd, onDragStart }: NodePaletteItemProps) {
   return (
     <button
       type="button"
-      draggable
-      onDragStart={(e) => onDragStart(e, entry.type)}
+      disabled={disabled}
+      draggable={!disabled}
+      onDragStart={disabled ? undefined : (e) => onDragStart(e, entry.type)}
       onClick={() => onAdd(entry.type)}
       className={cn(
-        'border-border bg-card hover:bg-accent flex cursor-grab items-center gap-3 rounded-full border px-4 py-2.5 text-left transition-colors outline-none',
+        'border-border bg-card hover:bg-accent flex cursor-grab items-center gap-3 rounded-full border px-4 py-2.5 text-left transition-colors outline-none disabled:pointer-events-none disabled:opacity-50',
         focusRing,
       )}
     >
@@ -95,6 +102,8 @@ function NodePaletteItem({ entry, onAdd, onDragStart }: NodePaletteItemProps) {
 }
 
 interface NodePaletteProps {
+  /** A full node panel hides the canvas where a new step would appear. */
+  disabled?: boolean;
   /** Adds a node of the given type without dragging (click or Enter). */
   onAdd: (nodeType: WorkflowNodeType) => void;
   /** Starts dragging a node of the given type onto the canvas. */
@@ -102,21 +111,39 @@ interface NodePaletteProps {
 }
 
 /** The builder's left rail of node types, grouped Core and Logic. */
-export default function NodePalette({ onAdd, onDragStart }: NodePaletteProps) {
+export default function NodePalette({
+  ref,
+  nodeCount,
+  limits,
+  ...props
+}: NodePaletteProps & {
+  ref?: Ref<HTMLDivElement>;
+  nodeCount: number;
+  limits: WorkflowLimits;
+}) {
   const { t } = useTranslation();
+  const file = { nodes: nodeCount, limit: limits.fileNodes };
   return (
-    <div className="border-border bg-background flex w-64 shrink-0 flex-col gap-6 overflow-y-auto border-r p-4">
+    <div
+      ref={ref}
+      className="border-border bg-background flex w-64 shrink-0 flex-col gap-6 overflow-y-auto border-r p-4"
+    >
+      <div className="text-muted-foreground flex flex-col gap-1.5 text-xs">
+        <p>{t('agents.workflow.limits.visits', { limit: limits.visits })}</p>
+        {nodeCount > limits.fileNodes ? (
+          <InlineMessage level="warning" role="status">
+            {t('agents.workflow.limits.fileOver', file)}
+          </InlineMessage>
+        ) : (
+          <p>{t('agents.workflow.limits.file', file)}</p>
+        )}
+      </div>
       {GROUPS.map(({ group, titleKey }) => (
         <div key={group} className="flex flex-col gap-3">
           <SectionHeader as="h3" size="sm" title={t(titleKey)} />
           <div className="flex flex-col gap-2">
             {PALETTE.filter((entry) => entry.group === group).map((entry) => (
-              <NodePaletteItem
-                key={entry.type}
-                entry={entry}
-                onAdd={onAdd}
-                onDragStart={onDragStart}
-              />
+              <NodePaletteItem key={entry.type} entry={entry} {...props} />
             ))}
           </div>
         </div>

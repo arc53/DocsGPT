@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import { ChevronRight, File, Folder } from 'lucide-react';
 import React, {
   Fragment,
@@ -364,12 +365,8 @@ export const FilePicker: React.FC<CloudFilePickerProps> = ({
             onRetry={needsReconnect || refusal ? undefined : feed.retry}
             action={
               needsReconnect && onReconnect ? (
-                <Button
-                  variant="outline"
-                  size="sm"
-                  shape="pill"
-                  onClick={onReconnect}
-                >
+                <Button place="row" variant="outline" onClick={onReconnect}>
+                  <ACTIONS.reconnect.icon aria-hidden />
                   {t('settings.connectors.status.reconnect')}
                 </Button>
               ) : undefined
@@ -425,8 +422,8 @@ export const FilePicker: React.FC<CloudFilePickerProps> = ({
                   trailing={
                     folder ? (
                       <IconButton
+                        place="row"
                         variant="ghost-muted"
-                        size="icon-sm"
                         icon={ChevronRight}
                         label={t('filePicker.openFolder', {
                           name: file.name,

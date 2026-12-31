@@ -1065,93 +1065,52 @@ class TestLLMCreatorPassesModelUserId:
     LLM must store ``model_user_id`` so its fallback property can
     resolve under the right scope."""
 
-    def test_model_user_id_set_on_constructed_llm(self, monkeypatch):
+    @pytest.fixture
+    def build(self, monkeypatch):
+        """Build with a real model record, stubbing only the registry read and transport."""
+        from docsgpt.core.model_registry import ModelRegistry
+        from docsgpt.core.model_settings import AvailableModel, ModelProvider
         from docsgpt.llm.llm_creator import LLMCreator
         from docsgpt.llm.providers import PROVIDERS_BY_NAME
 
-        captured = {}
+        def fake_llm(api_key, user_api_key, **kwargs):
+            return types.SimpleNamespace(**kwargs)
 
-        class _CapturingLLM:
-            def __init__(self, api_key, user_api_key, *args, **kwargs):
-                captured["model_user_id"] = kwargs.get("model_user_id")
+        monkeypatch.setattr(PROVIDERS_BY_NAME["openai_compatible"], "llm_class", fake_llm)
+        monkeypatch.setattr("docsgpt.security.safe_url.validate_user_base_url", lambda url: None)
+        monkeypatch.setattr("docsgpt.security.safe_url.pinned_httpx_client", lambda url: None)
 
-        # Pick any registered provider — we only need the constructor
-        # call to land in our fake.
-        monkeypatch.setattr(
-            PROVIDERS_BY_NAME["openai"], "llm_class", _CapturingLLM
-        )
+        def create(model_id, source, owner=None):
+            model = AvailableModel(
+                id=model_id, provider=ModelProvider.OPENAI_COMPATIBLE, display_name="Mine",
+                source=source, api_key="own-key", base_url="https://api.example.com/v1", upstream_model_id="upstream",
+            )
+            registry = MagicMock()
+            registry.get_dispatch_model.return_value = model
+            monkeypatch.setattr(ModelRegistry, "get_instance", lambda: registry)
+            llm = LLMCreator.create_llm(
+                "openai", "k", None, {"sub": "caller-bob"}, model_id=model_id, model_user_id=owner,
+            )
+            registry.get_dispatch_model.assert_called_once_with(model_id, user_id=owner or "caller-bob")
+            return llm
 
-        LLMCreator.create_llm(
-            type="openai",
-            api_key="k",
-            user_api_key=None,
-            decoded_token={"sub": "caller-bob"},
-            model_id=None,
-            model_user_id="owner-alice",
-        )
+        return create
 
-        assert captured["model_user_id"] == "owner-alice"
-
+    def test_model_user_id_set_on_constructed_llm(self, build):
+        assert build("byom-uuid", "user", "owner-alice").model_user_id == "owner-alice"
 
     @pytest.mark.parametrize(
         "model_id, source, expected",
-        [(None, None, False), ("catalog-model", "builtin", False), ("byom-uuid", "user", True)],
+        [("catalog-model", "builtin", False), ("byom-uuid", "user", True), ("team-model", "team", True)],
     )
-    def test_byom_flag_follows_the_model_source(self, monkeypatch, model_id, source, expected):
-        from types import SimpleNamespace
-
-        from docsgpt.llm.llm_creator import LLMCreator
-        from docsgpt.llm.providers import PROVIDERS_BY_NAME
-
-        class _LLM:
-            def __init__(self, *args, **kwargs):
-                pass
-
-        monkeypatch.setattr(PROVIDERS_BY_NAME["openai"], "llm_class", _LLM)
-        model = SimpleNamespace(
-            source=source, api_key="own-key", base_url=None, upstream_model_id=None, capabilities=None
-        )
-        registry = SimpleNamespace(get_model=lambda _id, user_id=None: model)
-        monkeypatch.setattr(
-            "docsgpt.core.model_registry.ModelRegistry.get_instance", lambda: registry
-        )
-
-        llm = LLMCreator.create_llm(
-            type="openai", api_key="k", user_api_key=None,
-            decoded_token={"sub": "u1"}, model_id=model_id,
-        )
-
+    def test_byom_flag_follows_the_model_source(self, build, model_id, source, expected):
+        llm = build(model_id, source)
         assert llm._is_byom is expected
         assert llm._canonical_model_id == model_id
 
-    def test_the_scope_the_model_was_found_under_reaches_the_llm(self, monkeypatch):
-        """Without ``model_user_id`` the caller's sub finds a BYOM model; its window lookups need it too."""
-        from types import SimpleNamespace
-
-        from docsgpt.llm.llm_creator import LLMCreator
-        from docsgpt.llm.providers import PROVIDERS_BY_NAME
-
-        captured = {}
-
-        class _LLM:
-            def __init__(self, *args, **kwargs):
-                captured.update(kwargs)
-
-        monkeypatch.setattr(PROVIDERS_BY_NAME["openai"], "llm_class", _LLM)
-        model = SimpleNamespace(
-            source="user", api_key="own-key", base_url=None, upstream_model_id=None, capabilities=None
-        )
-        registry = SimpleNamespace(get_model=lambda _id, user_id=None: model if user_id == "u1" else None)
-        monkeypatch.setattr(
-            "docsgpt.core.model_registry.ModelRegistry.get_instance", lambda: registry
-        )
-
-        LLMCreator.create_llm(
-            type="openai", api_key="k", user_api_key=None,
-            decoded_token={"sub": "u1"}, model_id="byom-uuid",
-        )
-
-        assert captured["model_user_id"] == "u1"
+    def test_the_scope_the_model_was_found_under_reaches_the_llm(self, build):
+        """Without an owner override the caller's account scopes model and token-window lookups."""
+        assert build("byom-uuid", "user").model_user_id == "caller-bob"
 
 
 # Tests — responding-provider tracking (cross-provider fallback handler fix)
@@ -1375,6 +1334,84 @@ class TestNoRestreamAfterFinish:
                 lambda chunk: chunk,
                 finished=lambda: primary._stream_reached_finish,
             )
+
+    @pytest.mark.parametrize("failure_mode", ["stall", "context_limit"])
+    def test_previous_fallback_finish_does_not_hide_primary_failure(
+        self, monkeypatch, patch_model_utils, failure_mode
+    ):
+        """A previous fallback finish must not hide a current stream failure."""
+        from docsgpt.llm.deadlines import StreamStalledError
+        from docsgpt.llm.handlers.base import collect_stream
+
+        class CompletingFallback(FakeLLM):
+            def _raw_gen_stream(
+                self, baseself, model, messages, stream, tools=None, **kwargs
+            ):
+                self.gen_stream_called = True
+                self.stream_calls += 1
+                yield "fallback answer"
+                self._stream_reached_finish = True
+                self._last_finish_reason = "stop"
+
+        backup = CompletingFallback(model_id="backup-model")
+
+        patch_model_utils(
+            get_provider=lambda mid, **_kw: "openai",
+            get_api_key=lambda p: "k",
+            create_llm=lambda type, **kw: backup,
+        )
+
+        monkeypatch.setattr(
+            "docsgpt.core.model_utils.get_token_limit",
+            lambda mid, user_id=None: 100000,
+        )
+
+        error_class = (
+            StreamStalledError
+            if failure_mode == "stall"
+            else RuntimeError
+        )
+
+        primary = FakeLLM(
+            model_id="test-model",
+            backup_models=["backup-model"],
+            stream_chunks=["partial answer", "remaining answer"],
+            fail_schedule=[0, 1],
+            error_schedule=[RuntimeError, error_class],
+        )
+
+        # First invocation: fallback successfully completes.
+        assert list(primary.gen_stream(**CALL_ARGS)) == [
+            "fallback answer"
+        ]
+        assert primary._fallback_llm is backup
+        assert backup._stream_reached_finish is True
+        assert backup.stream_calls == 1
+
+        second_args = CALL_ARGS
+
+        if failure_mode == "context_limit":
+            monkeypatch.setattr(
+                "docsgpt.core.model_utils.get_token_limit",
+                lambda mid, user_id=None: 10,
+            )
+            second_args = TestFallbackPayloadSizeGate.BIG_ARGS
+
+        # Second invocation: primary fails and fallback cannot run.
+        try:
+            with pytest.raises(error_class, match="mid-stream failure"):
+                collect_stream(
+                    primary.gen_stream(**second_args),
+                    lambda chunk: chunk,
+                    finished=lambda: (
+                        primary._stream_reached_finish
+                        or backup._stream_reached_finish
+                    ),
+                )
+        finally:
+            assert primary.stream_calls == 2
+            assert backup.stream_calls == 1
+            assert primary._stream_reached_finish is False
 
 
 # Tests — fallback message reshaping (parts arrays prepared for the primary)

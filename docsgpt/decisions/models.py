@@ -2,8 +2,9 @@
 
 Identity needs no download: ``model_version()`` comes from these constants, so a feature can look up scores it
 stored earlier without loading anything. The constants are checked against each repository's ``arcd_serving.json``
-in the tests; on load, the files' own hashes win (see ``backends.onnx``). The heads and temperatures are here too,
-because the vLLM protocol applies them on this side of the wire and downloads only the tokenizer.
+in the tests; on load, the files' own hashes win (see ``backends.onnx``). The heads, the calibration map and the
+readout switches are here too, because the vLLM protocol applies them on this side of the wire and downloads only
+the tokenizer.
 """
 
 from __future__ import annotations
@@ -27,7 +28,9 @@ class ModelSpec:
         max_state_tokens: Tokens of state kept; the rest is cut.
         onnx_dtype: Weight type of the ``onnx/`` export, for the runtime label.
         min_free_mb: Memory a load needs free, the ``DECISION_MIN_FREE_MB`` default.
-        serving: The ``heads`` and ``temperature`` (without its ``fit_sets`` notes) of ``arcd_serving.json``.
+        serving: What ``arcd_serving.json`` says about reading the model (``SERVING_KEYS``): its ``heads``, its
+            ``temperature`` map (without the ``fit_sets`` notes), and, from v0.3 on, ``choice_readout``,
+            ``branch_stem`` and ``fit_states``.
     """
 
     id: str
@@ -40,8 +43,23 @@ class ModelSpec:
     min_free_mb: int
     serving: dict = field(default_factory=dict, compare=False, repr=False)
 
+    @property
+    def branched(self) -> bool:
+        """Whether a choice is read one option per pass from the ``option`` head, which also gives each option's
+        own probability of fitting (``fits``) and takes any number of options."""
+        return self.serving.get("choice_readout") == "branch"
 
-#: Label tokens of each head; both models read the same ones.
+    @property
+    def fit_states(self) -> bool:
+        """Whether the model shortens an over-long ``passage`` or ``source`` itself, keeping the rest of the state,
+        so callers send the whole text."""
+        return bool(self.serving.get("fit_states"))
+
+
+#: The parts of ``arcd_serving.json`` a client reads the model with, kept in ``ModelSpec.serving``.
+SERVING_KEYS = ("heads", "temperature", "choice_readout", "branch_stem", "fit_states")
+
+#: Label tokens of each head of v0.2 and v0.1; both read the same ones.
 _LABELS = {
     "noul": [9834, 902],
     "score:4": [15, 16, 17, 18],
@@ -59,6 +77,71 @@ def _heads(noul: float, score4: list[float], score3: list[float]) -> dict:
     }
 
 
+V03 = ModelSpec(
+    id="arc53/arc-decide-0.4b-v0.3",
+    revision="c804955b550f67aee3384da243342ec2f9972683",
+    layers=16,
+    prompt_hash="78cfb276f93a",
+    calibration="c7216a906f52",
+    max_state_tokens=2048,
+    onnx_dtype="int8",
+    min_free_mb=1200,  # peaks at 963 MiB over every call shape
+    serving={
+        "heads": {
+            "noul": {"tokens": [9834, 902], "bias": 0.016881698742508888},
+            "score:5": {"tokens": [], "bias": [
+                -0.003014399902895093, -0.015078086405992508, 0.00553746847435832, -0.014291097410023212,
+                -0.013022301718592644,
+            ]},
+            "score:4": {"tokens": [15, 16, 17, 18], "bias": [
+                -0.008916212245821953, -0.00385504518635571, -0.00011540726700332016, -0.0074994005262851715,
+            ]},
+            "score:3": {"tokens": [20, 21, 22],
+                        "bias": [0.005579916760325432, -0.006692289374768734, -0.009220541454851627]},
+            "option": {"tokens": [23, 902], "bias": -0.025333227589726448},
+        },
+        "temperature": {
+            "noul": 1.0797751623277103, "score": 1.0144684800791504, "choice": 1.4125375446227555,
+            "by_question": {
+                "frustrated": 0.3548133892335756, "asks_human": 0.7079457843841382, "relevant": 1.0694,
+                "injection": 1.0919, "answer": 2.417315480804105, "tag": 0.9623506263980889,
+                "supported": 1.0000000000000004, "needs_retrieval": 1.3373, "needs_clarification": 1.3037,
+                "goal_met": 0.5843414133735179, "missed_tool": 0.9015, "needs_tool": 1.0434,
+                "placeholders": 1.0000000000000004, "cites_sources": 1.1659144011798324,
+                "tool_needed": 1.1220184543019638, "right_tool": 1.0797751623277103,
+                "tool_succeeded": 1.0000000000000004, "result_used": 0.8912509381337459,
+                "induced_by_untrusted": 1.0391223038351698, "needs_code": 1.7113283041617817,
+                "needs_math": 1.6468978654828692, "long_output": 1.8478497974222916, "creative": 1.6468978654828692,
+                "policy": 1.1404, "standalone": 0.9064, "sources_lack": 1.1659144011798324,
+                "memory_worthy": 1.1220184543019638, "sentiment": 0.5843414133735179, "grade": 1.1127,
+                "severity": 1.1346, "reasoning_effort": 1.0797751623277103, "model_tier": 1.2115276586285892,
+                "complexity": 1.0000000000000004, "action_risk": 1.3081774742601948, "reaction": 0.825404185268019,
+                "answer_status": 0.7943282347242819, "unanswered_reason": 0.7644222742526006,
+                "request_type": 0.6812920690579616, "goal_status": 1.1206, "route": 1.0104,
+                "intent": 1.4125375446227555, "topic": 1.0797751623277103, "branch": 1.0884, "request_kind": 1.067,
+                "reply_act": 1.0833, "answer_outcome": 1.0649, "gap_reason": 1.0973, "doc_task": 1.0797751623277103,
+                "deliverable": 0.9623506263980889, "question_type": 1.0521, "task_type": 1.0718,
+                "revision_reason": 1.0391223038351698, "classify": 1.0797751623277103, "load_group:*": 1.0556,
+                "load_tool:*": 1.0246, "tag:*": 1.0468,
+            },
+            "choice_sigmoid": 0.8912509381337459,
+            "choice_buckets": {
+                "answer_outcome": {"5-8": 1.0649},
+                "branch": {"5-8": 1.0943, "2": 1.0219, "9-16": 1.0971, "3-4": 1.0689},
+                "gap_reason": {"5-8": 1.0973}, "goal_status": {"5-8": 1.1206}, "question_type": {"5-8": 1.0521},
+                "reply_act": {"9-16": 1.0833}, "request_kind": {"5-8": 1.067},
+                "route": {"5-8": 1.0337, "9-16": 0.9817}, "task_type": {"5-8": 1.0718},
+            },
+            "choice_catchall": {
+                "branch": -0.0801, "gap_reason": -0.0147, "question_type": 0.0327, "reply_act": 0.0184,
+                "request_kind": -0.0051, "route": 0.008, "task_type": 0.0223,
+            },
+        },
+        "choice_readout": "branch",
+        "branch_stem": "isolated",
+        "fit_states": True,
+    },
+)
 V02 = ModelSpec(
     id="arc53/arc-decide-0.4b-v0.2",
     revision="cb32fe9190a78aed4291fd8e8f087628dc5053df",
@@ -125,12 +208,12 @@ V01 = ModelSpec(
     },
 )
 
-REGISTRY: dict[str, ModelSpec] = {spec.id: spec for spec in (V02, V01)}
+REGISTRY: dict[str, ModelSpec] = {spec.id: spec for spec in (V03, V02, V01)}
 
 #: The model each runtime uses when ``DECISION_MODEL`` is unset. ``torch`` is ``docsgpt decide-server`` on a GPU;
 #: ``remote`` is a ``decide`` server that does not report its model (``arcd serve``); one that does is taken at its
 #: word.
-DEFAULT_FOR_RUNTIME = {"onnx": V02.id, "torch": V02.id, "vllm": V01.id, "remote": V01.id}
+DEFAULT_FOR_RUNTIME = {"onnx": V03.id, "torch": V03.id, "vllm": V03.id, "remote": V03.id}
 
 
 def lookup(model_id: str) -> Optional[ModelSpec]:

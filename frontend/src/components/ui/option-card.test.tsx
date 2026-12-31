@@ -2,6 +2,7 @@ import { renderToStaticMarkup } from 'react-dom/server';
 import { describe, expect, it } from 'vitest';
 
 import { OptionCard } from './option-card';
+import { StatusTag } from './status-mark';
 
 describe('OptionCard', () => {
   it('renders a whole-card button with icon and title', () => {
@@ -52,5 +53,27 @@ describe('OptionCard', () => {
     );
     expect(html).toContain('role="radio"');
     expect(html).toContain('aria-checked="false"');
+  });
+
+  it('draws a status under the title, before the description', () => {
+    const html = renderToStaticMarkup(
+      <OptionCard
+        icon={<svg />}
+        title="Amazon S3"
+        description="Sync documents from an S3 bucket."
+        status={<StatusTag level="warning" label="Needs reconnecting" />}
+      />,
+    );
+    const title = html.indexOf('Amazon S3');
+    const tag = html.indexOf('data-status-level="warning"');
+    const description = html.indexOf('Sync documents from an S3 bucket.');
+    expect(tag).toBeGreaterThan(title);
+    expect(description).toBeGreaterThan(tag);
+    // The tag sits in the title's column, not beside the icon.
+    const column = html.match(
+      /<span class="flex min-w-0 flex-col gap-1">(.*?)<\/span><\/span><\/button>/,
+    )?.[1];
+    expect(column).toContain('data-status-level="warning"');
+    expect(column).toContain('Needs reconnecting');
   });
 });

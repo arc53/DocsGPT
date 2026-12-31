@@ -14,7 +14,7 @@ from docsgpt.core import log_context
 from docsgpt.core.settings import settings
 from docsgpt.llm.base import BaseLLM, optional_int
 from docsgpt.llm.credential_scope import OPENAI_DEFAULT_BASE_URL, check_credential_scope
-from docsgpt.llm.deadlines import provider_event, stream_commit
+from docsgpt.llm.deadlines import call_started, provider_event, stream_commit
 from docsgpt.llm.tool_images import (
     IMAGES_KEY,
     data_url,
@@ -382,6 +382,23 @@ class OpenAILLM(BaseLLM):
         # resend the same ``file_data`` on every turn.
         self._inline_file_ids = {}
 
+    def responses_store_enabled(self) -> bool:
+        """Whether this model's Responses calls are stored and chained.
+
+        ``OPENAI_RESPONSES_STORE`` turns store mode on for every model; a
+        model whose catalog entry sets ``responses_store: false`` opts out.
+        Its requests then go out unchained: ``store`` false, no
+        ``previous_response_id``, the full input every time with reasoning
+        carried as encrypted items. Some models do not reuse the prompt cache
+        across chained requests but cache the same input sent whole.
+
+        Returns:
+            True when requests to this model may be stored and chained.
+        """
+        if not settings.OPENAI_RESPONSES_STORE:
+            return False
+        return getattr(self.capabilities, "responses_store", True) is not False
+
     def responses_chain_key(self) -> str:
         """Return a credential- and endpoint-scoped Responses chain key.
 
@@ -401,6 +418,11 @@ class OpenAILLM(BaseLLM):
                 canonical_model_id,
                 self._effective_base_url,
                 self.api_key or "",
+                # The global mode, not ``responses_store_enabled()``: the key
+                # scopes saved replay state (encrypted reasoning, tool rounds),
+                # which stays valid when a model's ``responses_store`` flips.
+                # Whether a saved response id may be chained onto is gated on
+                # the per-model value separately.
                 "store=true" if settings.OPENAI_RESPONSES_STORE else "store=false",
             )
         )
@@ -412,7 +434,7 @@ class OpenAILLM(BaseLLM):
             "version": 1,
             "chain_key": self.responses_chain_key(),
             "response_id": (
-                self._last_response_id if settings.OPENAI_RESPONSES_STORE else None
+                self._last_response_id if self.responses_store_enabled() else None
             ),
             # Without these the coverage guard in ``_build_responses_input``
             # is inert after a cross-process resume, and the trim's carry
@@ -474,7 +496,7 @@ class OpenAILLM(BaseLLM):
             self._chain_reset_hint = None
             self._chain_reset_reason = None
             return
-        if not settings.OPENAI_RESPONSES_STORE:
+        if not self.responses_store_enabled():
             reason = "disabled"
         elif wanted:
             # ``_build_responses_input`` refused to chain: the history does
@@ -1618,7 +1640,7 @@ class OpenAILLM(BaseLLM):
         round N re-sends every prior round's outputs back to the last user
         turn and the payload grows with the tool loop.
         """
-        chained = bool(previous_response_id and settings.OPENAI_RESPONSES_STORE)
+        chained = bool(previous_response_id and self.responses_store_enabled())
         if not chained:
             # The full head goes out; it becomes the chain's head only once
             # the provider records the response.
@@ -1767,7 +1789,7 @@ class OpenAILLM(BaseLLM):
             if kwargs.get("parallel_tool_calls") is not None:
                 params["parallel_tool_calls"] = bool(kwargs["parallel_tool_calls"])
 
-        store = bool(settings.OPENAI_RESPONSES_STORE) and not self.stateless
+        store = self.responses_store_enabled() and not self.stateless
         params["store"] = store
         if store and previous_response_id:
             params["previous_response_id"] = previous_response_id
@@ -1968,6 +1990,21 @@ class OpenAILLM(BaseLLM):
         for tc in tool_calls:
             self._reasoning_for_calls[tc.id] = reasoning_items
 
+    def _record_cut_off_response(self, response, tool_calls, reasoning_items):
+        """Keep the state of a response the output cap cut off; its input was accepted and stored.
+
+        One that ends in tool calls is not chained onto: what the provider
+        stored of the last call is half its arguments.
+        """
+        self._record_responses_metadata(response)
+        self._last_reasoning_items = reasoning_items
+        self._last_finish_reason = "length"
+        if tool_calls:
+            self._remember_reasoning(tool_calls, reasoning_items)
+            self._last_response_id = None
+            self._imported_response_id = None
+            self._chain_reset_hint = "previous_call_failed"
+
     def _parse_responses_output(self, response):
         """Walk a non-streaming Responses ``output`` array into
         ``(content, tool_calls, reasoning_items)``."""
@@ -2049,14 +2086,11 @@ class OpenAILLM(BaseLLM):
                     self._responses_status_error(response)
                     or "Responses API incomplete: unknown reason"
                 )
-            # Cut off by the output cap: the input was accepted and stored.
-            self._record_responses_metadata(response)
-            self._last_reasoning_items = reasoning_items
-            self._last_finish_reason = "length"
+            self._record_cut_off_response(response, tool_calls, reasoning_items)
             if tools:
                 return _RespChoice(
                     finish_reason="length",
-                    message=_RespMessage(content=content or None, tool_calls=None),
+                    message=_RespMessage(content=content or None, tool_calls=tool_calls or None),
                 )
             return content or ""
         status_error = self._responses_status_error(response)
@@ -2115,6 +2149,14 @@ class OpenAILLM(BaseLLM):
         response = self._create_with_tool_fallback(create, params, model)
 
         func_calls = {}
+
+        def called():
+            """The calls streamed so far, in output order."""
+            return [
+                _RespToolCall(id=call["call_id"], index=position, name=call["name"], arguments=call["arguments"])
+                for position, (_, call) in enumerate(sorted(func_calls.items()))
+            ]
+
         reasoning_items = []
         refusal_delta_seen = False
         # A ``response.failed`` whose ``error`` is empty: Azure sends the
@@ -2154,6 +2196,8 @@ class OpenAILLM(BaseLLM):
                             "name": getattr(item, "name", "") or "",
                             "arguments": "",
                         }
+                        if func_calls[index]["name"] in self._announced_tools:
+                            yield call_started(func_calls[index]["name"], len(func_calls) - 1)
                 elif etype == "response.function_call_arguments.delta":
                     index = getattr(event, "output_index", None)
                     if index in func_calls:
@@ -2181,15 +2225,7 @@ class OpenAILLM(BaseLLM):
                     status_error = self._responses_status_error(completed_response)
                     if status_error:
                         raise RuntimeError(status_error)
-                    tool_calls = [
-                        _RespToolCall(
-                            id=func_calls[index]["call_id"],
-                            index=position,
-                            name=func_calls[index]["name"],
-                            arguments=func_calls[index]["arguments"],
-                        )
-                        for position, index in enumerate(sorted(func_calls))
-                    ]
+                    tool_calls = called()
                     # An abandoned stream must not overwrite the chain state
                     # the fallback or next call relies on.
                     with stream_commit():
@@ -2209,13 +2245,12 @@ class OpenAILLM(BaseLLM):
                     details = getattr(incomplete_response, "incomplete_details", None)
                     reason = getattr(details, "reason", None)
                     if reason == "max_output_tokens":
+                        tool_calls = called()
                         with stream_commit():
-                            self._record_responses_metadata(incomplete_response)
-                            self._last_reasoning_items = reasoning_items
-                            self._last_finish_reason = "length"
+                            self._record_cut_off_response(incomplete_response, tool_calls, reasoning_items)
                         yield _RespChoice(
                             finish_reason="length",
-                            delta=_RespDelta(tool_calls=None),
+                            delta=_RespDelta(tool_calls=tool_calls or None),
                         )
                         return
                     status_error = self._responses_status_error(incomplete_response)

@@ -64,7 +64,7 @@ describe('gallery matrices follow the cva config', () => {
     expect(buttonVariantNames).toEqual(
       expect.arrayContaining(['default', 'link', 'sidebar-item', 'combobox']),
     );
-    expect(MATRIX_SIZES).toEqual(['xs', 'sm', 'default', 'lg', 'field']);
+    expect(MATRIX_SIZES).toEqual(['sm', 'default', 'lg', 'field']);
   });
 
   it('the Place matrix has one row per place, and every button in it names its place', async () => {

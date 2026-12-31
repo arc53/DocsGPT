@@ -1,8 +1,10 @@
+import { StatusTag } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
 import { ArrowRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
 
-import { Badge } from '@/components/ui/badge';
+import CalendarStatus from './CalendarStatus';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import {
@@ -48,11 +50,7 @@ export default function SyncPanel({ event, onClose }: SyncPanelProps) {
       <PanelHeader
         title={eventTitle(event, t)}
         description={`${t('activity.kind.ingest')} · ${formatDateTime(event.at)}`}
-        actions={
-          <Badge variant="default">
-            {t('activity.calendar.state.planned')}
-          </Badge>
-        }
+        actions={<CalendarStatus event={event} />}
       />
       <PanelBody>
         <DescriptionList size="sm">
@@ -76,19 +74,17 @@ export default function SyncPanel({ event, onClose }: SyncPanelProps) {
                 <ListRow
                   key={source.id}
                   title={source.name}
-                  trailing={
+                  wrap
+                  description={
                     source.blocked ? (
-                      <span className="flex items-center gap-2">
-                        <span className="text-warning text-xs font-medium">
-                          {t('activity.calendar.needsReconnecting')}
-                        </span>
-                        <Button
-                          size="sm"
-                          variant="outline"
-                          shape="pill"
-                          asChild
-                        >
+                      <span className="flex min-w-0 flex-wrap items-center gap-2">
+                        <StatusTag
+                          level="warning"
+                          label={t('activity.calendar.needsReconnecting')}
+                        />
+                        <Button place="row" variant="outline" asChild>
                           <Link to={CONNECTORS_PATH}>
+                            <ACTIONS.reconnect.icon />
                             {t('activity.now.reconnectAction')}
                           </Link>
                         </Button>
@@ -110,8 +106,8 @@ export default function SyncPanel({ event, onClose }: SyncPanelProps) {
           </Card>
         </section>
       </PanelBody>
-      <PanelFooter>
-        <Button shape="pill" asChild>
+      <PanelFooter className="justify-start">
+        <Button variant="link" size="inline" asChild>
           <Link to={KNOWLEDGE_PATH}>
             {t('activity.calendar.openKnowledge')}
             <ArrowRight aria-hidden />

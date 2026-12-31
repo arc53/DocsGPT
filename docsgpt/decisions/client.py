@@ -322,6 +322,22 @@ class DecisionClient:
                          mode=self.mode, prompt_hash=spec.prompt_hash, calibration=calibration,
                          version=version(spec, calibration))
 
+    def model_known(self) -> bool:
+        """Whether ``model_info`` names the model calls go to, rather than the one assumed until a server says.
+
+        Always here (the selected model is the one that loads) and with vLLM (the prompt is built on this side for
+        the selected model, and another one is refused); for a ``decide`` server, and the API process seen from a
+        worker, once a probe has answered.
+        """
+        from docsgpt.core.settings import settings
+
+        if self.mode != "api" and not _in_worker():
+            return True
+        if self.mode == "api" and settings.DECISION_PROTOCOL == "vllm":
+            return True
+        backend = self._get(create=False)
+        return backend is not None and backend.probed
+
     def model_version(self) -> Optional[str]:
         """``<repo>/p<prompt_hash>/c<calibration>``, available without loading; ``None`` when off."""
         info = self.model_info()

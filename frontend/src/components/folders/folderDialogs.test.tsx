@@ -591,6 +591,17 @@ describe('useFolderMenu', () => {
 });
 
 describe('NewFolderButton', () => {
+  it('keeps the frame, name and depth limit when compact', async () => {
+    await mount(
+      <NewFolderButton compact atDepthLimit onClick={() => undefined} />,
+    );
+    const control = container.querySelector(
+      'button[aria-label="folders.newFolder"]',
+    ) as HTMLButtonElement;
+    expect(control?.disabled).toBe(true);
+    expect(control.dataset.variant).toBe('outline');
+    expect(control.querySelector('.lucide-folder-plus')).toBeTruthy();
+  });
   it('shows in Personal and for an Editor in a team', async () => {
     await mount(<NewFolderButton onClick={() => undefined} />);
     expect(button('folders.newFolder')).toBeDefined();

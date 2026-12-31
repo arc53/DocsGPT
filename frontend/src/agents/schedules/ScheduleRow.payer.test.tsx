@@ -116,7 +116,9 @@ describe('ScheduleRow payer', () => {
       (button) => button.textContent === label,
     );
   const statusBadge = () =>
-    container.querySelector<HTMLElement>('[data-slot="badge"][data-status]')!;
+    container.querySelector<HTMLElement>(
+      '[data-slot="badge"][data-status-level]',
+    )!;
 
   it('names who pays on the meta line, with a wallet', async () => {
     await render(base);
@@ -179,14 +181,16 @@ describe('ScheduleRow payer', () => {
         },
         { teamName: 'Operations' },
       );
-      expect(statusBadge().dataset.status).toBe('paused');
+      expect(statusBadge().textContent).toContain(
+        'agents.schedules.status.paused',
+      );
       expect(statusBadge().dataset.variant).toBe('warning');
       expect(text()).toContain(sentence);
       const reasonLine = container.querySelector<HTMLElement>(
         '[data-pause-reason]',
       )!;
       expect(reasonLine.dataset.pauseReason).toBe(reason);
-      expect(reasonLine.className).toContain('text-warning');
+      expect(reasonLine.className).toContain('text-muted-foreground');
       // Its next run would be skipped, so it isn't promised.
       expect(text()).not.toContain('agents.schedules.meta.nextRun');
     },
@@ -216,20 +220,17 @@ describe('ScheduleRow payer', () => {
     expect(text()).toContain('payer.common.pause.outOfAllowanceYou(date=');
   });
 
-  it('makes Take over the button while paused for its payer', async () => {
+  it('keeps Take over in the menu instead of offering a skipped run', async () => {
     const schedule: Schedule = {
       ...base,
       paused_for: { reason: 'payer_left' },
       can_take_over: true,
     };
     await render(schedule);
-    const takeOver = actionButton(TAKE_OVER)!;
+    const takeOver = menuItem(TAKE_OVER)!;
     expect(takeOver).toBeDefined();
-    expect(takeOver.dataset.variant).toBe('outline');
-    expect(takeOver.querySelector('svg.lucide-wallet')).not.toBeNull();
-    // A run now would be skipped too.
+    expect(actionButton(TAKE_OVER)).toBeUndefined();
     expect(actionButton('agents.schedules.runNow')).toBeUndefined();
-    expect(menuItem(TAKE_OVER)).toBeUndefined();
     await act(async () => takeOver.click());
     expect(handlers.onTakeOver).toHaveBeenCalledWith(schedule);
   });
@@ -265,7 +266,7 @@ describe('ScheduleRow payer', () => {
 
   it('keeps Take over in the menu of a schedule someone paused', async () => {
     await render({ ...base, status: 'paused', can_take_over: true });
-    expect(actionButton('agents.schedules.resume')).toBeDefined();
+    expect(menuItem('agents.schedules.resume')).toBeDefined();
     expect(menuItem(TAKE_OVER)).toBeDefined();
   });
 
@@ -295,6 +296,10 @@ describe('ScheduleRow payer', () => {
     // The server reports a payer pause only on an active schedule.
     await render({ ...base, status: 'paused' });
     expect(container.querySelector('[data-pause-reason]')).toBeNull();
-    expect(actionButton('agents.schedules.resume')).toBeDefined();
+    await act(async () => menuItem('agents.schedules.resume')!.click());
+    expect(handlers.onSetPaused).toHaveBeenCalledWith(
+      expect.objectContaining({ id: base.id }),
+      false,
+    );
   });
 });

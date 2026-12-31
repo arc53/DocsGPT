@@ -1,3 +1,9 @@
+import { connectionStatus } from '@/connectors/connectionStatus';
+import { sourceStatusLine } from '@/settings/sourceStatus';
+import { sourceWarning } from '@/settings/sourceStatus';
+import { worstStatus } from '@/components/ui/status-level';
+import { StatusTag } from '@/components/ui/status-mark';
+import type { StatusTagProps } from './ui/status-mark';
 import type { TFunction } from 'i18next';
 import { BookOpen, Cloud, FileText, Globe, Network } from 'lucide-react';
 
@@ -7,7 +13,6 @@ import type { Connection } from '../connectors/types';
 import type { Doc } from '../models/misc';
 import {
   connectionOf,
-  IngestBadge,
   ingestState,
   sourceDetailLine,
 } from '../settings/sourceDetails';
@@ -21,7 +26,6 @@ import {
 import type { FolderTree } from './folders/folderTree';
 import type { MultiSelectPopoverItem } from './MultiSelectPopover';
 import type { HolderFolder } from './pickerScope';
-import { Badge } from './ui/badge';
 import { cn } from '@/lib/utils';
 
 export type SourceGroupLabels = { own: string; team: string };
@@ -154,31 +158,39 @@ export function toSourcePickerItem(
         : labels.own,
   };
   const ingest = ingestState(doc);
-  const badges = [];
-  if (connectionNeedsSignIn(connection))
-    badges.push(
-      <Badge key="reconnect" variant="warning">
-        {t('settings.connectors.status.reconnect')}
-      </Badge>,
-    );
-  if (ingest) badges.push(<IngestBadge key="ingest" status={ingest} />);
-  if (badges.length === 0) return { ...item, description: line };
+  const states: StatusTagProps[] = [];
+  if (ingest)
+    states.push({
+      level: ingest === 'failed' ? 'danger' : 'progress',
+      label: t(
+        ingest === 'failed'
+          ? 'settings.sources.ingestFailed'
+          : 'settings.sources.ingestProcessing',
+      ),
+    });
+  if (
+    connection &&
+    (connectionNeedsSignIn(connection) || connection.status === 'paused')
+  )
+    states.push(connectionStatus(t, connection.status));
+  const status = sourceStatusLine(t, doc);
+  if (status) states.push(sourceWarning(t, status));
+  const level = worstStatus(states.map((s) => s.level));
+  const first = states.find((s) => s.level === level);
   return {
     ...item,
-    keywords: line ? [line] : undefined,
-    descriptionNode: (
-      <div className="flex flex-col items-start gap-0.5">
-        <span className="mt-0.5 flex flex-wrap gap-1">{badges}</span>
-        {line ? (
-          <p
-            className="text-muted-foreground w-full truncate text-xs"
-            title={line}
-          >
-            {line}
-          </p>
-        ) : null}
-      </div>
-    ),
+    description: line,
+    status: first ? (
+      <StatusTag
+        {...first}
+        focusable={false}
+        hint={
+          states.length > 1
+            ? states.map((s) => s.hint ?? s.label).join(' · ')
+            : first.hint
+        }
+      />
+    ) : undefined,
   };
 }
 

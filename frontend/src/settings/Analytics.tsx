@@ -109,8 +109,6 @@ export default function Analytics({
   // Re-read on every theme change; Chart.js can't read CSS variables.
   const palette = useChartPalette();
   const primaryColor = palette.primary;
-  const seriesColor = (index: number) =>
-    palette.series[index % palette.series.length];
 
   // Monotonic request ids, one per chart: a response only lands if no
   // newer request for that chart was issued meanwhile, so an
@@ -315,7 +313,7 @@ export default function Analytics({
     },
   ];
 
-  // Grouped series have no meaning of their own, so past five they fold into
+  // Grouped series have no meaning of their own, so past eight they fold into
   // "Other" instead of repeating a colour (DESIGN.md, chart colours).
   const tokenSeriesEntries = foldSeries(Object.entries(tokenSeries || {}));
   const tokenLabels = Object.keys(
@@ -331,7 +329,8 @@ export default function Analytics({
           ? t('settings.analytics.otherSeries')
           : key,
     data: Object.values(series),
-    backgroundColor: seriesColor(index),
+    backgroundColor:
+      key === OTHER_SERIES_KEY ? palette.other : palette.series[index],
   }));
 
   // A panel's loading, error and Retry, from its chart's fetch.
@@ -368,7 +367,7 @@ export default function Analytics({
           {...chartState('messages', loadingMessages, () =>
             fetchMessagesData(agentId, timeFilter),
           )}
-          chart={(legendId) => (
+          chart={
             <AnalyticsChart
               data={{
                 labels: Object.keys(messagesData || {}).map((item) =>
@@ -382,13 +381,9 @@ export default function Analytics({
                   },
                 ],
               }}
-              legendID={legendId}
-              maxTicksLimitInX={8}
-              gridColor={palette.border}
-              tickColor={palette.mutedForeground}
               isStacked={false}
             />
-          )}
+          }
         />
 
         <ChartPanel
@@ -438,19 +433,16 @@ export default function Analytics({
               includeSideChannel,
             ),
           )}
-          chart={(legendId) => (
+          chart={
             <AnalyticsChart
               data={{
                 labels: tokenLabels,
                 datasets: tokenDatasets,
               }}
-              legendID={legendId}
-              maxTicksLimitInX={8}
-              gridColor={palette.border}
-              tickColor={palette.mutedForeground}
               isStacked={true}
+              grouped={tokenGroupBy !== 'none'}
             />
-          )}
+          }
         />
       </div>
 
@@ -462,7 +454,7 @@ export default function Analytics({
           {...chartState('schedules', loadingSchedules, () =>
             fetchScheduleData(agentId, timeFilter),
           )}
-          chart={(legendId) => (
+          chart={
             <AnalyticsChart
               data={{
                 labels: Object.keys(scheduleData || {}).map((item) =>
@@ -492,13 +484,9 @@ export default function Analytics({
                   },
                 ],
               }}
-              legendID={legendId}
-              maxTicksLimitInX={8}
-              gridColor={palette.border}
-              tickColor={palette.mutedForeground}
               isStacked={true}
             />
-          )}
+          }
         />
 
         <ChartPanel
@@ -507,7 +495,7 @@ export default function Analytics({
           {...chartState('tools', loadingTools, () =>
             fetchToolsData(agentId, timeFilter),
           )}
-          chart={(legendId) => (
+          chart={
             <AnalyticsChart
               data={{
                 labels: (toolsData || []).map((tool) => tool.tool_name),
@@ -526,13 +514,10 @@ export default function Analytics({
                   },
                 ],
               }}
-              legendID={legendId}
-              maxTicksLimitInX={8}
-              gridColor={palette.border}
-              tickColor={palette.mutedForeground}
               isStacked={true}
+              turnLabels
             />
-          )}
+          }
         />
       </div>
 
@@ -543,7 +528,7 @@ export default function Analytics({
           {...chartState('feedback', loadingFeedback, () =>
             fetchFeedbackData(agentId, timeFilter),
           )}
-          chart={(legendId) => (
+          chart={
             <AnalyticsChart
               data={{
                 labels: Object.keys(feedbackData || {}).map((item) =>
@@ -566,13 +551,9 @@ export default function Analytics({
                   },
                 ],
               }}
-              legendID={legendId}
-              maxTicksLimitInX={8}
-              gridColor={palette.border}
-              tickColor={palette.mutedForeground}
               isStacked={false}
             />
-          )}
+          }
         />
       </div>
     </div>

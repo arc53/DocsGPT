@@ -1,4 +1,4 @@
-import { TriangleAlert, CircleCheck } from 'lucide-react';
+import { StatusGlyph } from '@/components/ui/status-mark';
 import { useMemo, useRef, useState } from 'react';
 import { type FileRejection } from 'react-dropzone';
 import { useTranslation } from 'react-i18next';
@@ -22,6 +22,12 @@ import {
 } from '../components/ui/select';
 import { agentEditPath } from '../agents/paths';
 import {
+  fileLimitMessage,
+  fileLimitRefusal,
+  type OverlongPath,
+  pathLimitMessage,
+} from '../agents/workflow/limits';
+import {
   folderPath,
   folderShowsOn,
   formatFolderPath,
@@ -35,7 +41,19 @@ import {
 import { CUSTOM_MODEL_ERROR_KEYS } from '../models/customModelErrors';
 import { ActiveState } from '../models/misc';
 import type { ImportModelRefusal } from '../models/types';
-import { selectSourceDocs, selectToken } from '../preferences/preferenceSlice';
+import {
+  selectSourceDocs,
+  selectToken,
+  selectWorkflowLimits,
+} from '../preferences/preferenceSlice';
+import {
+  ImportChanges,
+  WorkflowModelDecisions,
+  type ImportReview,
+  type ModelChoice,
+  type ModelDecision,
+  type ReplacementModel,
+} from './ImportAgentDecisions';
 
 /** A plan entry for a whole knowledge folder rather than one source. */
 const isFolderEntry = (source: { type: string }) => source.type === 'folder';
@@ -49,11 +67,14 @@ const mapped = (
   key: string,
   value: string,
 ): Record<string, string> => {
-  const next = { ...map };
+  const next = { ...map, [key]: value };
   if (value === UNATTACHED) delete next[key];
-  else next[key] = value;
   return next;
 };
+
+// Names and keys in an uploaded file are arbitrary, including "constructor" and "__proto__".
+const mappedValue = (map: Record<string, string>, key: string) =>
+  Object.hasOwn(map, key) ? map[key] : '';
 
 // Names come from the file and the account: React escapes them already, so
 // i18next must not turn `&` or quotes into entities.
@@ -69,14 +90,19 @@ type PlanSource = {
   /** `folder` for a whole knowledge folder, matched to the importer's own. */
   type: string;
   status: 'matched' | 'missing';
+  reason?: 'ambiguous';
+  warning?: string;
   target_id: string | null;
-  /** Folder entries: the entry's key in the file (`folder-N` by default). */
+  /** Distinguishes folders and sources sharing one display name. */
   key?: string;
   /** Folder entries: the names down to it, when the file carries them. */
   path?: string[] | null;
   /** Folder entries: `path` joined with `/`. */
   path_key?: string | null;
 };
+
+const sourceLabel = ({ name, key }: PlanSource) =>
+  key && key !== name ? [name, key].join(' · ') : name;
 
 type PlanTool = {
   key: string;
@@ -89,11 +115,13 @@ type PlanTool = {
 };
 
 type PlanModel = {
+  key?: string;
   id?: string;
   display_name?: string;
+  hosted_docsgpt?: boolean;
   status: 'matched' | 'unavailable' | 'reuse' | 'create';
   requires_secrets?: string[];
-  /** Why a team import leaves a custom model off. */
+  /** Why the destination cannot import this custom model. */
   reason?: ImportModelRefusal;
 };
 
@@ -102,7 +130,13 @@ type ImportPlan = {
     action: 'create' | 'update';
     agent_id: string | null;
     matched_by: string | null;
+    status?: string | null;
   };
+  workspace?: { kind: string; team_id?: string | null };
+  review?: ImportReview;
+  approvers_omitted?: boolean;
+  model_choices?: ModelChoice[];
+  replacement_models?: ReplacementModel[];
   sources: PlanSource[];
   tools: PlanTool[];
   prompt: { status: string; name?: string };
@@ -112,19 +146,23 @@ type ImportPlan = {
   workflow?: {
     nodes: number;
     edges: number;
+    file_node_limit?: number;
     action: 'create' | 'update' | 'delete';
+    overlong_path?: OverlongPath & { limit: number };
   } | null;
 };
 
 /** What the importer chose for the plan's gaps, sent as the resolution. */
 type Resolutions = {
-  /** A missing source mapped by name to one of the importer's. */
+  /** A source mapped by its plan key, or its name when there is no key. */
   sources: Record<string, string>;
   /** A missing folder mapped by its ref to a folder of the workspace. */
   folders: Record<string, string>;
   toolSecrets: Record<string, Record<string, string>>;
-  /** A custom model's key, by its display name. */
+  /** API keys are sent only on import, never on a fresh review. */
   modelKeys: Record<string, string>;
+  /** A missing step id identifies the run default, so every string remains a valid step id. */
+  workflowModels: Map<string | undefined, ModelDecision>;
 };
 
 /** One picked file: its YAML, the server's plan of exactly that YAML, and the mappings made on that plan. */
@@ -133,13 +171,23 @@ type ImportSession = {
   fileName: string;
   plan: ImportPlan | null;
   resolutions: Resolutions;
+  confirmed: boolean;
+  mappingsChanged: boolean;
 };
 
 const EMPTY_SESSION: ImportSession = {
   yaml: '',
   fileName: '',
   plan: null,
-  resolutions: { sources: {}, folders: {}, toolSecrets: {}, modelKeys: {} },
+  resolutions: {
+    sources: {},
+    folders: {},
+    toolSecrets: {},
+    modelKeys: {},
+    workflowModels: new Map(),
+  },
+  confirmed: false,
+  mappingsChanged: false,
 };
 
 interface ImportAgentModalProps {
@@ -152,20 +200,57 @@ export default function ImportAgentModal({
   setModalState,
 }: ImportAgentModalProps) {
   const { t } = useTranslation();
+  const modelLabel = (model: PlanModel) => {
+    // The file's key distinguishes custom models with the same display name.
+    const name = [model.display_name, model.key].filter(Boolean).join(' · ');
+    return model.hosted_docsgpt
+      ? t('conversation.models.hostedAlias', { name, ...noEscape })
+      : name;
+  };
   const token = useSelector(selectToken);
+  const limits = useSelector(selectWorkflowLimits);
   const sourceDocs = useSelector(selectSourceDocs);
   const navigate = useNavigate();
 
   // One pick of a file and everything read from it: a new pick replaces the
   // whole session, so a plan or a mapping never outlives the file it is for.
   const [session, setSession] = useState<ImportSession>(EMPTY_SESSION);
-  const { yaml: yamlText, fileName, plan, resolutions } = session;
+  const { yaml: yamlText, fileName, resolutions } = session;
+  // The dry run parses YAML without writing. A deletion reports the old
+  // graph's size, and only a runnable update has to pass the visit check.
+  const workflow = session.plan?.workflow;
+  const fileLimit = workflow?.file_node_limit ?? limits.fileNodes;
+  const path = workflow?.overlong_path;
+  const limitError =
+    workflow && workflow.action !== 'delete'
+      ? (fileLimitMessage(t, workflow.nodes, fileLimit) ??
+        (path ? pathLimitMessage(t, path, path.limit) : null))
+      : null;
+  const plan = limitError ? null : session.plan;
   const {
     sources: sourceMap,
     folders: folderMap,
     toolSecrets,
     modelKeys,
+    workflowModels,
   } = resolutions;
+  const review = plan?.review;
+  const changes =
+    review &&
+    (review.slug_collision ||
+      review.deletes_workflow ||
+      review.removals.length > 0)
+      ? review
+      : null;
+  const suppliedKeys = new Set(
+    Object.keys(modelKeys).filter((key) => modelKeys[key].trim()),
+  );
+  const missingDecision = plan?.model_choices?.some(
+    ({ step_id, create_model }) =>
+      !workflowModels.has(step_id) &&
+      !(create_model && suppliedKeys.has(create_model)),
+  );
+  const blocked = Boolean(missingDecision || (changes && !session.confirmed));
   // Bumped on every pick and reset: a file read or a review that answers
   // after the pick changed belongs to a file no longer picked, and is dropped.
   const pickId = useRef(0);
@@ -178,13 +263,46 @@ export default function ImportAgentModal({
     key: K,
     update: (prev: Resolutions[K]) => Resolutions[K],
   ) =>
-    setSession((prev) => ({
-      ...prev,
-      resolutions: {
-        ...prev.resolutions,
-        [key]: update(prev.resolutions[key]),
-      },
-    }));
+    setSession((prev) => {
+      // A different mapping can resolve an old loss or introduce a new one.
+      const remap =
+        (key === 'sources' || key === 'folders') &&
+        prev.plan?.review &&
+        prev.plan.target.action === 'update';
+      return {
+        ...prev,
+        ...(remap ? { mappingsChanged: true, confirmed: false } : {}),
+        resolutions: {
+          ...prev.resolutions,
+          [key]: update(prev.resolutions[key]),
+        },
+      };
+    });
+
+  // New mappings can only bind a source owned by the destination workspace.
+  // Show enough context to tell same-named choices apart, even in the same folder.
+  const sourceOptions = useMemo(() => {
+    const docs = (sourceDocs ?? []).filter((doc) => doc.ownership !== 'team');
+    const counts = new Map<string, number>();
+    for (const { name } of docs) counts.set(name, (counts.get(name) ?? 0) + 1);
+    return docs.flatMap(({ id, name, folder_path }) => {
+      if (!id) return [];
+      const label =
+        counts.get(name) === 1
+          ? name
+          : [name, folder_path?.map((folder) => folder.name).join(' › '), id]
+              .filter(Boolean)
+              .join(' · ');
+      return [{ id, label }];
+    });
+  }, [sourceDocs]);
+
+  // Explain ambiguity beside the picker in the user's language. The plan's
+  // original warning would linger even after a source has been chosen.
+  const inlineWarnings = new Set(
+    plan?.sources.filter((s) => s.reason === 'ambiguous').map((s) => s.warning),
+  );
+  const planWarnings = plan?.warnings?.filter((w) => !inlineWarnings.has(w));
 
   // A missing folder mapped by hand to a folder of the workspace's tree,
   // keyed the way the server reads `resolution.folders` (its key, else its
@@ -260,6 +378,12 @@ export default function ImportAgentModal({
     if (acceptedFiles[0]) processFile(acceptedFiles[0]);
   };
 
+  const restartReview = (message: string) => {
+    newPick({ ...EMPTY_SESSION, yaml: yamlText, fileName });
+    setError(message);
+    setImporting(false);
+  };
+
   const handleAnalyze = async () => {
     if (!yamlText) return;
     const pick = pickId.current;
@@ -267,17 +391,38 @@ export default function ImportAgentModal({
     setLoading(true);
     setError(null);
     try {
-      const response = await userService.planImportAgent(analysed, token);
+      const response = await userService.planImportAgent(
+        analysed,
+        token,
+        session.mappingsChanged
+          ? { sources: sourceMap, folders: folderMap }
+          : undefined,
+      );
       const data = await response.json();
       if (pick !== pickId.current) return;
       if (!response.ok || !data.success) {
-        setError(data.message || t('modals.importAgent.readError'));
+        setError(
+          fileLimitRefusal(t, data) ||
+            data.message ||
+            t('modals.importAgent.readError'),
+        );
         return;
       }
-      // The plan joins the session only while it still holds the file read.
+      const next = data.plan as ImportPlan;
+      if (
+        plan &&
+        (plan.target.agent_id !== next.target.agent_id ||
+          plan.workspace?.team_id !== next.workspace?.team_id)
+      ) {
+        restartReview(t('modals.importAgent.reviewChanged'));
+        return;
+      }
+      // An answer about a prior file or mapping cannot authorize this one.
       setSession((prev) =>
-        prev.yaml === analysed
-          ? { ...prev, plan: data.plan as ImportPlan }
+        prev.yaml === analysed &&
+        prev.resolutions.sources === sourceMap &&
+        prev.resolutions.folders === folderMap
+          ? { ...prev, plan: next, confirmed: false, mappingsChanged: false }
           : prev,
       );
     } catch {
@@ -292,26 +437,31 @@ export default function ImportAgentModal({
     const ref = folderRefs.get(s) ?? null;
     // Two folders of one name read apart by their path.
     const name = s.path?.length ? s.path.join(' › ') : s.name;
-    return s.status === 'matched' ? (
+    return s.status === 'matched' && !(ref && mappedValue(folderMap, ref)) ? (
       <p
         key={`folder:${ref ?? index}`}
         className="flex items-center gap-2 text-sm"
       >
-        <CircleCheck className="text-success size-4" aria-hidden="true" />
+        <StatusGlyph level="success" label={t('modals.importAgent.matched')} />
         {t('modals.importAgent.folderMatched', { name, ...noEscape })}
       </p>
     ) : (
       <div key={`folder:${ref ?? index}`} className="flex flex-col gap-1">
-        <p className="flex items-center gap-2 text-sm">
-          <TriangleAlert className="text-warning size-4" aria-hidden="true" />
-          {t('modals.importAgent.folderMissing', { name, ...noEscape })}
-        </p>
+        {s.status === 'missing' && (
+          <p className="flex items-center gap-2 text-sm">
+            <StatusGlyph
+              level="warning"
+              label={t('modals.importAgent.missing')}
+            />
+            {t('modals.importAgent.folderMissing', { name, ...noEscape })}
+          </p>
+        )}
         {ref && folderOptions.length > 0 && (
           <FormField
             label={t('modals.importAgent.folderFor', { name, ...noEscape })}
           >
             <Select
-              value={folderMap[ref] || ''}
+              value={mappedValue(folderMap, ref)}
               onValueChange={(value) =>
                 setResolution('folders', (prev) => mapped(prev, ref, value))
               }
@@ -342,6 +492,8 @@ export default function ImportAgentModal({
   // An import over an agent that reaches outside its team is refused as
   // its save would be: said in the app's words, not the server's English.
   const importRefusal = (data: Record<string, unknown>): string => {
+    const limitError = fileLimitRefusal(t, data);
+    if (limitError) return limitError;
     const code = connectionErrorCode(data) ?? data.code;
     if (code === 'team_connection_outside')
       return connectionErrorMessage(t, data);
@@ -356,7 +508,8 @@ export default function ImportAgentModal({
   const handleImport = async () => {
     // The plan and the YAML come from one session, so the file sent is the
     // file the plan on screen was read from.
-    if (!plan || !yamlText) return;
+    if (!plan || !yamlText || blocked || session.mappingsChanged) return;
+    const pick = pickId.current;
     setImporting(true);
     setError(null);
 
@@ -365,17 +518,29 @@ export default function ImportAgentModal({
       folders: Record<string, string>;
       tools: Record<string, { secrets: Record<string, string> }>;
       models: Record<string, { api_key: string }>;
-    } = { sources: {}, folders: {}, tools: {}, models: {} };
-
-    plan.sources.forEach((s) => {
-      if (s.status !== 'missing') return;
-      if (isFolderEntry(s)) {
-        const ref = folderRefs.get(s);
-        if (ref && folderMap[ref]) resolution.folders[ref] = folderMap[ref];
-      } else if (sourceMap[s.name]) {
-        resolution.sources[s.name] = sourceMap[s.name];
+      workflow_default?: ModelDecision;
+      workflow_models?: Record<string, ModelDecision>;
+      review_token?: string;
+      confirm_removals?: string;
+    } = {
+      sources: sourceMap,
+      folders: folderMap,
+      tools: {},
+      models: {},
+    };
+    if (review) resolution.review_token = review.token;
+    if (changes && session.confirmed)
+      resolution.confirm_removals = changes.token;
+    if (plan.model_choices?.length) {
+      const steps: [string, ModelDecision][] = [];
+      for (const { step_id } of plan.model_choices) {
+        const decision = workflowModels.get(step_id);
+        if (!decision) continue;
+        if (step_id === undefined) resolution.workflow_default = decision;
+        else steps.push([step_id, decision]);
       }
-    });
+      resolution.workflow_models = Object.fromEntries(steps);
+    }
     plan.tools.forEach((tool) => {
       if (tool.status === 'create') {
         const secrets = toolSecrets[tool.key] || {};
@@ -384,17 +549,21 @@ export default function ImportAgentModal({
         }
       }
     });
-    plan.models.forEach((model) => {
-      if (
-        model.status === 'create' &&
-        model.display_name &&
-        modelKeys[model.display_name]
-      ) {
-        resolution.models[model.display_name] = {
-          api_key: modelKeys[model.display_name],
-        };
-      }
-    });
+    resolution.models = Object.fromEntries(
+      plan.models.flatMap((model) => {
+        const key = model.key || model.display_name;
+        if (model.status !== 'create' || !key || !suppliedKeys.has(key))
+          return [];
+        // Keep a key while the run default or any step still needs it.
+        const uses = plan.model_choices?.filter((c) => c.create_model === key);
+        if (
+          uses?.length &&
+          uses.every(({ step_id }) => workflowModels.has(step_id))
+        )
+          return [];
+        return [[key, { api_key: modelKeys[key] }]];
+      }),
+    );
 
     try {
       const response = await userService.importAgent(
@@ -402,7 +571,19 @@ export default function ImportAgentModal({
         token,
       );
       const data = await response.json();
+      if (pick !== pickId.current) return;
       if (!response.ok || !data.success) {
+        if (
+          data.error === 'import_review_stale' ||
+          data.error === 'import_confirmation_required'
+        ) {
+          restartReview(t('modals.importAgent.reviewChanged'));
+          return;
+        }
+        if (data.error === 'import_model_resolution_required') {
+          restartReview(t('modals.importAgent.modelReviewRequired'));
+          return;
+        }
         setError(importRefusal(data));
         return;
       }
@@ -422,9 +603,10 @@ export default function ImportAgentModal({
       handleClose();
       navigate(editPath);
     } catch {
-      setError(t('modals.importAgent.importError'));
+      if (pick === pickId.current)
+        setError(t('modals.importAgent.importError'));
     } finally {
-      setImporting(false);
+      if (pick === pickId.current) setImporting(false);
     }
   };
 
@@ -439,14 +621,13 @@ export default function ImportAgentModal({
     if (warnings) {
       return (
         <Button
+          place="footer"
           type="button"
           onClick={() => {
             const path = goToEditPath;
             handleClose();
             if (path) navigate(path);
           }}
-          size="lg"
-          shape="pill"
         >
           {t('modals.importAgent.continueToAgent')}
         </Button>
@@ -456,7 +637,7 @@ export default function ImportAgentModal({
       <ModalActions
         cancelLabel={t('modals.importAgent.cancel')}
         onCancel={handleClose}
-        {...(!plan
+        {...(!plan || session.mappingsChanged
           ? {
               submitLabel: t('modals.importAgent.review'),
               onSubmit: handleAnalyze,
@@ -467,6 +648,8 @@ export default function ImportAgentModal({
               submitLabel: t('modals.importAgent.import'),
               onSubmit: handleImport,
               pending: importing,
+              disabled: blocked,
+              destructive: Boolean(changes),
             })}
       />
     );
@@ -474,6 +657,7 @@ export default function ImportAgentModal({
 
   return (
     <Modal
+      longForm={Boolean(plan && !warnings)}
       open={modalState === 'ACTIVE'}
       onOpenChange={(o) => !o && handleClose()}
       title={t('modals.importAgent.title')}
@@ -499,7 +683,8 @@ export default function ImportAgentModal({
         ) : !plan ? (
           <div className="flex flex-col gap-4">
             <p className="text-muted-foreground text-sm">
-              {t('modals.importAgent.description')}
+              {t('modals.importAgent.description')}{' '}
+              {t('agents.workflow.limits.fileMax', { limit: fileLimit })}
             </p>
             <Dropzone
               onDrop={handleDrop}
@@ -507,7 +692,7 @@ export default function ImportAgentModal({
               // extension check stays as a backstop for odd MIME reports.
               accept={YAML_ACCEPT}
               title={fileName || t('modals.importAgent.dropzoneText')}
-              error={error}
+              error={error ?? limitError}
             />
           </div>
         ) : (
@@ -519,8 +704,37 @@ export default function ImportAgentModal({
                       matchedBy: plan.target.matched_by,
                     })
                   : t('modals.importAgent.willCreate')}
+                {plan.target.status === 'published' && (
+                  <p>{t('modals.importAgent.liveUpdate')}</p>
+                )}
               </AlertDescription>
             </Alert>
+
+            {plan.approvers_omitted && (
+              <Alert variant="warning">
+                <AlertDescription>
+                  {t('modals.importAgent.approversOmitted')}
+                </AlertDescription>
+              </Alert>
+            )}
+
+            {session.mappingsChanged ? (
+              <Alert variant="info" role="status">
+                <AlertDescription>
+                  {t('modals.importAgent.reviewMappings')}
+                </AlertDescription>
+              </Alert>
+            ) : (
+              changes && (
+                <ImportChanges
+                  review={changes}
+                  confirmed={session.confirmed}
+                  onConfirm={(confirmed) =>
+                    setSession((prev) => ({ ...prev, confirmed }))
+                  }
+                />
+              )
+            )}
 
             {plan.workflow &&
               (plan.workflow.action === 'delete' ? (
@@ -535,9 +749,9 @@ export default function ImportAgentModal({
                 </Alert>
               ) : (
                 <p className="flex items-center gap-2 text-sm">
-                  <CircleCheck
-                    className="text-success size-4"
-                    aria-hidden="true"
+                  <StatusGlyph
+                    level="success"
+                    label={t('modals.importAgent.matched')}
                   />
                   {plan.workflow.action === 'update'
                     ? t('modals.importAgent.workflowUpdate', {
@@ -549,14 +763,14 @@ export default function ImportAgentModal({
                 </p>
               ))}
 
-            {plan.warnings && plan.warnings.length > 0 && (
+            {planWarnings && planWarnings.length > 0 && (
               <Alert variant="warning" role="status">
                 <AlertTitle>
                   {t('modals.importAgent.planWarningsTitle')}
                 </AlertTitle>
                 <AlertDescription>
                   <ul className="list-disc space-y-1 pl-5">
-                    {plan.warnings.map((w, i) => (
+                    {planWarnings.map((w, i) => (
                       <li key={i}>{w}</li>
                     ))}
                   </ul>
@@ -569,40 +783,53 @@ export default function ImportAgentModal({
                 {plan.sources.map((s, index) =>
                   isFolderEntry(s) ? (
                     renderFolderEntry(s, index)
-                  ) : s.status === 'matched' ? (
-                    <p key={s.name} className="flex items-center gap-2 text-sm">
-                      <CircleCheck
-                        className="text-success size-4"
-                        aria-hidden="true"
+                  ) : s.status === 'matched' &&
+                    !mappedValue(sourceMap, s.key || s.name) ? (
+                    <p
+                      key={`source:${s.key || s.name}`}
+                      className="flex items-center gap-2 text-sm"
+                    >
+                      <StatusGlyph
+                        level="success"
+                        label={t('modals.importAgent.matched')}
                       />
                       {t('modals.importAgent.sourceMatched', {
-                        name: s.name,
+                        name: sourceLabel(s),
                         ...noEscape,
                       })}
                     </p>
                   ) : (
-                    <div key={s.name} className="flex flex-col gap-1">
-                      <p className="flex items-center gap-2 text-sm">
-                        <TriangleAlert
-                          className="text-warning size-4"
-                          aria-hidden="true"
-                        />
-                        {t('modals.importAgent.sourceMissing', {
-                          name: s.name,
-                          ...noEscape,
-                        })}
-                      </p>
+                    <div
+                      key={`source:${s.key || s.name}`}
+                      className="flex flex-col gap-1"
+                    >
+                      {s.status === 'missing' &&
+                        !mappedValue(sourceMap, s.key || s.name) && (
+                          <p className="flex items-center gap-2 text-sm">
+                            <StatusGlyph
+                              level="warning"
+                              label={t('modals.importAgent.missing')}
+                            />
+                            {t(
+                              s.reason === 'ambiguous'
+                                ? 'modals.importAgent.sourceAmbiguous'
+                                : 'modals.importAgent.sourceMissing',
+                              { name: sourceLabel(s), ...noEscape },
+                            )}
+                          </p>
+                        )}
                       <FormField
+                        float={false}
                         label={t('modals.importAgent.sourceFor', {
-                          name: s.name,
+                          name: sourceLabel(s),
                           ...noEscape,
                         })}
                       >
                         <Select
-                          value={sourceMap[s.name] || ''}
+                          value={mappedValue(sourceMap, s.key || s.name)}
                           onValueChange={(value) =>
                             setResolution('sources', (prev) =>
-                              mapped(prev, s.name, value),
+                              mapped(prev, s.key || s.name, value),
                             )
                           }
                         >
@@ -617,16 +844,11 @@ export default function ImportAgentModal({
                             <SelectItem value={UNATTACHED}>
                               {t('modals.importAgent.leaveUnattached')}
                             </SelectItem>
-                            {(sourceDocs || []).map(
-                              (doc: { id?: string; name?: string }) => (
-                                <SelectItem
-                                  key={String(doc.id)}
-                                  value={String(doc.id)}
-                                >
-                                  {doc.name}
-                                </SelectItem>
-                              ),
-                            )}
+                            {sourceOptions.map(({ id, label }) => (
+                              <SelectItem key={id} value={id}>
+                                {label}
+                              </SelectItem>
+                            ))}
                           </SelectContent>
                         </Select>
                       </FormField>
@@ -642,9 +864,9 @@ export default function ImportAgentModal({
                   <div key={tool.key} className="flex flex-col gap-1">
                     {tool.status === 'builtin' && (
                       <p className="flex items-center gap-2 text-sm">
-                        <CircleCheck
-                          className="text-success size-4"
-                          aria-hidden="true"
+                        <StatusGlyph
+                          level="success"
+                          label={t('modals.importAgent.matched')}
                         />
                         {t('modals.importAgent.toolBuiltin', {
                           type: tool.type,
@@ -654,9 +876,9 @@ export default function ImportAgentModal({
                     )}
                     {tool.status === 'reuse' && (
                       <p className="flex items-center gap-2 text-sm">
-                        <CircleCheck
-                          className="text-success size-4"
-                          aria-hidden="true"
+                        <StatusGlyph
+                          level="success"
+                          label={t('modals.importAgent.matched')}
                         />
                         {t('modals.importAgent.toolReuse', {
                           name: tool.name || tool.type,
@@ -690,7 +912,10 @@ export default function ImportAgentModal({
                               'modals.importAgent.secretPlaceholder',
                               { field, ...noEscape },
                             )}
-                            value={toolSecrets[tool.key]?.[field] || ''}
+                            value={mappedValue(
+                              toolSecrets[tool.key] ?? {},
+                              field,
+                            )}
                             onChange={(e) =>
                               setToolSecret(tool.key, field, e.target.value)
                             }
@@ -708,12 +933,12 @@ export default function ImportAgentModal({
             ) && (
               <Section title={t('modals.importAgent.models')}>
                 {plan.models.filter(leftOffReason).map((m) => (
-                  // A team import that may not add the model: why.
-                  <Alert key={m.display_name} variant="warning">
+                  // Explain the permission or deployment policy that prevented this choice.
+                  <Alert key={m.key || m.display_name} variant="warning">
                     <AlertDescription>
                       <p>
                         {t('modals.importAgent.modelLeftOff', {
-                          name: m.display_name,
+                          name: modelLabel(m),
                           ...noEscape,
                         })}
                       </p>
@@ -724,27 +949,48 @@ export default function ImportAgentModal({
                 {plan.models
                   .filter((m) => m.status === 'create')
                   .map((m) => (
-                    <div key={m.display_name} className="flex flex-col gap-1">
-                      <p className="text-sm">
-                        {t('modals.importAgent.modelCustom', {
-                          name: m.display_name,
-                          ...noEscape,
-                        })}
-                      </p>
+                    <FormField
+                      key={m.key || m.display_name}
+                      float={false}
+                      label={t('modals.importAgent.modelCustom', {
+                        name: modelLabel(m),
+                        ...noEscape,
+                      })}
+                    >
                       <Input
                         type="password"
                         placeholder={t('modals.importAgent.apiKeyPlaceholder')}
-                        value={modelKeys[m.display_name || ''] || ''}
+                        value={mappedValue(
+                          modelKeys,
+                          m.key || m.display_name || '',
+                        )}
                         onChange={(e) =>
                           setResolution('modelKeys', (prev) => ({
                             ...prev,
-                            [m.display_name || '']: e.target.value,
+                            [m.key || m.display_name || '']: e.target.value,
                           }))
                         }
                       />
-                    </div>
+                    </FormField>
                   ))}
               </Section>
+            )}
+
+            {Boolean(plan.model_choices?.length) && (
+              <WorkflowModelDecisions
+                choices={plan.model_choices ?? []}
+                options={plan.replacement_models ?? []}
+                decisions={workflowModels}
+                suppliedKeys={suppliedKeys}
+                onChoose={(step, decision) =>
+                  setResolution('workflowModels', (prev) => {
+                    const next = new Map(prev);
+                    if (decision) next.set(step, decision);
+                    else next.delete(step);
+                    return next;
+                  })
+                }
+              />
             )}
 
             {error && (
@@ -759,10 +1005,7 @@ export default function ImportAgentModal({
   );
 }
 
-/**
- * The locale key of why a team import leaves a custom model off (only an
- * Admin adds one, never a token), or null for a model it keeps.
- */
+/** The localized reason the destination cannot use a custom model. */
 function leftOffReason(model: PlanModel): string | null {
   if (model.status !== 'unavailable' || !model.reason) return null;
   return CUSTOM_MODEL_ERROR_KEYS[model.reason] ?? null;

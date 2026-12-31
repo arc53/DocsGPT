@@ -23,6 +23,7 @@ from docsgpt.api import api
 from docsgpt.api.user.authz import ROLE_ADMIN, has_role
 from docsgpt.api.user.sources.access import SYNC_FREQUENCIES
 from docsgpt.connectors import catalog, service
+from docsgpt.connectors.postgres import InvalidPostgresConnection, connection_params
 from docsgpt.connectors.team import (
     ACCOUNT_ALREADY_CONNECTED,
     CONNECTION_ACTIONS,
@@ -220,6 +221,12 @@ class ConnectionsList(Resource):
             except service.TransientConnectionError as err:
                 return _error(str(err), 502)
         try:
+            if definition.key == "postgres":
+                # Check access before resolving, then recheck in the write transaction.
+                with db_readonly() as conn:
+                    creation_owner(conn, user_id, body.get("owner"))
+                    service.ensure_connector_allowed(conn, definition.key)
+                connection_params(credentials.get("token"))
             with db_session() as conn:
                 owner_id, connected_by = creation_owner(conn, user_id, body.get("owner"))
                 row, created = service.create_api_key_connection(
@@ -279,7 +286,10 @@ class ConnectionsList(Resource):
 
 @connections_ns.route("/connections/<string:connection_id>")
 class ConnectionDetail(Resource):
-    @api.doc(description="One connection with the sources it syncs and the tools it provides")
+    @api.doc(description=(
+        "One connection with its sources, tools, actions and permissions. Only callers with manage access "
+        "receive tool parameters and account-set values. Other callers receive an empty parameters list."
+    ))
     def get(self, connection_id: str):
         user_id = _user_id()
         if not user_id:
@@ -388,7 +398,9 @@ class ConnectionSetup(Resource):
             "is queued, and the worker applies the same limits. A sync that is refused creates no tools. A selection "
             "the owner already has a source of is refused with 409, code duplicate_source and source: "
             "{id, name, type} of that source, unless sync.allow_duplicate is true; one still in its first "
-            "ingest answers with that ingest's source."
+            "ingest answers with that ingest's source. For a new GitHub sync, sync.items.repo_url must name a whole "
+            "repository. A path after owner/name returns 400 with code github_branch_or_folder and repo (owner/name). "
+            "Retrying a pending or completed sync with its unexpired key returns the original source and task IDs."
         )
     )
     def post(self, connection_id: str) -> Response:
@@ -405,7 +417,7 @@ class ConnectionSetup(Resource):
         Returns:
             200 ``{success, tools, sources}``; a source may be the ingest
             already running for the same selection. Otherwise the refusal:
-            401, 403, 404, 409 (``reconnect``, ``connection_paused``,
+            400 (invalid selection), 401, 403, 404, 409 (``reconnect``, ``connection_paused``,
             ``duplicate_source``), 413 (a size cap), 502 (the service's tools
             could not be read) or 500.
         """
@@ -516,6 +528,7 @@ def _prepare_sync(
 
     Returns:
         ``(message, status)`` or ``(message, status, code)`` on a bad request,
+        a 400 response for a GitHub address outside the repository root,
         the 409 response naming the source the owner already has of this
         selection, or the 413 response for a connector selection over a size
         cap. Otherwise a function that queues the ingest and returns the
@@ -529,8 +542,10 @@ def _prepare_sync(
         _parse_source_config,
         _read_idempotency_key,
         _release_claim,
+        _replay_of_taken_key,
         _scoped_idempotency_key,
         copy_after_claim,
+        github_repository_for_import,
         ingest_too_large_response,
         join_in_flight_selection,
         source_copy,
@@ -562,12 +577,26 @@ def _prepare_sync(
                 folder_id = ingest_folder(conn, user_id, sync.get("folder_id"))
         except FolderError as err:
             return (err.message, err.status, err.code)
-    if definition.sync_ingestor == "github":
-        from docsgpt.parser.remote.github_loader import GitHubLoader
 
-        repo = GitHubLoader.normalize_repo(str(items.get("repo_url") or ""))
-        if not repo:
-            return ("Pick a GitHub repository", 400)
+    def _cached_source(cached: dict, label: str) -> dict:
+        """Format an accepted sync's identifiers as a connection setup source."""
+        return {"id": cached.get("source_id"), "task_id": cached.get("task_id"), "name": label}
+
+    idempotency_key, _ = _read_idempotency_key()
+    scoped_key = _scoped_idempotency_key(idempotency_key, actor or user_id)
+    if definition.sync_ingestor == "github":
+        address = items.get("repo_url")
+        repo = github_repository_for_import(address)
+        if isinstance(repo, Response):
+            from docsgpt.parser.remote.github_loader import GitHubLoader
+
+            # Older versions accepted paths and synced the whole repository.
+            # Recover those IDs without claiming a new or failed task's key.
+            previous_repo = GitHubLoader.normalize_repo(address) if isinstance(address, str) else ""
+            replay = _replay_of_taken_key(scoped_key) if previous_repo else None
+            if replay is None:
+                return repo
+            return lambda: _cached_source(replay, name or previous_repo)
         items = {**items, "repo_url": repo}
         name = name or repo
     elif definition.sync_ingestor == "linear":
@@ -579,8 +608,6 @@ def _prepare_sync(
             return (str(err), 400)
         name = name or linear.selection_name(items)
     name = name or definition.name
-    idempotency_key, _ = _read_idempotency_key()
-    scoped_key = _scoped_idempotency_key(idempotency_key, actor or user_id)
     allow_copy = duplicates.allows_duplicate(sync.get("allow_duplicate"))
     # A repeat of a request already taken is answered from its key below.
     repeat = task_claimed(scoped_key)
@@ -663,7 +690,7 @@ def _prepare_sync(
         if scoped_key:
             task_id, cached = _claim_task_or_get_cached(scoped_key, "connection_setup_sync")
             if cached is not None:
-                return {"id": cached.get("source_id"), "task_id": cached.get("task_id"), "name": name}
+                return _cached_source(cached, name)
         source_id = str(_derive_source_id(scoped_key)) if scoped_key else str(uuid.uuid4())
         claimed_key = scoped_key
         if not allow_copy:
@@ -834,6 +861,13 @@ class ConnectionReconnect(Resource):
             credentials = body.get("credentials")
             if not isinstance(credentials, dict) or not credentials:
                 return _error("credentials are required", 400)
+            if key == "postgres":
+                # The connection string is the only credential. Resolve it before taking the row lock.
+                try:
+                    connection_params(credentials.get("token"))
+                except InvalidPostgresConnection as err:
+                    return _error(str(err), 400)
+                credentials = {"token": credentials["token"]}
             if not replace and access.is_team:
                 from docsgpt.quotas.pause import connection_pause
 
@@ -1055,6 +1089,7 @@ class ConnectionToolParameters(Resource):
 class ConnectionRefreshTools(Resource):
     @api.doc(description="MCP: re-scan the server's actions and return what was added and removed")
     def post(self, connection_id: str):
+        from docsgpt.agents.tools.mcp_tool import hint_fields
         from docsgpt.connectors.mcp import refresh_mcp_tools
 
         user_id = _user_id()
@@ -1070,7 +1105,7 @@ class ConnectionRefreshTools(Resource):
             return unavailable_response(err)
         except Exception as err:
             current_app.logger.error(f"Error refreshing MCP tools: {err}", exc_info=True)
-            return _error("Failed to refresh tools", 502)
+            return _error("Failed to refresh tools", 502, **hint_fields(err))
         return make_response(jsonify({"success": True, **diff}), 200)
 
 

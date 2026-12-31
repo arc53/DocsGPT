@@ -1827,6 +1827,7 @@ devices_table = Table(
     Column("revoked_at", DateTime(timezone=True)),
     Column("capabilities", Text),
     Column("revoke_reason", Text),
+    Column("settings_revision", BigInteger, nullable=False, server_default="0"),
     UniqueConstraint("user_id", "name", name="devices_user_name_uidx"),
 )
 
@@ -2096,6 +2097,7 @@ monitors_table = Table(
     Column("last_error", Text),
     Column("unreachable_since", DateTime(timezone=True)),
     Column("paused_reason", Text),
+    Column("paused_kind", Text),
     Column("tick_started_at", DateTime(timezone=True)),
     Column("created_at", DateTime(timezone=True), nullable=False, server_default=func.now()),
     Column("updated_at", DateTime(timezone=True), nullable=False, server_default=func.now()),

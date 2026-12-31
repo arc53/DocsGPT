@@ -1,13 +1,5 @@
-import {
-  ChevronDown,
-  Circle,
-  CircleCheck,
-  CircleSlash,
-  CircleX,
-  Hourglass,
-  TimerOff,
-  Workflow,
-} from 'lucide-react';
+import { StatusGlyph, StatusMark } from '@/components/ui/status-mark';
+import { ChevronDown, Circle, Workflow } from 'lucide-react';
 import { useEffect, useId, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -16,7 +8,6 @@ import { NODE_COLORS, NODE_ICONS } from '../agents/workflow/nodeVisuals';
 import { formatElapsed } from '../backgroundJobs/BackgroundJobCard';
 import { Button } from '../components/ui/button';
 import { Collapsible } from '../components/ui/collapsible';
-import { Spinner } from '../components/ui/spinner';
 import type { PersonRequestStatus } from '../personRequests/types';
 import { WorkflowProgress, WorkflowStep } from './conversationModels';
 import { runningStep } from './workflowProgress';
@@ -31,6 +22,7 @@ const LIVE_STEP_LIMIT = 4;
  */
 export type RequestStep = {
   status: PersonRequestStatus;
+  asked?: boolean;
   detail?: string;
 };
 
@@ -72,33 +64,53 @@ function StatusIcon({
 }: {
   step: WorkflowStep;
   active: boolean;
-  request?: PersonRequestStatus;
+  request?: RequestStep;
 }) {
   const { t } = useTranslation();
   if (step.status === 'waiting') {
-    if (request === 'answered')
-      return <CircleCheck aria-hidden className="text-success size-4" />;
-    if (request === 'expired')
-      return <TimerOff aria-hidden className="text-muted-foreground size-4" />;
-    if (request === 'cancelled')
-      return (
-        <CircleSlash aria-hidden className="text-muted-foreground size-4" />
-      );
-    return <Hourglass aria-hidden className="text-warning size-4" />;
+    const state = request?.status;
+    const level =
+      state === 'answered'
+        ? 'success'
+        : state === 'cancelled'
+          ? 'neutral'
+          : state === 'expired' || request?.asked
+            ? 'warning'
+            : 'progress';
+    return (
+      <StatusGlyph
+        level={level}
+        label={
+          state && state !== 'open'
+            ? t(`activity.history.status.${state}`)
+            : request?.asked
+              ? t('conversation.personRequest.needsYourAnswer')
+              : t('activity.history.status.waiting')
+        }
+      />
+    );
   }
   if (step.status === 'running')
-    return active ? (
-      <Spinner
-        size="xs"
-        className="text-primary"
-        label={t('conversation.inlineSteps.running')}
+    return (
+      <StatusGlyph
+        level={active ? 'progress' : 'neutral'}
+        label={t(
+          active
+            ? 'conversation.inlineSteps.running'
+            : 'conversation.workflow.stopped',
+        )}
       />
-    ) : (
-      <Circle aria-hidden className="text-muted-foreground size-4" />
     );
   if (step.status === 'failed')
-    return <CircleX aria-hidden className="text-destructive size-4" />;
-  return <CircleCheck aria-hidden className="text-success size-4" />;
+    return (
+      <StatusMark
+        level="danger"
+        label={t('conversation.inlineSteps.failed')}
+        hint={step.error}
+        focusable={false}
+      />
+    );
+  return <StatusGlyph level="success" label={t('actions.done')} />;
 }
 
 /**
@@ -136,7 +148,7 @@ function StepRow({
           <StatusIcon
             step={step}
             active={active}
-            request={waiting ? request?.status : undefined}
+            request={waiting ? request : undefined}
           />
         </span>
         {connector && <span className="bg-border mt-1 w-px flex-1" />}
@@ -171,12 +183,12 @@ function StepRow({
           )}
         </div>
         {step.error ? (
-          <p className="text-destructive mt-0.5 text-xs wrap-break-word">
+          <p className="text-muted-foreground mt-0.5 text-xs wrap-break-word">
             {step.error}
           </p>
         ) : working && step.attempt ? (
           <p
-            className="text-warning mt-0.5 truncate text-xs"
+            className="text-muted-foreground mt-0.5 truncate text-xs"
             title={step.retryError}
           >
             {step.maxAttempts
@@ -256,6 +268,7 @@ export default function WorkflowRunProgress({
   const { t } = useTranslation();
   const [isOpen, setIsOpen] = useState(false);
   const bodyId = useId();
+  const failureId = useId();
   const current = runningStep(workflow);
   const isLive = isStreaming && Boolean(current);
   const now = useNow(isLive);
@@ -269,7 +282,13 @@ export default function WorkflowRunProgress({
   const last = workflow.steps.at(-1)?.endedAt;
   const total =
     first && last && !isLive ? formatDuration(last - first, t) : null;
-  const failed = workflow.steps.some((s) => s.status === 'failed');
+  const failed = workflow.steps.find((s) => s.status === 'failed');
+  const failureHint = failed
+    ? t('conversation.workflow.failedAt', {
+        step: failed.title,
+        interpolation: { escapeValue: false },
+      })
+    : undefined;
   const meta = isLive
     ? workflow.total
       ? t('conversation.workflow.stepOf', {
@@ -280,17 +299,17 @@ export default function WorkflowRunProgress({
     : t('conversation.workflow.stepCount', { count: workflow.steps.length });
 
   return (
-    <div className="my-2 flex w-full flex-col">
+    <div className="@container my-2 flex w-full min-w-0 flex-col">
       <Button
+        place="row"
         type="button"
         variant="ghost"
-        size="sm"
         onClick={() => setIsOpen(!isOpen)}
         aria-expanded={isOpen}
         aria-controls={bodyId}
-        // ml-3.5 plus size sm's own has-[>svg]:px-2.5 puts the icon on the
-        // answer's ml-6 text column, like the other step rows.
-        className="ml-3.5 w-fit max-w-full justify-start"
+        aria-describedby={failed ? failureId : undefined}
+        // Line up with the answer when there is room for the inset.
+        className="w-fit max-w-full justify-start @sm:ml-3.5 @sm:max-w-[calc(100%-0.875rem)]"
       >
         <Workflow
           aria-hidden
@@ -309,8 +328,16 @@ export default function WorkflowRunProgress({
           {total && ` · ${total}`}
         </span>
         {failed && (
-          <span className="text-destructive shrink-0 text-xs">
-            {t('conversation.inlineSteps.failed')}
+          <span className="text-muted-foreground flex shrink-0 items-center gap-1 text-xs">
+            <StatusMark
+              level="danger"
+              focusable={false}
+              hint={failureHint}
+              label={t('conversation.inlineSteps.failed')}
+            />
+            <span aria-hidden className="@max-sm:hidden">
+              {t('conversation.inlineSteps.failed')}
+            </span>
           </span>
         )}
         <ChevronDown
@@ -321,6 +348,11 @@ export default function WorkflowRunProgress({
           )}
         />
       </Button>
+      {failed && (
+        <span id={failureId} className="sr-only">
+          {failureHint}
+        </span>
+      )}
       {showLiveSteps && (
         <div className="mt-1 mr-5 ml-6" role="status" aria-live="polite">
           <StepList

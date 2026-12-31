@@ -176,6 +176,7 @@ export default function SpeakButton({ text }: { text: string }) {
 
   return (
     <IconButton
+      place="row"
       label={
         isLoading
           ? t('conversation.loadingAudio', 'Loading audio')
@@ -183,9 +184,7 @@ export default function SpeakButton({ text }: { text: string }) {
             ? t('conversation.stopSpeaking', 'Stop speaking')
             : t('conversation.speak')
       }
-      variant={isSpeaking || isLoading ? 'secondary' : 'ghost-muted'}
-      size="icon-sm"
-      shape="pill"
+      pressed={isSpeaking || isLoading}
       className="cursor-pointer"
       onClick={handleSpeakClick}
       icon={isSpeaking ? Square : Volume2}

@@ -27,6 +27,7 @@ import uploadReducer, {
   addAttachment,
   selectCompletedAttachments,
   selectSendableAttachmentIds,
+  updateAttachment,
   type Attachment,
 } from '../upload/uploadSlice';
 import userService from '../api/services/userService';
@@ -135,15 +136,22 @@ describe('MessageInput send with a failed attachment', () => {
     vi.restoreAllMocks();
   });
 
-  const render = async (loading = false, sendBlocked = false) => {
+  const render = async (
+    loading = false,
+    sendBlocked = false,
+    confirmSend?: (send: () => void) => void,
+    queuedQuestion?: string,
+  ) => {
     await act(async () => {
       root.render(
         <MemoryRouter>
           <Provider store={store}>
             <MessageInput
               onSubmit={onSubmit}
+              confirmSend={confirmSend}
               loading={loading}
               sendBlocked={sendBlocked}
+              queuedQuestion={queuedQuestion}
               showSourceButton={false}
               showToolButton={false}
               autoFocus={false}
@@ -181,7 +189,7 @@ describe('MessageInput send with a failed attachment', () => {
 
   const attachFiles = async (names: string[]) => {
     const input = container.querySelector<HTMLInputElement>(
-      'label input[type="file"]',
+      'input[type="file"][multiple]',
     )!;
     const files = names.map(
       (name) => new File(['%PDF-1.4'], name, { type: 'application/pdf' }),
@@ -207,6 +215,22 @@ describe('MessageInput send with a failed attachment', () => {
     // A positive tabIndex jumps the page's tab order; the composer is the
     // default 0 and is reached where it sits.
     expect(textarea().hasAttribute('tabindex')).toBe(false);
+  });
+
+  it('keeps the draft and files intact until a guarded send is confirmed', async () => {
+    store.dispatch(addAttachment(att()));
+    let confirm: () => void = () => {};
+    await render(false, false, (send) => {
+      confirm = send;
+    });
+    await type('Keep this');
+    await pressEnter();
+    expect(onSubmit).not.toHaveBeenCalled();
+    expect(textarea().value).toBe('Keep this');
+    expect(store.getState().upload.attachments).toHaveLength(1);
+    await act(async () => confirm());
+    expect(onSubmit).toHaveBeenCalledWith('Keep this');
+    expect(textarea().value).toBe('');
   });
 
   it('sends the question and drops the failed file', async () => {
@@ -249,6 +273,46 @@ describe('MessageInput send with a failed attachment', () => {
     );
     expect(send?.disabled).toBe(true);
   });
+
+  it.each(['', 'My existing draft'])(
+    'keeps a suggestion unsent while choosing a model, preserving the draft "%s"',
+    async (draft) => {
+      await render(false, true);
+      if (draft) await type(draft);
+      await render(false, true, undefined, 'Suggested question');
+      expect(textarea().value).toBe(draft || 'Suggested question');
+      await render(false, true);
+      await type('Still editing');
+      await render();
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(textarea().value).toBe('Still editing');
+      await pressEnter();
+      expect(onSubmit).toHaveBeenCalledExactlyOnceWith('Still editing');
+    },
+  );
+
+  it.each([false, true])(
+    'flushes a suggestion after upload only if model selection stayed valid (blocked: %s)',
+    async (blocked) => {
+      store.dispatch(addAttachment(att({ status: 'processing' })));
+      await render(false, false, undefined, 'Summarise the file');
+      expect(onSubmit).not.toHaveBeenCalled();
+      await render(false, blocked);
+      await act(async () => {
+        store.dispatch(
+          updateAttachment({ id: 'ok-1', updates: { status: 'completed' } }),
+        );
+      });
+      if (blocked) {
+        await type('New draft');
+        await render();
+        expect(onSubmit).not.toHaveBeenCalled();
+        expect(textarea().value).toBe('New draft');
+      } else {
+        expect(onSubmit).toHaveBeenCalledExactlyOnceWith('Summarise the file');
+      }
+    },
+  );
 
   it('sends when the only attachment failed on the network', async () => {
     await render();
@@ -466,7 +530,7 @@ describe('MessageInput send with a failed attachment', () => {
   it('refuses a picked file over the size limit with a failed chip', async () => {
     await render();
     const input = container.querySelector<HTMLInputElement>(
-      'label input[type="file"]',
+      'input[type="file"][multiple]',
     )!;
     Object.defineProperty(input, 'files', {
       value: [

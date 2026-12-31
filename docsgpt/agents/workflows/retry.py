@@ -61,6 +61,10 @@ class EmptyCompletionError(ValueError):
     """A node's model returned no text."""
 
 
+class DecisionUnavailableError(RuntimeError):
+    """The decision model did not answer in time: still loading, busy or unreachable."""
+
+
 class SandboxInfrastructureError(RuntimeError):
     """The sandbox, not the node's code, failed: the runtime was gone or unreachable."""
 
@@ -220,14 +224,15 @@ def _provider_codes(error: BaseException) -> set:
 
 
 def _never_retried(error: BaseException) -> bool:
-    """Errors another attempt cannot fix: the run or account is out of time or quota, or the request is too big."""
+    """Stop on a missing model, an oversized request or an exhausted time or usage budget."""
     from docsgpt.agents.context_overflow import is_context_length_error
     from docsgpt.core.run_budget import is_budget_exhausted
+    from docsgpt.llm.llm_creator import ModelNotAvailableError
     from docsgpt.quotas.service import QuotaExceededError
 
     return any(
         is_budget_exhausted(current)
-        or isinstance(current, QuotaExceededError)
+        or isinstance(current, (ModelNotAvailableError, QuotaExceededError))
         or is_context_length_error(current)
         or bool(_provider_codes(current) & _EXHAUSTED_QUOTA_CODES)
         for current in cause_chain(error)
@@ -252,6 +257,8 @@ def classify_failure(error: BaseException, node_type: str) -> Optional[str]:
     """
     if _never_retried(error):
         return None
+    if isinstance(error, DecisionUnavailableError):
+        return TRANSIENT
     if node_type == "code":
         return TRANSIENT if isinstance(error, SandboxInfrastructureError) else None
     if node_type != "agent":

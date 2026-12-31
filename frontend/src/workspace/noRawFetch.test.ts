@@ -23,6 +23,7 @@ const sources = import.meta.glob<string>(
  * - `api/services/backgroundService.ts`: per-user presence and push.
  * - `components/useArtifactBytes.ts`: a presigned storage URL, which must
  *   not get the header (CORS).
+ * - `conversation/visualHost.ts`: the app's own font file.
  */
 const ALLOWED: Record<string, number> = {
   '../api/client.ts': 2,
@@ -32,6 +33,7 @@ const ALLOWED: Record<string, number> = {
   '../events/eventStreamClient.ts': 1,
   '../api/services/backgroundService.ts': 3,
   '../components/useArtifactBytes.ts': 1,
+  '../conversation/visualHost.ts': 1,
 };
 
 // A call of the global `fetch` (not `refetch(`, `prefetch(`, `obj.fetch(`),

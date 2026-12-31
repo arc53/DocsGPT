@@ -250,6 +250,7 @@ def fetch_per_source(
     question_of: Callable[[Job], str],
     label_of: Callable[[Job], Any] = str,
     workers_for: Optional[Callable[[int], int]] = None,
+    on_degraded: Optional[Callable[[BaseException], None]] = None,
 ) -> List[Optional[Result]]:
     """Search every source: one store built up front, one embedding, one fan-out.
 
@@ -269,6 +270,13 @@ def fetch_per_source(
         label_of: Item identifier for the store-construction error log.
         workers_for: Pool size from the job count; defaults to
             :func:`max_parallel_sources`.
+        on_degraded: Called with the query embed's error when every source
+            came back ``None`` because of it (the retrieval is degraded, see
+            :func:`_report_degraded`); never for a source that fails on its own,
+            such as one with no index yet. When given, a first store that can't
+            be built hands the shared embed to the next one that can, so a
+            failed embed still reaches it; without it (the answer path) the
+            other sources then run store-less, each embedding its own query.
 
     Returns:
         list: One entry per item, in ``items`` order. ``None`` marks a source
@@ -287,35 +295,51 @@ def fetch_per_source(
         workers = workers_for(len(jobs)) if workers_for is not None else None
         return run_source_jobs(lambda job: search(*job), jobs, workers=workers)
 
-    first_store = None
-    try:
-        first_store = build_store(items[0])
-    except Exception as e:
-        logger.error(
-            "Error searching vectorstore %s: %s", label_of(items[0]), e, exc_info=True
-        )
+    def _build(item: Job) -> Optional[Any]:
+        try:
+            return build_store(item)
+        except Exception as e:
+            logger.error("Error searching vectorstore %s: %s", label_of(item), e, exc_info=True)
+            return None
 
-    if first_store is None:
+    first_store = _build(items[0])
+    if first_store is None and on_degraded is None:
         # The first source is already a logged failure; the rest still run,
         # each embedding its own query (there is no store to borrow one from).
         return [None] + _dispatch([(item, None, None) for item in items[1:]])
 
+    # With ``on_degraded`` the caller must hear of a failed embed, which a
+    # store-less fan-out would hide (each source fails alone, swallowed): the
+    # next store that builds embeds for the rest. The sources before it are
+    # logged failures, such as ones with no index yet.
+    skipped = 0
+    while first_store is None and skipped + 1 < len(items):
+        skipped += 1
+        first_store = _build(items[skipped])
+    if first_store is None:
+        return [None] * len(items)
+    rest = items[skipped:]
+
     vectors, embed_error = _embed_questions(
-        first_store, [question_of(item) for item in items]
+        first_store, [question_of(item) for item in rest]
     )
     if embed_error is not None and _same_text_would_fail_again(embed_error):
         # Each store would re-send the same text to the same failing embedder.
         # No search runs, so no per-source error is logged: say it per source.
-        for item in items:
+        for item in rest:
             logger.warning("Source %s was not searched: the query embedding failed", label_of(item))
         _report_degraded(embed_error, len(items), searched=False)
+        if on_degraded is not None:
+            on_degraded(embed_error)
         return [None] * len(items)
-    results = _dispatch(
+    results = [None] * skipped + _dispatch(
         [
             (item, first_store if idx == 0 else None, vectors.get(question_of(item)))
-            for idx, item in enumerate(items)
+            for idx, item in enumerate(rest)
         ]
     )
     if embed_error is not None and all(result is None for result in results):
         _report_degraded(embed_error, len(items))
+        if on_degraded is not None:
+            on_degraded(embed_error)
     return results

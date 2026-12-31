@@ -1,10 +1,11 @@
-import { ArrowRight, Play } from 'lucide-react';
+import CalendarStatus from './CalendarStatus';
+import { Alert, AlertDescription } from '@/components/ui/alert';
+import { ArrowRight } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch } from 'react-redux';
 import { Link } from 'react-router-dom';
 
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card } from '@/components/ui/card';
 import {
@@ -33,21 +34,6 @@ import { ACTIVITY_SCHEDULES_PATH } from '../paths';
 import { blockCount, type FrequentBlock } from './layout';
 import SyncPanel from './SyncPanel';
 import type { CalendarEvent, EventState, ScheduleEvent } from './types';
-
-const BADGE: Record<
-  EventState,
-  'default' | 'success' | 'destructive' | 'info' | 'neutral' | 'warning'
-> = {
-  planned: 'default',
-  paused: 'neutral',
-  skipped: 'neutral',
-  pending: 'info',
-  running: 'info',
-  success: 'success',
-  failed: 'destructive',
-  timeout: 'destructive',
-  missed: 'warning',
-};
 
 export type EventPanelProps = {
   /** A planned or paused slot, a knowledge sync, or a frequent schedule's day. */
@@ -132,9 +118,7 @@ export default function EventPanel({
         }`}
         actions={
           selection.kind === 'event' ? (
-            <Badge variant={BADGE[state]}>
-              {t(`activity.calendar.state.${state}`)}
-            </Badge>
+            <CalendarStatus event={event} />
           ) : undefined
         }
       />
@@ -207,11 +191,7 @@ export default function EventPanel({
                             })
                           : undefined
                       }
-                      trailing={
-                        <Badge variant={BADGE[slot.state]}>
-                          {t(`activity.calendar.state.${slot.state}`)}
-                        </Badge>
-                      }
+                      trailing={<CalendarStatus event={slot} />}
                     >
                       {past ? (
                         <button type="button" onClick={() => onOpenRun(slot)} />
@@ -224,31 +204,29 @@ export default function EventPanel({
           </section>
         )}
         {queued && (
-          <p role="status" className="text-success text-sm">
-            {t('activity.calendar.queued')}
-          </p>
+          <Alert variant="success">
+            <AlertDescription>{t('activity.calendar.queued')}</AlertDescription>
+          </Alert>
         )}
       </PanelBody>
-      <PanelFooter>
-        {state !== 'paused' && (
-          <Button
-            type="button"
-            variant="outline"
-            shape="pill"
-            loading={running}
-            disabled={queued}
-            onClick={() => void runNow()}
-          >
-            <Play />
-            {t('agents.schedules.runNow')}
-          </Button>
-        )}
-        <Button shape="pill" asChild>
+      <PanelFooter className="items-center">
+        <Button variant="link" size="inline" className="mr-auto" asChild>
           <Link to={schedulePath}>
             {t('activity.calendar.openSchedule')}
             <ArrowRight aria-hidden />
           </Link>
         </Button>
+        {state !== 'paused' && (
+          <Button
+            place="footer"
+            type="button"
+            loading={running}
+            disabled={queued}
+            onClick={() => void runNow()}
+          >
+            {t('agents.schedules.runNow')}
+          </Button>
+        )}
       </PanelFooter>
     </SidePanel>
   );

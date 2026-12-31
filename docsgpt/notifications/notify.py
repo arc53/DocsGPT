@@ -54,6 +54,7 @@ def notify_user(
     schedule_id: Optional[str] = None,
     actor_id: Optional[str] = None,
     request_id: Optional[str] = None,
+    subject: Optional[str] = None,
 ) -> None:
     """Notify a user; never raises.
 
@@ -64,7 +65,8 @@ def notify_user(
             ``monitor_paused``, ``monitor_expired``, ``trigger``, ``approval``),
             ``schedule`` for a scheduled run's answer, ``schedule_paused`` /
             ``schedule_failed`` for a recurring schedule that paused itself or
-            started failing, ``docs_gaps`` for the weekly docs-gap digest,
+            started failing, ``insights_digest`` for an agent's weekly
+            Insights summary (``docs_gaps``, its older form, is still known),
             ``tool_approval`` / ``question`` for a chat turn paused for the
             user (``notifications.paused_turn``), or
             any other short word; the app shows a generic label for kinds it
@@ -79,6 +81,10 @@ def notify_user(
             is a team principal: the notification then goes to them instead.
         request_id: The person request it is about, if any: a device keeps
             one push per request that has no chat or schedule.
+        subject: What else it is about (an agent's id for its weekly summary),
+            when none of the ids above is set: a device keeps one push per
+            kind and subject, so two agents' summaries don't replace each
+            other.
     """
     try:
         recipients = (
@@ -87,7 +93,7 @@ def notify_user(
         for recipient in recipients:
             _notify(
                 user_id=recipient, conversation_id=conversation_id, kind=kind, title=title, body=body, url=url,
-                schedule_id=schedule_id, request_id=request_id,
+                schedule_id=schedule_id, request_id=request_id, subject=subject,
             )
     except Exception:
         logger.exception("notify_user failed for user %s", user_id)
@@ -103,6 +109,7 @@ def _notify(
     url: str,
     schedule_id: Optional[str] = None,
     request_id: Optional[str] = None,
+    subject: Optional[str] = None,
 ) -> Optional[str]:
     """The body of :func:`notify_user`; returns where the notification went."""
     if not user_id or is_principal_id(user_id):
@@ -132,7 +139,7 @@ def _notify(
         # The event did not reach the stream; a push is the next best thing.
     if _queue_push(
         user_id, kind=kind, title=title, body=body, url=url, conversation_id=conversation_id,
-        schedule_id=schedule_id, request_id=request_id,
+        schedule_id=schedule_id, request_id=request_id, subject=subject,
     ):
         return PUSH
     return STORED
@@ -213,6 +220,7 @@ def _queue_push(
     conversation_id: Optional[str],
     schedule_id: Optional[str] = None,
     request_id: Optional[str] = None,
+    subject: Optional[str] = None,
 ) -> bool:
     """Queue a Web Push delivery when push is configured and the user has a subscription."""
     from docsgpt.notifications.push import build_payload, push_enabled
@@ -230,7 +238,7 @@ def _queue_push(
         return False
     payload = build_payload(
         kind=kind, title=title, body=body, url=url, conversation_id=conversation_id, schedule_id=schedule_id,
-        request_id=request_id,
+        request_id=request_id, subject=subject,
     )
     try:
         from docsgpt.notifications.tasks import send_web_push

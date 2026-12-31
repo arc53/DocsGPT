@@ -1,16 +1,15 @@
+import { ACTIONS } from '@/components/ui/actions';
 import {
   Bot,
   Check,
   ChevronDown,
   PanelLeft,
-  Pencil,
   Share,
   SquarePen,
-  Trash2,
   X,
   type LucideIcon,
 } from 'lucide-react';
-import { useState } from 'react';
+import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 
@@ -26,6 +25,8 @@ import { ActiveState } from '../models/misc';
 
 interface MobileTopBarProps {
   onOpenSidebar: () => void;
+  sidebarOpen?: boolean;
+  sidebarButtonRef?: React.Ref<HTMLButtonElement>;
   /** Omitted in sections (settings, admin), where there is no chat to leave. */
   onNewChat?: () => void;
   /** Chat or agent name. An empty chat and a section have none. */
@@ -68,6 +69,8 @@ type TitleAction = {
  */
 export default function MobileTopBar({
   onOpenSidebar,
+  sidebarOpen,
+  sidebarButtonRef,
   onNewChat,
   title,
   agentImage,
@@ -112,7 +115,7 @@ export default function MobileTopBar({
       },
       {
         key: 'rename',
-        icon: Pencil,
+        icon: ACTIONS.edit.icon,
         label: t('convTile.rename'),
         onSelect: () => {
           setDraftName(title ?? '');
@@ -121,7 +124,7 @@ export default function MobileTopBar({
       },
       {
         key: 'delete',
-        icon: Trash2,
+        icon: ACTIONS.delete.icon,
         label: t('convTile.delete'),
         onSelect: () => setDeleteModalState('ACTIVE'),
         destructive: true,
@@ -129,12 +132,25 @@ export default function MobileTopBar({
     );
   }
 
+  const titleRef = useRef<HTMLButtonElement>(null);
+  const returnToTitle = useRef(false);
+  const finishRename = () => {
+    returnToTitle.current = true;
+    setIsEditing(false);
+  };
+  useLayoutEffect(() => {
+    if (!isEditing && returnToTitle.current) {
+      returnToTitle.current = false;
+      titleRef.current?.focus({ preventScroll: true });
+    }
+  }, [isEditing]);
+
   const saveName = () => {
     const name = draftName.trim();
     if (conversationId && name && name !== title?.trim()) {
       onRename?.({ id: conversationId, name });
     }
-    setIsEditing(false);
+    finishRename();
   };
 
   const agentMark = agentImage !== undefined && (
@@ -161,22 +177,22 @@ export default function MobileTopBar({
             onChange={(e) => setDraftName(e.target.value)}
             onKeyDown={(e) => {
               if (e.key === 'Enter') saveName();
-              else if (e.key === 'Escape') setIsEditing(false);
+              else if (e.key === 'Escape') finishRename();
             }}
           />
           <IconButton
+            place="row"
             label={t('convTile.save')}
             icon={Check}
             variant="ghost-on-accent"
-            size="icon-xs"
             onClick={saveName}
           />
           <IconButton
+            place="row"
             label={t('cancel')}
             icon={X}
             variant="ghost-on-accent"
-            size="icon-xs"
-            onClick={() => setIsEditing(false)}
+            onClick={finishRename}
           />
         </div>
       );
@@ -207,9 +223,10 @@ export default function MobileTopBar({
         }))}
         trigger={
           <Button
+            place="row"
             type="button"
             variant="ghost"
-            size="sm"
+            ref={titleRef}
             data-testid="mobile-title"
             // Button is shrink-0; shrink lets it narrow to its slot so the
             // name truncates instead of running under New Chat.
@@ -228,12 +245,18 @@ export default function MobileTopBar({
 
   return (
     <>
-      <div className="bg-background relative z-10 flex h-14 w-full items-center gap-1 px-2 lg:hidden">
+      <div
+        inert={sidebarOpen}
+        className="bg-background relative z-10 flex h-14 w-full items-center gap-1 px-2 lg:hidden"
+      >
         <IconButton
+          place="chrome"
+          ref={sidebarButtonRef}
+          aria-controls="app-sidebar"
+          aria-expanded={sidebarOpen}
           label={t('navigation.openSidebar')}
           side="bottom"
           variant="ghost-muted"
-          size="icon"
           icon={PanelLeft}
           onClick={onOpenSidebar}
         />
@@ -241,15 +264,15 @@ export default function MobileTopBar({
         <div className="flex shrink-0 items-center gap-1 pr-1">
           {onNewChat && (
             <IconButton
+              place="chrome"
               label={t('newChat')}
               side="bottom"
               variant="ghost-muted"
-              size="icon"
               icon={SquarePen}
               onClick={onNewChat}
             />
           )}
-          <ProfileButton size="xs" />
+          <ProfileButton />
         </div>
         {/* Replaces a border: the content dissolves under the bar. */}
         <div

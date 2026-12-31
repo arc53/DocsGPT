@@ -135,6 +135,7 @@ describe('GraphNodePanel', () => {
       root.render(
         <SidePanel
           variant="docked"
+          surface="graph-node"
           open
           onOpenChange={(open) => !open && onClose()}
         >

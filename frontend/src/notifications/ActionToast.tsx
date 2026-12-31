@@ -3,7 +3,7 @@ import { useEffect } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
-import { Button } from '../components/ui/button';
+import { IconButton } from '@/components/ui/icon-button';
 import {
   Toast,
   ToastActions,
@@ -47,15 +47,13 @@ export default function ActionToast() {
       <ToastHeader variant={toast.variant}>
         <ToastTitle wrap>{toast.message}</ToastTitle>
         <ToastActions>
-          <Button
-            type="button"
+          <IconButton
+            place="row"
             variant="ghost-muted"
-            size="icon-sm"
             onClick={() => dispatch(dismissActionToast(toast.id))}
-            aria-label={t('notifications.dismiss')}
-          >
-            <X />
-          </Button>
+            label={t('notifications.dismiss')}
+            icon={X}
+          />
         </ToastActions>
       </ToastHeader>
     </Toast>

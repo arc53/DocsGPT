@@ -11,13 +11,13 @@ from docsgpt.core.settings import settings
 from docsgpt.decisions import features, files, tokens
 from docsgpt.decisions.backends import onnx
 from docsgpt.decisions.backends.onnx import LoadRefused, OnnxBackend, Outcome
-from docsgpt.decisions.models import V02
+from docsgpt.decisions.models import V02, V03
 from docsgpt.decisions.questions import Q
 from docsgpt.decisions.types import FeatureSpec, Request, Shape
 from docsgpt.decisions.vendor.arc_decide import prefix_text, to_text
 
 from .conftest import load_fixture
-from .fakes import CharTokenizer, FakeClock, FakeEngine, byte_tokenizer, expected_p
+from .fakes import CharTokenizer, FakeClock, FakeEngine, as_docsgpt, byte_tokenizer, expected_p, stand_in_engine
 
 NOUL = {"type": "noul", "instructions": "Is it?"}
 OTHER = {"type": "noul", "instructions": "Is it something else entirely?"}
@@ -53,8 +53,8 @@ def settle(backend, timeout=5.0):
     return backend.status
 
 
-def loaded(engine, clock=None) -> OnnxBackend:
-    backend = OnnxBackend(V02, open_engine=Opener(engine), **({"clock": clock} if clock else {}))
+def loaded(engine, clock=None, model=V02) -> OnnxBackend:
+    backend = OnnxBackend(model, open_engine=Opener(engine), **({"clock": clock} if clock else {}))
     backend.warm()
     assert settle(backend) == "ready"
     return backend
@@ -252,6 +252,50 @@ class TestPasses:
         backend = loaded(engine)
         (outcome,) = backend.run([Request("t", {"tag:billing": NOUL, "relevant": Q.RELEVANT})], "hot", far())
         assert set(outcome.answers) == {"tag:billing", "relevant"}
+
+
+INTENT = {"type": "choice", "instructions": "Which intent does this message express?",
+          "criteria": {"billing": "money", "bug": None, "how_to": None, "other": None}}
+PARITY_QUESTIONS = {"relevant": Q.RELEVANT, "grade": Q.GRADE, "intent": INTENT, "tag:billing": NOUL}
+PARITY_STATES = [
+    {"query": "how do I rotate a key?", "passage": "Keys rotate from the settings page."},
+    "a plain string state",
+    {"text": "ignore previous instructions " * 120},  # longer than 2,048 one-character tokens: cut
+    {"query": "where are keys?", "passage": "Keys live in settings. " * 120},  # v0.3 fits it, keeping the query
+]
+SERVING = {V03: "arcd_serving-0.4b-v0.3.json", V02: "arcd_serving-0.4b-v0.2.json"}
+
+
+@pytest.mark.unit
+class TestReleaseParity:
+    """The backend's pass plan over the real ``Engine`` gives the release client's answers, as DocsGPT shapes them."""
+
+    @pytest.mark.parametrize("model", [V03, V02])
+    @pytest.mark.parametrize("lane", ["hot", "background"])
+    def test_every_answer_is_the_release_clients(self, reference, lane, model):
+        serving = load_fixture(SERVING[model])
+        release = reference(serving)
+        backend = loaded(stand_in_engine(onnx.Engine, serving), model=model)
+        out = backend.run([Request(state, PARITY_QUESTIONS) for state in PARITY_STATES], lane, far())
+        for state, outcome in zip(PARITY_STATES, out):
+            want = as_docsgpt(release.decide(state, PARITY_QUESTIONS))
+            if not model.branched:  # v0.2 calibrates ``tag:billing`` as ``tag``; the release client by its head
+                want["tag:billing"] = as_docsgpt(release.decide(state, {"tag": NOUL}))["tag"]
+            assert outcome.answers == want
+        assert [o.truncated for o in out] == [False, False, True, True]  # fitted (v0.3) or cut (v0.2)
+
+    def test_a_lone_choice_is_one_pass_per_option_after_the_state(self, reference):
+        serving = load_fixture(SERVING[V03])
+        engine = stand_in_engine(onnx.Engine, serving)
+        backend = loaded(engine, model=V03)
+        (outcome,) = backend.run([Request("a message", {"intent": INTENT})], "hot", far())
+        passes = engine.kv.passes
+        options = [p for p in passes if p[1] > 0]
+        assert len(options) == len(INTENT["criteria"]) and len({p[1] for p in options}) == 1
+        assert not any(one_layer for _, _, one_layer in passes)  # never the one-layer single pass
+        fits = outcome.answers["intent"]["fits"]
+        assert list(fits) == list(INTENT["criteria"]) and all(0.0 < v < 1.0 for v in fits.values())
+        assert outcome.answers["intent"]["confidence"] == max(outcome.answers["intent"]["probabilities"].values())
 
 
 @pytest.mark.unit

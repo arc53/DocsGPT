@@ -28,6 +28,14 @@ doesn't wait for a long extraction.
 ``connection_fetch_lock`` holds one remote fetch at a time per connection:
 sources added together from one GitHub connection download one after the
 other instead of sharing out the account's API rate limit.
+
+``document_key_index_lock`` holds one concurrent build of the vectors table's
+document-key index at a time (``pgvector.ensure_document_key_index``). It is
+taken once, never waited for: the build is skipped while another holds it.
+A Redis key, not a Postgres session advisory lock, because behind a
+transaction-mode pooler (PgBouncer, Neon's ``-pooler`` endpoint) each
+statement may run on another server connection, so a session lock can be
+taken on one backend, released on another, and left held on the first.
 """
 
 import logging
@@ -79,6 +87,20 @@ def graph_extract_lock_key(source_id: str) -> str:
 def connection_fetch_lock_key(connection_id: str) -> str:
     """The Redis key of a connection's fetch lock."""
     return f"docsgpt:connection_fetch_lock:{connection_id}"
+
+
+#: The Redis key of the lock on the ``index-lexical`` sweep as a whole.
+LEXICAL_SWEEP_LOCK_KEY = "docsgpt:lexical:sweep_lock"
+
+
+def document_key_index_lock_key(table_name: str) -> str:
+    """The Redis key of the lock on a vectors table's document-key index build."""
+    return f"docsgpt:vectors:doc_key_index_lock:{table_name}"
+
+
+def source_vector_index_lock_key(table_name: str) -> str:
+    """The Redis key of the lock on a vectors table's per-source vector index builds."""
+    return f"docsgpt:vectors:source_index_lock:{table_name}"
 
 
 _SOURCE_BUSY = "Another change to this source is still running; try again when it finishes"
@@ -262,3 +284,56 @@ def connection_fetch_lock(
         connection_fetch_lock_key(str(connection_id)), wait_seconds, poll_seconds,
         busy_message="Another download from this connection is still running; try again when it finishes",
     )
+
+
+def document_key_index_lock(table_name: str) -> AbstractContextManager[None]:
+    """Hold the build lock of a vectors table's document-key index for the block, without waiting.
+
+    The lock expires ``_TTL_SECONDS`` (10 min) after its last renewal, renewed
+    every ``_RENEW_SECONDS`` while the build runs, so a process that dies
+    mid-build frees it within ten minutes and a long build keeps it. Released
+    only while it holds this build's token. Without Redis the block runs
+    unlocked, as every lock here does.
+
+    Args:
+        table_name: The vectors table.
+
+    Raises:
+        SourceBusy: Another build holds the lock.
+    """
+    return _redis_lock(
+        document_key_index_lock_key(table_name), 0, 0,
+        busy_message=f"Another process is building the document-key index of {table_name}",
+    )
+
+
+def source_vector_index_lock(table_name: str) -> AbstractContextManager[None]:
+    """Hold the lock on a vectors table's per-source vector index builds for the block, without waiting.
+
+    One build at a time per table, across processes; held and released as
+    :func:`document_key_index_lock` is.
+
+    Args:
+        table_name: The vectors table.
+
+    Raises:
+        SourceBusy: Another process holds the lock.
+    """
+    return _redis_lock(
+        source_vector_index_lock_key(table_name), 0, 0,
+        busy_message=f"Another process is building a per-source vector index of {table_name}",
+    )
+
+
+def lexical_sweep_lock() -> AbstractContextManager[None]:
+    """Hold the lock on the ``index-lexical`` sweep for the block, without waiting.
+
+    One sweep at a time: a tick that starts while the last one still runs
+    (a first fill of many sources) gives way at once instead of taking a
+    second ingest slot. Held, renewed and released as
+    :func:`document_key_index_lock` is; without Redis the block runs unlocked.
+
+    Raises:
+        SourceBusy: Another sweep holds the lock.
+    """
+    return _redis_lock(LEXICAL_SWEEP_LOCK_KEY, 0, 0, busy_message="Another index-lexical sweep is running")

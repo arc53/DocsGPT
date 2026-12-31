@@ -450,3 +450,31 @@ class TestContinuationServiceLegacyIdHandling:
             loaded = service.load_state(self.LEGACY_OBJECTID, user)
         assert loaded is not None
         assert loaded["messages"] == [{"role": "user", "content": "hi"}]
+
+
+@pytest.mark.parametrize(("calls", "config", "seconds"), [
+    ([{"pause_type": "awaiting_answer"}], {}, 259200),
+    ([{"pause_type": "awaiting_approval"}], {}, 259200),
+    ([{"pause_type": "awaiting_approval"}, {"pause_type": "awaiting_answer"}], {}, 259200),
+    ([{"pause_type": "awaiting_answer"}, {"pause_type": "requires_client_execution"}], {}, 259200),
+    ([{"pause_type": "awaiting_approval", "connection_required": {"name": "Mail"}}], {}, 1800),
+    ([{"pause_type": "requires_client_execution"}], {}, 1800),
+    ([{"pause_type": "awaiting_answer"}], {"external_api_caller": True}, 1800),
+    ([{"pause_type": "awaiting_approval"}], {"external_api_caller": True}, 1800),
+    ([{"pause_type": "awaiting_approval"}], {"is_v1": True}, 1800),
+])
+def test_pause_deadline_by_recipient_and_call(pg_conn, calls, config, seconds):
+    """The stored deadline applies to the whole round and is returned to the stream."""
+    from datetime import datetime, timedelta
+
+    from docsgpt.api.answer.services.continuation_service import ContinuationService
+    from docsgpt.storage.db.repositories.conversations import ConversationsRepository
+
+    conv_id = ConversationsRepository(pg_conn).create("owner", "chat")["id"]
+    with _patch_db(pg_conn):
+        expiry = ContinuationService().save_state(conv_id, "owner", [], calls, {}, [], config)
+        state = ContinuationService().load_state(conv_id, "owner")
+    assert datetime.fromisoformat(state["expires_at"]) - datetime.fromisoformat(state["created_at"]) == timedelta(
+        seconds=seconds
+    )
+    assert expiry == state["expires_at"]

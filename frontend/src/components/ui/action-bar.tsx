@@ -104,10 +104,11 @@ type BarCrumb = {
   /** A route: the crumb is a `Link`; without it, a button. */
   to?: string;
   /** The crumb's click (a leave guard, a view held in state). */
-  onClick?: (event: React.MouseEvent<HTMLElement>) => void;
+  onClick?: React.MouseEventHandler<HTMLElement>;
 };
 
 type ItemForm = 'label' | 'icon' | 'menu';
+type ViewForm = 'tabs' | 'picker' | 'icon' | 'compact';
 
 /** What `fitActionBar` decides: one form per part of the row. */
 type ActionBarForms = {
@@ -115,8 +116,8 @@ type ActionBarForms = {
   step: 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
   /** `tip` (step 1): the words in the Main's tooltip and description. */
   status: 'text' | 'tip' | null;
-  /** `icon` (step 7): the picker as its glyph and `ChevronDown`. */
-  views: 'tabs' | 'picker' | 'icon' | null;
+  /** Step 7 keeps the glyph and chevron, in one icon frame at the narrowest. */
+  views: ViewForm | null;
   /** One per item that is not the Main, in row order. */
   items: ItemForm[];
   title: 'full' | 'truncated';
@@ -311,6 +312,11 @@ function fitActionBar(
       if (icon) forms.views = 'icon';
       forms.step = 7;
       if (placeViews()) return forms;
+      // A long Main can still push the icon picker onto a row of its own.
+      // Give it one icon frame inside the action group. The title can now
+      // shrink below its usual floor without separating the actions.
+      if (forms.views === 'icon' && rowWidths(measure, forms)[1] > available)
+        forms.views = 'compact';
     }
   }
   forms.overflows = true;
@@ -353,6 +359,8 @@ const isMain = (item: BarItem): item is MainItem => item.look === 'main';
 const isRender = (item: BarItem): item is RenderItem => 'render' in item;
 
 type ActionBarProps = {
+  /** Keep composer tools at the start with a tighter gap on phones. */
+  composer?: boolean;
   /** `chrome` (a page toolbar or header) or `row` (a card's, a panel header's). */
   place: 'chrome' | 'row';
   /** The parent crumbs, as data, before `start`: one ‹ at step 7. */
@@ -383,6 +391,7 @@ type ActionBarProps = {
  * every part in full.
  */
 function ActionBar({
+  composer,
   place,
   crumbs = [],
   start,
@@ -615,7 +624,7 @@ function ActionBar({
     </span>
   );
 
-  const renderViews = (form: 'tabs' | 'picker' | 'icon') =>
+  const renderViews = (form: ViewForm) =>
     views ? <BarViewsPart views={views} form={form} place={place} /> : null;
 
   const renderStart = (crumbForm: 'trail' | 'back') => (
@@ -686,7 +695,7 @@ function ActionBar({
           ) : null}
         </div>
       ) : null}
-      {hasViews && viewsBelow ? (
+      {hasViews && viewsBelow && viewsForm !== 'compact' ? (
         // Row 2's start, before the actions.
         <div
           data-slot="action-bar-views"
@@ -698,11 +707,18 @@ function ActionBar({
       <div
         data-slot="action-bar-items"
         className={cn(
-          'ml-auto flex shrink-0 items-center gap-2',
+          'flex shrink-0 items-center',
+          composer ? 'gap-1 sm:gap-2' : 'ml-auto gap-2',
           // Nothing left to take: the actions wrap rather than overflow.
           forms.overflows && 'min-w-0 shrink flex-wrap justify-end',
+          viewsForm === 'compact' && 'w-full',
         )}
       >
+        {viewsForm === 'compact' && (
+          <div data-slot="action-bar-views" className="mr-auto">
+            {renderViews(viewsForm)}
+          </div>
+        )}
         {hasStatus && forms.status === 'text' ? statusText : null}
         {others.map((item, index) =>
           formOf(index) === 'menu' ? null : (
@@ -957,7 +973,7 @@ function BarViewsPart({
   place,
 }: {
   views: BarViews;
-  form: 'tabs' | 'picker' | 'icon';
+  form: ViewForm;
   place: 'chrome' | 'row';
 }) {
   // Closing the menu hands focus back to the icon picker, which would reopen
@@ -966,7 +982,8 @@ function BarViewsPart({
   const skipTip = React.useRef(false);
   const routes = views.options.every((option) => option.to !== undefined);
   const current = currentView(views);
-  const iconOnly = form === 'icon' && Boolean(current?.icon);
+  const compact = form === 'compact';
+  const iconOnly = (form === 'icon' || compact) && Boolean(current?.icon);
 
   if (form === 'tabs' && routes)
     return (
@@ -1009,15 +1026,22 @@ function BarViewsPart({
       variant="combobox"
       place={place}
       aria-label={iconOnly ? current?.label : undefined}
-      className="group shrink-0"
+      iconOnly={compact}
+      className={cn('group shrink-0', compact && 'gap-0.5')}
     >
       {current?.icon ? (
-        <current.icon aria-hidden="true" className="text-muted-foreground" />
+        <current.icon
+          aria-hidden="true"
+          className={cn('text-muted-foreground', compact && 'size-3.5')}
+        />
       ) : null}
       {iconOnly ? null : <span>{current?.label}</span>}
       <ChevronDown
         aria-hidden="true"
-        className="opacity-50 transition-transform duration-200 group-data-[state=open]:rotate-180"
+        className={cn(
+          'opacity-50 transition-transform duration-200 group-data-[state=open]:rotate-180',
+          compact && 'size-3',
+        )}
       />
     </Button>
   );

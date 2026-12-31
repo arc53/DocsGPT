@@ -1,23 +1,20 @@
+import RowAction from '../../activity/RowAction';
+import { StatusTag } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
 import {
   ChevronDown,
   Clock,
   History,
   Pause,
-  Pencil,
   Play,
   Repeat,
-  Trash2,
-  TriangleAlert,
   Wallet,
 } from 'lucide-react';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { Badge } from '../../components/ui/badge';
-import { Button } from '../../components/ui/button';
 import { Card } from '../../components/ui/card';
 import { ActionMenu, type MenuOption } from '../../components/ui/dropdown-menu';
-import { IconButton } from '../../components/ui/icon-button';
 import { cn } from '@/lib/utils';
 import { paidByText, pauseReasonText, payerOf } from '../../payer/pauseReason';
 import { isPausedFor } from '../../payer/types';
@@ -30,13 +27,6 @@ import { formatCron } from './cronBuilder';
 // Timezones and dates carry slashes: React escapes on render, so i18next
 // must not escape them first.
 const NO_ESCAPE = { interpolation: { escapeValue: false } } as const;
-
-const STATUS_DOT: Record<Schedule['status'], string> = {
-  active: 'bg-success',
-  paused: 'bg-warning',
-  completed: 'bg-muted-foreground',
-  cancelled: 'bg-muted-foreground',
-};
 
 export type ScheduleRowProps = {
   schedule: Schedule;
@@ -62,15 +52,9 @@ export type ScheduleRowProps = {
 };
 
 /**
- * One schedule on an agent's Schedules page: a subtle panel with a status dot,
- * the name and status, the instruction, one meta line, the common action as
- * a button (Run now, or Resume while paused) and the rest in a menu. The
- * chevron opens the run log flush under the row.
- *
- * Who pays shows on the meta line. A schedule paused for its payer (out of
- * allowance, left the team, nobody pays, account off) reads Paused with the
- * reason under its instruction, and its button is Take over when the reader
- * may take it over; otherwise Take over sits in the menu.
+ * A schedule title opens the run log. Run now is available on recurring
+ * schedules, with other permitted actions in the menu. A payer pause
+ * replaces Run now with an explanation beside the status.
  *
  * Args:
  *   schedule: The schedule to show.
@@ -125,18 +109,16 @@ export default function ScheduleRow({
     icon: Wallet,
     onClick: () => onTakeOver?.(schedule),
   };
-  // Take over is the row's button while paused for the payer, else a menu item.
-  const menuTakeOver: MenuOption[] =
-    canTakeOver && !payerPause ? [takeOver] : [];
+  const menuTakeOver: MenuOption[] = canTakeOver ? [takeOver] : [];
 
   const edit: MenuOption = {
     label: t('agents.schedules.edit'),
-    icon: Pencil,
+    icon: ACTIONS.edit.icon,
     onClick: () => onEdit(schedule),
   };
   const remove: MenuOption = {
     label: t('agents.schedules.delete'),
-    icon: Trash2,
+    icon: ACTIONS.delete.icon,
     variant: 'destructive',
     onClick: () => onDelete(schedule),
   };
@@ -156,9 +138,9 @@ export default function ScheduleRow({
         ? [
             edit,
             {
-              label: t('agents.schedules.runNow'),
+              label: t('agents.schedules.resume'),
               icon: Play,
-              onClick: () => onRunNow(schedule),
+              onClick: () => onSetPaused(schedule, false),
             },
             ...menuTakeOver,
             remove,
@@ -170,7 +152,7 @@ export default function ScheduleRow({
           ...menuTakeOver,
           {
             label: t('agents.schedules.cancelTask'),
-            icon: Trash2,
+            icon: ACTIONS.delete.icon,
             variant: 'destructive',
             onClick: () => onDelete(schedule),
           },
@@ -220,117 +202,79 @@ export default function ScheduleRow({
 
   return (
     <Card variant="subtle" padding="none" data-schedule-id={schedule.id}>
-      <div className="flex flex-col gap-3 p-4 sm:flex-row sm:items-start">
-        <div className="flex min-w-0 flex-1 items-start gap-3">
-          <span
-            aria-hidden
-            className={cn(
-              'mt-1.5 size-2 shrink-0 rounded-full',
-              payerPause ? 'bg-warning' : STATUS_DOT[schedule.status],
-            )}
-          />
-          <div className="flex min-w-0 flex-1 flex-col gap-1">
-            <div className="flex flex-wrap items-center gap-2">
-              <span className="font-medium wrap-break-word">{title}</span>
-              <ScheduleStatusBadge
-                status={payerPause ? 'paused' : schedule.status}
-              />
-              {schedule.consecutive_failure_count > 0 && (
-                <Badge variant="destructive">
-                  <TriangleAlert aria-hidden />
-                  {t('agents.schedules.failureStreak', {
-                    count: schedule.consecutive_failure_count,
-                  })}
-                </Badge>
+      <div className="grid grid-cols-[minmax(0,1fr)_auto] items-start gap-x-2 gap-y-1 p-4">
+        <div className="contents sm:col-start-1 sm:flex sm:min-w-0 sm:flex-wrap sm:items-center sm:gap-2">
+          <button
+            type="button"
+            className="flex min-w-0 cursor-pointer items-center gap-1 text-left font-medium wrap-break-word hover:underline"
+            aria-label={`${title} · ${expanded ? t('agents.schedules.hideRuns') : t('agents.schedules.showRuns')}`}
+            aria-expanded={expanded}
+            onClick={() => onToggleRuns(schedule.id)}
+          >
+            {title}
+            <ChevronDown
+              aria-hidden
+              className={cn(
+                'text-muted-foreground size-4 shrink-0 transition-transform duration-200',
+                expanded && 'rotate-180',
               )}
-            </div>
-            {schedule.name && (
-              <p
-                className="text-muted-foreground line-clamp-1 text-sm"
-                title={schedule.instruction}
-              >
-                {schedule.instruction}
-              </p>
-            )}
+            />
+          </button>
+          <div className="col-span-full flex min-w-0 flex-wrap items-center gap-2 sm:contents">
+            <ScheduleStatusBadge status={schedule.status} context={schedule} />
             {payerPause && pauseReason && (
-              <p
-                className="text-warning flex items-start gap-1.5 text-xs"
+              <span
+                className="text-muted-foreground text-xs"
                 data-pause-reason={payerPause.reason}
               >
-                <TriangleAlert
-                  aria-hidden
-                  className="mt-0.5 size-3.5 shrink-0"
+                {pauseReason}
+              </span>
+            )}
+            {active &&
+              !payerPause &&
+              schedule.consecutive_failure_count > 0 && (
+                <StatusTag
+                  level="danger"
+                  label={t('agents.schedules.failureStreak', {
+                    count: schedule.consecutive_failure_count,
+                  })}
                 />
-                <span>{pauseReason}</span>
-              </p>
-            )}
-            {(meta.length > 0 || extraMeta) && (
-              <p className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
-                {meta.map(({ icon: Icon, text }) => (
-                  <span key={text} className="inline-flex items-center gap-1">
-                    <Icon aria-hidden className="size-3.5 shrink-0" />
-                    {text}
-                  </span>
-                ))}
-                {extraMeta}
-              </p>
-            )}
+              )}
           </div>
         </div>
-        <div className="flex shrink-0 items-center gap-1 pl-5 sm:pl-0">
-          {payerPause
-            ? canTakeOver && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  shape="pill"
-                  onClick={() => onTakeOver?.(schedule)}
-                >
-                  <Wallet />
-                  {t('payer.common.takeOver.submit')}
-                </Button>
-              )
-            : recurring &&
-              (active || paused) && (
-                <Button
-                  type="button"
-                  variant="outline"
-                  size="sm"
-                  shape="pill"
-                  onClick={() =>
-                    active ? onRunNow(schedule) : onSetPaused(schedule, false)
-                  }
-                >
-                  <Play />
-                  {active
-                    ? t('agents.schedules.runNow')
-                    : t('agents.schedules.resume')}
-                </Button>
-              )}
+        <div className="col-span-full flex min-w-0 flex-col gap-1 sm:col-span-1 sm:col-start-1">
+          {schedule.name && (
+            <p
+              className="text-muted-foreground line-clamp-1 text-sm"
+              title={schedule.instruction}
+            >
+              {schedule.instruction}
+            </p>
+          )}
+          {(meta.length > 0 || extraMeta) && (
+            <p className="text-muted-foreground flex flex-wrap items-center gap-x-3 gap-y-1 text-xs">
+              {meta.map(({ icon: Icon, text }) => (
+                <span key={text} className="inline-flex items-center gap-1">
+                  <Icon aria-hidden className="size-3.5 shrink-0" />
+                  {text}
+                </span>
+              ))}
+              {extraMeta}
+            </p>
+          )}
+        </div>
+        <div className="col-start-2 row-start-1 flex shrink-0 items-center gap-1 sm:row-span-2">
+          {!payerPause && recurring && (active || paused) && (
+            <RowAction
+              label={t('agents.schedules.runNow')}
+              icon={ACTIONS.run.icon}
+              onClick={() => onRunNow(schedule)}
+            />
+          )}
           <ActionMenu
             triggerLabel={t('agents.schedules.actions')}
             options={menu}
           />
-          <IconButton
-            label={
-              expanded
-                ? t('agents.schedules.hideRuns')
-                : t('agents.schedules.showRuns')
-            }
-            variant="ghost-muted"
-            size="icon-xs"
-            aria-expanded={expanded}
-            onClick={() => onToggleRuns(schedule.id)}
-          >
-            <ChevronDown
-              aria-hidden
-              className={cn(
-                'transition-transform duration-200',
-                expanded && 'rotate-180',
-              )}
-            />
-          </IconButton>
         </div>
       </div>
       {expanded && (

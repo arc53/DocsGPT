@@ -1,8 +1,8 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import { WandSparkles } from 'lucide-react';
 import { useEffect, useMemo, useRef } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { cn, fieldFrame, focusRing } from '@/lib/utils';
 
@@ -59,7 +59,8 @@ export function PromptEditReview({
     box.scrollIntoView?.({ block: 'nearest' });
   }, [proposal]);
 
-  // One by one: bring the current change into view, and its Accept to hand.
+  // Follow each step and each explicit jump from the drawer, including
+  // a return to the same change.
   useEffect(() => {
     if (!current) return;
     textRef.current
@@ -70,7 +71,7 @@ export function PromptEditReview({
         `[data-change-id="${current}"] [data-action="accept"]`,
       )
       ?.focus();
-  }, [current]);
+  }, [current, review.focusRequest]);
 
   // The words a change shares with what it replaces stay plain, before its
   // number; only what goes is struck and only what comes is added.
@@ -165,11 +166,10 @@ export function PromptEditReview({
               <p className="min-w-0 flex-1 text-sm">{edit.reason}</p>
               {decision ? (
                 <span className="flex items-center gap-2">
-                  <Badge
-                    variant={decision === 'accepted' ? 'success' : 'neutral'}
-                  >
-                    {t(`drafter.prompt.${decision}`)}
-                  </Badge>
+                  <StatusTag
+                    level={decision === 'accepted' ? 'success' : 'neutral'}
+                    label={t(`drafter.prompt.${decision}`)}
+                  />
                   <Button
                     type="button"
                     variant="link"
@@ -185,10 +185,9 @@ export function PromptEditReview({
               ) : (
                 <span className="flex items-center gap-1">
                   <Button
+                    place="row"
                     type="button"
                     variant="outline"
-                    size="xs"
-                    shape="pill"
                     data-action="accept"
                     aria-label={t('drafter.prompt.acceptChange', { number })}
                     onClick={() => onDecide(edit.id, 'accepted')}
@@ -196,10 +195,9 @@ export function PromptEditReview({
                     {t('drafter.prompt.accept')}
                   </Button>
                   <Button
+                    place="row"
                     type="button"
                     variant="ghost"
-                    size="xs"
-                    shape="pill"
                     data-action="reject"
                     aria-label={t('drafter.prompt.rejectChange', { number })}
                     onClick={() => onDecide(edit.id, 'rejected')}

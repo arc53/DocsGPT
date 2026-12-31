@@ -153,14 +153,17 @@ function Input(inputProps: InputProps) {
         className={cn(
           inputVariants({ size, shape, variant }),
           'peer focus:placeholder:text-muted-foreground placeholder:text-transparent',
-          leftIcon && 'pl-10',
+          // In PageToolbar's narrow search slot the icon stands alone
+          // until focus. A query takes its place when the field blurs.
+          leftIcon &&
+            'pl-10 @max-[6rem]/search:not-focus:px-2 @max-[6rem]/search:not-focus:text-ellipsis',
           className,
         )}
         {...props}
         aria-required={ariaRequired}
       />
       {leftIcon ? (
-        <div className="pointer-events-none absolute top-1/2 left-3 flex -translate-y-1/2 items-center justify-center">
+        <div className="pointer-events-none absolute top-1/2 left-3 flex -translate-y-1/2 items-center justify-center @max-[6rem]/search:peer-[:not(:focus):not(:placeholder-shown)]:hidden">
           {leftIcon}
         </div>
       ) : null}
@@ -170,9 +173,10 @@ function Input(inputProps: InputProps) {
           'text-muted-foreground pointer-events-none absolute -top-2.5 left-3 max-w-[calc(100%-24px)] overflow-hidden px-2 text-xs text-ellipsis whitespace-nowrap transition-all select-none',
           LABEL_RESTING_CLASSES[size ?? 'default'],
           leftIcon
-            ? 'peer-placeholder-shown:left-8'
+            ? // Leave 12px on the right when the icon moves the resting label to 32px.
+              'peer-placeholder-shown:left-8 peer-[:placeholder-shown:not(:focus)]:max-w-[calc(100%-44px)]'
             : 'peer-placeholder-shown:left-3',
-          'peer-focus:-top-2.5 peer-focus:left-3 peer-focus:text-xs',
+          'peer-focus:-top-2.5 peer-focus:left-3 peer-focus:text-xs @max-[6rem]/search:peer-not-focus:sr-only',
           LABEL_SURFACE_CLASSES[labelSurface],
         )}
       >

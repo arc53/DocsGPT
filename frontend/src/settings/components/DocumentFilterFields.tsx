@@ -1,8 +1,8 @@
+import { PickerButton } from '@/components/ui/button';
 import { CalendarIcon } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { Button } from '../../components/ui/button';
 import { Calendar } from '../../components/ui/calendar';
 import { calendarLocale } from '../../components/ui/calendar-locale';
 import { FormField, useFormFieldControl } from '../../components/ui/form-field';
@@ -118,10 +118,9 @@ function DayPicker({
     // `modal`: it opens inside the Test retrieval Modal.
     <Popover open={open} onOpenChange={setOpen} modal>
       <PopoverTrigger asChild>
-        <Button
+        <PickerButton
+          place="form"
           type="button"
-          variant="combobox"
-          size="field"
           role="combobox"
           aria-expanded={open}
           data-placeholder={value ? undefined : ''}
@@ -130,7 +129,7 @@ function DayPicker({
         >
           <CalendarIcon className="opacity-70" />
           {value ? formatDateOnly(value) : placeholder}
-        </Button>
+        </PickerButton>
       </PopoverTrigger>
       <PopoverContent className="w-auto p-0" align="start">
         <Calendar

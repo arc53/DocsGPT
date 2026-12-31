@@ -79,15 +79,7 @@ def _close_pools():
 
 @pytest.fixture
 def live_dsn(postgresql, monkeypatch):
-    """DSN of an empty ephemeral DB, with pgvector proven installable."""
-    try:
-        with postgresql.cursor() as cursor:
-            cursor.execute("CREATE EXTENSION vector;")
-        postgresql.rollback()  # leave the database pristine for the hook
-    except Exception as exc:
-        postgresql.rollback()
-        pytest.skip(f"pgvector extension unavailable: {exc}")
-
+    """Use the isolated database on a cluster checked by ``requires_pgvector``."""
     dsn = _dsn(postgresql.info)
     from docsgpt.core import settings as settings_module
 
@@ -129,6 +121,7 @@ def _store(dsn, source_id="live-source"):
     return PGVectorStore(source_id=source_id, connection_string=dsn)
 
 
+@pytest.mark.fresh_db(empty=True)
 class TestBootHookCreatesTheSchema:
     def test_creates_the_table_and_indexes_and_is_idempotent(
         self, live_dsn, postgresql, stub_embeddings
@@ -307,14 +300,16 @@ class TestWritePathSafetyNet:
     the extension, and re-register before it inserts a vector.
     """
 
+    @pytest.mark.fresh_db(empty=True)
     def test_first_write_bootstraps_a_brand_new_database(
         self, live_dsn, postgresql, stub_embeddings
     ):
         assert _regclass(postgresql, "documents") is None
+        assert postgresql.execute("SELECT to_regtype('vector')").fetchone()[0] is None
+        postgresql.rollback()
 
         store = _store(live_dsn)
         store.add_texts(["alpha chunk"], [{"source": "a.txt"}])
-
 
         assert _regclass(postgresql, "documents") is not None
         assert [doc.page_content for doc in store.search("alpha", k=2)] == [

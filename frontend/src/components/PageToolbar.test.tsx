@@ -33,13 +33,13 @@ describe('PageToolbar', () => {
     expect(html).not.toContain('data-slot="separator"');
   });
 
-  // On a phone the row stacks; the action slot spans it, so a caller can
-  // stretch its main button. From sm the slot hugs its buttons.
-  it('lets the action slot span the stacked row on a phone', () => {
+  it('keeps a lone action right-aligned on a phone', () => {
     const html = renderToStaticMarkup(
       <PageToolbar intro="x" action={<button type="button">Add</button>} />,
     );
-    expect(html).toContain('<div class="w-full shrink-0 @2xl:w-auto">');
+    expect(html).toContain(
+      '<div class="ml-auto flex max-w-full shrink-0 justify-end">',
+    );
   });
 
   it('renders notices between the row and the rule', () => {

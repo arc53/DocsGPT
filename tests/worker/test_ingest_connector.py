@@ -71,6 +71,7 @@ class TestIngestConnectorDeterministicSourceId:
 
     def test_uses_uuid5_when_idempotency_key_present(
         self,
+        patch_worker_db,
         task_self,
         monkeypatch,
         _mock_connector_pipeline,
@@ -882,7 +883,7 @@ class TestConnectorUnparsedFiles:
             result = _upload_ingest(task_self)
 
         assert result["status"] == "complete"
-        assert sorted(doc.page_content.strip() for doc in drive) == ["first file", "second file"]
+        assert sorted(doc.page_content for doc in drive) == ["first file", "second file"]
         assert (result["files_unparsed"], result["unparsed_files"]) == (1, ["Finance/budget.xls"])
         kind, payload = published[-1]
         assert kind == "source.ingest.completed"

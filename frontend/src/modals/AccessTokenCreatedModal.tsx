@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -78,7 +79,7 @@ export default function AccessTokenCreatedModal({
       // dismiss it; closing takes the explicit button (or Esc).
       isPerformingTask
       footer={
-        <Button type="button" onClick={close} shape="pill" size="lg">
+        <Button place="footer" type="button" onClick={close}>
           {t('settings.accessTokens.created.done')}
         </Button>
       }
@@ -130,13 +131,14 @@ export default function AccessTokenCreatedModal({
               </Alert>
             ) : (
               <Button
+                place="row"
                 type="button"
                 variant="outline"
-                shape="pill"
                 className="w-fit"
                 disabled={toolState === 'creating'}
                 onClick={createTool}
               >
+                <ACTIONS.add.icon />
                 {t('settings.accessTokens.created.createTool')}
               </Button>
             )}

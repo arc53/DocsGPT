@@ -123,27 +123,26 @@ class TestToolsRoutesExtra:
 
 
 class TestSourcesUploadExtra:
-    def test_remote_github_missing_repo_url(self, app):
+    def test_remote_github_missing_repo_url(self, app: Flask) -> None:
+        """A missing repository cannot start a GitHub import."""
         from docsgpt.api.user.sources.upload import UploadRemote
-        import json as _json
 
-        fake_task = MagicMock(id="t")
         with patch(
             "docsgpt.api.user.sources.upload.ingest_remote.apply_async",
-            return_value=fake_task,
-        ), app.test_request_context(
+        ) as apply, app.test_request_context(
             "/api/remote", method="POST",
             data={
                 "user": "u", "source": "github", "name": "g",
-                "data": _json.dumps({}),  # empty dict, no repo_url
+                "data": "{}",
             },
             content_type="multipart/form-data",
         ):
             from flask import request
             request.decoded_token = {"sub": "u"}
             response = UploadRemote().post()
-        # Still returns 200 with task_id; source_data is just None
-        assert response.status_code == 200
+        assert response.status_code == 400
+        assert response.json["code"] == "invalid_config"
+        apply.assert_not_called()
 
     def test_remote_connector_missing_session_token(self, app):
         from docsgpt.api.user.sources.upload import UploadRemote

@@ -160,17 +160,17 @@ export default function Connectors() {
     ...(inTeam && { owner: 'team' as const }),
   });
 
+  const keysOf = (connector: ConnectorDefinition) => [
+    connector.key,
+    ...partsOf(connector.key).map((part) => part.key),
+  ];
   // Someone who can't connect for the team sees only what it has connected
   // (a service with an account of its own or of a part), never the catalog.
   // A custom entry makes a tool of the caller's own, so a team lists none.
   const cards = catalogCards(catalog).filter(
     (connector) =>
       !(inTeam && connector.publisher === 'custom') &&
-      (canConnect ||
-        accountsOf(connections, [
-          connector.key,
-          ...partsOf(connector.key).map((part) => part.key),
-        ]).length > 0),
+      (canConnect || accountsOf(connections, keysOf(connector)).length > 0),
   );
   const matchesCapability = (
     connector: ConnectorDefinition,
@@ -181,10 +181,6 @@ export default function Connectors() {
       : key === 'tools'
         ? connector.capabilities.some((c) => c !== 'sync')
         : true;
-  const keysOf = (connector: ConnectorDefinition) => [
-    connector.key,
-    ...partsOf(connector.key).map((part) => part.key),
-  ];
   /** Needs sign-in when an account broke, else Connected, else Available. */
   const statusOf = (connector: ConnectorDefinition): Status => {
     const accounts = accountsOf(connections, keysOf(connector));
@@ -279,9 +275,8 @@ export default function Connectors() {
         action={
           custom.length > 0 ? (
             <Button
+              place="chrome"
               type="button"
-              size="field"
-              shape="pill"
               onClick={() => setChoosingCustom(true)}
             >
               {t('settings.connectors.addCustom')}

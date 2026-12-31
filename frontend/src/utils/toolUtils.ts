@@ -1,3 +1,5 @@
+import i18next from 'i18next';
+
 import { type AccessFields, can, isOwner } from './accessUtils';
 
 type ToolLabelSource = {
@@ -10,13 +12,29 @@ type ToolLabelSource = {
 const isNonEmptyString = (value: unknown): value is string =>
   typeof value === 'string' && value.trim().length > 0;
 
+/**
+ * Visuals: charts and calculators the model shows inside an answer. The one
+ * built-in tool named in the reader's language; the server names the rest.
+ */
+export const SHOW_VISUAL = 'show_visual';
+
 export function getToolDisplayName(tool: ToolLabelSource): string {
+  if (tool.name === SHOW_VISUAL)
+    return i18next.t('settings.tools.visuals.name');
   if (isNonEmptyString(tool.customName)) return tool.customName.trim();
   if (isNonEmptyString(tool.displayName)) return tool.displayName.trim();
   if (isNonEmptyString(tool.display_name)) return tool.display_name.trim();
   if (isNonEmptyString(tool.name)) return tool.name.trim();
   return '';
 }
+
+export const getToolDescription = (tool: {
+  name?: string | null;
+  description?: string | null;
+}): string | undefined =>
+  tool.name === SHOW_VISUAL
+    ? i18next.t('settings.tools.visuals.description')
+    : tool.description || undefined;
 
 /**
  * Tools the server attaches to a turn by itself, never something a user turns
@@ -66,6 +84,12 @@ export const toolInChat = (tool: {
 export const canAddToolToOwn = (tool: AccessFields): boolean =>
   isOwner(tool) || can(tool, 'use_in_own');
 
+/** Mirrors holds_owner_rights. A personal share can also have ownership "team". */
+export const canFixToolValues = (tool: AccessFields): boolean =>
+  isOwner(tool) ||
+  ((tool.origin === 'team' || tool.workspace?.kind === 'team') &&
+    can(tool, 'edit_credentials'));
+
 /**
  * A team-shared MCP server that signs in with OAuth. Its connection (URL,
  * auth, sign-in) is the owner's alone, since the tokens are the owner's
@@ -95,7 +119,11 @@ export const isAgentPickerToolVisible = (
 ): boolean => isClassicAgentToolVisible(tool) && canAddToolToOwn(tool);
 
 // Workflow agent-node picker: like the classic one but `workflow_only`
-// builtins (e.g. ``read_document``) stay, since they belong here.
+// builtins (e.g. ``read_document``) stay, since they belong here. A step's
+// output is data for the next step, so it has no visuals.
 export const isWorkflowNodeToolVisible = (
   tool: AccessFields & { name?: string | null; workflow_only?: boolean },
-): boolean => !isServerAttachedTool(tool) && canAddToolToOwn(tool);
+): boolean =>
+  !isServerAttachedTool(tool) &&
+  tool.name !== SHOW_VISUAL &&
+  canAddToolToOwn(tool);

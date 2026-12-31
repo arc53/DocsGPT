@@ -71,14 +71,7 @@ def _close_pools():
 
 @pytest.fixture
 def live_dsn(postgresql, monkeypatch):
-    try:
-        with postgresql.cursor() as cursor:
-            cursor.execute("CREATE EXTENSION vector;")
-        postgresql.rollback()
-    except Exception as exc:
-        postgresql.rollback()
-        pytest.skip(f"pgvector extension unavailable: {exc}")
-
+    """Use the isolated database on a cluster checked by ``requires_pgvector``."""
     dsn = _dsn(postgresql.info)
     from docsgpt.core import settings as settings_module
 

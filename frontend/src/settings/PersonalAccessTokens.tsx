@@ -1,4 +1,6 @@
-import { TriangleAlert } from 'lucide-react';
+import { ActionMenu } from '@/components/ui/dropdown-menu';
+import { StatusTag } from '@/components/ui/status-mark';
+import { KeyRound, Ban } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -69,7 +71,7 @@ function ScopeChips({ scopes }: { scopes: string[] }) {
         <Button
           type="button"
           variant="link"
-          size="xs"
+          size="inline"
           onClick={() => setExpanded((prev) => !prev)}
           aria-expanded={expanded}
         >
@@ -148,6 +150,7 @@ export default function PersonalAccessTokens() {
   };
 
   const requestRevoke = (item: PersonalAccessToken) => {
+    setRevokeFailure(undefined);
     setTokenToRevoke(item);
     setRevokeState('ACTIVE');
   };
@@ -212,46 +215,41 @@ export default function PersonalAccessTokens() {
     if (status === 'ok') return date;
     const expired = status === 'expired';
     return (
-      <Badge variant={expired ? 'destructive' : 'warning'} title={date}>
-        <TriangleAlert className="size-3 shrink-0" aria-hidden="true" />
-        {expired
-          ? t('settings.accessTokens.expired', { date, ...NO_ESCAPE })
-          : t('settings.accessTokens.expiresSoon', { date, ...NO_ESCAPE })}
-      </Badge>
+      <StatusTag
+        level={expired ? 'danger' : 'warning'}
+        label={
+          expired
+            ? t('settings.accessTokens.expired', { date, ...NO_ESCAPE })
+            : t('settings.accessTokens.expiresSoon', { date, ...NO_ESCAPE })
+        }
+      />
     );
   };
 
-  const renderRegenerateButton = (item: PersonalAccessToken) =>
-    policy?.enabled ? (
-      <Button
-        type="button"
-        variant="outline"
-        size="sm"
-        shape="pill"
-        onClick={() => setTokenToRegenerate(item)}
-        aria-label={t('settings.accessTokens.regenerate.aria', {
-          name: item.name,
-          ...NO_ESCAPE,
-        })}
-      >
-        {t('settings.accessTokens.regenerate.action')}
-      </Button>
-    ) : null;
-
-  const renderRevokeButton = (item: PersonalAccessToken) => (
-    <Button
-      type="button"
-      variant="destructive-outline"
-      size="sm"
-      shape="pill"
-      onClick={() => requestRevoke(item)}
-      aria-label={t('settings.accessTokens.revokeAria', {
+  const renderActions = (item: PersonalAccessToken) => (
+    <ActionMenu
+      triggerLabel={t('settings.accessTokens.actionsFor', {
         name: item.name,
         ...NO_ESCAPE,
       })}
-    >
-      {t('settings.accessTokens.revoke')}
-    </Button>
+      options={[
+        ...(policy?.enabled
+          ? [
+              {
+                label: t('settings.accessTokens.regenerate.action'),
+                icon: KeyRound,
+                onClick: () => setTokenToRegenerate(item),
+              },
+            ]
+          : []),
+        {
+          label: t('settings.accessTokens.revoke'),
+          icon: Ban,
+          variant: 'destructive',
+          onClick: () => requestRevoke(item),
+        },
+      ]}
+    />
   );
 
   const renderPrefix = (item: PersonalAccessToken) => (
@@ -281,9 +279,8 @@ export default function PersonalAccessTokens() {
           action={
             policy?.enabled ? (
               <Button
+                place="chrome"
                 type="button"
-                size="field"
-                shape="pill"
                 onClick={() => setCreateOpen(true)}
                 disabled={limitReached}
               >
@@ -381,12 +378,7 @@ export default function PersonalAccessTokens() {
                       <TableCell className="text-muted-foreground whitespace-nowrap">
                         {renderExpiry(item)}
                       </TableCell>
-                      <TableCell align="right">
-                        <div className="flex items-center justify-end gap-2">
-                          {renderRegenerateButton(item)}
-                          {renderRevokeButton(item)}
-                        </div>
-                      </TableCell>
+                      <TableCell align="right">{renderActions(item)}</TableCell>
                     </TableRow>
                   ))}
                 </TableBody>
@@ -408,15 +400,18 @@ export default function PersonalAccessTokens() {
                         </p>
                         {renderPrefix(item)}
                       </div>
+                      {renderActions(item)}
                     </div>
                     <ScopeChips scopes={item.scopes} />
                     <DescriptionList layout="justified" size="sm">
                       <DescriptionItem
+                        className="flex-wrap"
                         label={t('settings.accessTokens.resources')}
                       >
                         {renderRestrictions(item)}
                       </DescriptionItem>
                       <DescriptionItem
+                        className="flex-wrap"
                         label={t('settings.accessTokens.createdAt')}
                       >
                         {item.created_at
@@ -424,20 +419,18 @@ export default function PersonalAccessTokens() {
                           : EMPTY_VALUE}
                       </DescriptionItem>
                       <DescriptionItem
+                        className="flex-wrap"
                         label={t('settings.accessTokens.lastUsed')}
                       >
                         {renderLastUsed(item)}
                       </DescriptionItem>
                       <DescriptionItem
+                        className="flex-wrap"
                         label={t('settings.accessTokens.expires')}
                       >
                         {renderExpiry(item)}
                       </DescriptionItem>
                     </DescriptionList>
-                    <div className="flex flex-wrap items-center justify-end gap-2">
-                      {renderRegenerateButton(item)}
-                      {renderRevokeButton(item)}
-                    </div>
                   </li>
                 </Card>
               ))}

@@ -367,14 +367,14 @@ class TestBaseAgentTools:
         agent = ClassicAgent(**agent_base_params)
         tools = agent._get_user_tools("test_user")
 
-        from docsgpt.agents.default_tools import loaded_default_tools
+        from docsgpt.agents.default_tools import synthesized_default_tools
 
-        assert len(tools) == 2 + len(loaded_default_tools())
+        assert len(tools) == 2 + len(synthesized_default_tools())
         assert "0" in tools
         assert "1" in tools
         names = {t["name"] for t in tools.values()}
         assert {"tool1", "tool2"}.issubset(names)
-        assert set(loaded_default_tools()).issubset(names)
+        assert {t["name"] for t in synthesized_default_tools()}.issubset(names)
 
     def test_get_user_tools_filters_by_status(
         self,
@@ -401,9 +401,9 @@ class TestBaseAgentTools:
         agent = ClassicAgent(**agent_base_params)
         tools = agent._get_user_tools("test_user")
 
-        from docsgpt.agents.default_tools import loaded_default_tools
+        from docsgpt.agents.default_tools import synthesized_default_tools
 
-        assert len(tools) == 1 + len(loaded_default_tools())
+        assert len(tools) == 1 + len(synthesized_default_tools())
         names = {t["name"] for t in tools.values()}
         assert "tool1" in names
         assert "tool2" not in names
@@ -443,13 +443,13 @@ class TestBaseAgentTools:
         agent = ClassicAgent(**agent_base_params)
         tools = agent._get_tools("api_key_123")
 
-        from docsgpt.agents.default_tools import loaded_default_tools
+        from docsgpt.agents.default_tools import synthesized_default_tools
 
         # Agent-bound: exactly agents.tools, no defaults.
         assert set(tools) == {tool_id}
         names = {t["name"] for t in tools.values()}
         assert names == {"api_tool"}
-        assert not (set(loaded_default_tools()) & names)
+        assert not ({t["name"] for t in synthesized_default_tools()} & names)
 
     def test_build_tool_parameters(
         self, agent_base_params, mock_llm_creator, mock_llm_handler_creator
@@ -1281,6 +1281,30 @@ class TestLLMGenAdvanced:
 
         agent._llm_gen([{"role": "user", "content": "test"}], preserve_responses_state=True)
         assert mock_llm.note_chain_turn.call_args == call("first_turn", new_turn=False)
+
+    def test_llm_gen_never_chains_a_model_that_opts_out_of_store(
+        self,
+        agent_base_params,
+        mock_llm,
+        mock_llm_creator,
+        mock_llm_handler_creator,
+        monkeypatch,
+    ):
+        from docsgpt.agents import base as base_mod
+        from docsgpt.core.model_settings import ModelCapabilities
+
+        monkeypatch.setattr(base_mod.settings, "OPENAI_RESPONSES_STORE", True)
+        mock_llm._uses_responses_api = Mock(return_value=True)
+        mock_llm.capabilities = ModelCapabilities(api_flavor="responses", responses_store=False)
+        agent = ClassicAgent(**agent_base_params)
+        choice = Mock(return_value=("resp_1", None))
+        monkeypatch.setattr(agent, "_previous_response_choice", choice)
+
+        agent._llm_gen([{"role": "user", "content": "test"}])
+
+        choice.assert_not_called()
+        mock_llm.note_chain_turn.assert_called_once_with("disabled", new_turn=True)
+        assert "previous_response_id" not in mock_llm.gen_stream.call_args[1]
 
     def test_llm_gen_restores_the_chains_head_and_tools_hashes(
         self,

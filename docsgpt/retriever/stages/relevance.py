@@ -22,7 +22,7 @@ from typing import Any, Dict, List, Optional
 
 from docsgpt import decisions, tracing
 from docsgpt.core.settings import settings
-from docsgpt.decisions import Budget, Q, Request, record, states
+from docsgpt.decisions import Budget, Q, Request, features, record, states
 from docsgpt.retriever.labels import normalize_source_id
 
 logger = logging.getLogger(__name__)
@@ -236,7 +236,7 @@ class RelevanceStage:
                 try:
                     scores = score(
                         candidates, query, feature=policy.feature,
-                        budget=Budget.hot(settings.DECISION_RELEVANCE_TIMEOUT),
+                        budget=Budget.hot(features.budget(features.RAG_RERANK)),
                     )
                 except Exception as exc:  # noqa: BLE001 -- a relevance call must never fail the retrieval
                     logger.warning("Relevance scoring failed, keeping the retrieval's own selection: %s",

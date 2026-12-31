@@ -102,6 +102,10 @@ describe('ApprovalPage', () => {
     expect(
       container.querySelector('[data-testid="approval-details"]')?.textContent,
     ).toBe('Draft line one\nDraft line two');
+    expect(buttons().map((b) => b.getAttribute('data-variant'))).toEqual([
+      'outline',
+      'outline',
+    ]);
     expect(buttons().map((b) => b.textContent)).toEqual([
       'approval.options.approve',
       'approval.options.reject',

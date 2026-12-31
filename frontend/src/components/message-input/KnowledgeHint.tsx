@@ -1,3 +1,4 @@
+import { InlineMessage } from '@/components/ui/inline-message';
 import { useTranslation } from 'react-i18next';
 
 import { Button } from '../ui/button';
@@ -43,9 +44,9 @@ export default function KnowledgeHint({
         {t('conversation.attachments.addToKnowledge')}
       </Button>
       {error && (
-        <span className="text-destructive" role="alert">
+        <InlineMessage level="danger" className="basis-full">
           {error}
-        </span>
+        </InlineMessage>
       )}
     </div>
   );

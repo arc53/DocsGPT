@@ -6,6 +6,7 @@ import threading
 
 import pytest
 from flask import Flask
+from sqlalchemy import Engine
 
 from docsgpt.agents.tools.check_job import CheckJobTool, add_check_job_tool
 from docsgpt.background import jobs, sandbox_runner
@@ -285,6 +286,26 @@ class TestRoutes:
         done = self._call(app, BackgroundJob, "get", "/x", job_id=job["id"]).get_json()
         assert done["status"] == "cancelled"
         assert len(done["result"]) <= 2000
+
+    def test_read_stored_job_output(self, app: Flask, bg_db: Engine, conversation: tuple[str, str]) -> None:
+        """Activity can read the owner's saved result and files without taking the follow-up."""
+        from docsgpt.api.user.background_jobs.routes import BackgroundJob
+
+        job = _job(*conversation)
+        output = "A" * 2000 + "Returned in full" + "B" * 2000
+        jobs.finalize(
+            job["id"], status="completed",
+            result={"text": output, "status": "completed", "artifact_id": "file1"},
+        )
+        path = f"/api/background_jobs/{job['id']}"
+        preview = self._call(app, BackgroundJob, "get", path, job_id=job["id"]).get_json()
+        assert len(preview["result"]) <= 2000
+        path += "?result=stored"
+        assert self._call(app, BackgroundJob, "get", path, user="other", job_id=job["id"]).status_code == 404
+        detail = self._call(app, BackgroundJob, "get", path, job_id=job["id"]).get_json()
+        assert detail["result"] == output
+        assert [file["id"] for file in detail["artifacts"]] == ["file1"]
+        assert _get(bg_db, job["id"])["delivery_state"] == "pending"
 
 
 class TestRouteFailures:

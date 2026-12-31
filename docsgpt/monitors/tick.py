@@ -264,11 +264,13 @@ def enqueue_hit(hit_id: str, *, countdown: float = 0, attempt: int = 0) -> bool:
 # ----------------------------------------------------------------------
 
 
-def _finish(monitor_id: str, status: str, reason: str) -> Optional[Dict[str, Any]]:
+def _finish(
+    monitor_id: str, status: str, reason: str, *, kind: Optional[str] = None
+) -> Optional[Dict[str, Any]]:
     """End or pause a monitor (revoking its links when it ends); returns it after, or None if unchanged."""
     with db_session() as conn:
         repo = MonitorsRepository(conn)
-        if not repo.finish(monitor_id, status, reason=reason):
+        if not repo.finish(monitor_id, status, reason=reason, kind=kind):
             return None
         if status != "paused":
             TriggerLinksRepository(conn).revoke_for_monitor(monitor_id)
@@ -313,7 +315,7 @@ def pause_with_notice(monitor: Dict[str, Any], *, kind: str, reason: str, detail
         payload: Outside data that came with it (fenced as data).
         error: The error message (it can quote a tool or a server, so it goes in the fenced data).
     """
-    paused = _finish(str(monitor["id"]), "paused", reason)
+    paused = _finish(str(monitor["id"]), "paused", reason, kind=kind)
     if paused is None:
         return
     if error:

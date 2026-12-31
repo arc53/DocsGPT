@@ -1,4 +1,4 @@
-"""Admin > Defaults: the settings a new source (retrieval) and a new agent (guardrails) start with, and models.
+"""Admin > Defaults: the settings a new source (retrieval) and a new agent (guardrails) start with, models, and visuals.
 
 Behind ``@admin_required``. The source and agent defaults are copied into a
 source or an agent when it is created (``docsgpt.storage.db.source_defaults``,
@@ -13,6 +13,9 @@ the built-in model DocsGPT's own jobs (the drafter, graph extraction, the
 monitor judge) run on for a user who picked none in Settings > General. It
 applies at once, to existing sources and monitors too. Members read it from
 ``GET /api/user/preferences`` (``instance_task_model_id``).
+
+Visuals holds whether answers may show visuals (``docsgpt.visuals.mode``), for
+every chat at once.
 """
 
 from __future__ import annotations
@@ -37,6 +40,7 @@ from docsgpt.guardrails.config import GuardrailsConfig
 from docsgpt.storage.db import agent_defaults, model_defaults, source_defaults
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import DEFAULT_CANDIDATE_K, RetrievalConfig, validation_message
+from docsgpt.visuals import mode as visuals_mode
 
 logger = logging.getLogger(__name__)
 
@@ -48,16 +52,20 @@ def relevance_model() -> dict:
     default ``candidate_k`` chunks on this machine, in the shape the stage
     sends (best-window passages on a CPU runtime, whole chunks elsewhere), or
     ``None`` before the model has been measured. ``timeout_s`` is the deadline
-    past which the call falls back to retriever order.
+    past which the call falls back to retriever order (``features.relevance_timeout``:
+    longer where the model runs on a CPU), and ``timeout_setting`` the setting
+    that holds it.
     """
     info = decisions.model_info()
-    predicted = decisions.predict_s(features.shape_of(features.RAG_RERANK))
+    runtime = info.runtime if info else None  # one observation for the shape, the deadline and its setting
+    predicted = decisions.predict_s(features.shape_of(features.RAG_RERANK, settings, runtime))
     return {
         "enabled": bool(settings.DECISION_RELEVANCE_ENABLED and decisions.available()),
         "predicted_s": None if predicted is None else round(predicted, 3),
-        "timeout_s": float(settings.DECISION_RELEVANCE_TIMEOUT),
+        "timeout_s": features.budget(features.RAG_RERANK, settings, runtime),
+        "timeout_setting": features.relevance_timeout_setting(runtime),
         "candidate_k": DEFAULT_CANDIDATE_K,
-        "runtime": info.runtime if info else None,
+        "runtime": runtime,
     }
 
 
@@ -138,14 +146,19 @@ class AdminAgentDefaultsResource(Resource):
         return make_response(jsonify(_agents_body(after)), 200)
 
 
-def _builtin_models() -> list[dict]:
+def _builtin_models(*in_use: str | None) -> list[dict]:
     """The enabled built-in models an admin may pick, as ``{id, display_name, provider}``.
 
     Never the calling admin's own custom models: those resolve for them alone.
+
+    Args:
+        in_use: The stored task model and the one that runs without it, listed even when hidden.
     """
+    registry = ModelRegistry.get_instance()
+    models = [*registry.get_enabled_models(), *(m for m in registry.get_hidden_models() if m.id in in_use)]
     return [
         {"id": m.id, "display_name": m.display_name, "provider": m.display_provider or m.provider.value}
-        for m in ModelRegistry.get_instance().get_enabled_models()
+        for m in models
         if getattr(m, "source", "builtin") != "user"
     ]
 
@@ -159,12 +172,13 @@ def _models_body(conn) -> dict:
     ``task_model_error`` is the last refused-key failure of the model that
     runs for members without a choice (``{model_id, code, at}``), else ``None``.
     """
+    stored = model_defaults.stored_task_model(conn)
     fallback = resolve_task_model_id(None, None, None)
     return {
         "success": True,
-        **task_model_status(model_defaults.stored_task_model(conn), None, fallback),
+        **task_model_status(stored, None, fallback),
         "fallback_model_id": fallback,
-        "models": _builtin_models(),
+        "models": _builtin_models(stored, fallback),
     }
 
 
@@ -206,3 +220,29 @@ class AdminModelDefaultsResource(Resource):
             after = _models_body(conn)
         logger.info("model_defaults_updated", extra={"admin": _actor(), "fields": sorted(changes)})
         return make_response(jsonify(after), 200)
+
+
+@admin_ns.route("/admin/defaults/visuals")
+class AdminVisualsResource(Resource):
+    @admin_required
+    def get(self):
+        """Whether answers show visuals: `mode` is on, no_scripts or off (INLINE_VISUALS until an admin saved one)."""
+        with db_readonly() as conn:
+            mode = visuals_mode.read(conn)
+        return make_response(jsonify({"success": True, "mode": mode}), 200)
+
+    @admin_required
+    def put(self):
+        """Store the body's `mode` (on, no_scripts or off) for every chat, older answers included."""
+        body = request.get_json(silent=True)
+        mode = body.get("mode") if isinstance(body, dict) else None
+        if mode not in visuals_mode.MODES:
+            return _bad(f"mode must be one of {', '.join(visuals_mode.MODES)}")
+        with db_session() as conn:
+            changes = _changes({"mode": visuals_mode.read(conn)}, {"mode": mode})
+            visuals_mode.save(conn, mode)
+            if changes:
+                audit(conn, "visuals_set", changes)
+        visuals_mode.invalidate()
+        logger.info("visuals_updated", extra={"admin": _actor(), "fields": sorted(changes)})
+        return make_response(jsonify({"success": True, "mode": mode}), 200)

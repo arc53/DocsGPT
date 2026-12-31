@@ -199,13 +199,6 @@ def test_markdown_parse_file_keeps_text_before_first_heading():
     assert result == ["Project summary.\n", "\n\nUsage\ntext\n\n"]
 
 
-def test_markdown_without_headings_keeps_line_breaks():
-    """A file with no heading keeps its newlines, so words on adjacent lines stay apart."""
-    content = "First line\nsecond line.\n\nNext paragraph.\n"
-    tups = MarkdownParser().markdown_to_tups(content)
-    assert tups == [(None, content + "\n")]
-
-
 def test_tups_chunk_append_small_text_golden():
     parser = MarkdownParser(max_tokens=4)
     assert parser.tups_chunk_append([], None, "ab\n") == [(None, "ab\n")]
@@ -257,3 +250,189 @@ def test_markdown_parse_file_attributes_a_body_to_the_header_above_it() -> None:
         result = parser.parse_file(Path("doc.md"))
 
     assert result == ["\n\nH2\nbody\n\n"]
+
+
+def test_markdown_without_headings_keeps_its_line_breaks() -> None:
+    content = "first line\nsecond line\n\nnext paragraph\n"
+    assert MarkdownParser().markdown_to_tups(content) == [(None, "first line\nsecond line\n\nnext paragraph")]
+
+
+def test_markdown_parse_file_without_headings_keeps_words_apart() -> None:
+    content = "- **What changed?**\n\n- **Why?**\n"
+    parser = MarkdownParser()
+    with patch("builtins.open", mock_open(read_data=content)):
+        result = parser.parse_file(Path("template.md"))
+    assert result == ["- **What changed?**\n\n- **Why?**"]
+
+
+def test_markdown_without_headings_keeps_line_breaks_at_chunk_boundaries() -> None:
+    content = "abc\ndefgh ijklm nopqr stuvw xyz\n"
+    tups = MarkdownParser(max_tokens=4).markdown_to_tups(content)
+    assert len(tups) > 1
+    assert tups[0] == (None, "abc\n")
+    assert "".join(value for _, value in tups) == content.rstrip("\n")
+
+
+def test_markdown_without_headings_strips_html_and_comments() -> None:
+    content = "<!-- hidden note -->\n<div>Hello</div><br/>world\n"
+    assert MarkdownParser().markdown_to_tups(content) == [(None, "\nHelloworld")]
+
+
+def test_markdown_parse_file_without_headings_strips_html() -> None:
+    content = "<!-- comment -->\n<p>Body</p>\n"
+    parser = MarkdownParser()
+    with patch("builtins.open", mock_open(read_data=content)):
+        result = parser.parse_file(Path("notes.md"))
+    assert result == ["\nBody"]
+
+
+def test_markdown_without_headings_preserves_html_in_fenced_code() -> None:
+    content = "<div>Outside</div>\n```html\n<div>Inside</div>\n```\n"
+    assert MarkdownParser().markdown_to_tups(content) == [
+        (None, "Outside\n```html\n<div>Inside</div>\n```")
+    ]
+
+
+def test_markdown_strips_comment_spanning_chunk_boundary() -> None:
+    content = "<!-- secret comment -->\nvisible text\n"
+    tups = MarkdownParser(max_tokens=4).markdown_to_tups(content)
+    joined = "".join(value for _, value in tups)
+    assert "secret" not in joined
+    assert "<!--" not in joined
+    assert "visible text" in joined
+
+
+def test_markdown_keeps_repeated_unmatched_comment_openers() -> None:
+    content = "<!-- removed -->visible\n" + "<!-- draft note\n" * 2000
+    tups = MarkdownParser(max_tokens=256).markdown_to_tups(content)
+    assert "".join(body for _, body in tups) == "visible\n" + ("<!-- draft note\n" * 2000).rstrip("\n")
+
+
+def test_markdown_comments_hide_fences_and_headings_but_not_real_code() -> None:
+    content = "# H\n<!--\n```\nhidden note\n```\n# hidden title\n-->\n~~~html\n<!-- literal -->\n~~~\n"
+    assert MarkdownParser().markdown_to_tups(content) == [("H", "\n~~~html\n<!-- literal -->\n~~~\n\n")]
+
+
+def test_markdown_matches_prose_tags_across_fences_only() -> None:
+    content = "# H\n<DIV>\n```html\n</Map>\n<b>example</b>\n```\n</DIV>\nArray<Map>\n"
+    assert MarkdownParser().markdown_to_tups(content) == [
+        ("H", "\n```html\n</Map>\n<b>example</b>\n```\n\nArray<Map>\n\n")
+    ]
+
+
+def test_markdown_resumes_after_a_comment_on_the_same_line() -> None:
+    content = "first<!--\n```\n--> second<!-- another --> third\n# Visible\nbody"
+    assert MarkdownParser().markdown_to_sections(content) == (
+        [(None, "first second third\n"), ("Visible", "body\n")],
+        [[], ["Visible"]],
+    )
+
+
+def test_markdown_keeps_repeated_unmatched_svg_openers() -> None:
+    content = "<svg><path/></svg>visible\n" + "<SVG> draft note\n" * 4000
+    tups = MarkdownParser(max_tokens=256).markdown_to_tups(content)
+    assert "".join(body for _, body in tups) == "visible\n" + ("<SVG> draft note\n" * 4000).rstrip("\n")
+
+
+def test_markdown_strips_svg_spanning_chunk_boundary() -> None:
+    content = '<svg viewBox="0 0 10 10"><path d="M0 0"/><text>Label</text></svg>\nafter\n'
+    tups = MarkdownParser(max_tokens=4).markdown_to_tups(content)
+    joined = "".join(body for _, body in tups)
+    assert "<svg" not in joined
+    assert "<path" not in joined
+    assert "Label" in joined
+    assert "after" in joined
+
+
+@pytest.mark.parametrize(
+    ("source_opening", "expected_opening", "closing"),
+    [
+        ("<!-- gone -->```html", "```html", "```"),
+        ("<!-- gone\n note -->~~~html", "~~~html", "~~~"),
+        ("<!-- a --><!-- b -->```html", "```html", "```"),
+        ("  <!-- gone -->```html", "  ```html", "```"),
+        ("``<!-- gone -->`html", "```html", "```"),
+        ("``<!-- gone\n note -->`html", "```html", "```"),
+        (
+            "<!-- gone -->```html <!-- info -->",
+            "```html <!-- info -->",
+            "```",
+        ),
+        (
+            "  <!-- gone -->```html <!-- info -->",
+            "  ```html <!-- info -->",
+            "```",
+        ),
+        (
+            "  <!-- gone -->```html <!-- info",
+            "  ```html <!-- info",
+            "```",
+        ),
+        (
+            "  <!-- gone\n note -->~~~html <!-- info -->",
+            "  ~~~html <!-- info -->",
+            "~~~",
+        ),
+        (
+            "``<!-- gone -->`html <!-- info -->",
+            "```html <!-- info -->",
+            "```",
+        ),
+    ],
+)
+def test_markdown_preserves_comments_in_exposed_fences(
+    source_opening: str, expected_opening: str, closing: str
+) -> None:
+    content = (
+        f"{source_opening}\n<!-- literal -->\n{closing}\n"
+        "<!-- outside -->\n# Visible\nbody"
+    )
+    assert MarkdownParser().markdown_to_sections(content) == (
+        [
+            (None, f"{expected_opening}\n<!-- literal -->\n{closing}\n\n"),
+            ("Visible", "body\n"),
+        ],
+        [[], ["Visible"]],
+    )
+
+
+def test_markdown_preserves_unmatched_comment_inside_exposed_fence() -> None:
+    content = "<!-- gone -->```html\n<!-- literal\n```\n<!-- outside -->\n"
+    assert MarkdownParser().markdown_to_tups(content) == [
+        (None, "```html\n<!-- literal\n```")
+    ]
+
+
+@pytest.mark.parametrize(
+    "code",
+    [
+        "`<!--`",
+        "``<!-- ` example``",
+        "```<!-- `` example```",
+        "`<!-- literal -->`",
+        "`<!--\nliteral`",
+    ],
+)
+def test_markdown_preserves_inline_comment_openers_before_fenced_examples(code: str) -> None:
+    content = f"Use {code} to open.\n\n```html\n<!-- example -->\n```\n\nAfter <!-- remove -->here.\n"
+    assert MarkdownParser().markdown_to_tups(content) == [
+        (None, f"Use {code} to open.\n\n```html\n<!-- example -->\n```\n\nAfter here.")
+    ]
+
+
+@pytest.mark.parametrize("prefix", ["Unmatched `", r"Escaped \`"])
+def test_markdown_unmatched_or_escaped_backticks_do_not_protect_comments(prefix: str) -> None:
+    content = f"{prefix} <!-- remove -->here."
+    assert MarkdownParser().markdown_to_tups(content) == [(None, f"{prefix} here.")]
+
+
+def test_markdown_inline_backticks_cannot_match_across_fence() -> None:
+    content = "Unmatched ` <!-- remove -->here.\n```html\n`<!-- literal -->`\n```\n"
+    assert MarkdownParser().markdown_to_tups(content) == [
+        (None, "Unmatched ` here.\n```html\n`<!-- literal -->`\n```")
+    ]
+
+
+def test_markdown_escaped_backticks_do_not_open_a_matched_code_span() -> None:
+    content = r"Escaped \` <!-- remove -->here \`."
+    assert MarkdownParser().markdown_to_tups(content) == [(None, r"Escaped \` here \`.")]

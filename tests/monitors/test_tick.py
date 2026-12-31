@@ -147,6 +147,7 @@ class TestDispatch:
         # The chat's link card hears why it ended.
         assert events[-1]["payload"]["status"] == "completed"
         assert events[-1]["payload"]["paused_reason"] == "expired"
+        assert events[-1]["payload"]["paused_kind"] is None
 
     def test_lost_deliveries_are_requeued(self, mon_db, conversation_id, queued):
         monitor = make_monitor(mon_db, conversation_id, source={"type": "webhook", "signature": "none"}, check=None)
@@ -313,6 +314,8 @@ class TestFailures:
         assert [tick.run_tick(monitor["id"])["state"] for _ in range(3)] == ["error", "error", "paused"]
         after = reload(mon_db, monitor["id"])
         assert after["status"] == "paused" and after["paused_reason"] == "repeated errors"
+        assert after["paused_kind"] == "errors"
+        assert events[-1]["payload"]["paused_kind"] == "errors"
         assert len(wakes) == 1 and wakes[0]["payload"]["error"] == "HTTP 404"
         assert "HTTP 404" not in wakes[0]["body"]
 
@@ -823,6 +826,8 @@ class TestJudgeCall:
 
     def test_the_provider_gets_the_upstream_name_not_the_catalog_id(self, monkeypatch):
         """A catalog entry ``gpt-5.6-sol-foundry`` serves the upstream ``gpt-5.6-sol``: Azure only knows the latter."""
+        from docsgpt.core.model_registry import ModelRegistry
+        from docsgpt.core.model_settings import AvailableModel, ModelProvider
         from docsgpt.llm.providers import PROVIDERS_BY_NAME
 
         seen = {}
@@ -838,18 +843,16 @@ class TestJudgeCall:
                 seen["model"] = model
                 return '{"match": true, "summary": "Series B", "key": "b"}'
 
-        entry = SimpleNamespace(
-            source="builtin", api_key=None, base_url=None, upstream_model_id="gpt-5.6-sol", capabilities=None
+        entry = AvailableModel(
+            id="gpt-5.6-sol-foundry", display_name="Foundry", provider=ModelProvider.OPENAI,
+            base_url="https://foundry.example.com/v1", upstream_model_id="gpt-5.6-sol",
         )
-        registry = SimpleNamespace(
-            get_model=lambda model_id, user_id=None: entry if model_id == "gpt-5.6-sol-foundry" else None,
-            model_exists=lambda model_id, user_id=None: model_id == "gpt-5.6-sol-foundry",
-            default_model_id="gpt-5.6-sol-foundry",
-        )
-        monkeypatch.setattr("docsgpt.core.model_registry.ModelRegistry.get_instance", lambda: registry)
+        registry = ModelRegistry.get_instance()
+        monkeypatch.setattr(registry, "models", {entry.id: entry})
+        monkeypatch.setattr(registry, "default_model_id", entry.id)
+        monkeypatch.setattr(registry, "_user_models_for", lambda user_id: {})
         monkeypatch.setattr(PROVIDERS_BY_NAME["openai"], "llm_class", _LLM)
-        monkeypatch.setattr("docsgpt.core.model_utils.get_provider_from_model_id", lambda m, user_id=None: "openai")
-        monkeypatch.setattr("docsgpt.core.model_utils.get_api_key_for_provider", lambda p: "provider-key")
+        monkeypatch.setattr(settings, "OPENAI_API_KEY", "provider-key")
         # Nothing stored: the task model falls to the default model.
         monkeypatch.setattr("docsgpt.core.model_utils._stored_task_models", lambda user_id: (None, None))
         monkeypatch.setattr(settings, "TASK_MODEL_ID", None)

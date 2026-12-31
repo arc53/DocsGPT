@@ -2,7 +2,7 @@ import { act } from 'react';
 import { createRoot } from 'react-dom/client';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { useMediaQuery } from './index';
+import { MOBILE_QUERY, useMediaQuery } from './index';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -52,5 +52,30 @@ describe('useMediaQuery', () => {
       isMobile: false,
       isDesktop: true,
     });
+  });
+  it('reports the mobile layout on first render and tracks lg changes', () => {
+    const media = Object.assign(new EventTarget(), { matches: true });
+    const spy = vi
+      .spyOn(window, 'matchMedia')
+      .mockReturnValue(media as MediaQueryList);
+    const screens: ReturnType<typeof useMediaQuery>[] = [];
+    function Probe() {
+      screens.push(useMediaQuery());
+      return null;
+    }
+    const root = createRoot(document.createElement('div'));
+    try {
+      act(() => root.render(<Probe />));
+      expect(spy).toHaveBeenCalledWith(MOBILE_QUERY);
+      expect(screens[0]).toEqual({ isMobile: true, isDesktop: false });
+      media.matches = false;
+      act(() => {
+        media.dispatchEvent(new Event('change'));
+      });
+      expect(screens.at(-1)).toEqual({ isMobile: false, isDesktop: true });
+    } finally {
+      act(() => root.unmount());
+      spy.mockRestore();
+    }
   });
 });

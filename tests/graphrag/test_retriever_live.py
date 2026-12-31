@@ -77,14 +77,9 @@ def stub_embeddings():
 
 @pytest.fixture
 def live_dsn(postgresql, monkeypatch):
-    """DSN of an empty ephemeral DB with GraphRAG enabled and pooling on."""
-    try:
-        with postgresql.cursor() as cursor:
-            cursor.execute("CREATE EXTENSION vector;")
-        postgresql.commit()
-    except Exception as exc:
-        postgresql.rollback()
-        pytest.skip(f"pgvector extension unavailable: {exc}")
+    """DSN of the test database with GraphRAG enabled and pooling on."""
+    postgresql.execute("CREATE EXTENSION IF NOT EXISTS vector")
+    postgresql.commit()
 
     dsn = _dsn(postgresql.info)
     from docsgpt.core import settings as settings_module

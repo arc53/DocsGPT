@@ -17,7 +17,7 @@ from flask_restx import fields, Namespace, Resource
 
 from docsgpt.api import api
 from docsgpt.api.user.resource_access import AccessDenied
-from docsgpt.api.user.sources.access import load_source
+from docsgpt.api.user.sources.access import load_source, store_refusal
 from docsgpt.api.user.sources.routes import (
     _CONNECTION_REMOVED,
     _WIKI_NO_SYNC,
@@ -787,6 +787,9 @@ class ConnectorSync(Resource):
                     jsonify({"success": False, "error": err.message, "message": err.message}),
                     err.status,
                 )
+            refusal = store_refusal(source)
+            if refusal is not None:
+                return refusal
             owner_id = ra.owner_id
             # A team's source syncs through the team's own connection, never one the caller names.
             is_owner = ra.access == "owner" and not ra.is_team_item

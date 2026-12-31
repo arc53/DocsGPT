@@ -100,7 +100,7 @@ class TestToolExecutorGetTools:
         assert node_names == {"read_document"}
 
     def test_agentless_chat_synthesizes_defaults(self, pg_conn, monkeypatch):
-        from docsgpt.agents.default_tools import loaded_default_tools
+        from docsgpt.agents.default_tools import synthesized_default_tools
         from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
 
         UserToolsRepository(pg_conn).create(
@@ -111,7 +111,7 @@ class TestToolExecutorGetTools:
         executor = ToolExecutor(user="alice")
         tools = executor.get_tools()
         assert isinstance(tools, dict)
-        assert len(tools) == 1 + len(loaded_default_tools())
+        assert len(tools) == 1 + len(synthesized_default_tools())
         names = {t["name"] for t in tools.values()}
         assert "tool1" in names
         assert "memory" in names
@@ -206,19 +206,19 @@ class TestToolExecutorGetTools:
         assert executor.get_tools() == {}
 
     def test_get_tools_defaults_to_local(self, pg_conn, monkeypatch):
-        from docsgpt.agents.default_tools import loaded_default_tools
+        from docsgpt.agents.default_tools import synthesized_default_tools
 
         self._patch_conn(monkeypatch, pg_conn)
 
         executor = ToolExecutor()
         tools = executor.get_tools()
         assert isinstance(tools, dict)
-        assert len(tools) == len(loaded_default_tools())
-        assert {t["name"] for t in tools.values()} == set(loaded_default_tools())
+        assert len(tools) == len(synthesized_default_tools())
+        assert {t["name"] for t in tools.values()} == {t["name"] for t in synthesized_default_tools()}
 
     def test_api_key_path_excludes_defaults(self, pg_conn, monkeypatch):
         """Agent-bound resolution returns exactly ``agents.tools``."""
-        from docsgpt.agents.default_tools import loaded_default_tools
+        from docsgpt.agents.default_tools import synthesized_default_tools
         from docsgpt.storage.db.repositories.agents import AgentsRepository
         from docsgpt.storage.db.repositories.user_tools import UserToolsRepository
 
@@ -236,7 +236,7 @@ class TestToolExecutorGetTools:
         tools = executor.get_tools()
         names = {t["name"] for t in tools.values()}
         assert names == {"tool1"}
-        assert not (set(loaded_default_tools()) & names)
+        assert not ({t["name"] for t in synthesized_default_tools()} & names)
 
     def test_api_key_path_empty_agent_tools_gets_nothing(
         self, pg_conn, monkeypatch
@@ -1783,3 +1783,48 @@ def _drain(gen):
             yield next(gen)
         except StopIteration:
             return
+
+
+@pytest.mark.unit
+class TestToolsReadOncePerBuild:
+    """One turn's prompt and agent resolve the same tools, so its executors share a single read."""
+
+    @staticmethod
+    def _executor(shared, reads, **kwargs):
+        executor = ToolExecutor(**{"user_api_key": "key", "user": "alice", **kwargs})
+        executor.shared_tools = shared
+
+        def _read(_key):
+            reads.append(1)
+            return {"t": {"name": "ntfy", "config": {"topic": "a"}, "actions": []}}
+
+        executor._get_tools_by_api_key = _read
+        return executor
+
+    def test_the_second_executor_does_not_read_again(self):
+        shared, reads = {}, []
+        first = self._executor(shared, reads).get_tools()
+        first["t"]["config"]["topic"] = "changed by the first"
+        assert self._executor(shared, reads).get_tools()["t"]["config"] == {"topic": "a"}
+        assert len(reads) == 1
+
+    def test_a_later_read_of_one_executor_is_fresh(self):
+        reads = []
+        executor = self._executor({}, reads)
+        executor.get_tools()
+        executor.get_tools()
+        assert len(reads) == 2
+
+    @pytest.mark.parametrize("change", [{"user": "bob"}, {"agent_id": "other"}, {"headless": True}])
+    def test_another_context_reads_its_own(self, change):
+        shared, reads = {}, []
+        self._executor(shared, reads).get_tools()
+        self._executor(shared, reads, **change).get_tools()
+        assert len(reads) == 2
+
+    def test_client_tools_stay_with_their_executor(self):
+        shared, reads = {}, []
+        with_client = self._executor(shared, reads)
+        with_client.client_tools = [{"type": "function", "function": {"name": "mine", "parameters": {}}}]
+        assert len(with_client.get_tools()) == 2
+        assert set(self._executor(shared, reads).get_tools()) == {"t"}

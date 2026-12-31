@@ -230,7 +230,7 @@ class TestOcrModelsAreNotChatModels:
     def test_none_is_ever_the_default_model(self, monkeypatch):
         settings = _settings(monkeypatch, LLM_NAME=NOVITA_OCR)
         models = load_catalog_models(settings)
-        assert resolve_default_model_id(settings, models) == "docsgpt-local"
+        assert resolve_default_model_id(settings, models) is None
         assert resolve_default_model_id(settings, {}) is None
 
     def test_api_models_lists_none(self, registry):

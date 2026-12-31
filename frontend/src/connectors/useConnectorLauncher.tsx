@@ -14,14 +14,14 @@ import ConnectWizard, {
 } from './ConnectWizard';
 import { reloadConnectors } from './connectorsSlice';
 import { connectsInWizard } from './launchRules';
-import type { ConnectorDefinition } from './types';
+import type { ConnectorDefinition, McpTransport } from './types';
 
 export type LaunchOptions = {
   /** `connect` a new account, `reconnect` one, or `sync` more from one. */
   mode?: Exclude<WizardMode, 'done'>;
   connectionId?: string;
   /** An existing MCP tool to reconnect through the MCP server form. */
-  mcpServer?: Record<string, unknown>;
+  mcpServer?: Record<string, unknown> & { transport_type?: McpTransport };
   /**
    * Why the wizard opens. `knowledge` (Add knowledge, Knowledge's Connect a
    * service) starts a connector with tools and sync (GitHub, Linear) with
@@ -44,6 +44,7 @@ type Active =
       mode: WizardMode;
       connectionId?: string;
       mcpToolId?: string;
+      mcpTransport?: McpTransport;
       purpose?: LaunchPurpose;
       owner?: 'team';
     }
@@ -186,6 +187,7 @@ export default function useConnectorLauncher({
             typeof options.mcpServer?.id === 'string'
               ? options.mcpServer.id
               : undefined,
+          mcpTransport: options.mcpServer?.transport_type,
           purpose: options.purpose,
           owner: options.owner,
         });
@@ -229,29 +231,29 @@ export default function useConnectorLauncher({
     [navigate],
   );
 
-  const afterMcpSave = async (toolId?: string, teamSave?: McpSaved) => {
+  const afterMcpSave = async (toolId?: string, details?: McpSaved) => {
     if (active?.kind !== 'mcp') return;
     const connector = active.connector;
     mcpSaved.current = true;
     // Signing an existing server in again creates no tool.
     const existing =
+      details?.personalAction === 'update' ||
       typeof active.server?.id === 'string' ||
       typeof active.server?.connection_id === 'string';
     mcpToolId.current = existing ? undefined : toolId;
-    // A save in a team names the connection it runs on, or none for a tool
-    // on each person's own sign-in: the caller's own list would name theirs.
-    if (teamSave) {
+    // Multiple personal servers can share an address. Their most recent
+    // connection may belong to another tool. Use the saved account by ID.
+    if (details) {
       // The form closes right after this yields; the summary comes after.
       await Promise.resolve();
-      if (teamSave.connectionId) {
-        // The summary names the new account from the team's list.
+      if (details.connectionId) {
         refresh();
         setActive({
           kind: 'wizard',
           connector,
           mode: 'done',
-          connectionId: teamSave.connectionId,
-          owner: 'team',
+          connectionId: details.connectionId,
+          owner: details.personalAction ? undefined : 'team',
         });
       } else end(true);
       return;
@@ -296,6 +298,7 @@ export default function useConnectorLauncher({
           mode={active.mode}
           connectionId={active.connectionId}
           mcpToolId={active.mcpToolId}
+          mcpTransport={active.mcpTransport}
           purpose={active.purpose}
           owner={active.owner}
           folderId={folderId}

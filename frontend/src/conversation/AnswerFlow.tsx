@@ -4,6 +4,7 @@ import { useTranslation } from 'react-i18next';
 
 import SchedulerToolCallCard from '../agents/schedules/SchedulerToolCallCard';
 import BackgroundJobCard from '../backgroundJobs/BackgroundJobCard';
+import ErrorBoundary from '../components/ErrorBoundary';
 import { Button } from '../components/ui/button';
 import { usePacedText } from '../hooks';
 import MonitorLinkCard, { parseMonitorLink } from '../monitors/MonitorLinkCard';
@@ -13,6 +14,7 @@ import {
 } from '../utils/streamingStatusUtils';
 import { layoutAnswer } from './answerLayout';
 import { AnswerSegment, getAnswerSegments } from './answerSegments';
+import { isWritingDiagram } from './markdown/answerMarkdown';
 import MarkdownAnswer from './MarkdownAnswer';
 import McpAppView from './McpAppView';
 import QuestionBlock from './QuestionBlock';
@@ -21,6 +23,8 @@ import { type SandboxArtifact } from './sandboxLinks';
 import StepGroup, { NotRunBadge, StepIcon, ToolCallDetail } from './StepGroup';
 import StreamingStatusLine from './StreamingStatusLine';
 import { ToolCallsType } from './types';
+import { isVisualCall } from './visualCall';
+import VisualView from './VisualView';
 import { isWikiWriteCall } from './wikiToolCall';
 import { cn } from '@/lib/utils';
 
@@ -31,6 +35,8 @@ type AnswerFlowProps = {
   // Absent on reload, where the order is synthesized from the flat fields.
   segments?: AnswerSegment[];
   isStreaming?: boolean;
+  /** The model is writing a visual right now; see `noteVisualStart`. */
+  drawingVisual?: boolean;
   /** How many sources the answer can cite; see `MarkdownAnswer`. */
   sourceCount?: number;
   /** Opens a cited source's reader; see `MarkdownAnswer`. */
@@ -67,6 +73,7 @@ export default function AnswerFlow({
   toolCalls,
   segments,
   isStreaming,
+  drawingVisual,
   sourceCount,
   onOpenSource,
   agentId,
@@ -79,6 +86,7 @@ export default function AnswerFlow({
   renderQuestion,
   renderWikiWrite,
 }: AnswerFlowProps) {
+  const { t } = useTranslation();
   const steps = getAnswerSegments({
     thought,
     tool_calls: toolCalls,
@@ -86,16 +94,17 @@ export default function AnswerFlow({
     response: message,
   });
   const callById = new Map((toolCalls ?? []).map((c) => [c.call_id, c]));
-  const items = layoutAnswer(steps, callById);
+  const items = layoutAnswer(steps, callById, Boolean(isStreaming));
   const lastStep = steps.length - 1;
   const lastItem = items.length - 1;
+  const last = items.at(-1);
 
   // One derivation of "something here is already announcing activity": every
   // chip shimmers off this, and the status line below fills only the gaps it
   // leaves. Deriving it a second time from the flat fields let the two disagree,
   // which showed up as no indicator at all between a settled step and the answer.
   const isLiveThought = (index: number) =>
-    Boolean(isStreaming) && index === lastStep;
+    Boolean(isStreaming) && !drawingVisual && index === lastStep;
   const isLiveCall = (call: ToolCallsType) =>
     Boolean(isStreaming) && isToolCallRunning(call);
   const hasLiveStep = steps.some((step, index) => {
@@ -191,16 +200,34 @@ export default function AnswerFlow({
                 result={call.result}
                 actionName={call.action_name}
                 status={call.status}
+                isLive={Boolean(isStreaming)}
+                error={call.error}
                 agentId={agentId}
               />
             </div>
           );
+
+        if (isVisualCall(call)) {
+          const step = (
+            <InlineToolCallChip toolCall={call} isLive={isLiveCall(call)} />
+          );
+          return (
+            <ErrorBoundary key={`visual-${call.call_id}`} fallback={() => step}>
+              <VisualView
+                toolCall={call}
+                isLive={isLiveCall(call)}
+                fallback={step}
+              />
+            </ErrorBoundary>
+          );
+        }
 
         if (call.ui)
           return (
             <McpAppView
               key={`app-${call.call_id}`}
               toolCall={call}
+              isLive={isLiveCall(call)}
               messageId={messageId}
               fallback={
                 <InlineToolCallChip toolCall={call} isLive={isLiveCall(call)} />
@@ -229,6 +256,12 @@ export default function AnswerFlow({
       {isStreaming && !hasLiveStep && !suppressStatusLine && (
         <StreamingStatusLine
           hasAnswerText={Boolean(message)}
+          label={
+            drawingVisual ||
+            (last?.kind === 'text' && isWritingDiagram(last.text))
+              ? t('conversation.streamingStatus.drawingVisual')
+              : undefined
+          }
           className="my-2 ml-6"
         />
       )}
@@ -262,11 +295,11 @@ function InlineThoughtChip({
   return (
     <div className="my-2 flex w-full flex-col">
       <Button
+        place="row"
         type="button"
         variant="ghost"
         onClick={() => setIsOpen(!isOpen)}
         aria-expanded={isOpen}
-        size="sm"
         // ml-3.5 plus size sm's own has-[>svg]:px-2.5 (the chevron is a direct
         // svg child) puts the icon on the answer's ml-6 text column.
         className="ml-3.5 w-fit max-w-full justify-start"
@@ -328,14 +361,15 @@ function InlineToolCallChip({
   return (
     <div className="my-2 flex w-full flex-col">
       <Button
+        place="row"
         type="button"
         variant="ghost"
         onClick={() => setIsOpen(!isOpen)}
         aria-expanded={isOpen}
-        size="sm"
         // ml-3.5 plus size sm's own has-[>svg]:px-2.5 (the chevron is a direct
-        // svg child) puts the icon on the answer's ml-6 text column.
-        className="ml-3.5 w-fit max-w-full justify-start"
+        // svg child) puts the icon on the answer's ml-6 text column. The width
+        // leaves out that margin and the column's mr-5, for a long file name.
+        className="ml-3.5 w-fit max-w-[calc(100%-2.125rem)] justify-start"
       >
         <StepIcon call={toolCall} pulse={isLive} />
         <span
@@ -348,7 +382,7 @@ function InlineToolCallChip({
           {label}
         </span>
         {toolCall.status === 'error' && (
-          <span className="text-destructive shrink-0 text-xs">
+          <span className="text-muted-foreground shrink-0 text-xs">
             {t('conversation.inlineSteps.failed')}
           </span>
         )}

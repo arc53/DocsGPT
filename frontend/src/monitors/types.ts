@@ -54,6 +54,8 @@ export interface Monitor {
   wakes_left: number;
   last_error: string | null;
   paused_reason: string | null;
+  /** Stable pause code. Older servers omit it and future servers may add new codes. */
+  paused_kind?: string | null;
   approval_required: boolean;
   links?: MonitorLink[];
 }
@@ -68,6 +70,7 @@ export interface MonitorUpdatedPayload {
   check_count?: number;
   last_error?: string | null;
   paused_reason?: string | null;
+  paused_kind?: string | null;
 }
 
 /** What the public approval page shows. */

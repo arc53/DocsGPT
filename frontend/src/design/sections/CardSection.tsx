@@ -46,6 +46,7 @@ import { LoadingState } from '@/components/ui/loading-state';
 import { OptionCard } from '@/components/ui/option-card';
 import { Pagination } from '@/components/ui/pagination';
 import { SectionHeader } from '@/components/ui/section-header';
+import { StatusTag } from '@/components/ui/status-mark';
 import { formatCount } from '../../utils/dateTimeUtils';
 import { Switch } from '@/components/ui/switch';
 import { Example, Section } from '../shared';
@@ -105,7 +106,7 @@ export default function CardSection() {
               </CardTitle>
               <CardAction>
                 <IconButton
-                  size="icon-xs"
+                  place="row"
                   variant="ghost-muted"
                   label="More"
                   icon={MoreHorizontal}
@@ -129,7 +130,7 @@ export default function CardSection() {
               </div>
               <CardAction>
                 <IconButton
-                  size="icon-xs"
+                  place="row"
                   variant="ghost-muted"
                   label="More"
                   icon={MoreHorizontal}
@@ -152,7 +153,7 @@ export default function CardSection() {
               </span>
               <CardAction>
                 <IconButton
-                  size="icon-xs"
+                  place="row"
                   variant="ghost-muted"
                   label="More"
                   icon={MoreHorizontal}
@@ -210,11 +211,11 @@ export default function CardSection() {
               <CardTitle>Q3 carrier tenders</CardTitle>
             </button>
             <CardDescription size="xs">
-              A stretched button opens the source; the badge and menu are
+              A stretched button opens the source; the tag and the button are
               siblings above it.
             </CardDescription>
             <div className="relative z-10 flex items-center gap-2">
-              <Badge variant="warning">Reconnect</Badge>
+              <StatusTag level="warning" label="Needs reconnecting" />
               <Button variant="outline" size="sm" shape="pill">
                 Reconnect
               </Button>
@@ -426,7 +427,11 @@ export default function CardSection() {
         code="<OptionCard icon title description? selected onClick>"
       >
         <div className="flex flex-col gap-6">
-          <div className="grid gap-3 sm:grid-cols-2" role="radiogroup">
+          <div
+            className="grid gap-3 sm:grid-cols-2"
+            role="radiogroup"
+            aria-label="Agent type"
+          >
             <OptionCard
               icon={<Bot />}
               title="Classic Agent"
@@ -445,6 +450,7 @@ export default function CardSection() {
           <div
             className="grid gap-3 sm:grid-cols-2 md:grid-cols-3"
             role="radiogroup"
+            aria-label="Source type"
           >
             {SOURCE_TYPES.map(([label, Icon]) => (
               <OptionCard
@@ -562,7 +568,7 @@ export default function CardSection() {
         <div className="grid items-start gap-6 md:grid-cols-2">
           <DescriptionList>
             <DescriptionItem label="Status">
-              <Badge variant="success">Success</Badge>
+              <StatusTag level="success" label="Success" />
             </DescriptionItem>
             <DescriptionItem label="Started">24/09/2026, 09:00</DescriptionItem>
             <DescriptionItem label="Endpoint" mono>

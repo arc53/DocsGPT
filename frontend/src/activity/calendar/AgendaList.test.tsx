@@ -4,7 +4,10 @@ import { createRoot, type Root } from 'react-dom/client';
 const language = vi.hoisted(() => ({ current: 'de' }));
 vi.mock('react-i18next', () => ({
   useTranslation: () => ({
-    t: (key: string) => key,
+    t: (key: string, values?: { count?: number }) =>
+      key === 'agents.schedules.status.autoPaused'
+        ? key + ':' + values?.count
+        : key,
     i18n: { language: language.current },
   }),
 }));
@@ -45,13 +48,13 @@ describe('AgendaList day headings', () => {
     container.remove();
   });
 
-  const render = (lang: string) => {
+  const render = (lang: string, events: ScheduleEvent[] = [slot]) => {
     language.current = lang;
     act(() =>
       root.render(
         <AgendaList
           days={[DAY]}
-          events={[slot]}
+          events={events}
           monitors={[]}
           now={new Date(2026, 9, 1).getTime()}
           onSelectEvent={vi.fn()}
@@ -62,6 +65,55 @@ describe('AgendaList day headings', () => {
     );
     return container.textContent ?? '';
   };
+
+  it('uses skip context while keeping planned slots as timing icons', () => {
+    render('en', [
+      slot,
+      { ...slot, schedule_id: 's2', state: 'skipped', error_type: 'overlap' },
+      {
+        ...slot,
+        schedule_id: 's3',
+        state: 'skipped',
+        error_type: 'payer_left',
+      },
+    ]);
+    const levels = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-status-level]'),
+      (node) => node.dataset.statusLevel,
+    );
+    expect(levels.sort()).toEqual(['neutral', 'warning']);
+    expect(container.querySelector('svg.lucide-repeat')).not.toBeNull();
+  });
+
+  it.each([true, false])(
+    'keeps the automatic pause and count on a calendar row (frequent: %s)',
+    (frequent) => {
+      render('en', [
+        {
+          ...slot,
+          frequent,
+          state: 'paused',
+          autopaused: true,
+          consecutive_failure_count: 3,
+        },
+      ]);
+      expect(
+        container.querySelector('[data-status-level="danger"]')?.textContent,
+      ).toBe('agents.schedules.status.autoPaused:3');
+    },
+  );
+
+  it.each([true, false])(
+    'shows a denied request as a neutral outcome (frequent: %s)',
+    (frequent) => {
+      render('en', [
+        { ...slot, frequent, state: 'failed', error_type: 'request_denied' },
+      ]);
+      expect(
+        container.querySelector('[data-status-level="neutral"]')?.textContent,
+      ).toBe('activity.history.status.denied');
+    },
+  );
 
   it("names the month in the reader's language", () => {
     // The weekday was localized and the month always English ("Mo. 12 Oct").

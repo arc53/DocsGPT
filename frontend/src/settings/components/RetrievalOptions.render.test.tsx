@@ -5,6 +5,7 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
+import type { Model } from '../../models/types';
 import RetrievalOptions, {
   DEFAULT_RETRIEVAL_OPTIONS,
   type DecisionFeatures,
@@ -47,6 +48,72 @@ describe('RetrievalOptions disclosure', () => {
     act(() => toggle.click());
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(body!.getAttribute('data-state')).toBe('open');
+  });
+
+  it('picks how a follow-up question is searched', () => {
+    const onChange = vi.fn();
+    const key = 'settings.sources.retrievalOptions.retrieval.followUps';
+    const draw = (
+      retrieval: Partial<RetrievalOptionsValue['retrieval']>,
+      queryOnly = false,
+    ) =>
+      act(() => {
+        root.render(
+          <RetrievalOptions
+            value={{
+              ...DEFAULT_RETRIEVAL_OPTIONS,
+              retrieval: {
+                ...DEFAULT_RETRIEVAL_OPTIONS.retrieval,
+                ...retrieval,
+              },
+            }}
+            onChange={onChange}
+            alwaysOpen
+            queryOnly={queryOnly}
+          />,
+        );
+      });
+    const trigger = () =>
+      container.querySelector<HTMLButtonElement>('#retrieval-rephrase');
+    const pick = (search: string) => {
+      act(() => {
+        trigger()!.dispatchEvent(
+          new PointerEvent('pointerdown', {
+            bubbles: true,
+            button: 0,
+            pointerType: 'mouse',
+          }),
+        );
+      });
+      const option = Array.from(
+        document.querySelectorAll<HTMLElement>('[role="option"]'),
+      ).find((o) => o.textContent === `${key}.${search}`)!;
+      act(() => option.click());
+      return onChange.mock.calls.at(-1)![0].retrieval;
+    };
+
+    draw({});
+    expect(trigger()!.textContent).toBe(`${key}.model`);
+    expect(pick('previous_question')).toMatchObject({
+      rephrase_query: true,
+      rephrase_with: 'previous_question',
+    });
+    draw({ rephrase_with: 'previous_question' });
+    expect(trigger()!.textContent).toBe(`${key}.previous_question`);
+    // Searched as typed, it keeps what it searched with.
+    expect(pick('as_typed')).toMatchObject({
+      rephrase_query: false,
+      rephrase_with: 'previous_question',
+    });
+    draw({ rephrase_query: false, rephrase_with: 'previous_question' });
+    expect(trigger()!.textContent).toBe(`${key}.as_typed`);
+    expect(pick('model')).toMatchObject({
+      rephrase_query: true,
+      rephrase_with: 'model',
+    });
+    // A test has no earlier question.
+    draw({}, true);
+    expect(trigger()).toBeNull();
   });
 
   it('offers the file-link switch only where the source has links', () => {
@@ -459,6 +526,46 @@ describe('RetrievalOptions relevance controls', () => {
     expect(next.retrieval.reranker.mode).toBe('off');
     expect(text()).toContain('prescreen.exclusiveHint');
   });
+
+  it.each([
+    [null, 'settings.sources.retrievalOptions.graph.defaultModel'],
+    ['chosen', 'Chosen model'],
+    ['old', 'Old model'],
+    ['docsgpt-local', 'agents.form.modelsPopup.unavailableLabel'],
+  ])(
+    'shows the prescreen choice %s without using the first listed model',
+    (model, label) => {
+      const onChange = vi.fn();
+      const value = withRetrieval({
+        prescreen: {
+          ...DEFAULT_RETRIEVAL_OPTIONS.retrieval.prescreen,
+          enabled: true,
+          model,
+        },
+      });
+      act(() => {
+        root.render(
+          <RetrievalOptions
+            value={value}
+            onChange={onChange}
+            alwaysOpen
+            queryOnly
+            availableModels={
+              [
+                { id: 'first', display_name: 'First model' },
+                { id: 'chosen', display_name: 'Chosen model' },
+                { id: 'old', display_name: 'Old model', hidden: true },
+              ] as Model[]
+            }
+          />,
+        );
+      });
+      expect(
+        container.querySelector('#retrieval-prescreen-model')?.textContent,
+      ).toBe(label);
+      expect(onChange).not.toHaveBeenCalled();
+    },
+  );
 
   it('shows LLM screening without a backend picker or minimum relevance', () => {
     render(

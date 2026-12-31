@@ -1,3 +1,5 @@
+import { scheduleStatusLevel } from '@/agents/schedules/scheduleStatusLevel';
+import { Alert, AlertDescription } from '@/components/ui/alert';
 import { ArrowRight } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { Link } from 'react-router-dom';
@@ -30,6 +32,9 @@ export default function RunDetailDrawer({
   const reason = runReason(run);
   // A run skipped while paused for its payer: a reason, not an error.
   const pauseSkip = isPauseSkip(run);
+  const { level } = scheduleStatusLevel(run.status, run);
+  const skipped = run.status === 'skipped';
+
   return (
     <SidePanel
       open
@@ -40,7 +45,7 @@ export default function RunDetailDrawer({
       <PanelBody>
         <DescriptionList size="sm">
           <DescriptionItem label={t('agents.schedules.runDetails.status')}>
-            <ScheduleStatusBadge status={run.status} />
+            <ScheduleStatusBadge status={run.status} context={run} />
           </DescriptionItem>
           <DescriptionItem
             label={t('agents.schedules.runDetails.scheduledFor')}
@@ -66,23 +71,23 @@ export default function RunDetailDrawer({
           </DescriptionItem>
         </DescriptionList>
         {run.conversation_id && (
-          <Button variant="link" size="sm" className="-ml-3 self-start" asChild>
+          <Button variant="link" size="inline" className="self-start" asChild>
             <Link to={`/c/${run.conversation_id}`} onClick={onClose}>
               {t('agents.schedules.runDetails.openConversation')}
               <ArrowRight aria-hidden className="size-3" />
             </Link>
           </Button>
         )}
-        {run.error && (
+        {level === 'neutral' && run.error && (
+          <p className="text-sm wrap-break-word">{run.error}</p>
+        )}
+        {(level === 'danger' || level === 'warning') && (
           <section className="flex flex-col gap-1">
-            <SectionHeader
-              as="h3"
-              size="xs"
-              tone={pauseSkip ? 'default' : 'destructive'}
-              title={
-                reason
+            <Alert variant={level === 'warning' ? 'warning' : 'destructive'}>
+              <AlertDescription>
+                {reason
                   ? t(
-                      pauseSkip
+                      skipped
                         ? 'agents.schedules.runDetails.skippedWithType'
                         : 'agents.schedules.runDetails.errorWithType',
                       {
@@ -93,11 +98,17 @@ export default function RunDetailDrawer({
                         }),
                       },
                     )
-                  : t('agents.schedules.runDetails.error')
-              }
-            />
+                  : t(
+                      skipped
+                        ? 'agents.schedules.status.skipped'
+                        : 'agents.schedules.runDetails.error',
+                    )}
+              </AlertDescription>
+            </Alert>
             {/* A pause has no text beyond its reason. */}
-            {!pauseSkip && <CodeBlock maxHeight="sm">{run.error}</CodeBlock>}
+            {run.error && (!pauseSkip || run.error !== reason) && (
+              <CodeBlock maxHeight="sm">{run.error}</CodeBlock>
+            )}
           </section>
         )}
         {run.output && (

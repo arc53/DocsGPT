@@ -1,3 +1,5 @@
+import importlib
+from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -49,7 +51,7 @@ def test_a_bare_worker_consumes_the_analytics_queue():
 
     assert "docsgpt.analytics.tasks" in celeryconfig.imports
     assert settings.ANALYTICS_QUEUE in {queue.name for queue in celeryconfig.task_queues}
-    for task in ("analytics_sweep", "analytics_gap_digest"):
+    for task in ("analytics_sweep", "analytics_gap_digest", "analytics_discover_topics"):
         assert celeryconfig.task_routes[f"docsgpt.analytics.tasks.{task}"] == {"queue": settings.ANALYTICS_QUEUE}
 
 
@@ -339,6 +341,88 @@ class TestReclaimIsSkippedForEmbeds:
         from docsgpt.vectorstore.embeddings_delegated import EMBED_TASK
 
         assert EMBED_TASK in _NO_RECLAIM_TASKS
+
+
+@pytest.mark.unit
+class TestStartupHeapIsFrozenBeforeTheFork:
+    """Prefork children share the startup heap only while no collection writes to it."""
+
+    @staticmethod
+    def _calls(pool, platform="linux", start_method="fork"):
+        from docsgpt.celery_init import _share_memory_with_children
+
+        instance = SimpleNamespace(pool=pool, pool_start_method=start_method)
+        gc_calls = MagicMock()
+        with patch("docsgpt.celery_init.sys.platform", platform), patch("docsgpt.celery_init.gc", gc_calls):
+            _share_memory_with_children(instance=instance, sender="celery@test", signal=None, conf=None)
+        return [call[0] for call in gc_calls.method_calls]
+
+    @staticmethod
+    def _pool(module):
+        cls = importlib.import_module(f"celery.concurrency.{module}").TaskPool
+        return cls.__new__(cls)
+
+    def test_prefork_collects_then_freezes(self):
+        assert self._calls(self._pool("prefork")) == ["collect", "freeze"]
+
+    @pytest.mark.parametrize("module", ["solo", "thread"])
+    def test_pools_that_run_tasks_in_the_main_process_do_not(self, module):
+        assert self._calls(self._pool(module)) == []
+
+    def test_spawned_children_share_nothing_to_protect(self):
+        assert self._calls(self._pool("prefork"), start_method="spawn") == []
+
+    def test_other_platforms_do_not(self):
+        assert self._calls(self._pool("prefork"), platform="darwin") == []
+
+    def test_it_listens_to_the_signal_and_celery_still_names_the_start_method(self):
+        """Celery only logs a failing handler, so a renamed attribute would silently lose the saving."""
+        from celery.signals import celeryd_after_setup
+
+        from docsgpt.celery_init import _share_memory_with_children, celery
+
+        assert _share_memory_with_children in [ref() for _, ref in celeryd_after_setup.receivers]
+
+        worker = celery.WorkController.__new__(celery.WorkController)
+        worker.app = celery
+        worker.setup_defaults()
+        assert worker.pool_start_method == "fork"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("given, built_with", [("0", None), ("3", 3)])
+def test_a_task_limit_of_zero_is_no_limit(monkeypatch, given, built_with):
+    """``celery worker`` reads CELERY_WORKER_MAX_TASKS_PER_CHILD as its own option, and its pool refuses 0.
+
+    Runs Celery's own command line, up to where the worker would build its pool.
+    """
+    from celery.bin.celery import main
+    from celery.signals import worker_init
+
+    from docsgpt import celery_init
+
+    worker_class = celery_init.celery.WorkController
+    built = []
+
+    def start_worker(**options):
+        worker_class(max_tasks_per_child=options["max_tasks_per_child"])
+        return SimpleNamespace(start=lambda: None, exitcode=0)
+
+    monkeypatch.setenv("CELERY_WORKER_MAX_TASKS_PER_CHILD", given)
+    monkeypatch.setattr("sys.argv", ["celery", "-A", "docsgpt.celery_init:celery", "worker"])
+    monkeypatch.setattr(celery_init.celery, "Worker", start_worker)
+    monkeypatch.setattr(
+        worker_class.Blueprint, "apply", lambda _, worker, **__: built.append(worker.max_tasks_per_child)
+    )
+    # Only this handler: the others record that the test process is a worker.
+    handler = celery_init._zero_means_no_task_limit
+    monkeypatch.setattr(worker_init, "receivers", [entry for entry in worker_init.receivers if entry[1]() is handler])
+
+    with pytest.raises(SystemExit) as exit_info:
+        main()
+
+    assert exit_info.value.code == 0
+    assert built == [built_with]
 
 
 @pytest.mark.unit

@@ -1,10 +1,12 @@
+import { ACTIONS } from '@/components/ui/actions';
+import { StatusTag } from '@/components/ui/status-mark';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import type { AppDispatch, RootState } from '../store';
 import { selectTurnToolCalls, setToolDecision } from './conversationSlice';
+import { canApproveAll, needsDecision } from './toolPause';
 import type { ToolCallsType } from './types';
 
 /**
@@ -13,27 +15,30 @@ import type { ToolCallsType } from './types';
  * has one (see ``decideToolCall``).
  *
  * Returns:
- *   ``undecided``: the approval and Connect cards with no decision yet;
+ *   ``undecided``: the approval, Connect and question cards with no decision yet;
  *   ``approvable``: those of them Approve all can decide (not Connect cards,
  *   which wait on an account).
  */
 export function useTurnApprovals(callId: string): {
   undecided: number;
   approvable: number;
+  lastApproval: boolean;
 } {
   const calls = useSelector((state: RootState) =>
     selectTurnToolCalls(state, callId),
   );
   const undecided = calls.filter(
-    (call) => call.status === 'awaiting_approval' && !call.local_decision,
+    (call) => needsDecision(call) && !call.local_decision,
   );
+  const approvals = undecided.filter(canApproveAll);
   return {
     undecided: undecided.length,
-    approvable: undecided.filter((call) => !call.connection_required).length,
+    lastApproval: approvals.at(-1)?.call_id === callId,
+    approvable: approvals.length,
   };
 }
 
-/** The state Badge of a card whose decision is held. */
+/** The status tag of a card whose decision is held. */
 export function HeldDecisionBadge({
   decision,
 }: {
@@ -42,13 +47,14 @@ export function HeldDecisionBadge({
   const { t } = useTranslation();
   const approved = decision.decision === 'approved';
   return (
-    <Badge variant={approved ? 'success' : 'destructive'}>
-      {t(
+    <StatusTag
+      level={approved ? 'success' : 'neutral'}
+      label={t(
         approved
           ? 'conversation.toolApproval.state.approved'
           : 'conversation.toolApproval.state.denied',
       )}
-    </Badge>
+    />
   );
 }
 
@@ -61,12 +67,12 @@ export function UndoDecisionButton({ callId }: { callId: string }) {
   const dispatch = useDispatch<AppDispatch>();
   return (
     <Button
+      place="row"
       type="button"
       variant="ghost"
-      size="xs"
-      shape="pill"
       onClick={() => dispatch(setToolDecision({ callId, decision: null }))}
     >
+      <ACTIONS.undo.icon aria-hidden />
       {t('conversation.toolApproval.undo')}
     </Button>
   );

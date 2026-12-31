@@ -11,6 +11,7 @@ import type { PluggableList } from 'unified';
 import { markdownCode, markdownHeadings, markdownTables } from '@/lib/markdown';
 
 import MermaidRenderer from '../components/MermaidRenderer';
+import { badgeVariants } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import {
   Tooltip,
@@ -32,7 +33,7 @@ import {
   type SandboxArtifact,
   sandboxUrlTransform,
 } from './sandboxLinks';
-import { cn } from '@/lib/utils';
+import { cn, focusRing } from '@/lib/utils';
 
 // A formula KaTeX cannot typeset (a half-streamed one, most often) shows its
 // source in the muted text colour rather than KaTeX's red.
@@ -183,23 +184,24 @@ export default function MarkdownAnswer({
         if (href?.startsWith('#cite-')) {
           const num = href.replace('#cite-', '');
           const sourceIdx = parseInt(num, 10) - 1;
+          const label = t('conversation.sources.open', { num });
           return (
             <Tooltip>
               <TooltipTrigger asChild>
-                <Button
+                <button
                   type="button"
-                  variant="secondary"
-                  size="xs"
-                  shape="pill"
+                  aria-label={label}
                   onClick={() => onOpenSource?.(sourceIdx)}
-                  className="mx-0.5 h-5 min-w-5"
+                  className={cn(
+                    badgeVariants(),
+                    focusRing,
+                    'hover:bg-secondary/80 mx-0.5 h-5 min-w-5 border-0 font-sans transition outline-none',
+                  )}
                 >
                   {num}
-                </Button>
+                </button>
               </TooltipTrigger>
-              <TooltipContent>
-                {t('conversation.sources.open', { num })}
-              </TooltipContent>
+              <TooltipContent>{label}</TooltipContent>
             </Tooltip>
           );
         }
@@ -296,9 +298,7 @@ export default function MarkdownAnswer({
               ))}
             </div>
           ) : (
-            <div className="my-4 w-full min-w-full">
-              <MermaidRenderer code={group.content} isLoading={isStreaming} />
-            </div>
+            <MermaidRenderer code={group.content} />
           )}
         </Fragment>
       ))}

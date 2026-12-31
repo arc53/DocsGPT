@@ -9,11 +9,13 @@ vi.mock('react-i18next', () => ({
     // A name the string carries shows as `key(name)`, so who is named can be
     // checked; a pause reason shows as `key[reason]`.
     t: (key: string, opts?: Record<string, unknown>) =>
-      opts && typeof opts.name === 'string'
-        ? `${key}(${opts.name})`
-        : opts && typeof opts.reason === 'string'
-          ? `${key}[${opts.reason}]`
-          : key,
+      opts?.connected !== undefined
+        ? `${key}:${opts.connected}/${opts.formatted}`
+        : opts && typeof opts.name === 'string'
+          ? `${key}(${opts.name})`
+          : opts && typeof opts.reason === 'string'
+            ? `${key}[${opts.reason}]`
+            : key,
   }),
 }));
 
@@ -48,14 +50,16 @@ vi.mock('../api/services/modelService', () => ({
 }));
 vi.mock('../modals/CustomModelModal', () => ({ default: () => null }));
 
-import connectorsReducer from '../connectors/connectorsSlice';
+import connectorsReducer, { syncStarted } from '../connectors/connectorsSlice';
 import type {
   Connection,
   ConnectionAction,
   ConnectorDefinition,
 } from '../connectors/types';
 import actionToastReducer from '../notifications/actionToastSlice';
-import notificationsReducer from '../notifications/notificationsSlice';
+import notificationsReducer, {
+  sseEventReceived,
+} from '../notifications/notificationsSlice';
 import { setRequestWorkspace } from '../workspace/requestWorkspace';
 import workspaceReducer, {
   PERSONAL_ROW,
@@ -188,16 +192,19 @@ const teamDrive = (
 
 const detailOf = (connection: Connection) => ({
   ...connection,
-  sources: [
-    {
-      id: 'src-1',
-      name: 'Handbook',
-      type: 'connector:file',
-      last_sync: null,
-      sync_frequency: 'weekly',
-      sync_state: 'active',
-    },
-  ],
+  sources:
+    connection.source_count === 0
+      ? []
+      : [
+          {
+            id: 'src-1',
+            name: 'Handbook',
+            type: 'connector:file',
+            last_sync: null,
+            sync_frequency: 'weekly',
+            sync_state: 'active',
+          },
+        ],
   tools: [],
 });
 
@@ -355,6 +362,26 @@ describe('Connectors page in a team', () => {
     expect(text()).toContain('settings.connectors.team.emptyMember');
   });
 
+  it('counts neither a paused account nor an expired one as connected', async () => {
+    teamAnswers(
+      [
+        teamDrive('viewer', { status: 'paused' }),
+        teamDrive('viewer', { id: 'expired', status: 'reconnect_needed' }),
+      ],
+      [
+        definition({
+          state: 'paused',
+          connection_count: 2,
+          connected_count: 0,
+        }),
+      ],
+    );
+    await render('connectors', 'viewer');
+    expect(card('google_drive')!.textContent).toContain(
+      'settings.connectors.status.connectedOfTotal:0/2',
+    );
+  });
+
   it("a card names who connected the team's account", async () => {
     teamAnswers([teamDrive('viewer')]);
     await render('connectors', 'viewer');
@@ -378,6 +405,60 @@ describe('Connectors page in a team', () => {
     expect(menuLabels()).not.toContain('settings.connectors.detail.syncNow');
     expect(menuLabels()).toContain('settings.connectors.openInKnowledge');
   });
+
+  it.each(['viewer', 'editor'] as const)(
+    'a %s inspects team actions without exposing credentials or parameter values',
+    async (role) => {
+      const team = teamDrive(role, { tool_count: 1 });
+      teamAnswers([team]);
+      connectors.getConnection.mockResolvedValue({
+        success: true,
+        connection: {
+          ...detailOf(team),
+          tools: [
+            {
+              id: 'tool-1',
+              name: 'mcp_tool',
+              display_name: 'Drive search',
+              status: true,
+              credential_mode: 'owner',
+              actions: [
+                {
+                  name: 'find_file',
+                  access: 'read',
+                  permission: 'always',
+                  description: 'Find a file by title.',
+                  parameters: [
+                    {
+                      name: 'folder',
+                      type: 'string',
+                      fixed: true,
+                      value: 'private-path',
+                    },
+                  ],
+                },
+              ],
+            },
+          ],
+        },
+      });
+      await render('connectors', role);
+      await openDrawer();
+      const view = button('settings.connectors.permission.viewActions')!;
+      await act(async () => view.click());
+      expect(view.getAttribute('aria-expanded')).toBe('true');
+      const panel = document.getElementById(
+        view.getAttribute('aria-controls')!,
+      )!;
+      expect(panel.textContent).toContain('Find file');
+      expect(panel.textContent).toContain('Find a file by title.');
+      expect(document.body.innerHTML).not.toContain('private-path');
+      expect(
+        document.body.querySelector('[data-permission], [data-parameter]'),
+      ).toBeNull();
+      expect(button('settings.connectors.detail.refreshTools')).toBeUndefined();
+    },
+  );
 
   it('an Editor may Sync now but not manage the account', async () => {
     teamAnswers([teamDrive('editor')]);
@@ -441,6 +522,117 @@ describe('Connectors page in a team', () => {
     );
   });
 
+  describe('Knowledge before the first sync', () => {
+    const empty = () =>
+      document.body.querySelector('[data-slot="empty-state"]')?.textContent;
+    const ownerHint =
+      'settings.connectors.team.pickerOwnerOnly(lena@operations.io)';
+
+    it('invites the person who can pick content and opens the selected team account', async () => {
+      teamAnswers([teamDrive('admin', { source_count: 0, can_pick: true })]);
+      await render('connectors', 'admin', 'lena');
+      await openDrawer();
+      expect(empty()).toContain('settings.connectors.detail.noSourcesHint');
+      expect(text()).not.toContain(ownerHint);
+      await act(async () => button('settings.connectors.syncContent')!.click());
+      expect(launch).toHaveBeenCalledWith(
+        expect.objectContaining({ key: 'google_drive' }),
+        expect.objectContaining({
+          mode: 'sync',
+          owner: 'team',
+          connectionId: 'conn-t1',
+        }),
+      );
+    });
+
+    it('tells another Admin who can pick once, in the empty state', async () => {
+      teamAnswers([teamDrive('admin', { source_count: 0 })]);
+      await render('connectors', 'admin');
+      await openDrawer();
+      expect(empty()).toContain(ownerHint);
+      expect(text().split(ownerHint)).toHaveLength(2);
+      expect(text()).not.toContain('settings.connectors.detail.noSourcesHint');
+      expect(button('settings.connectors.syncContent')).toBeUndefined();
+    });
+
+    it.each([
+      ['viewer', {}],
+      ['editor', {}],
+      ['admin', { connected_by: null }],
+      [
+        'admin',
+        { connected_by: { user_id: 'ana', label: 'ana@operations.io' } },
+      ],
+      ['admin', { allowed_actions: undefined, can_pick: undefined }],
+      ['admin', { status: 'paused' }],
+      ['admin', { status: 'reconnect_needed', can_pick: true }],
+    ] as const)(
+      'leaves just the empty title for %s with %j',
+      async (role, overrides) => {
+        teamAnswers([teamDrive(role, { source_count: 0, ...overrides })]);
+        await render('connectors', role);
+        await openDrawer();
+        expect(empty()).toBe('settings.connectors.detail.noSources');
+        expect(text()).not.toContain(
+          'settings.connectors.team.pickerOwnerOnly',
+        );
+        expect(button('settings.connectors.syncContent')).toBeUndefined();
+      },
+    );
+
+    it('keeps owner guidance with pending and failed syncs only on their own account', async () => {
+      const first = teamDrive('admin', {
+        account_name: 'Team',
+        source_count: 0,
+      });
+      const second = teamDrive('admin', {
+        id: 'conn-t2',
+        account_name: 'My drive',
+        source_count: 0,
+        connected_by: { user_id: 'ana', label: 'ana@operations.io' },
+        can_pick: true,
+      });
+      teamAnswers([first, second]);
+      await render('connectors', 'admin');
+      await act(async () => {
+        store.dispatch(
+          syncStarted([
+            {
+              id: 'src-new',
+              name: 'Contracts',
+              connectionId: first.id,
+              startedAt: new Date().toISOString(),
+            },
+          ]),
+        );
+      });
+      await openDrawer();
+      expect(empty()).toBeUndefined();
+      expect(text()).toContain(ownerHint);
+      expect(text()).toContain('settings.sources.ingestProcessing');
+      await act(async () => button('My drive')!.click());
+      expect(empty()).toContain('settings.connectors.detail.noSourcesHint');
+      expect(text()).not.toContain(ownerHint);
+      expect(text()).not.toContain('Contracts');
+      await act(async () => {
+        store.dispatch(
+          sseEventReceived({
+            id: 'ev-failed',
+            type: 'source.ingest.failed',
+            scope: { kind: 'source', id: 'src-new' },
+            payload: {},
+          }),
+        );
+      });
+      expect(text()).not.toContain('settings.sources.ingestFailed');
+      await act(async () => button('Team')!.click());
+      expect(empty()).toBeUndefined();
+      expect(text()).toContain('settings.sources.ingestFailed');
+      expect(text()).toContain(ownerHint);
+      expect(text()).not.toContain('settings.connectors.detail.noSourcesHint');
+    });
+  });
+
   it('a paused account says why; an Admin reconnects it for the team or disconnects it', async () => {
     const paused = teamDrive('admin', {
       status: 'paused',
@@ -448,9 +640,29 @@ describe('Connectors page in a team', () => {
     });
     teamAnswers([paused], [definition({ state: 'paused' })]);
     await render('connectors', 'admin');
-    expect(card('google_drive')!.textContent).toContain(
-      'settings.connectors.status.paused',
+    const pausedTag = card('google_drive')!.querySelector<HTMLElement>(
+      '[data-status-level="warning"]',
     );
+    expect(pausedTag?.textContent).toBe('settings.connectors.status.paused');
+    // A hover hint inside the card button must not add another tab stop.
+    expect(pausedTag?.hasAttribute('tabindex')).toBe(false);
+    vi.useFakeTimers();
+    try {
+      await act(async () => {
+        pausedTag!.dispatchEvent(
+          new PointerEvent('pointermove', {
+            bubbles: true,
+            pointerType: 'mouse',
+          }),
+        );
+        vi.advanceTimersByTime(500);
+      });
+      expect(
+        document.querySelector('[data-slot="tooltip-content"]')?.textContent,
+      ).toContain('settings.connectors.team.paused[');
+    } finally {
+      vi.useRealTimers();
+    }
     await openDrawer();
     expect(text()).toContain('settings.connectors.team.paused[');
     expect(text()).toContain('settings.connectors.team.pausedHintAdmin');

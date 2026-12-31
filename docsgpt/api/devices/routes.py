@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 
-from flask import Blueprint, jsonify, make_response, request
+from flask import Blueprint, Response, jsonify, make_response, request
 
 from docsgpt.api.devices.pairing import (
     create_pairing,
@@ -54,6 +54,7 @@ def _serialize_device(row: dict) -> dict:
         "arch": row.get("arch"),
         "cli_version": row.get("cli_version"),
         "approval_mode": row.get("approval_mode"),
+        "settings_revision": row["settings_revision"],
         "description": row.get("description"),
         "status": row.get("status"),
         "paired_at": row.get("paired_at"),
@@ -91,11 +92,24 @@ def get_device(device_id: str):
     return make_response(jsonify(_serialize_device(row)), 200)
 
 
-def update_device(device_id: str):
+def update_device(device_id: str) -> Response:
+    """Save the caller's device settings, optionally conditional on a prior GET.
+
+    Args:
+        device_id: Identifier of the paired device.
+
+    Returns:
+        The updated device, or a conflict if another edit already used this revision.
+    """
     user_id = _authed_user_id()
     if not user_id:
         return make_response(jsonify({"success": False, "error": "auth"}), 401)
     body = request.get_json(silent=True) or {}
+    if not isinstance(body, dict):
+        return make_response(jsonify({"success": False, "error": "invalid_settings"}), 400)
+    revision = body.get("settings_revision")
+    if "settings_revision" in body and (type(revision) is not int or not 0 <= revision < 2**63):
+        return make_response(jsonify({"success": False, "error": "invalid_settings_revision"}), 400)
     update_fields: dict = {}
     if "name" in body:
         name = body["name"]
@@ -121,26 +135,27 @@ def update_device(device_id: str):
     if not update_fields:
         return make_response(jsonify({"success": False, "error": "no_fields"}), 400)
     with db_session() as conn:
-        ok = DevicesRepository(conn).update(device_id, user_id, update_fields)
+        devices = DevicesRepository(conn)
+        ok = devices.update(device_id, user_id, update_fields, expected_revision=revision)
         if not ok:
+            if revision is not None and devices.get(device_id, user_id=user_id) is not None:
+                return make_response(jsonify({"success": False, "error": "device_revision_conflict"}), 409)
             return make_response(
                 jsonify({"success": False, "error": "not_found"}), 404
             )
+        row = devices.get(device_id, user_id=user_id)
         # Reflect name/description into the user_tools row that fronts this device.
-        if "name" in update_fields or "description" in update_fields:
+        if row is not None and ("name" in update_fields or "description" in update_fields):
             from docsgpt.api.devices.pairing import (
                 _upsert_remote_device_user_tool,
             )
-            row = DevicesRepository(conn).get(device_id, user_id=user_id)
-            if row is not None:
-                _upsert_remote_device_user_tool(
-                    conn,
-                    user_id=user_id,
-                    device_id=device_id,
-                    device_name=row.get("name") or "device",
-                    description=row.get("description"),
-                )
-        row = DevicesRepository(conn).get(device_id, user_id=user_id)
+            _upsert_remote_device_user_tool(
+                conn,
+                user_id=user_id,
+                device_id=device_id,
+                device_name=row.get("name") or "device",
+                description=row.get("description"),
+            )
     return make_response(jsonify(_serialize_device(row)), 200)
 
 

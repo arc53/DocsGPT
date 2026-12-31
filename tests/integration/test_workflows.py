@@ -15,9 +15,13 @@ Run:
 """
 
 import time
+from collections.abc import Iterator
+from uuid import uuid4
 
-import pytest
 import jwt
+import pytest
+from flask.testing import FlaskClient
+from sqlalchemy import Engine
 
 
 # ---------------------------------------------------------------------------
@@ -33,7 +37,17 @@ def app():
 
 
 @pytest.fixture(scope="module")
-def client(app):
+def workflow_owner() -> str:
+    """Return the principal that owns the test workflows and their source records."""
+    from docsgpt.core.settings import settings
+
+    if settings.AUTH_TYPE in ("simple_jwt", "session_jwt"):
+        return f"test_workflow_integration_{uuid4().hex}"
+    return "local"
+
+
+@pytest.fixture(scope="module")
+def client(app, workflow_owner):
     """Flask test client.
 
     When AUTH_TYPE is set to simple_jwt/session_jwt a Bearer token is
@@ -47,10 +61,30 @@ def client(app):
         secret = settings.JWT_SECRET_KEY
         if not secret:
             pytest.skip("JWT_SECRET_KEY not configured")
-        payload = {"sub": f"test_workflow_integration_{int(time.time())}"}
+        payload = {"sub": workflow_owner}
         token = jwt.encode(payload, secret, algorithm="HS256")
         c.environ_base["HTTP_AUTHORIZATION"] = f"Bearer {token}"
     return c
+
+
+@pytest.fixture(scope="module")
+def source_ids(pg_engine: Engine, workflow_owner: str) -> Iterator[list[str]]:
+    """Give the workflow API committed sources it can resolve on its own connection."""
+    from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+    with pg_engine.begin() as conn:
+        repo = SourcesRepository(conn)
+        ids = [
+            str(repo.create(f"Workflow fixture {i}", user_id=workflow_owner, type="file")["id"])
+            for i in range(3)
+        ]
+    try:
+        yield ids
+    finally:
+        with pg_engine.begin() as conn:
+            repo = SourcesRepository(conn)
+            for source_id in ids:
+                repo.delete(source_id, workflow_owner)
 
 
 @pytest.fixture(scope="module")
@@ -173,6 +207,7 @@ def multi_input_end_workflow(suffix=""):
 
 def _extract_id(resp):
     """Pull workflow id from create/update response."""
+    assert resp.status_code in (200, 201), resp.get_data(as_text=True)
     body = resp.get_json()
     data = body.get("data") or body
     return data.get("id")
@@ -355,7 +390,7 @@ def workflow_with_sources(sources, suffix=""):
     }
 
 
-def workflow_multi_agent_sources(suffix=""):
+def workflow_multi_agent_sources(source_ids: list[str], suffix: str = "") -> dict:
     """Start -> Agent A (sources A) -> Agent B (sources B) -> End."""
     return {
         "name": f"Multi-Agent Sources {int(time.time())}{suffix}",
@@ -369,7 +404,7 @@ def workflow_multi_agent_sources(suffix=""):
                  "system_prompt": "Agent A prompt",
                  "prompt_template": "",
                  "stream_to_user": False,
-                 "sources": ["src_alpha", "src_beta"],
+                 "sources": source_ids[:2],
                  "tools": [],
              }},
             {"id": "agent_b", "type": "agent", "title": "Agent B",
@@ -378,7 +413,7 @@ def workflow_multi_agent_sources(suffix=""):
                  "system_prompt": "Agent B prompt",
                  "prompt_template": "",
                  "stream_to_user": True,
-                 "sources": ["src_gamma"],
+                 "sources": source_ids[2:],
                  "tools": [],
              }},
             {"id": "end_1", "type": "end", "title": "End",
@@ -482,10 +517,9 @@ class TestWorkflowSources:
             f"Expected sources=['default'], got {agent['data'].get('sources')}"
         )
 
-    def test_create_workflow_with_multiple_sources(self, client, created_ids):
+    def test_create_workflow_with_multiple_sources(self, client, created_ids, source_ids):
         """Multiple sources on an agent node are all persisted."""
-        sources = ["src_1", "src_2", "src_3"]
-        payload = workflow_with_sources(sources)
+        payload = workflow_with_sources(source_ids)
         resp = client.post("/api/workflows", json=payload)
         assert resp.status_code in (200, 201), resp.get_data(as_text=True)
         wf_id = _extract_id(resp)
@@ -494,7 +528,7 @@ class TestWorkflowSources:
         nodes, _ = _get_graph(client, wf_id)
         agent = _find_agent_node(nodes, "agent_1")
         assert agent is not None
-        assert agent["data"].get("sources") == sources
+        assert agent["data"].get("sources") == source_ids
 
     def test_create_workflow_with_empty_sources(self, client, created_ids):
         """An agent node with empty sources list is accepted and persisted."""
@@ -510,27 +544,41 @@ class TestWorkflowSources:
         assert agent is not None
         assert agent["data"].get("sources") == []
 
-    def test_update_workflow_sources(self, client, created_ids):
+    def test_update_workflow_sources(self, client, created_ids, source_ids):
         """Updating a workflow replaces agent sources."""
         # Create with original sources
-        payload = workflow_with_sources(["old_src"])
+        payload = workflow_with_sources(source_ids[:1])
         resp = client.post("/api/workflows", json=payload)
         wf_id = _extract_id(resp)
         created_ids.append(wf_id)
 
         # Update with new sources
-        updated_payload = workflow_with_sources(["new_src_1", "new_src_2"], " upd")
+        updated_payload = workflow_with_sources(source_ids[1:], " upd")
         update_resp = client.put(f"/api/workflows/{wf_id}", json=updated_payload)
         assert update_resp.status_code == 200, update_resp.get_data(as_text=True)
 
         nodes, _ = _get_graph(client, wf_id)
         agent = _find_agent_node(nodes, "agent_1")
         assert agent is not None
-        assert agent["data"].get("sources") == ["new_src_1", "new_src_2"]
+        assert agent["data"].get("sources") == source_ids[1:]
 
-    def test_multi_agent_independent_sources(self, client, created_ids):
+    def test_unavailable_source_does_not_replace_the_saved_list(
+        self, client: FlaskClient, created_ids: list[str], source_ids: list[str]
+    ) -> None:
+        """Reject an unresolved replacement without losing the workflow's working sources."""
+        resp = client.post("/api/workflows", json=workflow_with_sources(source_ids))
+        wf_id = _extract_id(resp)
+        created_ids.append(wf_id)
+
+        replacement = workflow_with_sources([source_ids[0], str(uuid4())])
+        refused = client.put(f"/api/workflows/{wf_id}", json=replacement)
+        assert refused.status_code == 403, refused.get_data(as_text=True)
+        nodes, _ = _get_graph(client, wf_id)
+        assert _find_agent_node(nodes, "agent_1")["data"]["sources"] == source_ids
+
+    def test_multi_agent_independent_sources(self, client, created_ids, source_ids):
         """Each agent node keeps its own distinct sources list."""
-        payload = workflow_multi_agent_sources()
+        payload = workflow_multi_agent_sources(source_ids)
         resp = client.post("/api/workflows", json=payload)
         assert resp.status_code in (200, 201), resp.get_data(as_text=True)
         wf_id = _extract_id(resp)
@@ -542,12 +590,12 @@ class TestWorkflowSources:
 
         assert agent_a is not None, "Agent A not found"
         assert agent_b is not None, "Agent B not found"
-        assert agent_a["data"].get("sources") == ["src_alpha", "src_beta"]
-        assert agent_b["data"].get("sources") == ["src_gamma"]
+        assert agent_a["data"].get("sources") == source_ids[:2]
+        assert agent_b["data"].get("sources") == source_ids[2:]
 
-    def test_sources_survive_workflow_update(self, client, created_ids):
+    def test_sources_survive_workflow_update(self, client, created_ids, source_ids):
         """Sources survive when a workflow is updated without changing sources."""
-        payload = workflow_with_sources(["persistent_src"])
+        payload = workflow_with_sources(source_ids[:1])
         resp = client.post("/api/workflows", json=payload)
         wf_id = _extract_id(resp)
         created_ids.append(wf_id)
@@ -558,11 +606,11 @@ class TestWorkflowSources:
 
         nodes, _ = _get_graph(client, wf_id)
         agent = _find_agent_node(nodes, "agent_1")
-        assert agent["data"].get("sources") == ["persistent_src"]
+        assert agent["data"].get("sources") == source_ids[:1]
 
-    def test_remove_sources_on_update(self, client, created_ids):
+    def test_remove_sources_on_update(self, client, created_ids, source_ids):
         """Clearing sources on update results in empty list."""
-        payload = workflow_with_sources(["will_be_removed"])
+        payload = workflow_with_sources(source_ids[:1])
         resp = client.post("/api/workflows", json=payload)
         wf_id = _extract_id(resp)
         created_ids.append(wf_id)

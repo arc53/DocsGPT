@@ -1,8 +1,8 @@
+import JobStatus from './JobStatus';
 import { BellRing, ChevronDown } from 'lucide-react';
 import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { cn } from '@/lib/utils';
 
@@ -13,25 +13,6 @@ import {
   type WakeEvent,
   type WakeInfo,
 } from './kinds';
-
-/** Job statuses the card already has words for. */
-const STATUSES = new Set([
-  'working',
-  'completed',
-  'failed',
-  'cancelled',
-  'lost',
-]);
-
-const STATUS_BADGE: Record<
-  string,
-  'success' | 'destructive' | 'neutral' | 'warning'
-> = {
-  completed: 'success',
-  failed: 'destructive',
-  cancelled: 'neutral',
-  lost: 'warning',
-};
 
 /**
  * A continuation turn's prompt is the event that woke the agent, not
@@ -61,7 +42,7 @@ export default function WakeEventRow({
   const header = (
     <>
       <BellRing aria-hidden className="text-muted-foreground" />
-      <span className="text-muted-foreground shrink-0">
+      <span className="text-muted-foreground min-w-0 truncate">
         {t(wakeLabelKey(wake.source, events[0]?.status))}
       </span>
       {title && (
@@ -82,17 +63,17 @@ export default function WakeEventRow({
 
   return (
     <div
-      className={cn('flex w-full min-w-0 flex-col', className)}
+      className={cn('flex w-full min-w-0 flex-col pl-3.5', className)}
       data-testid="wake-event-row"
     >
       {expandable ? (
         <Button
+          place="row"
           type="button"
           variant="ghost"
-          size="sm"
           onClick={() => setOpen(!open)}
           aria-expanded={open}
-          className="ml-3.5 w-fit max-w-full justify-start"
+          className="w-fit max-w-full justify-start"
         >
           {header}
           <ChevronDown
@@ -104,13 +85,13 @@ export default function WakeEventRow({
           />
         </Button>
       ) : (
-        <div className="ml-3.5 flex h-8 w-fit max-w-full items-center gap-1.5 px-2.5 text-sm [&_svg]:size-4 [&_svg]:shrink-0">
+        <div className="flex h-8 w-fit max-w-full items-center gap-1.5 px-2.5 text-sm [&_svg]:size-4 [&_svg]:shrink-0">
           {header}
         </div>
       )}
       {open && expandable && (
         <ul
-          className="mt-2 mr-5 ml-6 flex flex-col gap-3"
+          className="mt-2 mr-5 ml-2.5 flex flex-col gap-3"
           data-testid="wake-event-details"
         >
           {details.map((event, index) => (
@@ -121,11 +102,7 @@ export default function WakeEventRow({
                     {event.label}
                   </span>
                 )}
-                {event.status && STATUSES.has(event.status) && (
-                  <Badge variant={STATUS_BADGE[event.status] ?? 'neutral'}>
-                    {t(`backgroundJobs.card.status.${event.status}`)}
-                  </Badge>
-                )}
+                {event.status && <JobStatus status={event.status} />}
               </div>
               {event.detail && (
                 <p className="text-muted-foreground wrap-break-word whitespace-pre-wrap">

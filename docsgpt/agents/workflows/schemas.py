@@ -2,7 +2,7 @@ from datetime import datetime, timezone
 from enum import Enum
 from typing import Any, Dict, List, Literal, Optional, TypedDict, Union, get_args
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 
 class NodeType(str, Enum):
@@ -95,6 +95,7 @@ class RunCheckpoint(TypedDict, total=False):
         run_kind: The billing's run kind (``chat``, ``schedule``, ``published``), as ``quotas.payer.RUN_KINDS``.
         team_id: The workspace the run's spend belongs to (the billing's), or None for Personal.
         model_id: The model the run's agent ran on.
+        model_user_id: The account that resolved the run model, distinct from the owner of pinned step models.
         caller: The caller's rules for tools: ``{external_caller, public_link_caller, tool_allowlist}``.
         schedule_run_id: The ``schedule_runs`` row that started it, for a scheduled run.
         webhook_task_id: The webhook's Celery task id, for a webhook run.
@@ -124,6 +125,7 @@ class RunCheckpoint(TypedDict, total=False):
     run_kind: Optional[str]
     team_id: Optional[str]
     model_id: Optional[str]
+    model_user_id: Optional[str]
     caller: Dict[str, Any]
     schedule_run_id: Optional[str]
     webhook_task_id: Optional[str]
@@ -203,13 +205,70 @@ class ConditionCase(BaseModel):
     model_config = ConfigDict(extra="forbid", populate_by_name=True)
     name: Optional[str] = None
     expression: str = ""
+    # What the decision model reads to recognize this branch, in ``ai`` mode.
+    description: Optional[str] = None
     source_handle: str = Field(..., alias="sourceHandle")
 
 
 class ConditionNodeConfig(BaseModel):
     model_config = ConfigDict(extra="allow")
-    mode: Literal["simple", "advanced"] = "simple"
+    # ``ai``: the decision model (arc-decide) picks the branch whose name and description fit the input.
+    mode: Literal["simple", "advanced", "ai"] = "simple"
     cases: List[ConditionCase] = Field(default_factory=list)
+    # What the decision model classifies; empty means the user's query.
+    prompt_template: str = ""
+    # The question asked; empty asks which branch the input belongs on.
+    instructions: str = ""
+    # Below this probability the top branch is not trusted and ``else`` is taken.
+    min_confidence: float = 0.0
+    # Opt-in, for a model that gives each branch its own ``fits``: ``else`` is taken when the chosen branch's
+    # ``fits`` is under ``fit_threshold``. No effect with a model that gives none.
+    else_when_no_fit: bool = False
+    fit_threshold: float = 0.5
+    output_variable: Optional[str] = None
+
+    @field_validator("min_confidence", mode="before")
+    @classmethod
+    def _null_confidence_is_no_floor(cls, value: Any) -> Any:
+        """Read a saved ``null`` as 0, the threshold off."""
+        return 0.0 if value is None else value
+
+    @field_validator("else_when_no_fit", mode="before")
+    @classmethod
+    def _null_is_off(cls, value: Any) -> Any:
+        """Read a saved ``null`` as off."""
+        return False if value is None else value
+
+    @field_validator("fit_threshold", mode="before")
+    @classmethod
+    def _null_fit_threshold_is_the_default(cls, value: Any) -> Any:
+        """Read a saved ``null`` as 0.5, where a branch's ``fits`` is even odds."""
+        return 0.5 if value is None else value
+
+    @model_validator(mode="after")
+    def _confidence_in_range_for_ai(self) -> "ConditionNodeConfig":
+        """Hold ``min_confidence`` and ``fit_threshold`` to 0..1 in ``ai`` mode only; rule modes ignore leftovers."""
+        if self.mode == "ai" and not 0.0 <= self.min_confidence <= 1.0:
+            raise ValueError("min_confidence must be a number from 0 to 1")
+        if self.mode == "ai" and not 0.0 <= self.fit_threshold <= 1.0:
+            raise ValueError("fit_threshold must be a number from 0 to 1")
+        return self
+
+
+# The option a model without ``fits`` (v0.2, v0.1) picks when no branch fits; it takes ``else``. No branch may take
+# the name, so a workflow keeps working when ``DECISION_MODEL`` names one of those models.
+AI_DECISION_NO_MATCH = "other"
+# Most branches an AI decision may have: v0.2 and v0.1 take 2 to 16 options, one of them ``other``.
+AI_DECISION_MAX_BRANCHES = 15
+
+
+def branch_key(name: str) -> str:
+    """An AI decision branch name as compared for repeats; the builder's ``branchKey`` folds the same way.
+
+    Plain lowercasing, which JavaScript's ``toLowerCase()`` matches, with final sigma made
+    ``σ`` because JavaScript lowercases a word-final ``Σ`` to ``ς``.
+    """
+    return name.lower().replace("ς", "σ")
 
 
 class StateOperation(BaseModel):
@@ -393,6 +452,17 @@ class WorkflowGraph(BaseModel):
     nodes: List[WorkflowNode] = Field(default_factory=list)
     edges: List[WorkflowEdge] = Field(default_factory=list)
 
+    @model_validator(mode="after")
+    def _unique_ids(self) -> "WorkflowGraph":
+        """Keep embedded graphs as unambiguous as saved graphs before preflight or execution."""
+        for kind, items in (("node", self.nodes), ("edge", self.edges)):
+            seen: set[str] = set()
+            for item in items:
+                if item.id in seen:
+                    raise ValueError(f"Duplicate {kind} id: {item.id}")
+                seen.add(item.id)
+        return self
+
     def get_node_by_id(self, node_id: str) -> Optional[WorkflowNode]:
         for node in self.nodes:
             if node.id == node_id:
@@ -456,14 +526,29 @@ class WorkflowGraph(BaseModel):
         return count or None
 
 
-class LoopItemLog(BaseModel):
+class _ErrorDetailLog(BaseModel):
+    """A saved step or loop item that can carry its error's detail for the workflow's author.
+
+    ``error`` is what any reader of the run gets. ``error_detail`` is set only
+    when the step's prompt failed to render: the step, the prompt line and the
+    error, as the builder's Preview showed them. ``error_prompt_id`` names the
+    saved prompt the detail describes, when the step rendered one, so a reader
+    also needs that prompt's text to get the detail. Each is left out of the
+    saved JSON when there is none, so other steps keep their shape.
+    """
+
+    error: Optional[str] = None
+    error_detail: Optional[str] = Field(default=None, exclude_if=lambda value: value is None)
+    error_prompt_id: Optional[str] = Field(default=None, exclude_if=lambda value: value is None)
+
+
+class LoopItemLog(_ErrorDetailLog):
     model_config = ConfigDict(extra="forbid")
     item_index: int
     status: ExecutionStatus
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
     duration_ms: Optional[int] = None
-    error: Optional[str] = None
     steps: List["NodeExecutionLog"] = Field(default_factory=list)
 
 
@@ -479,7 +564,7 @@ class NodeAttemptLog(BaseModel):
     reason: Optional[str] = None
 
 
-class NodeExecutionLog(BaseModel):
+class NodeExecutionLog(_ErrorDetailLog):
     model_config = ConfigDict(extra="forbid")
     node_id: str
     node_type: str
@@ -487,7 +572,6 @@ class NodeExecutionLog(BaseModel):
     started_at: datetime
     completed_at: Optional[datetime] = None
     duration_ms: Optional[int] = None
-    error: Optional[str] = None
     # The node's state DELTA (keys it added or changed), not the full state:
     # point-in-time state is the merge of deltas up to this step. Runs
     # persisted before the rename carry this as ``state_snapshot``.

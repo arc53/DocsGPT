@@ -3,6 +3,18 @@ import * as React from 'react';
 type AutoFocusHandler = (event: Event) => void;
 
 /**
+ * Move focus into the sheet without opening a keyboard or a tooltip.
+ * A control inside that already took focus keeps it.
+ */
+function focusSheet(event: Event) {
+  event.preventDefault();
+  const sheet = event.target;
+  if (!(sheet instanceof HTMLElement)) return;
+  if (sheet.contains(document.activeElement)) return;
+  sheet.focus({ preventScroll: true });
+}
+
+/**
  * Focus return for Radix dialogs (Sheet, Modal, DialogContent): on close,
  * focus goes back to whatever had it when the dialog opened, and nowhere if
  * nothing did.
@@ -106,4 +118,4 @@ if (typeof document !== 'undefined') {
   );
 }
 
-export { useFocusReturn };
+export { focusSheet, useFocusReturn };

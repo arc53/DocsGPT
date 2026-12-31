@@ -1,9 +1,9 @@
+import { ACTIONS } from '@/components/ui/actions';
 import {
   ArrowDown,
   ArrowRight,
   ArrowUp,
   ChevronRight,
-  Download,
   Minus,
   WandSparkles,
 } from 'lucide-react';
@@ -104,7 +104,8 @@ type DocsGapsBody = {
   success?: boolean;
   enabled?: boolean;
   rows?: DocsGapRow[];
-  previous_labelled?: number;
+  /** Null once the period before is no longer kept: no change to show. */
+  previous_labelled?: number | null;
 };
 
 async function fetchDocsGaps(
@@ -335,13 +336,12 @@ export default function DocsGaps({
             </ToggleGroup>
             {state.status === 'ready' && rows.length > 0 && (
               <Button
+                place="chrome"
                 type="button"
                 variant="outline"
-                size="field"
-                shape="pill"
                 onClick={exportCsv}
               >
-                <Download />
+                <ACTIONS.download.icon />
                 {t('settings.analytics.gaps.export')}
               </Button>
             )}
@@ -547,7 +547,7 @@ export default function DocsGaps({
             >
               {improvable && (
                 <div>
-                  <Button variant="outline" size="sm" shape="pill" asChild>
+                  <Button place="row" variant="outline" asChild>
                     <Link
                       to={improvePath(openIndex as number)}
                       onClick={() => setOpenIndex(null)}
@@ -574,7 +574,7 @@ export default function DocsGaps({
                 <DescriptionItem
                   label={t('settings.analytics.gaps.panel.previous')}
                 >
-                  {previousLabelled
+                  {previousLabelled && openRow.previous_expected !== null
                     ? formatEstimate(openRow.previous_expected)
                     : EMPTY_VALUE}
                 </DescriptionItem>
@@ -658,7 +658,7 @@ function GapChangeLabel({
   previousLabelled,
 }: {
   expected: number;
-  previous: number;
+  previous: number | null;
   previousLabelled: boolean;
 }) {
   const { t } = useTranslation();

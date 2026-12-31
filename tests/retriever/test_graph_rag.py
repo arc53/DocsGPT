@@ -11,6 +11,7 @@ import pytest
 
 from docsgpt.retriever.graph_rag import GraphRAGRetriever
 from docsgpt.retriever.retriever_creator import RetrieverCreator
+from docsgpt.storage.db.source_config import RetrievalConfig
 
 
 @pytest.fixture
@@ -724,13 +725,6 @@ def _single_node_store(counts):
 _CLASSIC_DOC = {"title": "cl", "text": "classic", "source": "a", "filename": "cl"}
 
 
-class _SourceConfig:
-    """Minimal stand-in for the Dispatcher's per-source RetrievalConfig."""
-
-    def __init__(self, chunks: int):
-        self.chunks = chunks
-
-
 @pytest.mark.unit
 class TestGraphRAGBatching:
     """N attached sources cost one count query and one classic run, not N of each."""
@@ -782,7 +776,7 @@ class TestGraphRAGBatching:
         mock_store_cls.return_value = store
 
         rag = _multi_source_retriever(["a", "b", "c"], chunks=3)
-        configs = {sid: _SourceConfig(2) for sid in ("a", "b", "c")}
+        configs = {sid: RetrievalConfig(chunks=2) for sid in ("a", "b", "c")}
         rag.per_source_retrieval = dict(configs)
         captured = {}
 
@@ -828,12 +822,13 @@ class TestGraphRAGBatching:
         mock_store_cls.return_value = _single_node_store({"a": 3, "b": 3, "c": 3})
         rag = _multi_source_retriever(["a", "b", "c"], chunks=6)
 
-        with patch("docsgpt.connectors.attribution.connector_labels", return_value={}) as labels, \
-                patch("docsgpt.connectors.attribution.source_names", return_value={"c": "test-1"}) as names:
+        with patch(
+            "docsgpt.connectors.attribution.connector_labels_and_names", return_value=({}, {"c": "test-1"}),
+        ) as lookup:
             docs = rag._get_data()
 
-        labels.assert_called_once_with(["a", "b", "c"])
-        names.assert_called_once_with(["a", "b", "c"])
+        # The labels and the names of every source, in one query.
+        lookup.assert_called_once_with(["a", "b", "c"])
         assert [doc.get("source_name") for doc in docs] == [None, None, "test-1"]
 
     @patch("docsgpt.retriever.graph_rag.num_tokens_from_string", return_value=10)

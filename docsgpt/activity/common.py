@@ -124,21 +124,49 @@ def call_waits_for_user_sql(pause: str = "p", call: str = "e") -> str:
     )
 
 
+def waiting_call_sql(pause: str = "p") -> str:
+    """Choose the action for one chat row in both Now and the waiting toast.
+
+    A real approval takes precedence over a question. A Connect card shares
+    the approval pause type but only leads when neither is waiting.
+
+    Args:
+        pause: The ``pending_tool_state`` alias.
+
+    Returns:
+        A lateral query yielding the selected pause type, or no row.
+    """
+    return f"""
+        SELECT e ->> 'pause_type' AS pause_type
+        FROM json_array_elements({pause}.pending_tool_calls) e
+        WHERE {call_waits_for_user_sql(pause, "e")}
+        ORDER BY CASE
+            WHEN e ->> 'connection_required' IS NOT NULL THEN 2
+            WHEN e ->> 'pause_type' = 'awaiting_answer' THEN 1
+            ELSE 0
+        END
+        LIMIT 1
+    """
+
+
 def approval_tools(calls: Any) -> List[str]:
-    """The tools a paused turn waits to have approved, each once, in call order.
+    """List the tools to approve, or the tools to connect on a Connect-only turn.
 
     Args:
         calls: The turn's ``pending_tool_calls`` (anything not a list of dicts reads as none).
 
     Returns:
-        The tool names of its ``awaiting_approval`` calls.
+        The tool names, each once, in call order.
     """
+    if not isinstance(calls, list):
+        return []
+    waiting = [c for c in calls if isinstance(c, dict) and c.get("pause_type") == "awaiting_approval"]
+    approvals = [c for c in waiting if c.get("connection_required") is None]
     tools: List[str] = []
-    for call in calls if isinstance(calls, list) else []:
-        if isinstance(call, dict) and call.get("pause_type") == "awaiting_approval":
-            name = call.get("tool_name") or call.get("name")
-            if name and name not in tools:
-                tools.append(name)
+    for call in approvals or waiting:
+        name = call.get("tool_name") or call.get("name")
+        if name and name not in tools:
+            tools.append(name)
     return tools
 
 

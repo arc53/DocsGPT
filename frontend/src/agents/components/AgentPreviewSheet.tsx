@@ -1,3 +1,4 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import {
   createContext,
   type ReactNode,
@@ -9,7 +10,6 @@ import { useTranslation } from 'react-i18next';
 import { useDispatch } from 'react-redux';
 
 import ArtifactPanel from '@/components/ArtifactPanel';
-import { Badge } from '@/components/ui/badge';
 import { PanelHeader, SidePanel } from '@/components/ui/side-panel';
 import { cn } from '@/lib/utils';
 
@@ -48,7 +48,7 @@ type AgentPreviewSheetProps = {
   description?: string;
   /** Shows an info "Running" badge while the preview is answering. */
   running?: boolean;
-  /** Actions at the header's right end (New chat). */
+  /** Beside the running status, below the title in a narrow drawer. */
   actions?: ReactNode;
   /** The preview itself; fills the rest of the drawer. */
   children: ReactNode;
@@ -64,7 +64,7 @@ type AgentPreviewSheetProps = {
  *   title: The drawer's title.
  *   description: A muted line under the title.
  *   running: Whether the preview is answering; shows a Running badge.
- *   actions: Nodes at the right end of the header, clear of the close button.
+ *   actions: Controls beside the running status, clear of the close button.
  *   children: The preview body.
  */
 export default function AgentPreviewSheet({
@@ -159,16 +159,17 @@ export default function AgentPreviewSheet({
               </span>
             ) : null
           }
-          actions={
+          metadata={
             running || actions ? (
-              <>
+              <div className="flex min-w-0 flex-wrap items-center gap-1">
                 {running && (
-                  <Badge variant="info">
-                    {t('agents.schedules.status.running')}
-                  </Badge>
+                  <StatusTag
+                    level="progress"
+                    label={t('agents.schedules.status.running')}
+                  />
                 )}
                 {actions}
-              </>
+              </div>
             ) : null
           }
         />

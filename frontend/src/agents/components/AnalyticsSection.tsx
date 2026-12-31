@@ -1,9 +1,9 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 
 import ViewOnlyNotice from '@/components/ViewOnlyNotice';
 import { Alert, AlertDescription } from '@/components/ui/alert';
-import { Badge } from '@/components/ui/badge';
 import { Card } from '@/components/ui/card';
 import { Collapsible, CollapsibleTrigger } from '@/components/ui/collapsible';
 
@@ -107,9 +107,7 @@ export default function AnalyticsSection({
             </CollapsibleTrigger>
           </h2>
           {!enabled && (
-            <Badge variant="neutral" data-testid="analytics-off-badge">
-              {t('agents.form.analytics.off')}
-            </Badge>
+            <StatusTag level="neutral" label={t('agents.form.analytics.off')} />
           )}
           {drafted && onUndo && (
             <DraftedBadge

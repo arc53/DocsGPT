@@ -38,10 +38,9 @@ export default function FloatingResourceNotice({
     return (
       <div className="bg-card absolute top-4 left-4 z-20 rounded-full shadow-md">
         <Button
+          place="row"
           type="button"
           variant="outline"
-          size="sm"
-          shape="pill"
           onClick={() => setOpen(true)}
         >
           <TriangleAlert className="text-warning" />

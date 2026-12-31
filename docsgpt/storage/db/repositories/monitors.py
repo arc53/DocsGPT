@@ -24,7 +24,7 @@ _MONITOR_FIELDS = frozenset(
     {
         "description", "monitor_spec", "monitor_state", "approval", "interval_seconds", "check_count",
         "wake_count", "max_wakes", "judge_tokens", "last_checked_at", "last_changed_at", "last_woken_at",
-        "last_error", "unreachable_since", "paused_reason",
+        "last_error", "unreachable_since", "paused_reason", "paused_kind",
     }
 )
 _JSON_FIELDS = frozenset({"monitor_spec", "monitor_state", "approval"})
@@ -325,11 +325,19 @@ class MonitorsRepository:
         ).fetchone()
         return int(row[0]) if row is not None else 0
 
-    def finish(self, monitor_id: str, status: str, *, reason: Optional[str] = None) -> bool:
+    def finish(
+        self, monitor_id: str, status: str, *, reason: Optional[str] = None, kind: Optional[str] = None
+    ) -> bool:
         """End or pause a monitor: ``completed``, ``cancelled`` or ``paused``.
 
         A finished monitor (completed or cancelled) drops its bound approval,
         so nothing may run its source again. Only a live monitor changes.
+
+        Args:
+            monitor_id: The schedule id.
+            status: The target state.
+            reason: Human-readable explanation, including terminal reasons.
+            kind: Stable pause code. Cleared when the monitor ends.
 
         Returns:
             True when the status changed.
@@ -346,7 +354,7 @@ class MonitorsRepository:
         )
         if not (result.rowcount or 0):
             return False
-        fields: Dict[str, Any] = {"paused_reason": reason}
+        fields: Dict[str, Any] = {"paused_reason": reason, "paused_kind": kind if status == "paused" else None}
         if status != "paused":
             fields["approval"] = None
         self.update(monitor_id, fields)
@@ -373,7 +381,9 @@ class MonitorsRepository:
         )
         if not (result.rowcount or 0):
             return False
-        self.update(monitor_id, {"paused_reason": None, "unreachable_since": None, "last_error": None})
+        self.update(
+            monitor_id, {"paused_reason": None, "paused_kind": None, "unreachable_since": None, "last_error": None}
+        )
         return True
 
     # ------------------------------------------------------------------ tick lease

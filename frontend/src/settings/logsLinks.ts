@@ -1,4 +1,5 @@
 import { agentLogsPath } from '../agents/paths';
+import { pythonStrip } from '../utils/pythonStrip';
 
 /** The Logs label filter's values (`label` in /api/get_user_logs). */
 export const LOG_LABELS = [
@@ -17,20 +18,11 @@ export type LogLabel =
 const TOPIC_NAME_MAX = 60;
 
 /**
- * Python's whitespace (`str.isspace`), which the server strips a topic name
- * of. Not `String.prototype.trim`'s: Python also strips U+001C to U+001F and
- * U+0085, and keeps U+FEFF.
- */
-const PY_SPACE =
-  '\\t\\n\\v\\f\\r\\u001c-\\u001f \\u0085\\u00a0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
-const PY_STRIP = new RegExp(`^[${PY_SPACE}]+|[${PY_SPACE}]+$`, 'g');
-
-/**
  * A topic name's length as the server measures it (`len(name.strip())`):
  * code points, not UTF-16 units, once stripped.
  */
 function topicNameLength(name: string): number {
-  return Array.from(name.replace(PY_STRIP, '')).length;
+  return Array.from(pythonStrip(name)).length;
 }
 
 /** Whether a `label` URL value is one the Logs filter can send. */

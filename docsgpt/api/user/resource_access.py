@@ -47,6 +47,7 @@ from sqlalchemy import Connection, text
 
 from docsgpt import tracing
 from docsgpt.connectors.permissions import holds_owner_credentials, owner_credential_writes
+from docsgpt.storage.db import request_memo
 from docsgpt.storage.db.base_repository import canonical_uuid, looks_like_uuid
 from docsgpt.storage.db.repositories.agents import STORED_PROMPT_PRESETS, AgentsRepository
 from docsgpt.storage.db.repositories.prompts import PromptsRepository
@@ -446,20 +447,27 @@ def settings_many(
     uuids = [rid for rid in ids if looks_like_uuid(rid)]
     if not uuids:
         return out
-    rows = conn.execute(
-        text(
-            """
-            SELECT resource_id, settings FROM resource_share_settings
-            WHERE resource_type = :t AND resource_id = ANY(CAST(:ids AS uuid[]))
-            """
-        ),
-        {"t": resource_type, "ids": uuids},
-    ).fetchall()
-    for rid, stored in rows:
+
+    def load() -> list[tuple[Any, Any]]:
+        rows = conn.execute(
+            text(
+                """
+                SELECT resource_id, settings FROM resource_share_settings
+                WHERE resource_type = :t AND resource_id = ANY(CAST(:ids AS uuid[]))
+                """
+            ),
+            {"t": resource_type, "ids": uuids},
+        ).fetchall()
+        return [(rid, stored) for rid, stored in rows]
+
+    for rid, stored in request_memo.memoized(
+        "resource_share_settings", f"{resource_type}:{','.join(sorted(uuids))}", load
+    ):
         out[str(rid)] = _merge(resource_type, stored)
     return out
 
 
+@request_memo.writes("resource_share_settings")
 def set_settings(
     conn: Connection, resource_type: str, resource_id: str, changes: dict, updated_by: str
 ) -> dict[str, bool]:
@@ -501,6 +509,7 @@ def set_settings(
     return _merge(resource_type, explicit)
 
 
+@request_memo.writes("resource_share_settings")
 def delete_settings(conn: Connection, resource_type: str, resource_id: str) -> None:
     """Drop a deleted resource's switches (the table has no FK to cascade)."""
     if looks_like_uuid(resource_id):
@@ -696,9 +705,13 @@ def resource_owner(conn: Connection, resource_type: str, resource_id: Optional[s
     table = _ITEM_TABLES.get(resource_type)
     if table is None or not resource_id or not looks_like_uuid(str(resource_id)):
         return None
-    return conn.execute(
-        text(f"SELECT user_id FROM {table} WHERE id = CAST(:id AS uuid)"), {"id": str(resource_id)}
-    ).scalar()
+    return request_memo.memoized(
+        table,
+        f"owner:{resource_id}",
+        lambda: conn.execute(
+            text(f"SELECT user_id FROM {table} WHERE id = CAST(:id AS uuid)"), {"id": str(resource_id)}
+        ).scalar(),
+    )
 
 
 def _live_shares(

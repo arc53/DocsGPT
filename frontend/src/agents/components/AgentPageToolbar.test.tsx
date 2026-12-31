@@ -82,10 +82,10 @@ describe('AgentPageToolbar', () => {
       />,
     );
     expect(html).toContain(
-      'class="mb-6 flex min-h-9.5 items-center justify-between gap-3"',
+      'class="mb-6 flex min-h-9.5 flex-wrap items-center justify-between gap-3"',
     );
     expect(html).toContain(
-      '<div class="shrink-0"><button type="button">menu</button></div>',
+      '<div class="ml-auto shrink-0"><button type="button">menu</button></div>',
     );
     expect(html).not.toContain('h-9.5 @2xl:block');
   });

@@ -1,9 +1,10 @@
-import React, { useEffect, useState } from 'react';
+import { StatusTag } from '@/components/ui/status-mark';
+import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
 import userService from '../../api/services/userService';
-import { Badge } from '@/components/ui/badge';
+import type { StatusLevel } from '@/components/ui/status-level';
 import { EmptyState } from '@/components/ui/empty-state';
 import { LoadingState } from '@/components/ui/loading-state';
 import {
@@ -23,16 +24,23 @@ type TraceSheetProps = {
   onClose: () => void;
 };
 
-/** Status → Badge variant. Unknown statuses (pending, denied, skipped) fall back to `neutral`. */
-const STATUS_VARIANT: Record<
-  string,
-  React.ComponentProps<typeof Badge>['variant']
-> = {
-  ok: 'neutral',
-  error: 'destructive',
-  paused: 'default',
-  cancelled: 'neutral',
-};
+function traceLevel(status: string): StatusLevel {
+  switch (status) {
+    case 'ok':
+      return 'success';
+    case 'error':
+      return 'danger';
+    case 'pending':
+      return 'progress';
+    case 'denied':
+    case 'skipped':
+    case 'cancelled':
+      return 'neutral';
+    case 'paused':
+    default:
+      return 'warning';
+  }
+}
 
 /**
  * Side panel showing the execution trace(s) behind one Logs row. A chat turn
@@ -119,9 +127,13 @@ export default function TraceSheet({
               <span className="text-muted-foreground text-xs">
                 {formatDateTime(trace.started_at)}
               </span>
-              <Badge variant={STATUS_VARIANT[trace.status] ?? 'neutral'}>
-                {t(`settings.logs.trace.status.${trace.status}`, trace.status)}
-              </Badge>
+              <StatusTag
+                level={traceLevel(trace.status)}
+                label={t(
+                  `settings.logs.trace.status.${trace.status}`,
+                  trace.status,
+                )}
+              />
             </div>
             <TraceChips
               durationMs={trace.duration_ms}

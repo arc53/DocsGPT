@@ -10,8 +10,10 @@ import {
   formatCount,
   intlLocale,
 } from '../../utils/dateTimeUtils';
+import type { StatusLevel } from '@/components/ui/status-level';
 import type {
   ConversationInsights,
+  DiscoveredTopicStatus,
   InsightBucketUnit,
   InsightLabelTotals,
   InsightSeriesBucket,
@@ -22,6 +24,11 @@ import type {
  * most of 0–100%, so any number would read as a finding when it is noise.
  */
 export const MIN_SAMPLE = 10;
+
+/** The tag level of a topic's status; a steady topic has no tag. */
+export const TOPIC_STATUS_LEVEL: Partial<
+  Record<DiscoveredTopicStatus, StatusLevel>
+> = { new: 'info', rising: 'warning', falling: 'neutral' };
 
 export type InsightsFetchStatus = 'loading' | 'error' | 'ready';
 
@@ -271,6 +278,8 @@ export type BarRow = {
   rate?: number;
   /** Colours the bar by meaning; without one it is the brand colour. */
   tone?: MixTone;
+  /** The topic's questions rose or fell this week against the weeks before. */
+  trend?: 'rising' | 'falling';
 };
 
 /**
@@ -363,15 +372,16 @@ export type GapChange =
 
 /**
  * How a docs-gap group moved against the previous period of the same length.
- * While that period has no labelled answers there is nothing to compare
- * with (`noEarlier`), so no group reads as new.
+ * While that period has no labelled answers, or is no longer kept (`previous`
+ * null), there is nothing to compare with (`noEarlier`), so no group reads as
+ * new.
  */
 export function gapChange(
   expected: number,
-  previous: number,
+  previous: number | null,
   previousLabelled = true,
 ): GapChange {
-  if (!previousLabelled) return { kind: 'noEarlier' };
+  if (!previousLabelled || previous === null) return { kind: 'noEarlier' };
   if (Math.round(previous) === 0 && Math.round(expected) >= 1)
     return { kind: 'new' };
   const delta = Math.round(expected - previous);

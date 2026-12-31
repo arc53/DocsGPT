@@ -1218,7 +1218,7 @@ def s12_full_embedding_loop() -> None:
     }
     settings.EMBEDDINGS_BASE_URL = MOCK_LLM_BASE_URL
     settings.EMBEDDINGS_KEY = "mock-key"
-    settings.EMBEDDINGS_NAME = "openai_text-embedding-3-small"
+    settings.EMBEDDINGS_NAME = "mock-embeddings"  # unregistered: the mock answers 768-dim vectors
     settings.VECTOR_STORE = "faiss"
 
     idempotency_key = f"{user}:{UNIQUE}-s12-key"
@@ -1486,7 +1486,7 @@ def s13_sigkill_redelivers_via_acks_late() -> None:
         "OPENAI_BASE_URL": MOCK_LLM_BASE_URL,
         "EMBEDDINGS_BASE_URL": MOCK_LLM_BASE_URL,
         "EMBEDDINGS_KEY": "mock-key",
-        "EMBEDDINGS_NAME": "openai_text-embedding-3-small",
+        "EMBEDDINGS_NAME": "mock-embeddings",
         "VECTOR_STORE": "faiss",
         "MOCK_LLM_FORCE_STREAM_CHUNK_DELAY_MS": "400",
         "AUTO_MIGRATE": "false",

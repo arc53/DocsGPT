@@ -148,6 +148,26 @@ class TestStrictWrite:
 
 
 @pytest.mark.unit
+class TestRephraseWith:
+    def test_the_default_is_the_model_and_is_not_written(self):
+        """A worker from before the key would read a config that names it as an empty one."""
+        assert RetrievalConfig().rephrase_with == "model"
+        for config in (SourceConfig(), SourceConfig.model_validate({"retrieval": {"rephrase_with": "model"}})):
+            assert "rephrase_with" not in config.model_dump()["retrieval"]
+            assert "rephrase_with" not in config.model_dump(mode="json")["retrieval"]
+
+    def test_the_other_choice_round_trips(self):
+        config = SourceConfig.model_validate({"retrieval": {"rephrase_with": "previous_question", "chunks": 4}})
+        dumped = config.model_dump(mode="json")
+        assert dumped["retrieval"]["rephrase_with"] == "previous_question" and dumped["retrieval"]["chunks"] == 4
+        assert SourceConfig.model_validate(dumped) == config
+
+    def test_an_unknown_choice_is_refused(self):
+        with pytest.raises(ValidationError):
+            RetrievalConfig(rephrase_with="guess")
+
+
+@pytest.mark.unit
 class TestPreScreenConfig:
     def test_defaults(self):
         ps = PreScreenConfig()

@@ -4,14 +4,16 @@ import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 
 import { cn } from '@/lib/utils';
+import { ocrLanguageMessage } from '@/utils/ocrLanguageWarning';
 
 import DuplicateSourceActions from '../upload/DuplicateSourceActions';
 import {
   dismissUploadTask,
+  ingestWarningMessage,
   selectUploadTasks,
   type UploadTask,
 } from '../upload/uploadSlice';
-import { Button } from './ui/button';
+import { IconButton } from '@/components/ui/icon-button';
 import { Collapsible } from './ui/collapsible';
 import {
   Toast,
@@ -82,14 +84,13 @@ export default function UploadToast() {
       >
         <ToastTitle>{headerLabel}</ToastTitle>
         <ToastActions>
-          <Button
-            type="button"
+          <IconButton
+            place="row"
             variant="ghost-muted"
-            size="icon-sm"
             onClick={() => setCollapsed((prev) => !prev)}
             aria-expanded={!collapsed}
             aria-controls={rowsId}
-            aria-label={
+            label={
               collapsed
                 ? t('modals.uploadDoc.progress.expandDetails')
                 : t('modals.uploadDoc.progress.collapseDetails')
@@ -101,16 +102,14 @@ export default function UploadToast() {
                 collapsed && 'rotate-180',
               )}
             />
-          </Button>
-          <Button
-            type="button"
+          </IconButton>
+          <IconButton
+            place="row"
             variant="ghost-muted"
-            size="icon-sm"
             onClick={dismissAll}
-            aria-label={t('modals.uploadDoc.progress.dismiss')}
-          >
-            <X />
-          </Button>
+            label={t('modals.uploadDoc.progress.dismiss')}
+            icon={X}
+          />
         </ToastActions>
       </ToastHeader>
 
@@ -134,6 +133,7 @@ function UploadRow({
 }) {
   const dispatch = useDispatch();
   const showProgress = IN_PROGRESS_STATUSES.has(task.status);
+  const warning = task.status === 'completed' && ingestWarningMessage(t, task);
   const rawProgress = Math.min(Math.max(task.progress ?? 0, 0), 100);
   const formattedProgress = Math.round(rawProgress);
   const progressOffset = PROGRESS_CIRCUMFERENCE * (1 - rawProgress / 100);
@@ -191,7 +191,7 @@ function UploadRow({
 
         {task.status === 'completed' && (
           <ToastStatus
-            status={task.itemsNotDownloaded ? 'warning' : 'success'}
+            status={warning || task.ocrLanguageWarning ? 'warning' : 'success'}
             label={t('modals.uploadDoc.progress.completed')}
           />
         )}
@@ -204,13 +204,17 @@ function UploadRow({
         )}
       </ToastItem>
 
-      {task.status === 'completed' && !!task.itemsNotDownloaded && (
-        <ToastMessage>
-          {t('modals.uploadDoc.progress.partialDownload', {
-            count: task.itemsNotDownloaded,
-          })}
+      {task.status === 'completed' && task.ocrLanguageWarning && (
+        <ToastMessage className="wrap-anywhere">
+          {ocrLanguageMessage(
+            t,
+            task.ocrLanguageWarning,
+            'source',
+            task.fileName,
+          )}
         </ToastMessage>
       )}
+      {warning && <ToastMessage>{warning}</ToastMessage>}
 
       {task.status === 'failed' && task.errorMessage && (
         <ToastMessage variant="destructive">{task.errorMessage}</ToastMessage>

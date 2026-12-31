@@ -279,7 +279,7 @@ class TestSimpleDirectoryReaderLoadData:
         from docsgpt.parser.file.bulk import SimpleDirectoryReader
 
         (tmp_path / "inventory.json").write_text('{"product": "Café"}', encoding="utf-8-sig")
-        expected = {"{'product': 'Café'}"}
+        expected = {'{"product": "Café"}'}
         if include_notes:
             (tmp_path / "notes.txt").write_text("Inventory notes", encoding="utf-8")
             expected.add("Inventory notes")
@@ -295,7 +295,7 @@ class TestSimpleDirectoryReaderLoadData:
         (tmp_path / "inventory.json").write_bytes('\ufeff{"product": "Café"}'.encode(encoding))
 
         reader = SimpleDirectoryReader(input_dir=str(tmp_path))
-        assert [doc.text for doc in reader.load_data()] == ["{'product': 'Café'}"]
+        assert [doc.text for doc in reader.load_data()] == ['{"product": "Café"}']
         assert not reader.failed_files
 
     def test_single_malformed_json_still_raises_document_parse_error(self, tmp_path):
@@ -985,7 +985,7 @@ def test_a_workbook_without_its_reader_is_skipped_by_name(tmp_path, monkeypatch,
     )
     docs = reader.load_data()
 
-    assert sorted(doc.text.strip() for doc in docs) == ["first file", "second file"]
+    assert sorted(doc.text for doc in docs) == ["first file", "second file"]
     assert [Path(p).name for p, _ in reader.failed_files] == ["budget.xlsx"]
     assert "python-calamine" in reader.failed_files[0][1]
 

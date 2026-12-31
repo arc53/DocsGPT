@@ -17,6 +17,7 @@ from unittest.mock import patch
 
 import pytest
 from flask import Flask
+from sqlalchemy import Connection, text
 
 from docsgpt.api.user.resource_access import (
     CODE_CONFIRMATION_REQUIRED,
@@ -38,6 +39,7 @@ from tests.api.user.test_resource_sponsors import (
     _status,
     _wf_body,
 )
+from tests.agents.test_workflow_visit_limit import _chain
 
 
 @pytest.fixture
@@ -98,6 +100,29 @@ def _stored_graph(conn, workflow_id):
 
 
 class TestCreate:
+    @pytest.mark.parametrize("inline", [True, False])
+    def test_creation_keeps_the_selected_run_model(self, app: Flask, pg_conn: Connection, inline: bool) -> None:
+        """A step that inherits its model must use the workflow agent's saved choice."""
+        from docsgpt.api.user.workflows.routes import _write_graph
+        from docsgpt.storage.db.repositories.user_custom_models import UserCustomModelsRepository
+
+        model = UserCustomModelsRepository(pg_conn).create(
+            OWNER, "review", "Review", "https://models.example.com/v1", "test-key"
+        )
+        body = {"name": "Flow", "agent_type": "workflow", "status": "published", "default_model_id": str(model["id"])}
+        graph = _graph()
+        if inline:
+            body["workflow_graph"] = graph
+        else:
+            wf = WorkflowsRepository(pg_conn).create(OWNER, "Flow")
+            body["workflow"] = str(wf["id"])
+            _write_graph(pg_conn, body["workflow"], 1, graph["nodes"], graph["edges"])
+
+        resp = _create(app, pg_conn, body)
+        assert _status(resp) == 201, _json(resp)
+        saved = AgentsRepository(pg_conn).get_by_id(_json(resp)["id"])
+        assert saved["default_model_id"] == str(model["id"])
+
     def test_draft_saves_a_graph_that_is_not_runnable_yet(self, app, pg_conn):
         resp = _create(app, pg_conn, {
             "name": "Flow", "agent_type": "workflow", "status": "draft", "workflow_graph": _invalid_graph(),
@@ -200,6 +225,22 @@ def _workflow_agent(app, pg_conn, *, status="published", graph=None):
 
 
 class TestUpdate:
+    def test_an_overlong_draft_cannot_be_published_or_replace_a_live_graph(
+        self, app: Flask, pg_conn: Connection
+    ) -> None:
+        """Both a stored draft and an inline save must fit before they can run."""
+        agent_id, wid = _workflow_agent(app, pg_conn, status="draft", graph=_chain(51))
+        refused = _update(app, pg_conn, agent_id, {"status": "published"})
+        assert _status(refused) == 400
+        assert "50 node visits" in _json(refused)["errors"][0]
+        assert _row(pg_conn, agent_id)["status"] == "draft"
+        published = _update(app, pg_conn, agent_id, {"status": "published", "workflow_graph": _chain(50)})
+        assert _status(published) == 200, _json(published)
+        refused = _update(app, pg_conn, agent_id, {"workflow_graph": _chain(51)})
+        assert _status(refused) == 400
+        workflow, nodes = _stored_graph(pg_conn, wid)
+        assert workflow["current_graph_version"] == 2 and len(nodes) == 50
+
     def test_graph_and_agent_fields_in_one_save(self, app, pg_conn):
         agent_id, wid = _workflow_agent(app, pg_conn)
         graph = _graph()
@@ -540,6 +581,46 @@ class TestRefusedSavesKeepNoImage:
 
 
 class TestOverlappingSaves:
+    def test_private_draft_locks_the_owner_before_the_workflow(
+        self, app: Flask, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Imports lock the agent before the workflow. Inline saves must serialize with them first."""
+        created = _create(app, pg_conn, {
+            "name": "Private", "agent_type": "workflow", "status": "draft", "workflow_graph": _graph(),
+        })
+        assert _status(created) == 201
+        lock_available = []
+        get_for_update = WorkflowsRepository.get_for_update
+
+        def check_then_lock(repo: WorkflowsRepository, workflow_id: str) -> dict | None:
+            """Probe the import lock from a second transaction just before locking the row."""
+            with pg_conn.engine.begin() as other:
+                lock_available.append(other.execute(
+                    text("SELECT pg_try_advisory_xact_lock(hashtextextended(:key, 0))"),
+                    {"key": f"owner-items:{OWNER}"},
+                ).scalar_one())
+            return get_for_update(repo, workflow_id)
+
+        monkeypatch.setattr(WorkflowsRepository, "get_for_update", check_then_lock)
+        saved = _update(app, pg_conn, _json(created)["id"], {"workflow_graph": _graph()})
+        assert _status(saved) == 200, _json(saved)
+        assert lock_available == [False]
+
+    @pytest.mark.parametrize("deleted", [True, False])
+    def test_a_save_cannot_use_a_row_deleted_or_moved_while_waiting(
+        self, pg_conn: Connection, deleted: bool
+    ) -> None:
+        """An intervening import may remove the graph, and a move can change its owner."""
+        from docsgpt.api.user.workflows.routes import AccessDenied, plan_graph_save
+
+        workflows = WorkflowsRepository(pg_conn)
+        workflow = workflows.create(OWNER if deleted else EDITOR, "Flow")
+        stale = {**workflow, "user_id": OWNER}
+        if deleted:
+            assert workflows.delete(str(workflow["id"]), OWNER)
+        save = plan_graph_save(pg_conn, stale, OWNER, OWNER, _graph(), set())
+        assert isinstance(save, AccessDenied) and save.status == 404
+
     def test_a_save_planned_from_an_older_row_writes_the_next_version_alone(self, app, pg_conn):
         """A save that read the workflow before another save landed builds on the newer version, never into it."""
         from docsgpt.api.user.workflows.routes import plan_graph_save, write_graph_save

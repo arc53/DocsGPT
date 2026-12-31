@@ -77,10 +77,9 @@ export default function SearchConversationsModal({
 
   const title = t('modals.searchConversations.searchPlaceholder');
 
-  // The branch can switch after mount (useMediaQuery settles in an effect),
-  // remounting the input, so refocus it whenever the branch changes.
+  // Keep the keyboard closed until the user taps the search field on mobile.
   useEffect(() => {
-    inputRef.current?.focus();
+    if (!isMobile) inputRef.current?.focus();
   }, [isMobile]);
 
   useEffect(() => {
@@ -216,7 +215,7 @@ export default function SearchConversationsModal({
       >
         <Command variant="palette" {...commandProps} className="min-h-0">
           {input}
-          <CommandList className="max-h-none">
+          <CommandList data-sheet-scroll="" className="max-h-none">
             <div className="py-1">
               {status}
               {renderItems(false)}

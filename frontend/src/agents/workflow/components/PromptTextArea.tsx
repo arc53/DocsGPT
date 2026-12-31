@@ -82,6 +82,21 @@ const GLOBAL_CONTEXT_VARIABLES: WorkflowVariable[] = [
     section: GLOBAL_CONTEXT_SECTION,
   },
   {
+    label: 'system.local_date',
+    templatePath: 'system.local_date',
+    section: GLOBAL_CONTEXT_SECTION,
+  },
+  {
+    label: 'system.local_time',
+    templatePath: 'system.local_time',
+    section: GLOBAL_CONTEXT_SECTION,
+  },
+  {
+    label: 'system.timezone',
+    templatePath: 'system.timezone',
+    section: GLOBAL_CONTEXT_SECTION,
+  },
+  {
     label: 'system.timestamp',
     templatePath: 'system.timestamp',
     section: GLOBAL_CONTEXT_SECTION,
@@ -247,6 +262,17 @@ export function extractUpstreamVariables(
       }
     }
 
+    if (node.type === 'condition' && node.data?.config?.mode === 'ai') {
+      // The decision: `{ reason, branch }`.
+      pushNodeOutput(node, `node_${node.id}_output`, 'AI decision', false);
+      const outputVariable = String(
+        node.data?.config?.output_variable || '',
+      ).trim();
+      if (outputVariable) {
+        pushNodeOutput(node, outputVariable, 'AI decision', false);
+      }
+    }
+
     if (node.type === 'ask_person') {
       // The answer is a record: offer it whole, then its answer, comment,
       // who answered and each field.
@@ -306,6 +332,7 @@ const SECTION_LABEL_KEYS: Record<string, string> = {
   Loop: 'agents.workflow.nodes.loop',
   'Ask a Person': 'agents.workflow.nodes.askPerson',
   'Set State': 'agents.workflow.nodes.setState',
+  'AI decision': 'agents.workflow.nodes.aiDecision',
 };
 
 /**

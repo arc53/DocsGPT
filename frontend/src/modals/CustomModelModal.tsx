@@ -383,6 +383,7 @@ export default function CustomModelModal({
 
   return (
     <Modal
+      longForm
       open={modalState === 'ACTIVE'}
       onOpenChange={(o) => !o && closeModal()}
       title={

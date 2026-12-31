@@ -1,4 +1,4 @@
-import { beforeAll, describe, expect, it } from 'vitest';
+import { beforeAll, describe, expect, it, vi } from 'vitest';
 
 import type { i18n as I18n } from 'i18next';
 
@@ -88,6 +88,29 @@ describe('i18n language detection', () => {
 });
 
 describe('html lang', () => {
+  it('uses the resolved language for the Android install sheet only', async () => {
+    const link = document.createElement('link');
+    link.rel = 'manifest';
+    link.href = '/site.webmanifest';
+    document.head.append(link);
+    const agent = vi.spyOn(navigator, 'userAgent', 'get');
+    try {
+      agent.mockReturnValue('Android');
+      await i18n.changeLanguage('ja-JP');
+      expect(link.getAttribute('href')).toBe('/site.ja.webmanifest');
+      await i18n.changeLanguage('zh-TW');
+      expect(link.getAttribute('href')).toBe('/site.zh-TW.webmanifest');
+      await i18n.changeLanguage('en');
+      expect(link.getAttribute('href')).toBe('/site.webmanifest');
+      agent.mockReturnValue('iPhone');
+      await i18n.changeLanguage('de');
+      expect(link.getAttribute('href')).toBe('/site.webmanifest');
+    } finally {
+      agent.mockRestore();
+      link.remove();
+    }
+  });
+
   it('follows the UI language as a BCP 47 tag', async () => {
     // A page that declares English while showing Spanish invites the
     // browser's translator, whose DOM rewrites crash React.

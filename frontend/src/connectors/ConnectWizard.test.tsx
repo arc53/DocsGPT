@@ -379,7 +379,9 @@ describe('ConnectWizard', () => {
 
   const click = async (text: string) => {
     const button = Array.from(
-      document.body.querySelectorAll<HTMLButtonElement>('button'),
+      document.body.querySelectorAll<HTMLButtonElement>(
+        'button, a[data-variant=link]',
+      ),
     ).find((b) => b.textContent?.trim() === text);
     expect(button, `button ${text}`).toBeDefined();
     await act(async () => button!.click());
@@ -390,7 +392,9 @@ describe('ConnectWizard', () => {
 
   const button = (text: string) =>
     Array.from(
-      document.body.querySelectorAll<HTMLButtonElement>('button'),
+      document.body.querySelectorAll<HTMLButtonElement>(
+        'button, a[data-variant=link]',
+      ),
     ).find((b) => b.textContent?.trim() === text);
 
   const successAlert = () =>
@@ -415,7 +419,7 @@ describe('ConnectWizard', () => {
   const footer = () =>
     Array.from(
       document.body.querySelectorAll<HTMLButtonElement>(
-        '[data-slot="modal-footer"] button',
+        '[data-slot="modal-footer"] :is(button, a[data-variant=link])',
       ),
     ).map((b) => `${b.textContent?.trim()}:${b.dataset.variant}`);
 
@@ -483,6 +487,84 @@ describe('ConnectWizard', () => {
     await act(async () => toggle.click());
     expect(toggle.getAttribute('aria-expanded')).toBe('true');
     expect(body.dataset.state).toBe('open');
+  });
+
+  it('explains immediate permission saving once inside the Tools disclosure', async () => {
+    service.createConnection.mockResolvedValue({
+      success: true,
+      connection: { id: 'conn-1' },
+    });
+    setupOk([], [TELEGRAM_TOOL, { ...TELEGRAM_TOOL, id: 'tool-2' }]);
+    await render(base);
+    await connectWithKey('123:abc');
+    const toggle = button('settings.connectors.wizard.toolsHeading:2')!;
+    const hints = Array.from(document.body.querySelectorAll('p')).filter(
+      (el) => el.textContent === 'settings.connectors.wizard.permissionChanges',
+    );
+    expect(hints).toHaveLength(1);
+    const hint = hints[0];
+    const panel = document.getElementById(
+      toggle.getAttribute('aria-controls')!,
+    )!;
+    expect(hint.closest('[inert]')).toBe(panel);
+    await act(async () => toggle.click());
+    expect(hint.closest('[inert]')).toBeNull();
+    expect(
+      hint.compareDocumentPosition(panel.querySelector('[data-access]')!) &
+        Node.DOCUMENT_POSITION_FOLLOWING,
+    ).toBeTruthy();
+    await act(async () => toggle.click());
+    expect(hint.closest('[inert]')).toBe(panel);
+    expect(service.setToolPermissions).not.toHaveBeenCalled();
+  });
+
+  it('skips the permission hint when none of the tools have actions', async () => {
+    service.createConnection.mockResolvedValue({
+      success: true,
+      connection: { id: 'conn-1' },
+    });
+    setupOk([], [{ ...TELEGRAM_TOOL, actions: [] }]);
+    await render(base);
+    await connectWithKey('123:abc');
+    expect(document.body.textContent).not.toContain(
+      'settings.connectors.wizard.permissionChanges',
+    );
+    expect(button('settings.connectors.wizard.tryInChat')).toBeDefined();
+  });
+
+  it('lets separate tools save independently even when the second reply arrives first', async () => {
+    service.createConnection.mockResolvedValue({
+      success: true,
+      connection: { id: 'conn-1' },
+    });
+    const second = { ...TELEGRAM_TOOL, id: 'tool-2' };
+    setupOk([], [TELEGRAM_TOOL, second]);
+    const first = Promise.withResolvers<unknown>();
+    service.setToolPermissions
+      .mockReturnValueOnce(first.promise)
+      .mockResolvedValueOnce({
+        success: true,
+        tool: {
+          ...second,
+          actions: [{ ...second.actions[0], permission: 'off' }],
+        },
+      });
+    await render(base);
+    await connectWithKey('123:abc');
+    await act(async () =>
+      button('settings.connectors.wizard.toolsHeading:2')!.click(),
+    );
+    const choices = document.body.querySelectorAll<HTMLButtonElement>(
+      '[data-permission="off"]',
+    );
+    await act(async () => choices[0].click());
+    await act(async () => choices[1].click());
+    expect(
+      service.setToolPermissions.mock.calls.map((call) => call[1]),
+    ).toEqual(['tool-1', 'tool-2']);
+    await act(async () => first.resolve({ success: false }));
+    expect(choices[0].dataset.state).toBe('off');
+    expect(choices[1].dataset.state).toBe('on');
   });
 
   it('names the account when the user gives it a name', async () => {
@@ -964,9 +1046,12 @@ describe('ConnectWizard', () => {
     await connectWithKey('t');
     // Tools on: Done and Try it in chat.
     expect(footer()).toEqual([
-      'settings.connectors.wizard.done:ghost',
-      'settings.connectors.wizard.tryInChat:default',
+      'settings.connectors.wizard.tryInChat:link',
+      'settings.connectors.wizard.done:default',
     ]);
+    expect(
+      button('settings.connectors.wizard.tryInChat')?.getAttribute('href'),
+    ).toBe('/c/new');
     await click('settings.connectors.wizard.tryInChat');
     expect(onClose).toHaveBeenCalled();
     expect(document.body.textContent).toContain('NEW_CHAT');
@@ -995,6 +1080,9 @@ describe('ConnectWizard', () => {
       [{ id: 'old-chat-doc' }],
     );
     await connectWithKey('t');
+    expect(
+      button('settings.connectors.wizard.tryInChat')?.getAttribute('href'),
+    ).toBe('/c/new');
     await click('settings.connectors.wizard.tryInChat');
     expect(onNavigate).toHaveBeenCalledWith('/c/new', {
       beforeLeave: expect.any(Function),
@@ -1216,8 +1304,8 @@ describe('ConnectWizard', () => {
       await click('pick-folder');
       await click('modals.uploadDoc.train');
       expect(footer()).toEqual([
-        'settings.connectors.wizard.done:ghost',
-        'settings.connectors.openInKnowledge:default',
+        'settings.connectors.openInKnowledge:link',
+        'settings.connectors.wizard.done:default',
       ]);
       // The alert reports; it gives no directions.
       expect(successAlert()?.textContent).not.toContain(
@@ -1246,13 +1334,13 @@ describe('ConnectWizard', () => {
       await act(async () => justConnectCard().click());
       await click('settings.connectors.wizard.finishSetup');
       expect(footer()).toEqual([
-        'settings.connectors.syncContent:outline',
+        'actions.syncNow:ghost',
         'settings.connectors.wizard.done:default',
       ]);
       expect(successAlert()?.textContent).toContain(
         'settings.connectors.wizard.syncLater',
       );
-      await click('settings.connectors.syncContent');
+      await click('actions.syncNow');
       // The wizard's sync step, on the account it just connected.
       expect(title()).toBe('settings.connectors.wizard.chooseWhatToSyncFrom');
       expect(document.body.querySelector('[role="radiogroup"]')).toBeNull();
@@ -1280,7 +1368,7 @@ describe('ConnectWizard', () => {
       await act(async () => justConnectCard().click());
       await click('settings.connectors.wizard.finishSetup');
       expect(service.setup).not.toHaveBeenCalled();
-      await click('settings.connectors.syncContent');
+      await click('actions.syncNow');
       // The picker starts over, and so does what the wizard would sync.
       expect(button('modals.uploadDoc.train')?.disabled).toBe(true);
       await click('pick-file');
@@ -1439,8 +1527,13 @@ describe('ConnectWizard', () => {
       mode: 'reconnect',
       connectionId: 'conn-9',
       mcpToolId: 'tool-3',
+      mcpTransport: 'sse',
     });
     await click('settings.connectors.wizard.signIn');
+    expect(mcpApi.testMCPConnection.mock.calls[0][0]).toMatchObject({
+      id: 'tool-3',
+      config: { transport_type: 'sse' },
+    });
     await act(async () => {
       store.dispatch(
         sseEventReceived({
@@ -1453,6 +1546,7 @@ describe('ConnectWizard', () => {
     });
     expect(mcpApi.saveMCPServer.mock.calls[0][0]).toMatchObject({
       id: 'tool-3',
+      config: { transport_type: 'sse' },
     });
     await click('settings.connectors.wizard.done');
     expect(onClose).toHaveBeenCalledWith(true, []);
@@ -1547,6 +1641,134 @@ describe('ConnectWizard', () => {
 
       expect(refField()?.value).toBe(REF);
       expect(signIn()?.disabled).toBe(false);
+    });
+  });
+
+  describe('matching personal MCP presets', () => {
+    const duplicate = {
+      ok: false,
+      status: 409,
+      json: async () => ({
+        success: false,
+        code: 'mcp_server_exists',
+        matches: [
+          {
+            id: 'old',
+            display_name: 'Saved diagrams',
+            server_url: drawio.mcp_url,
+          },
+        ],
+      }),
+    };
+
+    it('updates only the selected preset and shows that account even when another is newer', async () => {
+      mcpApi.saveMCPServer
+        .mockResolvedValueOnce(duplicate)
+        .mockResolvedValueOnce({
+          ok: true,
+          json: async () => ({
+            success: true,
+            id: 'old',
+            connection_id: 'selected',
+          }),
+        });
+      service.listConnections.mockResolvedValue({
+        success: true,
+        connections: [
+          {
+            id: 'another',
+            connector_key: drawio.key,
+            updated_at: '2026-11-01',
+          },
+          {
+            id: 'selected',
+            connector_key: drawio.key,
+            updated_at: '2026-10-01',
+          },
+        ],
+      });
+      const onClose = vi.fn();
+      await render(drawio, onClose);
+      await click('settings.connectors.status.connect');
+      expect(document.body.textContent).toContain('Saved diagrams');
+      await click('settings.tools.mcp.duplicate.update');
+      const chosen = mcpApi.saveMCPServer.mock.calls[1][0];
+      expect(chosen).toMatchObject({ id: 'old', on_duplicate: 'update' });
+      expect(chosen).not.toHaveProperty('status');
+      expect(service.getConnection.mock.calls[0][0]).toBe('selected');
+      await click('settings.connectors.wizard.done');
+      expect(onClose).toHaveBeenCalledWith(true, []);
+    });
+
+    it('starts a separate OAuth sign-in from the choice and saves only that task', async () => {
+      const open = vi.spyOn(window, 'open').mockReturnValue(null);
+      mcpApi.testMCPConnection
+        .mockResolvedValueOnce(duplicate)
+        .mockResolvedValueOnce({
+          json: async () => ({ requires_oauth: true, task_id: 'fresh' }),
+        });
+      mcpApi.saveMCPServer.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          id: 'new',
+          connection_id: 'separate',
+        }),
+      });
+      const onClose = vi.fn();
+      const store = await render(
+        { ...drawio, auth_kind: 'mcp_oauth' },
+        onClose,
+      );
+      await click('settings.connectors.wizard.signIn');
+      expect(mcpApi.saveMCPServer).not.toHaveBeenCalled();
+      await click('settings.tools.mcp.duplicate.create');
+      expect(open).toHaveBeenCalledTimes(2);
+      expect(mcpApi.testMCPConnection.mock.calls[1][0]).toMatchObject({
+        on_duplicate: 'create',
+      });
+      for (const id of ['stale', 'fresh']) {
+        await act(async () => {
+          store.dispatch(
+            sseEventReceived({
+              id: `done-${id}`,
+              type: 'mcp.oauth.completed',
+              scope: { kind: 'mcp_oauth', id },
+              payload: { tools: [] },
+            }),
+          );
+        });
+      }
+      expect(mcpApi.saveMCPServer).toHaveBeenCalledTimes(1);
+      const chosen = mcpApi.saveMCPServer.mock.calls[0][0];
+      expect(chosen).toMatchObject({
+        on_duplicate: 'create',
+        config: { oauth_task_id: 'fresh' },
+      });
+      expect(chosen).not.toHaveProperty('id');
+      await click('settings.connectors.wizard.done');
+      expect(onClose).toHaveBeenCalledWith(true, ['new']);
+      open.mockRestore();
+    });
+
+    it('ignores a duplicate response after the preset wizard was cancelled', async () => {
+      let respond!: (value: unknown) => void;
+      mcpApi.saveMCPServer.mockReturnValueOnce(
+        new Promise((done) => {
+          respond = done;
+        }),
+      );
+      const onClose = vi.fn();
+      await render(drawio, onClose);
+      await click('settings.connectors.status.connect');
+      await click('cancel');
+      await act(async () => respond(duplicate));
+      expect(onClose).toHaveBeenCalledWith(false);
+      expect(document.body.textContent).not.toContain('Saved diagrams');
+      expect(document.body.textContent).not.toContain(
+        'settings.tools.mcp.errors.saveFailed',
+      );
+      expect(mcpApi.saveMCPServer).toHaveBeenCalledTimes(1);
     });
   });
 

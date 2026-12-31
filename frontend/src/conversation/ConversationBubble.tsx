@@ -1,3 +1,7 @@
+import { SplitButton } from '@/components/ui/split-button';
+import { StepIcon } from '@/conversation/StepGroup';
+import { StatusTag } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
 import { envVar } from '@/env';
 import { cn, focusRing } from '@/lib/utils';
 import 'katex/dist/katex.min.css';
@@ -6,10 +10,8 @@ import {
   ChevronDown,
   ChevronRight,
   Database,
-  Download,
   FileText,
   Paperclip,
-  Pencil,
   ThumbsDown,
   ThumbsUp,
 } from 'lucide-react';
@@ -30,7 +32,6 @@ import { ArtifactCardList } from '../components/ArtifactCard';
 import CopyButton from '../components/CopyButton';
 
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert';
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { CodeBlock } from '../components/ui/code-block';
 import { EmptyState } from '../components/ui/empty-state';
@@ -50,6 +51,7 @@ import {
   toolCallTitle,
 } from '../utils/streamingStatusUtils';
 import AnswerFlow from './AnswerFlow';
+import AnswerBy from './AnswerBy';
 import ConnectToolCallBar from './ConnectToolCallBar';
 import ConnectorIcon from '../connectors/ConnectorIcon';
 import { connectorIconKey } from '../connectors/i18n';
@@ -69,6 +71,7 @@ import {
   FEEDBACK,
   MESSAGE_TYPE,
   ResearchState,
+  type SliderValue,
   WorkflowProgress,
 } from './conversationModels';
 import type { ChatRequestView } from '../personRequests/chatRequest';
@@ -83,6 +86,8 @@ import SourcesPanel from './SourcesPanel';
 import ToolCallCard from './ToolCallCard';
 import QuestionBlock from './QuestionBlock';
 import type { QuestionAction } from './questionCall';
+import SliderValues from './SliderValues';
+import type { EditConfirmation } from './useConfirmSkip';
 import { shownArguments, ToolCallsType } from './types';
 import { approveAllToolCalls, decideToolCall } from './conversationSlice';
 import { formatCount } from '../utils/dateTimeUtils';
@@ -94,6 +99,8 @@ import {
 } from './heldDecision';
 import type { AppDispatch } from '../store';
 import { useRunArtifacts } from './useRunArtifacts';
+import { hasVisual } from './visualCall';
+import { answerMarkdown, useReadVisual } from './visualPage';
 import { wikiWriteActionKey, wikiWritePath } from './wikiToolCall';
 
 const DisableSourceFE = envVar('VITE_DISABLE_SOURCE_FE') === 'true';
@@ -127,9 +134,11 @@ const ConversationBubble = forwardRef<
     personRequestMode?: 'chat' | 'outside';
     research?: ResearchState;
     retryBtn?: React.ReactElement;
+    /** What stopped an ANSWER half way, shown below the part that is there. */
+    error?: string;
     /**
-     * Why an ERROR turn failed, when the backend says. Its presence marks
-     * ``message`` as curated text for the user rather than a raw exception.
+     * Why the turn failed, when the backend says. Its presence marks the
+     * error as curated text for the user rather than a raw exception.
      */
     errorCode?: string;
     /**
@@ -139,14 +148,21 @@ const ConversationBubble = forwardRef<
     errorAction?: React.ReactNode;
     questionNumber?: number;
     isStreaming?: boolean;
+    /** The model is writing a visual right now. */
+    drawingVisual?: boolean;
     handleUpdatedQuestionSubmission?: (
       updatedquestion?: string,
       updated?: boolean,
       index?: number,
     ) => void;
-    filesAttached?: { id: string; fileName: string }[];
+    editConfirmation?: EditConfirmation;
+    filesAttached?: { id?: string; fileName: string }[];
+    /** The sliders of visuals that went with a question. */
+    sliderValues?: SliderValue[];
     /** A question may be edited (default); see ConversationMessages. */
     canEdit?: boolean;
+    /** A missing selection pauses editing without discarding an open draft. */
+    needsModel?: boolean;
     /**
      * Every artifact in the conversation, for resolving inline links. Refs
      * are conversation-scoped, so a link may point at an earlier turn's file.
@@ -189,13 +205,18 @@ const ConversationBubble = forwardRef<
     personRequestMode = 'chat',
     research,
     retryBtn,
+    error,
     errorCode,
     errorAction,
     questionNumber,
     isStreaming,
+    drawingVisual,
     handleUpdatedQuestionSubmission,
+    editConfirmation,
     filesAttached,
+    sliderValues,
     canEdit = true,
+    needsModel = false,
     conversationArtifacts,
     jobArtifacts,
     onOpenArtifact,
@@ -244,6 +265,8 @@ const ConversationBubble = forwardRef<
   const [isQuestionCollapsed, setIsQuestionCollapsed] = useState(true);
 
   const completedArtifacts = deriveArtifactChips(toolCalls, jobArtifacts);
+  const readVisual = useReadVisual();
+  const showsVisual = hasVisual(toolCalls);
   // Only a view that can open an artifact lists the run's (a shared chat
   // can't, and its reader may not own the run).
   const runArtifacts = useRunArtifacts(
@@ -266,7 +289,15 @@ const ConversationBubble = forwardRef<
     syncArtifactList?.(artifactListKey, artifactCards);
   }, [syncArtifactList, artifactListKey, artifactCards]);
 
-  useOutsideAlerter(editableQueryRef, () => setIsEditClicked(false), [], true);
+  useOutsideAlerter(
+    editableQueryRef,
+    () => {
+      // A click in the model picker or the skip dialog leaves the edit intact.
+      if (!needsModel && !editConfirmation?.open) setIsEditClicked(false);
+    },
+    [],
+    true,
+  );
 
   useEffect(() => {
     if (messageRef.current) {
@@ -275,15 +306,19 @@ const ConversationBubble = forwardRef<
     }
   }, [message]);
 
+  const canSubmitEdit =
+    canEdit &&
+    !needsModel &&
+    !!editInputBox.trim() &&
+    editInputBox.trim() !== (message ?? '').trim();
   const handleEditClick = () => {
-    if (
-      !canEdit ||
-      !editInputBox.trim() ||
-      editInputBox.trim() === (message ?? '').trim()
-    )
-      return;
-    setIsEditClicked(false);
-    handleUpdatedQuestionSubmission?.(editInputBox, true, questionNumber);
+    if (!canSubmitEdit) return;
+    const submit = () => {
+      setIsEditClicked(false);
+      handleUpdatedQuestionSubmission?.(editInputBox, true, questionNumber);
+    };
+    if (editConfirmation) editConfirmation.confirm(submit);
+    else submit();
   };
   // A workflow run that answered only with files: nothing to show until it
   // has one (or its list failed), once it has finished.
@@ -332,6 +367,9 @@ const ConversationBubble = forwardRef<
               ))}
             </div>
           )}
+          {!!sliderValues?.length && (
+            <SliderValues values={sliderValues} className="mr-5 mb-4 ml-2" />
+          )}
           <div ref={ref} className="flex flex-row-reverse justify-items-start">
             {!isEditClicked && (
               <>
@@ -350,50 +388,46 @@ const ConversationBubble = forwardRef<
                     </div>
                     {shouldShowToggle && (
                       <IconButton
+                        place="row"
                         label={
                           isQuestionCollapsed
                             ? t('conversation.question.expand')
                             : t('conversation.question.collapse')
                         }
-                        variant="ghost"
-                        size="icon"
-                        shape="pill"
+                        variant="ghost-muted"
                         onClick={(e) => {
                           e.stopPropagation();
                           setIsQuestionCollapsed(!isQuestionCollapsed);
                         }}
-                        className="ml-1 size-10"
+                        className="ml-1"
                       >
                         <ChevronDown
                           aria-hidden
                           className={cn(
-                            'size-6 transition-transform duration-200',
+                            'size-4 transition-transform duration-200',
                             !isQuestionCollapsed && 'rotate-180',
                           )}
                         />
                       </IconButton>
                     )}
                   </div>
-                </div>
-                {canEdit && (
-                  // Opacity, not visibility, keeps Edit in the tab order;
-                  // focus shows it, and a touch screen (no hover) always does.
-                  // On the wrapper: IconButton owns its effects.
-                  <div className="mt-3 flex shrink-0 items-start opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
-                    <IconButton
-                      label={t('conversation.edit.label')}
-                      icon={Pencil}
-                      variant="ghost"
-                      size="icon-xs"
-                      shape="pill"
-                      onClick={() => {
-                        setIsEditClicked(true);
-                        setEditInputBox(message ?? '');
-                      }}
-                      className="cursor-pointer"
-                    />
+                  <div className="mt-1 mr-2 flex justify-end gap-1 opacity-0 transition-opacity group-focus-within:opacity-100 group-hover:opacity-100 pointer-coarse:opacity-100">
+                    <CopyButton textToCopy={message ?? ''} />
+                    {canEdit && (
+                      <IconButton
+                        place="row"
+                        label={t('conversation.edit.label')}
+                        icon={ACTIONS.edit.icon}
+                        variant="ghost-muted"
+                        disabled={needsModel}
+                        onClick={() => {
+                          setIsEditClicked(true);
+                          setEditInputBox(message ?? '');
+                        }}
+                      />
+                    )}
                   </div>
-                )}
+                </div>
               </>
             )}
           </div>
@@ -421,21 +455,18 @@ const ConversationBubble = forwardRef<
               />
               <div className="flex items-center justify-end gap-2">
                 <Button
+                  place="row"
                   type="button"
                   variant="ghost"
-                  shape="pill"
                   onClick={() => setIsEditClicked(false)}
                 >
                   {t('conversation.edit.cancel')}
                 </Button>
                 <Button
+                  place="row"
                   type="button"
-                  shape="pill"
                   onClick={handleEditClick}
-                  disabled={
-                    !editInputBox.trim() ||
-                    editInputBox.trim() === (message ?? '').trim()
-                  }
+                  disabled={!canSubmitEdit}
                 >
                   {t('conversation.edit.update')}
                 </Button>
@@ -451,10 +482,15 @@ const ConversationBubble = forwardRef<
       type === 'ERROR' ||
       sources?.length === 0
     );
+    const failure = type === 'ERROR' ? message : error;
     bubble = (
       <div
         ref={ref}
-        className={cn('flex flex-wrap self-start', className, 'group flex-col')}
+        className={cn(
+          'flex max-w-full min-w-0 flex-wrap self-start',
+          className,
+          'group flex-col',
+        )}
       >
         {!showSources
           ? null
@@ -465,9 +501,9 @@ const ConversationBubble = forwardRef<
                 {/* A step row like Reasoning and the tool steps below it: same
                     metrics, icon on the ml-6 column, and it opens the full list. */}
                 <Button
+                  place="row"
                   type="button"
                   variant="ghost"
-                  size="sm"
                   aria-haspopup={companion?.openSources ? undefined : 'dialog'}
                   onClick={() => openSources()}
                   className="my-2 ml-3.5 w-fit"
@@ -604,6 +640,9 @@ const ConversationBubble = forwardRef<
               chatRequest.view
                 ? {
                     status: shownStatus(chatRequest),
+                    asked:
+                      chatRequest.detail?.you.asked ??
+                      chatRequest.view.you_are_asked,
                     detail:
                       personRequestMode === 'chat'
                         ? requestStepDetail(t, chatRequest, i18n.language)
@@ -613,48 +652,14 @@ const ConversationBubble = forwardRef<
             }
           />
         )}
-        {type === 'ERROR' ? (
-          message && (
-            // On the answer's ml-6 text column. Without a code the backend's
-            // error is often a raw provider exception, so it is mono detail
-            // under a readable title; a curated error (it has a code) is
-            // written for the user and reads as prose.
-            // An answer its user stopped is a note: nothing went wrong.
-            <div className="animate-in fade-in slide-in-from-bottom-1.5 mr-5 ml-6 self-stretch duration-260 ease-out motion-reduce:animate-none">
-              <Alert
-                variant={errorCode === 'stopped' ? 'info' : 'destructive'}
-                {...(errorCode === 'stopped' && { role: 'note' })}
-              >
-                <AlertTitle>
-                  {errorCode === 'stopped'
-                    ? t('conversation.stoppedTitle')
-                    : t('conversation.failedTitle')}
-                </AlertTitle>
-                <AlertDescription>
-                  {/* A div, not a <p>: the fix's busy spinner is a block
-                      element. leading-relaxed is what a <p> here gets. */}
-                  <div
-                    className={cn(
-                      'leading-relaxed wrap-break-word whitespace-pre-wrap',
-                      !errorCode && 'font-mono text-xs',
-                    )}
-                  >
-                    {message}
-                    {/* A fix (Add to Knowledge) is a link at the end of
-                        the message, in the Alert's colour. */}
-                    {errorAction && <> {errorAction}</>}
-                  </div>
-                </AlertDescription>
-              </Alert>
-            </div>
-          )
-        ) : (
+        {type === 'ANSWER' && (
           <AnswerFlow
             message={message}
             thought={thought}
             toolCalls={toolCalls}
             segments={segments}
             isStreaming={isStreaming}
+            drawingVisual={drawingVisual}
             // A citation pill jumps to a source card, so an answer whose
             // sources are not shown has nothing to cite.
             sourceCount={showSources ? (sources?.length ?? 0) : 0}
@@ -751,9 +756,50 @@ const ConversationBubble = forwardRef<
             className="mr-5 ml-6"
           />
         )}
+        {failure && (
+          // On the answer's ml-6 text column. Without a code the backend's
+          // error is often a raw provider exception, so it is mono detail
+          // under a readable title; a curated error (it has a code) is
+          // written for the user and reads as prose.
+          // An answer its user stopped is a note: nothing went wrong.
+          <div
+            className={cn(
+              'animate-in fade-in slide-in-from-bottom-1.5 mr-5 ml-6 self-stretch duration-260 ease-out motion-reduce:animate-none',
+              type === 'ANSWER' && 'mt-4',
+            )}
+          >
+            <Alert
+              variant={errorCode === 'stopped' ? 'info' : 'destructive'}
+              {...(errorCode === 'stopped' && { role: 'note' })}
+            >
+              <AlertTitle>
+                {type === 'ANSWER'
+                  ? t('conversation.incompleteTitle')
+                  : errorCode === 'stopped'
+                    ? t('conversation.stoppedTitle')
+                    : t('conversation.failedTitle')}
+              </AlertTitle>
+              <AlertDescription>
+                {/* A div, not a <p>: the fix's busy spinner is a block
+                    element. leading-relaxed is what a <p> here gets. */}
+                <div
+                  className={cn(
+                    'leading-relaxed wrap-break-word whitespace-pre-wrap',
+                    !errorCode && 'font-mono text-xs',
+                  )}
+                >
+                  {failure}
+                  {/* A fix (Add to Knowledge) is a link at the end of
+                      the message, in the Alert's colour. */}
+                  {errorAction && <> {errorAction}</>}
+                </div>
+              </AlertDescription>
+            </Alert>
+          </div>
+        )}
         {/* Not drawn while streaming: an empty row's margins made the end of
             the stream shrink the turn, which jolts the chat scroll. */}
-        {message && (type === 'ERROR' || !isStreaming) && (
+        {(message || showsVisual) && (type === 'ERROR' || !isStreaming) && (
           // ml-4 plus each button's own p-2 puts the first glyph on the answer's
           // ml-6 text column.
           <div className="my-2 ml-4 flex flex-wrap justify-start gap-2">
@@ -763,24 +809,39 @@ const ConversationBubble = forwardRef<
                   {retryBtn}
                 </div>
                 <div className="relative block items-center justify-center">
-                  <CopyButton textToCopy={message} />
+                  <CopyButton textToCopy={message ?? ''} />
                 </div>
               </>
             ) : (
               <>
                 {!isStreaming && (
                   <>
+                    {retryBtn}
                     <div className="relative block items-center justify-center">
-                      <CopyButton textToCopy={message} />
+                      <CopyButton
+                        textToCopy={
+                          showsVisual
+                            ? () =>
+                                answerMarkdown(
+                                  {
+                                    response: message,
+                                    thought,
+                                    tool_calls: toolCalls,
+                                    segments,
+                                  },
+                                  readVisual,
+                                )
+                            : (message ?? '')
+                        }
+                      />
                     </div>
                     {research && message && (
                       <div className="relative block items-center justify-center">
                         <IconButton
+                          place="row"
                           label={t('conversation.exportMarkdown')}
-                          icon={Download}
+                          icon={ACTIONS.download.icon}
                           variant="ghost-muted"
-                          size="icon-sm"
-                          shape="pill"
                           onClick={() => {
                             const blob = new Blob([message], {
                               type: 'text/markdown',
@@ -796,7 +857,7 @@ const ConversationBubble = forwardRef<
                         />
                       </div>
                     )}
-                    {ttsAvailable && (
+                    {ttsAvailable && message && (
                       <div className="relative block items-center justify-center">
                         <SpeakButton text={message} />
                       </div>
@@ -805,14 +866,13 @@ const ConversationBubble = forwardRef<
                       <>
                         <div className="relative flex items-center justify-center">
                           <IconButton
+                            place="row"
                             label={
                               feedback === 'LIKE'
                                 ? t('conversation.feedback.removeLike')
                                 : t('conversation.feedback.like')
                             }
                             variant="ghost-muted"
-                            size="icon-sm"
-                            shape="pill"
                             className="cursor-pointer"
                             onClick={() => {
                               if (feedback === 'LIKE') {
@@ -833,14 +893,13 @@ const ConversationBubble = forwardRef<
 
                         <div className="relative flex items-center justify-center">
                           <IconButton
+                            place="row"
                             label={
                               feedback === 'DISLIKE'
                                 ? t('conversation.feedback.removeDislike')
                                 : t('conversation.feedback.dislike')
                             }
                             variant="ghost-muted"
-                            size="icon-sm"
-                            shape="pill"
                             className="cursor-pointer"
                             onClick={() => {
                               if (feedback === 'DISLIKE') {
@@ -900,7 +959,9 @@ function ToolCallApprovalBar({
   const [expanded, setExpanded] = useState(false);
   const [comment, setComment] = useState('');
   // The other cards this call's turn waits on (see useTurnApprovals).
-  const { undecided, approvable } = useTurnApprovals(toolCall.call_id);
+  const { undecided, approvable, lastApproval } = useTurnApprovals(
+    toolCall.call_id,
+  );
   const held = toolCall.local_decision;
   const argPreview = JSON.stringify(shownArguments(toolCall));
   const truncated =
@@ -914,8 +975,7 @@ function ToolCallApprovalBar({
   const secretRefs = toolCall.secret_refs ?? [];
   // A call that fills in a link secret is approved one at a time, never as a sticky pattern.
   const offerSticky = isRemoteDevice && secretRefs.length === 0;
-  // The command is auto-approved on the device only once the server has
-  // taken this approval (see submitTurnDecisions), so Undo leaves nothing.
+  // The device learns the command after it completes (see sendToolActions).
   const handleApproveSticky = () => {
     if (!onToolAction) return;
     void dispatch(
@@ -928,164 +988,158 @@ function ToolCallApprovalBar({
   };
 
   return (
-    <ToolCallCard
-      icon={
-        // A pause from before the connector fields still gets a built-in
-        // service's logo from its tool name.
-        iconKey !== 'plug' ? (
-          <ConnectorIcon icon={iconKey} className="size-5" />
-        ) : (
-          <ToolIcon name={toolCall.tool_name} className="size-5" />
-        )
-      }
-      title={toolCallTitle(toolCall, t)}
-      meta={
-        <span
-          className="text-muted-foreground hidden truncate font-mono text-xs md:block"
-          title={argPreview}
-        >
-          {truncated}
-        </span>
-      }
-      state={
-        held ? (
-          <HeldDecisionBadge decision={held} />
-        ) : (
-          <Badge variant="info">
-            {t('conversation.toolApproval.state.approval')}
-          </Badge>
-        )
-      }
-      actions={
-        held ? (
-          !held.sent && <UndoDecisionButton callId={toolCall.call_id} />
-        ) : (
-          <>
-            <Button
-              type="button"
-              size="xs"
-              shape="pill"
-              disabled={Boolean(comment)}
-              onClick={() => {
-                if (!comment) onToolAction?.(toolCall.call_id, 'approved');
-              }}
-            >
-              {t('conversation.toolApproval.approve')}
-            </Button>
-            {onToolAction && approvable > 1 && (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                shape="pill"
+    <>
+      <ToolCallCard
+        icon={
+          // A pause from before the connector fields still gets a built-in
+          // service's logo from its tool name.
+          iconKey !== 'plug' ? (
+            <ConnectorIcon icon={iconKey} className="size-5" />
+          ) : (
+            <ToolIcon name={toolCall.tool_name} className="size-5" />
+          )
+        }
+        title={toolCallTitle(toolCall, t)}
+        meta={
+          <span
+            className="text-muted-foreground hidden truncate font-mono text-xs md:block"
+            title={argPreview}
+          >
+            {truncated}
+          </span>
+        }
+        state={
+          held ? (
+            <HeldDecisionBadge decision={held} />
+          ) : (
+            <StatusTag
+              level="warning"
+              label={t('conversation.toolApproval.state.approval')}
+            />
+          )
+        }
+        actions={
+          held ? (
+            !held.sent && <UndoDecisionButton callId={toolCall.call_id} />
+          ) : (
+            <>
+              <SplitButton
+                place="row"
+                label={t('conversation.toolApproval.approve')}
                 disabled={Boolean(comment)}
+                onClick={() => onToolAction?.(toolCall.call_id, 'approved')}
+                menuLabel={t('conversation.toolApproval.approveAlways')}
+                options={
+                  offerSticky
+                    ? [
+                        {
+                          label: t('conversation.toolApproval.approveAlways'),
+                          onClick: handleApproveSticky,
+                        },
+                      ]
+                    : []
+                }
+              />
+              <Button
+                place="row"
+                type="button"
+                variant="ghost"
                 onClick={() => {
-                  void dispatch(
-                    approveAllToolCalls({ callId: toolCall.call_id }),
-                  );
+                  if (expanded && comment) {
+                    onToolAction?.(toolCall.call_id, 'denied', comment);
+                  } else if (expanded) {
+                    onToolAction?.(toolCall.call_id, 'denied');
+                  } else {
+                    setExpanded(true);
+                  }
                 }}
               >
-                {t('conversation.toolApproval.approveAll', {
-                  formatted: formatCount(approvable),
-                })}
+                {t('conversation.toolApproval.deny')}
               </Button>
-            )}
-            {offerSticky && (
-              <Button
-                type="button"
-                variant="outline"
-                size="xs"
-                shape="pill"
-                onClick={handleApproveSticky}
+              <IconButton
+                place="row"
+                label={t('conversation.toolApproval.details')}
+                variant="ghost-muted"
+                onClick={() => setExpanded(!expanded)}
+                aria-expanded={expanded}
               >
-                {t('conversation.toolApproval.approveAlways')}
-              </Button>
-            )}
-            <Button
-              type="button"
-              variant={comment ? 'destructive-outline' : 'outline'}
-              size="xs"
-              shape="pill"
-              onClick={() => {
-                if (expanded && comment) {
+                <ChevronDown
+                  aria-hidden
+                  className={cn(
+                    'transition-transform duration-200',
+                    expanded && 'rotate-180',
+                  )}
+                />
+              </IconButton>
+            </>
+          )
+        }
+      >
+        {toolCall.expires_at && <AnswerBy expiresAt={toolCall.expires_at} />}
+        {held && undecided > 0 && <WaitingForOthersNote />}
+        {secretRefs.length > 0 && (
+          <p
+            className="text-muted-foreground text-xs"
+            data-testid="approval-secret-refs"
+          >
+            {t('conversation.toolApproval.secretRefs', {
+              refs: secretRefs
+                .map((ref) => {
+                  const label = toolCall.secret_ref_labels?.[ref];
+                  return label
+                    ? t('conversation.toolApproval.secretRefLabel', {
+                        label,
+                        ref,
+                        interpolation: { escapeValue: false },
+                      })
+                    : ref;
+                })
+                .join(', '),
+              interpolation: { escapeValue: false },
+            })}
+          </p>
+        )}
+        {expanded && !held && (
+          <div className="flex flex-col gap-2">
+            <p className="text-muted-foreground text-xs font-medium">
+              {t('conversation.inlineSteps.arguments')}
+            </p>
+            <CodeBlock surface="subtle" maxHeight="sm">
+              {JSON.stringify(shownArguments(toolCall), null, 2)}
+            </CodeBlock>
+            <Input
+              type="text"
+              placeholder={t('conversation.toolApproval.denyReasonPlaceholder')}
+              aria-label={t('conversation.toolApproval.denyReasonPlaceholder')}
+              size="sm"
+              variant="filled"
+              value={comment}
+              onChange={(e) => setComment(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === 'Enter' && comment) {
                   onToolAction?.(toolCall.call_id, 'denied', comment);
-                } else if (expanded) {
-                  onToolAction?.(toolCall.call_id, 'denied');
-                } else {
-                  setExpanded(true);
                 }
               }}
-            >
-              {t('conversation.toolApproval.deny')}
-            </Button>
-            <IconButton
-              label={t('conversation.toolApproval.details')}
-              variant="ghost-muted"
-              size="icon-xs"
-              shape="pill"
-              onClick={() => setExpanded(!expanded)}
-              aria-expanded={expanded}
-            >
-              <ChevronDown
-                aria-hidden
-                className={cn(
-                  'transition-transform duration-200',
-                  expanded && 'rotate-180',
-                )}
-              />
-            </IconButton>
-          </>
-        )
-      }
-    >
-      {held && undecided > 0 && <WaitingForOthersNote />}
-      {secretRefs.length > 0 && (
-        <p
-          className="text-muted-foreground text-xs"
-          data-testid="approval-secret-refs"
+            />
+          </div>
+        )}
+      </ToolCallCard>{' '}
+      {onToolAction && lastApproval && approvable > 1 && (
+        <Button
+          place="row"
+          type="button"
+          variant="outline"
+          disabled={Boolean(comment)}
+          onClick={() => {
+            void dispatch(approveAllToolCalls({ callId: toolCall.call_id }));
+          }}
         >
-          {t('conversation.toolApproval.secretRefs', {
-            refs: secretRefs
-              .map((ref) => {
-                const label = toolCall.secret_ref_labels?.[ref];
-                return label
-                  ? t('conversation.toolApproval.secretRefLabel', {
-                      label,
-                      ref,
-                      interpolation: { escapeValue: false },
-                    })
-                  : ref;
-              })
-              .join(', '),
-            interpolation: { escapeValue: false },
+          {t('conversation.toolApproval.approveAll', {
+            formatted: formatCount(approvable),
           })}
-        </p>
+        </Button>
       )}
-      {expanded && !held && (
-        <div className="flex flex-col gap-2">
-          <p className="text-muted-foreground text-xs font-medium">
-            {t('conversation.inlineSteps.arguments')}
-          </p>
-          <CodeBlock surface="subtle" maxHeight="sm">
-            {JSON.stringify(shownArguments(toolCall), null, 2)}
-          </CodeBlock>
-          <Input
-            type="text"
-            placeholder={t('conversation.toolApproval.denyReasonPlaceholder')}
-            aria-label={t('conversation.toolApproval.denyReasonPlaceholder')}
-            size="sm"
-            variant="filled"
-            value={comment}
-            onChange={(e) => setComment(e.target.value)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' && comment) {
-                onToolAction?.(toolCall.call_id, 'denied', comment);
-              }
-            }}
-          />
-        </div>
-      )}
-    </ToolCallCard>
+    </>
   );
 }
 
@@ -1110,13 +1164,7 @@ export function WikiWriteToolCallCard({
 
   return (
     <div className="my-2 mr-5 ml-6 flex min-w-0 items-center gap-2 py-1.5 text-sm">
-      <Pencil
-        aria-hidden
-        className={cn(
-          'text-muted-foreground size-4 shrink-0',
-          isLive ? 'animate-pulse' : '',
-        )}
-      />
+      <StepIcon call={toolCall} pulse={isLive} wiki />
       <span
         className={cn(
           'shrink-0',
@@ -1134,7 +1182,7 @@ export function WikiWriteToolCallCard({
         </code>
       )}
       {isError && (
-        <span className="text-destructive shrink-0 text-xs">
+        <span className="text-muted-foreground shrink-0 text-xs">
           {t('conversation.wikiWrite.failed')}
         </span>
       )}

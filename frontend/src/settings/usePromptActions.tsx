@@ -1,4 +1,5 @@
-import { Copy, Eye, FolderInput, Pencil, Trash2, Users } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { Copy, Eye, FolderInput, Users } from 'lucide-react';
 import React from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -115,7 +116,7 @@ export default function usePromptActions({
       options.push(
         canEditPrompt(prompt)
           ? {
-              icon: Pencil,
+              icon: ACTIONS.edit.icon,
               label: t('settings.prompts.edit'),
               onClick: () => onOpen(prompt),
               variant: 'default',
@@ -166,7 +167,7 @@ export default function usePromptActions({
       });
     if (canDeletePrompt(prompt))
       options.push({
-        icon: Trash2,
+        icon: ACTIONS.delete.icon,
         label: t('settings.prompts.delete'),
         onClick: () => setPromptToDelete(prompt),
         variant: 'destructive',

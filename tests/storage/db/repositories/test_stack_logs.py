@@ -229,3 +229,34 @@ class TestReassignApiKey:
         repo = _repo(pg_conn)
         assert repo.reassign_api_key(old_key="", new_key="x") == 0
         assert repo.reassign_api_key(old_key="x", new_key="") == 0
+
+
+class TestPurge:
+    def test_purge_older_than_deletes_only_rows_past_the_window(self, pg_conn):
+        from datetime import datetime, timedelta, timezone
+
+        repo = _repo(pg_conn)
+        now = datetime.now(timezone.utc)
+        repo.insert(activity_id="purge-old", user_id="u1", timestamp=now - timedelta(days=40))
+        repo.insert(activity_id="purge-new", user_id="u1", timestamp=now - timedelta(days=5))
+        assert repo.purge_older_than(30) == 1
+        left = pg_conn.execute(
+            text("SELECT activity_id FROM stack_logs WHERE activity_id LIKE 'purge-%'")
+        ).scalars().all()
+        assert left == ["purge-new"]
+
+    def test_a_limit_deletes_at_most_that_many_rows(self, pg_conn):
+        from datetime import datetime, timedelta, timezone
+
+        repo = _repo(pg_conn)
+        now = datetime.now(timezone.utc)
+        for i in range(3):
+            repo.insert(activity_id=f"purge-old-{i}", user_id="u1", timestamp=now - timedelta(days=40 + i))
+        repo.insert(activity_id="purge-new", user_id="u1", timestamp=now - timedelta(days=5))
+        assert repo.purge_older_than(30, limit=2) == 2
+        assert repo.purge_older_than(30, limit=2) == 1
+        assert repo.purge_older_than(30, limit=2) == 0
+        left = pg_conn.execute(
+            text("SELECT activity_id FROM stack_logs WHERE activity_id LIKE 'purge-%'")
+        ).scalars().all()
+        assert left == ["purge-new"]

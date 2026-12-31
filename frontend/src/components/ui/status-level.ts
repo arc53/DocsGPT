@@ -12,13 +12,19 @@ import {
  * row (`StatusMark`), a tag on an opened object or a tile (`StatusTag`), a
  * sentence in an `Alert`.
  *
- * - `danger`: failed, timed out, lost, couldn't index, paused itself.
- * - `warning`: needs you, or degraded (couldn't fetch 5+ times, partly
- *   indexed), missed.
+ * - `danger`: a known failure (failed, timed out, couldn't index), paused
+ *   itself after failures, or blocked from use (a deactivated user, a
+ *   control that is on but can't run).
+ * - `warning`: needs you, degraded (couldn't fetch 5+ times, partly
+ *   indexed), missed, or an unknown outcome (a job `lost`, shown as
+ *   Interrupted: it may or may not have finished).
  * - `progress`: running, indexing, pending, waiting on someone else.
  * - `info`: worth knowing, nothing to do yet (a fetch that failed 1–4 times).
  * - `success`: done; shown only where a list mixes states.
  * - `neutral`: a person's choice, no problem (paused by you, skipped, draft).
+ *
+ * Who acts decides between `warning` and `progress`: waiting for you is
+ * warning, waiting on someone else is progress.
  */
 export type StatusLevel =
   'danger' | 'warning' | 'progress' | 'info' | 'success' | 'neutral';

@@ -94,6 +94,35 @@ class FakeBuffer:
         return digest(self.rows)
 
 
+class LabelBuffer(FakeBuffer):
+    """A ``FakeBuffer`` that returns the stand-in model's label logits (``logit``) at the last row, one per label
+    token in column order, as ``SharedKV.extend`` returns the graph's."""
+
+    def __init__(self, labels):
+        super().__init__()
+        self.labels = labels
+
+    def extend(self, ids, start, io, chunk):
+        super().extend(ids, start, io, chunk)
+        return [logit(self.rows, token) for token in self.labels]
+
+
+def stand_in_engine(engine_cls, serving):
+    """The real ONNX ``Engine`` class over the stand-in model: no session, the label logits ``logit`` gives."""
+
+    class StandIn(engine_cls):
+        def new_buffer(self):
+            return LabelBuffer(self.labels)
+
+    made = StandIn.__new__(StandIn)
+    made.meta, made.tokenizer, made.threads = serving, CharTokenizer(), 2
+    made.max_state_tokens = serving["max_state_tokens"]
+    made.labels = sorted({t for h in serving["heads"].values() for t in h["tokens"]})
+    made.column = {t: i for i, t in enumerate(made.labels)}
+    made.kv = made.new_buffer()
+    return made
+
+
 class FakeEngine:
     """What ``OnnxBackend`` needs from ``Engine``, without a session."""
 
@@ -111,12 +140,29 @@ class FakeEngine:
         self.buffers.append(buffer)
         return buffer
 
+    def suffixes(self, question):
+        return [suffix_text(question)]
+
+    def read(self, key, question, rows):
+        (logits,) = rows
+        return self.answer(logits, key, question)
+
     def answer(self, logits, key, question):
         kind = question.get("type", "noul")
         if kind == "noul":
             return Release._answer(question, "noul", [logits, 1 - logits])
         n = len(question["criteria"])
         return Release._answer(question, kind, [(i + 1) / (n * (n + 1) / 2) for i in range(n)])
+
+
+def as_docsgpt(answers: dict) -> dict:
+    """The release client's answers as DocsGPT gives them: a choice's ``confidence`` is its top probability."""
+    out = {}
+    for key, answer in answers.items():
+        out[key] = dict(answer)
+        if answer["type"] == "choice":
+            out[key]["confidence"] = max(answer["probabilities"].values())
+    return out
 
 
 def expected_p(state_text: str, question: dict) -> float:
@@ -212,7 +258,7 @@ class FakeVllmServer(FakeServer):
     """Stock vLLM with ``--logprobs-mode processed_logprobs``: log-probabilities over the allowed tokens only,
     from ``logit`` over the prompt ids, keyed ``token_id:<id>`` and in no particular order."""
 
-    def __init__(self, served=("arc53/arc-decide-0.6b-v0.1",), drop=()):
+    def __init__(self, served=("arc53/arc-decide-0.4b-v0.3",), drop=()):
         super().__init__()
         self.served = served
         self.drop = set(drop)
@@ -242,6 +288,9 @@ class FakeLogits:
 
     def cpu(self):
         return self
+
+    def tolist(self):
+        return [logit(self.ids, token) for token in self.rows]
 
     def __getitem__(self, column):
         return types.SimpleNamespace(item=lambda: logit(self.ids, self.rows[column]))

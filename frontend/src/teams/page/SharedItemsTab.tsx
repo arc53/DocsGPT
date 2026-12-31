@@ -1,11 +1,11 @@
+import { ACTIONS } from '@/components/ui/actions';
 import {
-  ArrowUpRight,
+  ArrowRight,
   Bot,
   Check,
   ChevronRight,
   FileText,
   MessageSquare,
-  Trash2,
   Users,
   Wrench,
   X,
@@ -503,9 +503,8 @@ export default function SharedItemsTab({
             >
               <div className="flex flex-wrap gap-2">
                 <Button
-                  variant="outline"
-                  size="sm"
-                  shape="pill"
+                  variant="link"
+                  size="inline"
                   onClick={() => {
                     const path = openAssetPath(openResource);
                     closeDrawer();
@@ -520,17 +519,16 @@ export default function SharedItemsTab({
                     navigate(path);
                   }}
                 >
-                  <ArrowUpRight aria-hidden />
                   {t('settings.teams.drawer.open', {
                     interpolation: { escapeValue: false },
                     type: resourceTypeLabel(openResource.type),
                   })}
+                  <ArrowRight />
                 </Button>
                 {callerCanShare && (
                   <Button
+                    place="row"
                     variant="outline"
-                    size="sm"
-                    shape="pill"
                     onClick={() => {
                       setDrawerOpen(false);
                       setShareTarget(openResource);
@@ -647,12 +645,12 @@ export default function SharedItemsTab({
                               )}
                               {(callerCanShare || isAdmin) && (
                                 <IconButton
+                                  place="row"
                                   variant="ghost-destructive"
-                                  size="icon-sm"
                                   className="shrink-0"
                                   disabled={busy}
                                   label={t('settings.teams.drawer.removeGrant')}
-                                  icon={Trash2}
+                                  icon={ACTIONS.remove.icon}
                                   onClick={() => setGrantToRemove(g)}
                                 />
                               )}

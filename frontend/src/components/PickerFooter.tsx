@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import { ArrowRight } from 'lucide-react';
 import type { MouseEvent } from 'react';
 import { Link } from 'react-router-dom';
@@ -18,6 +19,7 @@ type PickerFooterProps = {
    * host can't use it, so the row is the link alone.
    */
   actionLabel?: string;
+  actionIcon?: typeof ACTIONS.add.icon;
   onAction?: () => void;
 };
 
@@ -31,6 +33,7 @@ export default function PickerFooter({
   linkLabel,
   onNavigate,
   actionLabel,
+  actionIcon: ActionIcon = ACTIONS.add.icon,
   onAction,
 }: PickerFooterProps) {
   return (
@@ -47,10 +50,11 @@ export default function PickerFooter({
         // A picker's footer is a footer: lg, as a modal's.
         <Button
           type="button"
-          variant="outline-primary"
+          variant="outline"
           place="footer"
           onClick={onAction}
         >
+          <ActionIcon />
           {actionLabel}
         </Button>
       ) : null}

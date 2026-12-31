@@ -1,3 +1,7 @@
+export function isAndroid() {
+  return /\bAndroid\b/i.test(navigator.userAgent);
+}
+
 export function isTouchDevice() {
   return 'ontouchstart' in window || navigator.maxTouchPoints > 0;
 }

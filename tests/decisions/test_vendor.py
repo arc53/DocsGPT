@@ -6,11 +6,12 @@ from pathlib import Path
 
 import pytest
 
+from docsgpt.decisions.models import V03
+from docsgpt.decisions.readout import suffixes
 from docsgpt.decisions.vendor import arc_decide
 from docsgpt.decisions.vendor.arc_decide import prefix_text, suffix_text
 
 VENDOR = Path(arc_decide.__file__).parent
-V02 = "arc53/arc-decide-0.4b-v0.2"
 
 
 def _as_released(path: Path) -> bytes:
@@ -24,20 +25,21 @@ def _as_released(path: Path) -> bytes:
 class TestVendoredFiles:
     @pytest.mark.parametrize("name", ["arc_decide.py", "arc_decide_onnx.py"])
     def test_file_matches_the_release_at_the_pin(self, release, name):
-        expected = release[V02]["sha256"][name]
+        expected = release[V03.id]["sha256"][name]
         assert hashlib.sha256(_as_released(VENDOR / name)).hexdigest() == expected
 
     @pytest.mark.parametrize("name", ["arc_decide.py", "arc_decide_onnx.py"])
     def test_header_carries_the_mit_notice_and_the_source(self, name):
         head = (VENDOR / name).read_text(encoding="utf-8")[:2000]
         assert "MIT License" in head and "Copyright (c) 2026 Arc53" in head
-        assert "cb32fe9190a78aed4291fd8e8f087628dc5053df" in head
+        assert V03.id in head and "c804955b550f67aee3384da243342ec2f9972683" in head
 
-    def test_both_models_ship_the_same_clients(self, release):
+    def test_v02_and_v01_shipped_one_client_which_v03s_reads_too(self, release):
+        """v0.3's clients replace the one v0.2 and v0.1 shared; ``test_backend`` runs them on both older models."""
         files = ("arc_decide.py", "arc_decide_onnx.py")
-        assert [release[V02]["sha256"][f] for f in files] == [
-            release["arc53/arc-decide-0.6b-v0.1"]["sha256"][f] for f in files
-        ]
+        older = [release["arc53/arc-decide-0.4b-v0.2"]["sha256"][f] for f in files]
+        assert older == [release["arc53/arc-decide-0.6b-v0.1"]["sha256"][f] for f in files]
+        assert older != [release[V03.id]["sha256"][f] for f in files]
 
 
 @pytest.mark.unit
@@ -69,6 +71,17 @@ class TestPrompt:
             "Question: Which?\nOptions:\nA. zeta\nB. alpha: the first letter\n"
             "Answer with only the letter of one option.\nAnswer:"
         )
+
+    def test_v03_reads_a_choice_one_option_per_pass(self):
+        q = {"type": "choice", "instructions": "Which?", "criteria": {"zeta": None, "alpha": "the first letter"}}
+        tail = "\nIs the candidate the right answer? Answer with only yes or no.\nAnswer:"
+        assert suffixes(V03.serving, q) == [
+            "Question: Which?\nCandidate: zeta" + tail,
+            "Question: Which?\nCandidate: alpha: the first letter" + tail,
+        ]
+        assert suffixes(V03.serving, {"type": "noul", "instructions": "Is it?"}) == [
+            suffix_text({"type": "noul", "instructions": "Is it?"})
+        ]
 
     def test_score(self):
         q = {"type": "score", "instructions": "How much?", "criteria": ["none", "some", "all"]}

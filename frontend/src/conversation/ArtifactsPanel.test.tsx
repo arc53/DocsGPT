@@ -75,7 +75,12 @@ describe('ArtifactsPanel', () => {
   ) => {
     await act(async () => {
       root.render(
-        <SidePanel variant="docked" open onOpenChange={vi.fn()}>
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
           <ArtifactsPanel
             items={items}
             open={open}

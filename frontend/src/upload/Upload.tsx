@@ -1,3 +1,5 @@
+import { connectionStatus } from '@/connectors/connectionStatus';
+import { StatusTag } from '@/components/ui/status-mark';
 import { ArrowRight, FileText, X } from 'lucide-react';
 import { envVar } from '@/env';
 import { useCallback, useEffect, useRef, useState } from 'react';
@@ -41,6 +43,7 @@ import { Dropzone } from '../components/ui/dropzone';
 import { ListRow, ListRows } from '../components/ui/list-row';
 import { formatBytes } from '../components/artifactViewUtils';
 import { ActiveState, Doc } from '../models/misc';
+import { formatCount, intlLocale } from '../utils/dateTimeUtils';
 
 import {
   selectSelectedDocs,
@@ -87,6 +90,11 @@ import {
   WORKSPACE_HEADER,
 } from '../workspace/requestWorkspace';
 import WebsiteFields from './WebsiteFields';
+import useUploadLimits, {
+  isAudioUpload,
+  uploadCapFor,
+  wholeMegabytes,
+} from './useUploadLimits';
 import useWebPageLimits, { useReseedMaxPages } from './useWebPageLimits';
 import {
   defaultWebsiteDraft,
@@ -99,8 +107,6 @@ import {
   websiteRefusalForCode,
 } from './website';
 
-/** Per-file limit for local uploads (25 MB), enforced by the dropzone. */
-const MAX_UPLOAD_BYTES = 25000000;
 /** Service tiles on the first step: two rows of three. */
 const SERVICE_TILE_LIMIT = 6;
 /**
@@ -130,10 +136,10 @@ function duplicateSourceIn(responseText: string): DuplicateSource | null {
 }
 
 /**
- * Why the server refused an upload or ingest: a Website, size cap or team
- * connection refusal `code` in the user's language, else its JSON `message` or `error`
- * sentence when it sent one, else a generic line (never the HTTP status
- * text, nor a bare code).
+ * Why the server refused an upload or ingest: a Website, GitHub address,
+ * size cap or team connection refusal `code` in the user's language, else
+ * its JSON `message` or `error` sentence when it sent one, else a generic
+ * line (never the HTTP status text, nor a bare code).
  *
  * @param t The translate function.
  * @param responseText The response body.
@@ -151,9 +157,20 @@ function refusalMessage(
     const data = JSON.parse(responseText) as {
       error?: unknown;
       message?: unknown;
+      code?: unknown;
+      repo?: unknown;
     };
     const worded = websiteRefusalForCode(t, data);
     if (worded) return worded;
+    // For a path inside a GitHub repository, show the root to paste.
+    if (
+      data.code === 'github_branch_or_folder' &&
+      typeof data.repo === 'string'
+    )
+      return t('modals.uploadDoc.github.branchOrFolder', {
+        repo: data.repo,
+        interpolation: { escapeValue: false },
+      });
     // A site, repository or folder the workspace already has a source of.
     const copy = duplicateSourceOf(data);
     if (copy)
@@ -239,9 +256,12 @@ function Upload({
   const [handedOver, setHandedOver] = useState(false);
 
   const [files, setfiles] = useState<File[]>(receivedFile);
-  // Names of the files the last drop turned away (over the size limit or of
-  // an unaccepted type), shown under the dropzone.
-  const [rejectedFiles, setRejectedFiles] = useState<string[]>([]);
+  // The files the last drop turned away (over the size limit or of an
+  // unaccepted type), shown under the dropzone by path. Audio is held to its
+  // own cap, so the refusal says which cap turned it away.
+  const [rejectedFiles, setRejectedFiles] = useState<
+    { path: string; audio: boolean }[]
+  >([]);
   // Hidden folder picker behind the "Or choose a whole folder" link.
   const folderInputRef = useRef<HTMLInputElement | null>(null);
   const setFolderInput = useCallback((input: HTMLInputElement | null) => {
@@ -267,6 +287,21 @@ function Upload({
   // follows the mode (never for pages, weekly for a site) until picked, and
   // "Stay under" follows the address until typed in.
   const webLimits = useWebPageLimits();
+  // The server's per-file caps, one for audio: the dropzone and the folder
+  // picker turn a larger file away, and the hint and the refusal say them in
+  // MB, rounded down. The audio cap is only told apart when it is the lower
+  // one.
+  const uploadLimits = useUploadLimits();
+  const { maxFileBytes, maxAudioBytes } = uploadLimits;
+  const audioCapApplies = maxAudioBytes < maxFileBytes;
+  // The dropzone's maxSize is the file cap; an audio file meets its own here.
+  const audioCapValidator = useCallback(
+    (file: File) =>
+      isAudioUpload(file) && file.size > maxAudioBytes
+        ? { code: 'audio-too-large', message: 'Over the audio cap' }
+        : null,
+    [maxAudioBytes],
+  );
   const [websiteDraft, setWebsiteDraft] = useState<WebsiteDraft>(() =>
     defaultWebsiteDraft(webLimits.defaultPages),
   );
@@ -275,6 +310,7 @@ function Upload({
   const [syncTouched, setSyncTouched] = useState(false);
   const [prefixTouched, setPrefixTouched] = useState(false);
   const [keepLinks, setKeepLinks] = useState(false);
+  const [respectRobots, setRespectRobots] = useState(false);
 
   const resetWebsite = useCallback((defaultPages: number) => {
     setWebsiteDraft(defaultWebsiteDraft(defaultPages));
@@ -282,6 +318,7 @@ function Upload({
     setSyncTouched(false);
     setPrefixTouched(false);
     setKeepLinks(false);
+    setRespectRobots(false);
   }, []);
 
   const handleWebsiteChange = (next: WebsiteDraft) => {
@@ -320,6 +357,8 @@ function Upload({
           }}
           keepLinks={keepLinks}
           onKeepLinksChange={setKeepLinks}
+          respectRobots={respectRobots}
+          onRespectRobotsChange={setRespectRobots}
         />
       );
     }
@@ -393,17 +432,31 @@ function Upload({
               onDrop={onDrop}
               multiple
               accept={FILE_UPLOAD_ACCEPT}
-              maxSize={MAX_UPLOAD_BYTES}
+              maxSize={maxFileBytes}
+              validator={audioCapValidator}
               title={t('modals.uploadDoc.dropzoneText')}
-              description={t('modals.uploadDoc.dropzoneHint')}
-              error={
-                rejectedFiles.length > 0
-                  ? t('modals.uploadDoc.filesRejected', {
-                      files: rejectedFiles.join(', '),
-                      // React escapes the text; i18next must not do it twice.
-                      interpolation: { escapeValue: false },
+              description={
+                audioCapApplies
+                  ? t('modals.uploadDoc.dropzoneHintAudioCap', {
+                      size: formatCap(maxFileBytes),
+                      audioSize: formatCap(maxAudioBytes),
                     })
-                  : undefined
+                  : t('modals.uploadDoc.dropzoneHint', {
+                      size: formatCap(maxFileBytes),
+                    })
+              }
+              error={
+                rejectionGroups.length > 1 ? (
+                  <>
+                    {rejectionGroups.map((group) => (
+                      <span key={group.cap} className="block">
+                        {rejectionLine(group)}
+                      </span>
+                    ))}
+                  </>
+                ) : rejectionGroups.length === 1 ? (
+                  rejectionLine(rejectionGroups[0])
+                ) : undefined
               }
             />
             {/* Dropping a folder works on the target itself; clicking it can
@@ -449,8 +502,8 @@ function Upload({
                       description={formatBytes(file.size)}
                       trailing={
                         <IconButton
+                          place="row"
                           variant="ghost-destructive"
-                          size="icon-sm"
                           icon={X}
                           label={t('modals.uploadDoc.removeFile', {
                             name: getUploadPath(file),
@@ -485,7 +538,29 @@ function Upload({
     ingestor.type === 'wiki' &&
     wikiPageTooLarge(ingestor.config.initial_content);
 
-  const { t } = useTranslation();
+  const { t, i18n } = useTranslation();
+  const formatCap = (bytes: number) =>
+    formatCount(wholeMegabytes(bytes), i18n.language);
+  // The refused files, one line per cap that turned them away.
+  const rejectionGroups = [
+    {
+      cap: maxFileBytes,
+      files: rejectedFiles.filter((f) => !(audioCapApplies && f.audio)),
+    },
+    {
+      cap: maxAudioBytes,
+      files: rejectedFiles.filter((f) => audioCapApplies && f.audio),
+    },
+  ].filter((group) => group.files.length > 0);
+  const rejectionLine = (group: (typeof rejectionGroups)[number]) =>
+    t('modals.uploadDoc.filesRejected', {
+      files: new Intl.ListFormat(intlLocale(i18n.language), {
+        type: 'conjunction',
+      }).format(group.files.map((f) => f.path)),
+      size: formatCap(group.cap),
+      // React escapes the text; i18next must not do it twice.
+      interpolation: { escapeValue: false },
+    });
   const dispatch = useDispatch<AppDispatch>();
   const store = useStore<RootState>();
 
@@ -736,7 +811,10 @@ function Upload({
       setRejectedFiles(
         rejections
           .filter((rejection) => !isHiddenUpload(rejection.file))
-          .map((rejection) => getUploadPath(rejection.file)),
+          .map((rejection) => ({
+            path: getUploadPath(rejection.file),
+            audio: isAudioUpload(rejection.file),
+          })),
       );
       // An untouched name follows the list's first file, not the latest pick.
       const firstFile = merged[0];
@@ -761,13 +839,39 @@ function Upload({
     picked.forEach((file) => {
       if (
         hasAcceptedExtension(file, FILE_UPLOAD_ACCEPT) &&
-        file.size <= MAX_UPLOAD_BYTES
+        file.size <= uploadCapFor(file, uploadLimits)
       )
         accepted.push(file);
       else rejections.push({ file });
     });
     onDrop(accepted, rejections);
   };
+
+  // Both pickers check against the default caps until /api/config answers,
+  // and a folder drop still being read finishes on the caps and the list it
+  // started with. So every change to the list or the caps checks the list
+  // again: files now over their cap leave it and join the refusal, once.
+  useEffect(() => {
+    const over = files.filter(
+      (file) => file.size > uploadCapFor(file, { maxFileBytes, maxAudioBytes }),
+    );
+    if (over.length === 0) return;
+    setPickedFiles(files.filter((file) => !over.includes(file)));
+    setRejectedFiles((prev) => {
+      const named = new Set(prev.map((entry) => entry.path));
+      const added = over
+        .map((file) => ({
+          path: getUploadPath(file),
+          audio: isAudioUpload(file),
+        }))
+        .filter((entry) => {
+          if (named.has(entry.path)) return false;
+          named.add(entry.path);
+          return true;
+        });
+      return added.length > 0 ? [...prev, ...added] : prev;
+    });
+  }, [files, maxFileBytes, maxAudioBytes, setPickedFiles]);
 
   const uploadFile = (clientTaskId: string) => {
     const formData = new FormData();
@@ -884,7 +988,7 @@ function Upload({
     if (ingestor.type === 'website') {
       formData.append(
         'data',
-        JSON.stringify(websiteConfig(websiteDraft, keepLinks)),
+        JSON.stringify(websiteConfig(websiteDraft, keepLinks, respectRobots)),
       );
       formData.append('sync_frequency', syncFrequency);
     } else {
@@ -1141,8 +1245,8 @@ function Upload({
   /** The short state line under a service's name, when it has one. */
   const serviceStatus = (key: string) => {
     const { connected, broken } = accountsOf(key);
-    if (connected.length > 0) return t('settings.connectors.status.connected');
-    if (broken.length > 0) return t('settings.connectors.status.reconnect');
+    if (connected.length > 0) return connectionStatus(t, 'connected');
+    if (broken.length > 0) return connectionStatus(t, 'reconnect_needed');
     return undefined;
   };
 
@@ -1231,7 +1335,11 @@ function Upload({
             key={card.key}
             icon={<ConnectorIcon icon={card.icon} className="text-current" />}
             title={connectorName(t, card)}
-            description={serviceStatus(target.key)}
+            status={
+              serviceStatus(target.key) && (
+                <StatusTag {...serviceStatus(target.key)!} focusable={false} />
+              )
+            }
             onClick={() => openService(target)}
           />
         ))}
@@ -1316,6 +1424,7 @@ function Upload({
 
   return (
     <Modal
+      longForm
       open={true}
       onOpenChange={(o) => !o && handleClose()}
       title={
@@ -1327,11 +1436,10 @@ function Upload({
       footer={
         activeTab && ingestor.type ? (
           <Button
+            place="footer"
             type="button"
             onClick={handleUpload}
             disabled={isUploadDisabled()}
-            size="lg"
-            shape="pill"
           >
             {t('modals.uploadDoc.train')}
           </Button>

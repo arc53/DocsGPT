@@ -19,6 +19,8 @@ const admin = vi.hoisted(() => ({
   setAgentDefaults: vi.fn(),
   getModelDefaults: vi.fn(),
   setModelDefaults: vi.fn(),
+  getVisualsMode: vi.fn(),
+  setVisualsMode: vi.fn(),
 }));
 vi.mock('../api/services/adminService', () => ({ default: admin }));
 vi.mock('../api/services/userService', () => ({
@@ -124,6 +126,10 @@ const modelsBody = (
   }),
 });
 
+const visualsBody = (mode: string) => ({
+  json: async () => ({ success: true, mode }),
+});
+
 describe('Admin Defaults', () => {
   let container: HTMLDivElement;
   let root: Root;
@@ -137,6 +143,9 @@ describe('Admin Defaults', () => {
     admin.getModelDefaults.mockReset();
     admin.setModelDefaults.mockReset();
     admin.getModelDefaults.mockResolvedValue(modelsBody());
+    admin.getVisualsMode.mockReset();
+    admin.setVisualsMode.mockReset();
+    admin.getVisualsMode.mockResolvedValue(visualsBody('on'));
     resetDrafterConfigCache.mockReset();
     container = document.createElement('div');
     document.body.appendChild(container);
@@ -203,6 +212,21 @@ describe('Admin Defaults', () => {
     expect(warning?.className).toContain('text-warning');
     expect(warning?.textContent).toContain('8.0 s timeout');
     expect(warning?.textContent).toContain('DECISION_RELEVANCE_TIMEOUT');
+  });
+
+  it('names the CPU deadline when the server says the model runs on a CPU', async () => {
+    admin.getSourceDefaults.mockResolvedValue(
+      body({
+        predicted_s: 41,
+        timeout_s: 30,
+        timeout_setting: 'DECISION_RELEVANCE_CPU_TIMEOUT',
+      }),
+    );
+    await render();
+    const warning = Array.from(
+      container.querySelectorAll<HTMLElement>('[data-slot="alert"]'),
+    ).find((el) => el.textContent?.includes('will time out'));
+    expect(warning?.textContent).toContain('DECISION_RELEVANCE_CPU_TIMEOUT');
   });
 
   it('hides relevance and says how to turn the model on while it is off', async () => {
@@ -304,6 +328,45 @@ describe('Admin Defaults', () => {
     await act(async () => save().click());
     expect(admin.setSourceDefaults).not.toHaveBeenCalled();
     expect(admin.setAgentDefaults).toHaveBeenCalledWith(enabled, 'tok');
+    expect(save().disabled).toBe(true);
+  });
+
+  const visualsSwitch = () =>
+    Array.from(
+      container.querySelectorAll<HTMLButtonElement>(
+        '[role="radiogroup"][aria-label="Visuals in answers"] [role="radio"]',
+      ),
+    );
+  const pickedVisuals = () =>
+    visualsSwitch().find((item) => item.getAttribute('aria-checked') === 'true')
+      ?.textContent;
+
+  it('switches visuals between On, Without scripts and Off, and saves the pick', async () => {
+    admin.getSourceDefaults.mockResolvedValue(body());
+    admin.getVisualsMode.mockResolvedValue(visualsBody('no_scripts'));
+    admin.setVisualsMode.mockResolvedValue(visualsBody('off'));
+    await render();
+    expect(visualsSwitch().map((item) => item.textContent)).toEqual([
+      'On',
+      'Without scripts',
+      'Off',
+    ]);
+    expect(pickedVisuals()).toBe('Without scripts');
+    expect(text()).toContain('Charts show. Sliders and buttons are off.');
+    expect(
+      visualsSwitch()[0].closest('[data-slot="setting-row"]')?.textContent,
+    ).toContain('Mermaid diagrams always show.');
+    await act(async () => visualsSwitch()[0].click());
+    expect(text()).toContain('Charts, sliders and buttons work.');
+    await act(async () => visualsSwitch()[2].click());
+    expect(text()).toContain('Answers use text and tables.');
+    // One is always picked: a second press keeps it.
+    await act(async () => visualsSwitch()[2].click());
+    expect(pickedVisuals()).toBe('Off');
+    await act(async () => save().click());
+    expect(admin.setVisualsMode).toHaveBeenCalledWith('off', 'tok');
+    expect(admin.setModelDefaults).not.toHaveBeenCalled();
+    expect(pickedVisuals()).toBe('Off');
     expect(save().disabled).toBe(true);
   });
 

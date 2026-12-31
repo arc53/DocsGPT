@@ -61,6 +61,13 @@ describe('MobileTopBar', () => {
       `button[aria-label="${label}"]`,
     ) as HTMLButtonElement | null;
 
+  it('keeps the phone chrome out of the tab order behind an open sidebar', () => {
+    render({ sidebarOpen: true, title: 'Supply plan', conversationId: 'c1' });
+    expect(button('navigation.openSidebar')!.closest('[inert]')).not.toBeNull();
+    render({ sidebarOpen: false, title: 'Supply plan', conversationId: 'c1' });
+    expect(button('navigation.openSidebar')!.closest('[inert]')).toBeNull();
+  });
+
   it('shows the sidebar toggle, new chat and profile on an empty chat, with no title', () => {
     const onOpenSidebar = vi.fn();
     const onNewChat = vi.fn();
@@ -163,6 +170,9 @@ describe('MobileTopBar', () => {
     });
     act(() => button('convTile.save')!.click());
     expect(onRename).toHaveBeenCalledWith({ id: 'c1', name: 'TP-Link fix' });
+    expect(document.activeElement).toBe(
+      container.querySelector('[data-testid="mobile-title"]'),
+    );
     expect(container.querySelector('input')).toBeNull();
   });
 

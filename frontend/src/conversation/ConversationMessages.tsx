@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import {
   Fragment,
   ReactNode,
@@ -8,7 +9,6 @@ import {
   useState,
 } from 'react';
 import { flushSync } from 'react-dom';
-import { RotateCcw } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
 import { Alert, AlertDescription } from '../components/ui/alert';
@@ -20,6 +20,7 @@ import {
   MessageScrollerItem,
   MessageScrollerProvider,
   MessageScrollerViewport,
+  useMessageScroller,
 } from '../components/ui/message-scroller';
 import Hero from '../Hero';
 import AgentStarters from '../hero/AgentStarters';
@@ -41,6 +42,8 @@ import { curatedErrorText } from './curatedError';
 import WorkspaceMismatchAction from './WorkspaceMismatchAction';
 import StreamingStatusLine from './StreamingStatusLine';
 import { pendingQuestionCall, type QuestionAction } from './questionCall';
+import type { EditConfirmation } from './useConfirmSkip';
+import { hasAnswerPart, isVisualCall } from './visualCall';
 import { cn } from '@/lib/utils';
 
 type ConversationMessagesProps = {
@@ -54,6 +57,9 @@ type ConversationMessagesProps = {
     updated?: boolean,
     index?: number,
   ) => void;
+  editConfirmation?: EditConfirmation;
+  /** Retrying or editing starts a new run and needs a model of its own. */
+  needsModel?: boolean;
   handleFeedback?: (query: Query, feedback: FEEDBACK, index: number) => void;
   queries: Query[];
   status: Status;
@@ -85,6 +91,11 @@ type ConversationMessagesProps = {
   /** A failed turn's files were accepted as Knowledge; ``index`` is the turn. */
   onKnowledgeAdded?: (index: number) => void;
   /**
+   * Receives a function that scrolls the scroller to a prompt, and null when
+   * it unmounts. The jump must run in the scroller to end its pin.
+   */
+  registerPromptJump?: (jump: PromptJump | null) => void;
+  /**
    * How a request a workflow run stopped at shows: `chat` (the default), its
    * card, answered here; `outside`, only that the run waits (a shared chat,
    * the agent preview), where nothing would pick the rest up.
@@ -92,12 +103,17 @@ type ConversationMessagesProps = {
   personRequestMode?: 'chat' | 'outside';
 };
 
+export type PromptJump = (index: number) => void;
+
 // The backend's code for a turn that did not fit the model's window.
 const CONTEXT_LENGTH_EXCEEDED = 'context_length_exceeded';
 
 const MS_VIEWPORT_SELECTOR = '[data-slot="message-scroller-viewport"]';
 const MS_SPACER_SELECTOR = '[data-message-scroller-spacer]';
 const STICK_THRESHOLD_PX = 48;
+// Within this distance of the content's end the reader has the end in view,
+// so a jump's target need not be held through the next resize.
+const END_RELEASE_THRESHOLD_PX = 24;
 // The keys the message-scroller primitive treats as a user scroll.
 const SCROLL_KEYS = new Set([
   'ArrowDown',
@@ -108,6 +124,38 @@ const SCROLL_KEYS = new Set([
   'PageUp',
   ' ',
 ]);
+
+// How far below the top the primitive puts a pinned question (its default peek).
+const PIN_PEEK_PX = 64;
+
+/**
+ * Whether the pointer or the focus is in the frame of a visual. Its wheel, touch
+ * and key events never reach this page; only the scroll they cause does.
+ */
+function visualHasInput(vp: HTMLElement): boolean {
+  const active = document.activeElement;
+  return (
+    vp.querySelector('[data-visual] iframe:hover') !== null ||
+    (active?.tagName === 'IFRAME' &&
+      vp.contains(active) &&
+      active.closest('[data-visual]') !== null)
+  );
+}
+
+/** Where the primitive scrolls to when it pins the latest question. */
+function pinnedScrollTop(vp: HTMLElement): number | null {
+  const question = [...vp.querySelectorAll('[data-scroll-anchor="true"]')].at(
+    -1,
+  );
+  const content = vp.querySelector('[data-slot="message-scroller-content"]');
+  if (!question || !content) return null;
+  const top =
+    question.getBoundingClientRect().top -
+    vp.getBoundingClientRect().top +
+    vp.scrollTop;
+  const padding = parseFloat(getComputedStyle(content).paddingTop) || 0;
+  return Math.max(0, top - padding - PIN_PEEK_PX);
+}
 
 /** The pin spacer's rendered height; 0 when the primitive shows none. */
 function spacerHeight(vp: HTMLElement): number {
@@ -126,6 +174,99 @@ function contentEndDistance(
   return vp.scrollHeight - spacer - vp.scrollTop - vp.clientHeight;
 }
 
+function PromptJumpBridge({
+  register,
+  turnCount,
+  streaming,
+  stickToBottomRef,
+}: {
+  register?: (jump: PromptJump | null) => void;
+  /** The chat's turn count: a new turn ends the previous jump's hold. */
+  turnCount: number;
+  /** An answer is streaming, so the chat would otherwise follow its new text. */
+  streaming: boolean;
+  stickToBottomRef: { current: boolean };
+}) {
+  const { scrollToMessage } = useMessageScroller();
+  // The prompt the last jump landed on. A resize re-measures it, so a panel
+  // narrowing or a window change does not leave the target above the fold.
+  const jumpedRef = useRef<number | null>(null);
+  // Whether the view has been away from the end since that jump. A jump that
+  // starts at the end must not count its own first frames as arriving there.
+  const leftEndRef = useRef(false);
+
+  useEffect(() => {
+    if (!register) return;
+    register((index) => {
+      const reduced =
+        typeof window.matchMedia === 'function' &&
+        window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      if (streaming) {
+        stickToBottomRef.current = false;
+        document
+          .querySelector<HTMLElement>(MS_VIEWPORT_SELECTOR)
+          ?.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+      }
+      jumpedRef.current = index;
+      leftEndRef.current = false;
+      scrollToMessage(`q-${index}`, {
+        align: 'start',
+        behavior: reduced || streaming ? 'auto' : 'smooth',
+      });
+    });
+    return () => register(null);
+  }, [register, scrollToMessage, streaming, stickToBottomRef]);
+
+  // A new turn starts a new follow of its own (and the question just sent
+  // pins itself); holding the old target would pull the view back on the
+  // next resize, e.g. when the artifact panel shrinks after sending.
+  useEffect(() => {
+    jumpedRef.current = null;
+  }, [turnCount]);
+
+  useEffect(() => {
+    const viewport = document.querySelector<HTMLElement>(MS_VIEWPORT_SELECTOR);
+    if (!viewport || typeof ResizeObserver === 'undefined') return;
+    const keepInView = () => {
+      const index = jumpedRef.current;
+      if (index === null) return;
+      // The message may have left with its chat; nothing left to hold.
+      if (!scrollToMessage(`q-${index}`, { align: 'start', behavior: 'auto' }))
+        jumpedRef.current = null;
+    };
+    const observer = new ResizeObserver(keepInView);
+    observer.observe(viewport);
+    // A scroll gesture, or a drag of the native scrollbar (a pointer down on
+    // it), means the reader has taken over. An explicit jump sets it again.
+    const release = () => {
+      jumpedRef.current = null;
+    };
+    // The scroll-to-end button lands on the content's end: the reader chose
+    // the latest turn, so there is no earlier prompt to hold.
+    const onScroll = () => {
+      if (jumpedRef.current === null) return;
+      if (contentEndDistance(viewport, 0) > END_RELEASE_THRESHOLD_PX)
+        leftEndRef.current = true;
+      else if (leftEndRef.current) jumpedRef.current = null;
+    };
+    viewport.addEventListener('pointerdown', release, { passive: true });
+    viewport.addEventListener('wheel', release, { passive: true });
+    viewport.addEventListener('touchmove', release, { passive: true });
+    viewport.addEventListener('keydown', release);
+    viewport.addEventListener('scroll', onScroll, { passive: true });
+    return () => {
+      observer.disconnect();
+      viewport.removeEventListener('pointerdown', release);
+      viewport.removeEventListener('wheel', release);
+      viewport.removeEventListener('touchmove', release);
+      viewport.removeEventListener('keydown', release);
+      viewport.removeEventListener('scroll', onScroll);
+    };
+  }, [scrollToMessage]);
+
+  return null;
+}
+
 const DEFAULT_BUBBLE_MARGIN = 'mb-7';
 const FIRST_QUESTION_BUBBLE_MARGIN_TOP = 'mt-5';
 // Below DEFAULT_BUBBLE_MARGIN so a question groups with its own answer.
@@ -134,6 +275,8 @@ const QUESTION_BUBBLE_MARGIN_BOTTOM = 'mb-3';
 export default function ConversationMessages({
   handleQuestion,
   handleQuestionSubmission,
+  editConfirmation,
+  needsModel = false,
   queries,
   status,
   handleFeedback,
@@ -148,6 +291,7 @@ export default function ConversationMessages({
   agentId,
   canAddToKnowledge = false,
   onKnowledgeAdded,
+  registerPromptJump,
   personRequestMode = 'chat',
 }: ConversationMessagesProps) {
   const { t } = useTranslation();
@@ -250,22 +394,60 @@ export default function ConversationMessages({
     // leftover spacer holds nothing, as in the follow effect.
     const onToggleClick = (event: MouseEvent) => {
       const target = event.target as Element | null;
-      if (!target?.closest('[aria-expanded]')) return;
+      if (!target?.closest('[aria-expanded], [data-visual]')) return;
       if (isPinned(vp)) return;
       if (contentEndDistance(vp) >= STICK_THRESHOLD_PX) return;
       stickToBottomRef.current = false;
       vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
     };
+    // A swipe over a visual shows up here only as a scroll. While the question
+    // is pinned the primitive scrolls to one place, so a scroll that ends
+    // anywhere else is the reader's: treat it as the wheel it was, or the next
+    // words pull the chat back.
+    const onVisualScroll = () => {
+      if (!isPinned(vp) || !visualHasInput(vp)) return;
+      if (vp.hasAttribute('data-autoscrolling')) return;
+      const pinned = pinnedScrollTop(vp);
+      if (pinned === null || Math.abs(vp.scrollTop - pinned) <= 1) return;
+      vp.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+    };
+    vp.addEventListener('scroll', onVisualScroll, { passive: true });
     vp.addEventListener('wheel', releasePin, { passive: true });
     vp.addEventListener('touchmove', releasePin, { passive: true });
     vp.addEventListener('keydown', onKeyDown);
     vp.addEventListener('click', onToggleClick, true);
     return () => {
+      vp.removeEventListener('scroll', onVisualScroll);
       vp.removeEventListener('wheel', releasePin);
       vp.removeEventListener('touchmove', releasePin);
       vp.removeEventListener('keydown', onKeyDown);
       vp.removeEventListener('click', onToggleClick, true);
     };
+  }, [hasMessages]);
+
+  // Until the reader scrolls, a chat sits at its end and the primitive holds it
+  // there. Firefox stops scroll anchoring for good after a few corrections in a
+  // row, as when the visuals of a chat that opens get their heights, and the
+  // text then jumped as the reader scrolled up. So with visuals the anchoring
+  // waits for the first gesture.
+  useEffect(() => {
+    const vp = document.querySelector<HTMLElement>(MS_VIEWPORT_SELECTOR);
+    if (!vp || !queries.some((query) => query.tool_calls?.some(isVisualCall)))
+      return;
+    const gestures = ['wheel', 'touchmove', 'keydown', 'pointerdown'];
+    const anchor = () => {
+      vp.style.overflowAnchor = '';
+      vp.removeEventListener('scroll', onScroll);
+      for (const name of gestures) vp.removeEventListener(name, anchor);
+    };
+    const onScroll = () => {
+      if (visualHasInput(vp)) anchor();
+    };
+    vp.style.overflowAnchor = 'none';
+    vp.addEventListener('scroll', onScroll, { passive: true });
+    for (const name of gestures)
+      vp.addEventListener(name, anchor, { passive: true });
+    return anchor;
   }, [hasMessages]);
 
   // While an answer streams, its turn only grows. A row swapped for a shorter
@@ -412,11 +594,10 @@ export default function ConversationMessages({
         waitingApprovals ||
         index <= lastWaitingIndex ? undefined : (
           <IconButton
+            place="row"
             label={t('conversation.retry')}
             variant="ghost-muted"
-            size="icon-sm"
-            shape="pill"
-            disabled={status === 'loading'}
+            disabled={status === 'loading' || needsModel}
             onClick={() => {
               const questionToRetry = queries[index].prompt;
               handleQuestion({
@@ -426,7 +607,7 @@ export default function ConversationMessages({
               });
             }}
           >
-            <RotateCcw aria-hidden="true" />
+            <ACTIONS.retry.icon aria-hidden="true" />
           </IconButton>
         );
       // Files that overflowed the window are better searched than sent:
@@ -435,29 +616,56 @@ export default function ConversationMessages({
         canAddToKnowledge &&
         query.errorCode === CONTEXT_LENGTH_EXCEEDED &&
         query.attachments?.length
-          ? query.attachments
+          ? query.attachments.flatMap(({ id, fileName }) =>
+              id ? { id, fileName } : [],
+            )
           : null;
       const partialResponse =
         query.response === TERMINATED_RESPONSE_PLACEHOLDER
           ? ''
           : query.response;
       const hasPartialProgress =
-        partialResponse ||
         query.thought ||
         query.tool_calls?.length ||
         query.research ||
         query.workflow_run_id;
+      // With a part of the answer there, its bubble says what stopped it;
+      // steps alone are no answer. Text a guardrail took back is already gone
+      // from the query.
+      const isCutShort = hasAnswerPart(query);
       // A workflow that failed keeps its steps in view: which one failed,
       // and why.
       const showPartial =
+        isCutShort ||
         (query.errorCode === 'time_limit' && hasPartialProgress) ||
         Boolean(query.workflow?.steps.length) ||
         waitingQuestions ||
         waitingApprovals;
+      const failure = {
+        errorCode: query.errorCode,
+        retryBtn: retryButton,
+        errorAction: knowledgeFiles ? (
+          <AddToKnowledgeAction
+            files={knowledgeFiles}
+            onAdded={() => onKnowledgeAdded?.(index)}
+          />
+        ) : query.errorCode === 'workspace_mismatch' ? (
+          <WorkspaceMismatchAction agentId={agentId} />
+        ) : undefined,
+      };
+      const errorText = curatedErrorText(
+        t,
+        query.error,
+        query.errorCode,
+        query.errorParams,
+        { offersKnowledge: Boolean(knowledgeFiles), hasPart: isCutShort },
+      );
       return (
-        <Fragment key={`${index}-ERROR`}>
+        // The answer keeps its keys, or an error would start its visuals again.
+        <Fragment key={`${index}-ANSWER`}>
           {showPartial ? (
             <ConversationBubble
+              key="answer"
               className={bubbleMargin}
               message={partialResponse}
               type="ANSWER"
@@ -477,31 +685,17 @@ export default function ConversationMessages({
               agentId={agentId}
               messageId={query.messageId}
               isStreaming={false}
+              {...(isCutShort && { error: errorText, ...failure })}
             />
           ) : null}
-          <ConversationBubble
-            className={bubbleMargin}
-            message={curatedErrorText(
-              t,
-              query.error,
-              query.errorCode,
-              query.errorParams,
-              { offersKnowledge: Boolean(knowledgeFiles) },
-            )}
-            type="ERROR"
-            retryBtn={retryButton}
-            errorCode={query.errorCode}
-            errorAction={
-              knowledgeFiles ? (
-                <AddToKnowledgeAction
-                  files={knowledgeFiles}
-                  onAdded={() => onKnowledgeAdded?.(index)}
-                />
-              ) : query.errorCode === 'workspace_mismatch' ? (
-                <WorkspaceMismatchAction agentId={agentId} />
-              ) : undefined
-            }
-          />
+          {!isCutShort && (
+            <ConversationBubble
+              className={bubbleMargin}
+              message={errorText}
+              type="ERROR"
+              {...failure}
+            />
+          )}
         </Fragment>
       );
     }
@@ -534,6 +728,7 @@ export default function ConversationMessages({
             </Alert>
           ) : null}
           <ConversationBubble
+            key="answer"
             className={bubbleMargin}
             message={query.response}
             type={'ANSWER'}
@@ -554,6 +749,7 @@ export default function ConversationMessages({
             onQuestionAction={onQuestionAction}
             feedback={query.feedback}
             isStreaming={isCurrentlyStreaming}
+            drawingVisual={query.drawingVisual}
             agentId={agentId}
             messageId={query.messageId}
             handleFeedback={
@@ -575,7 +771,14 @@ export default function ConversationMessages({
           )}
         >
           <div className="flex max-w-full flex-col flex-wrap items-start self-start lg:flex-nowrap">
-            <StreamingStatusLine className="my-2 ml-6" />
+            <StreamingStatusLine
+              label={
+                query.drawingVisual
+                  ? t('conversation.streamingStatus.drawingVisual')
+                  : undefined
+              }
+              className="my-2 ml-6"
+            />
           </div>
         </div>
       );
@@ -623,6 +826,12 @@ export default function ConversationMessages({
 
   return (
     <MessageScrollerProvider autoScroll={!pinHeld}>
+      <PromptJumpBridge
+        register={registerPromptJump}
+        turnCount={queries.length}
+        streaming={status === 'loading'}
+        stickToBottomRef={stickToBottomRef}
+      />
       <MessageScroller>
         <MessageScrollerViewport className="sm:pt-6 lg:pt-12">
           <MessageScrollerContent
@@ -653,10 +862,13 @@ export default function ConversationMessages({
                           index === 0 ? FIRST_QUESTION_BUBBLE_MARGIN_TOP : '',
                         )}
                         message={query.prompt}
+                        sliderValues={query.sliderValues}
                         type="QUESTION"
                         handleUpdatedQuestionSubmission={
                           handleQuestionSubmission
                         }
+                        editConfirmation={editConfirmation}
+                        needsModel={needsModel}
                         // A turn whose run waits for a person is not edited,
                         // nor any question before it: a new run would start
                         // while the request stays open in Activity, and its

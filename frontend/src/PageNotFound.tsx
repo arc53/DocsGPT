@@ -20,7 +20,7 @@ export default function PageNotFound() {
         title={t('pageNotFound.title')}
         description={t('pageNotFound.message')}
         action={
-          <Button asChild shape="pill">
+          <Button place="row" asChild>
             <Link to="/">{t('pageNotFound.goHome')}</Link>
           </Button>
         }

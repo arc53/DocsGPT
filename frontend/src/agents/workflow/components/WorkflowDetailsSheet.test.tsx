@@ -387,7 +387,7 @@ describe('WorkflowDetailsSheet', () => {
     act(() => save.click());
     expect(onSave).toHaveBeenCalledWith(
       expect.objectContaining({
-        analytics: { ...DEFAULT_ANALYTICS, digest: true },
+        analytics: { ...DEFAULT_ANALYTICS, digest: false },
       }),
     );
   });
@@ -397,7 +397,7 @@ describe('WorkflowDetailsSheet', () => {
     expect(insightsCard()).toBeUndefined();
     render({
       available: false,
-      analytics: { ...DEFAULT_ANALYTICS, digest: true },
+      analytics: { ...DEFAULT_ANALYTICS, digest: false },
     });
     expect(insightsCard()!.textContent).toContain(
       'agents.form.analytics.serverOff',

@@ -1,3 +1,4 @@
+import { StatusGlyph } from '@/components/ui/status-mark';
 import { ChevronDown } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -5,25 +6,8 @@ import { useTranslation } from 'react-i18next';
 import ResearchIcon from '../assets/research.svg';
 import { Avatar } from '../components/ui/avatar';
 import { Button } from '../components/ui/button';
-import { Spinner } from '../components/ui/spinner';
 import { ResearchState } from './conversationModels';
 import { cn } from '@/lib/utils';
-
-const SmallCheck = () => (
-  <svg
-    className="text-success size-3"
-    fill="none"
-    viewBox="0 0 24 24"
-    stroke="currentColor"
-    strokeWidth={3}
-  >
-    <path strokeLinecap="round" strokeLinejoin="round" d="M5 13l4 4L19 7" />
-  </svg>
-);
-
-const SmallPending = () => (
-  <div className="border-muted-foreground size-2.5 rounded-full border" />
-);
 
 function StatusText({ status, elapsed }: { status: string; elapsed?: number }) {
   const { t } = useTranslation();
@@ -38,7 +22,7 @@ function StatusText({ status, elapsed }: { status: string; elapsed?: number }) {
     <span className="text-muted-foreground text-xs">
       {status === 'complete' ? (
         <>
-          <span className="text-success">{labels.complete}</span>
+          {labels.complete}
           {elapsed_str}
         </>
       ) : (
@@ -80,38 +64,41 @@ export default function ResearchProgress({
       : t('conversation.research.title');
 
   return (
-    <div className="mb-4 flex w-full flex-col flex-wrap items-start self-start lg:flex-nowrap">
+    <div className="mb-4 flex w-full min-w-0 flex-col">
       {/* Header row — matches Reasoning / Sources pattern */}
-      <div className="my-2 flex flex-row items-center gap-3">
+      <div className="my-2 flex items-start gap-3">
         <Avatar
           src={ResearchIcon}
           alt={t('conversation.research.title')}
-          className="h-[26px] w-[30px]"
+          className="mt-[3px] h-[26px] w-[30px] shrink-0"
           imgClassName="h-full w-full object-fill"
         />
-        <Button
-          type="button"
-          variant="ghost"
-          size="sm"
-          className="-ml-2.5"
-          onClick={() => setIsExpanded(!isExpanded)}
-        >
-          <p className="text-sm font-semibold">
-            {isExpanded ? t('conversation.research.title') : summaryText}
-          </p>
-          <ChevronDown
-            className={cn(
-              'text-muted-foreground transition-transform duration-200',
-              isExpanded && 'rotate-180',
-            )}
-          />
-        </Button>
-        {status && <StatusText status={status} elapsed={elapsed_seconds} />}
+        <div className="flex min-w-0 flex-wrap items-center gap-x-3">
+          <Button
+            place="row"
+            type="button"
+            variant="ghost"
+            aria-expanded={isExpanded}
+            className="-ml-2.5 max-w-full"
+            onClick={() => setIsExpanded(!isExpanded)}
+          >
+            <span className="truncate text-sm font-semibold">
+              {isExpanded ? t('conversation.research.title') : summaryText}
+            </span>
+            <ChevronDown
+              className={cn(
+                'text-muted-foreground transition-transform duration-200',
+                isExpanded && 'rotate-180',
+              )}
+            />
+          </Button>
+          {status && <StatusText status={status} elapsed={elapsed_seconds} />}
+        </div>
       </div>
 
       {/* Expanded: vertical timeline of steps */}
       {isExpanded && plan && plan.length > 0 && (
-        <div className="animate-in fade-in mr-5 ml-[42px] max-w-[90vw] duration-160 ease-out motion-reduce:animate-none md:max-w-[70vw] lg:max-w-[50vw]">
+        <div className="animate-in fade-in mr-5 ml-[42px] min-w-0 duration-160 ease-out motion-reduce:animate-none md:max-w-[70vw] lg:max-w-[50vw]">
           <div className="flex flex-col">
             {plan.map((step, i) => {
               const isLast = i === plan.length - 1;
@@ -120,25 +107,34 @@ export default function ResearchProgress({
                   {/* Timeline: dot + vertical line */}
                   <div className="flex flex-col items-center pt-1">
                     <div className="flex size-4 flex-shrink-0 items-center justify-center">
-                      {step.status === 'complete' ? (
-                        <SmallCheck />
-                      ) : step.status === 'researching' ? (
-                        <Spinner size="xs" className="text-primary" />
-                      ) : (
-                        <SmallPending />
-                      )}
+                      <StatusGlyph
+                        level={
+                          step.status === 'complete'
+                            ? 'success'
+                            : step.status === 'researching'
+                              ? 'progress'
+                              : 'neutral'
+                        }
+                        label={t(
+                          step.status === 'complete'
+                            ? 'conversation.research.complete'
+                            : step.status === 'researching'
+                              ? 'conversation.research.researching'
+                              : 'conversation.workflow.notStarted',
+                        )}
+                      />
                     </div>
                     {!isLast && <div className="bg-border mt-1 w-px flex-1" />}
                   </div>
                   {/* Step content */}
-                  <div className="pb-3">
+                  <div className="min-w-0 pb-3 wrap-anywhere">
                     <p
                       className={cn(
                         'text-sm',
                         step.status === 'complete'
                           ? 'text-foreground'
                           : step.status === 'researching'
-                            ? 'text-primary font-medium'
+                            ? 'shimmer-text font-medium'
                             : 'text-muted-foreground',
                       )}
                     >

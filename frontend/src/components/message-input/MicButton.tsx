@@ -1,12 +1,12 @@
+import { ComposerButton, type ComposerFit } from './ComposerButton';
 import { Mic, Square } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 
-import { Button } from '../ui/button';
 import { Spinner } from '../ui/spinner';
 
 export type RecordingState = 'idle' | 'recording' | 'transcribing' | 'error';
 
-type MicButtonProps = {
+type MicButtonProps = ComposerFit & {
   recordingState: RecordingState;
   loading: boolean;
   onClick: () => void;
@@ -27,6 +27,8 @@ const VOICE_TEXT_KEY: Record<RecordingState, string> = {
 };
 
 export default function MicButton({
+  compact = false,
+  measuring = false,
   recordingState,
   loading,
   onClick,
@@ -37,32 +39,26 @@ export default function MicButton({
   const isRecording = recordingState === 'recording';
 
   return (
-    <Button
+    <ComposerButton
+      measuring={measuring}
+      compact={compact}
+      data-compact-voice={
+        (compact && recordingState === 'transcribing') || undefined
+      }
       type="button"
       variant={isRecording ? 'destructive-outline' : 'outline'}
-      size="sm"
-      shape="pill"
       onClick={onClick}
-      aria-label={voiceButtonLabel}
+      label={voiceButtonLabel}
       disabled={loading || recordingState === 'transcribing'}
-      className="justify-start"
     >
       {recordingState === 'transcribing' ? (
         <Spinner size="xs" label={t('conversation.voice.transcribingAudio')} />
       ) : isRecording ? (
         <Square className="size-3.5 fill-current sm:size-4" />
       ) : (
-        <Mic className="size-3.5 sm:size-4" />
+        <Mic className="size-4" />
       )}
-      <span
-        className={
-          isRecording
-            ? 'text-xs sm:text-sm'
-            : 'text-foreground text-xs sm:text-sm'
-        }
-      >
-        {voiceButtonText}
-      </span>
-    </Button>
+      {!compact && <span>{voiceButtonText}</span>}
+    </ComposerButton>
   );
 }

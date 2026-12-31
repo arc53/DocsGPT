@@ -1,4 +1,5 @@
 import backgroundService from '../api/services/backgroundService';
+import { isAndroid } from '../utils/browserUtils';
 
 /**
  * Browser side of Web Push: the service worker (`public/sw.js`, served at
@@ -84,6 +85,24 @@ function sameKey(a: ArrayBuffer | null | undefined, b: Uint8Array): boolean {
 export async function registerServiceWorker(): Promise<ServiceWorkerRegistration> {
   await navigator.serviceWorker.register(SERVICE_WORKER_URL, { scope: '/' });
   return navigator.serviceWorker.ready;
+}
+
+/** Let Android browsers offer installation even when push is disabled. */
+export async function registerAndroidServiceWorker(): Promise<void> {
+  if (
+    typeof window === 'undefined' ||
+    !window.isSecureContext ||
+    typeof navigator === 'undefined' ||
+    !('serviceWorker' in navigator) ||
+    !isAndroid()
+  ) {
+    return;
+  }
+  try {
+    await registerServiceWorker();
+  } catch {
+    // A browser policy may block registration. Keep the web app usable.
+  }
 }
 
 /**

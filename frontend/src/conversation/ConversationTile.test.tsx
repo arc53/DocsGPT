@@ -136,6 +136,35 @@ describe('ConversationTile', () => {
     expect(link.contains(menu)).toBe(false);
   });
 
+  it('labels the rename field and restores focus to the menu on Escape', () => {
+    const select = vi.fn();
+    render('c1', select);
+    const trigger = () =>
+      container.querySelector<HTMLButtonElement>(
+        'button[aria-label="convTile.menu"]',
+      )!;
+    act(() => {
+      trigger().dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    const rename = Array.from(
+      document.querySelectorAll<HTMLElement>('[role=menuitem]'),
+    ).find((el) => el.textContent === 'convTile.rename');
+    act(() => rename!.click());
+    const input = container.querySelector<HTMLInputElement>(
+      'input[aria-label="convTile.rename"]',
+    )!;
+    expect(document.activeElement).toBe(input);
+    act(() => {
+      input.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+      );
+    });
+    expect(document.activeElement).toBe(trigger());
+    expect(select).not.toHaveBeenCalled();
+  });
+
   it('mounts the menu on a row that is not open and not hovered', () => {
     render('other');
     const menu = container.querySelector('button[aria-label="convTile.menu"]');

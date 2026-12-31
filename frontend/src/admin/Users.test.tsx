@@ -116,6 +116,7 @@ describe('admin Users actions', () => {
   afterEach(() => {
     act(() => root.unmount());
     container.remove();
+    vi.unstubAllGlobals();
   });
 
   const clickOption = async (label: string) => {
@@ -143,6 +144,78 @@ describe('admin Users actions', () => {
     await flush();
     return result;
   };
+
+  it('keeps destructive admin actions together at the end of the row menu', async () => {
+    await render({ active: true }, ['priya']);
+    const labels = Array.from(
+      container.querySelectorAll('[data-testid="user-menu"] button'),
+      (b) => b.textContent,
+    );
+    expect(labels.slice(-2)).toEqual(['Revoke admin', 'Deactivate']);
+    expect(container.querySelector('[data-status-level]')).toBeNull();
+  });
+  it('identifies an inactive user in the list', async () => {
+    await render({ active: false });
+    expect(
+      container.querySelector('[data-status-level="danger"]')?.textContent,
+    ).toBe('Inactive');
+  });
+  it('applies a draft on Enter or blur and ignores stale list responses', async () => {
+    await render();
+    const field = container.querySelector('input')!;
+    const type = (value: string) =>
+      act(() => {
+        Object.getOwnPropertyDescriptor(
+          HTMLInputElement.prototype,
+          'value',
+        )!.set!.call(field, value);
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+      });
+    expect(container.textContent).not.toContain('Clear');
+    let finish!: () => void;
+    getUsers.mockImplementationOnce(
+      () =>
+        new Promise((resolve) => {
+          finish = () =>
+            resolve(
+              respond({
+                success: true,
+                total: 1,
+                users: [{ user_id: 'old-result', active: true }],
+              }),
+            );
+        }),
+    );
+    type(' old ');
+    expect(getUsers).toHaveBeenCalledTimes(1);
+    await act(async () => {
+      field.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    expect(getUsers.mock.lastCall![0]).toMatchObject({
+      user_id: 'old',
+      page: 1,
+    });
+    expect(container.textContent).toContain('Clear');
+    type(' priya ');
+    await act(async () => {
+      field.dispatchEvent(new FocusEvent('focusout', { bubbles: true }));
+    });
+    expect(getUsers.mock.lastCall![0]).toMatchObject({
+      user_id: 'priya',
+      page: 1,
+    });
+    await act(async () => finish());
+    expect(container.textContent).not.toContain('old-result');
+    expect(container.textContent).toContain('priya');
+    const clear = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.textContent === 'Clear',
+    )!;
+    await act(async () => clear.click());
+    expect(field.value).toBe('');
+    expect(getUsers.mock.lastCall![0].user_id).toBeUndefined();
+  });
 
   it('a row shows the email over the full user id', async () => {
     await render({ email: 'priya@example.com' });
@@ -174,8 +247,62 @@ describe('admin Users actions', () => {
       dt.textContent,
       dt.nextElementSibling?.textContent,
     ]);
+    expect(
+      dialog.querySelector('[data-status-level="success"]')?.textContent,
+    ).toBe('Active');
+    expect(
+      dialog.querySelector('[data-slot="modal-footer"]')?.textContent,
+    ).toContain('Spend breakdown');
     expect(items).toContainEqual(['Email', 'priya@example.com']);
     expect(items).toContainEqual(['User ID', 'priya']);
+  });
+
+  it('scrolls recent auth events before dragging the phone sheet', async () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query.includes('max-width'),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }));
+    await render();
+    getUser.mockImplementation(() =>
+      respond({
+        success: true,
+        user: { user_id: 'priya', active: true },
+        recent_events: Array.from({ length: 20 }, (_, id) => ({
+          id,
+          event: 'login',
+        })),
+      }),
+    );
+    await clickOption('View details');
+    const sheet = document.querySelector('[data-mobile-sheet]')!;
+    const list = Array.from(sheet.querySelectorAll('p')).find(
+      (p) => p.textContent === 'Recent auth events',
+    )!.nextElementSibling!;
+    Object.defineProperties(list, {
+      scrollHeight: { value: 480 },
+      clientHeight: { value: 256 },
+    });
+    const touch = (type: string, y: number) => {
+      const event = new Event(type, { bubbles: true, cancelable: true });
+      Object.assign(event, {
+        touches: type === 'touchend' ? [] : [{ clientX: 0, clientY: y }],
+      });
+      act(() => {
+        list.firstElementChild!.dispatchEvent(event);
+      });
+      return event;
+    };
+
+    list.scrollTop = 100;
+    touch('touchstart', 100);
+    expect(touch('touchmove', 200).defaultPrevented).toBe(false);
+    touch('touchend', 200);
+
+    list.scrollTop = 0;
+    touch('touchstart', 100);
+    expect(touch('touchmove', 200).defaultPrevented).toBe(true);
+    touch('touchend', 200);
   });
 
   it('the detail dialog says when no email is on file', async () => {

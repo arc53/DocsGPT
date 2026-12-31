@@ -14,9 +14,11 @@ import {
   Play,
   PlugZap,
   Plus,
+  PowerOff,
   RefreshCw,
   RotateCcw,
   Save,
+  Search,
   SearchCheck,
   Settings2,
   Square,
@@ -104,6 +106,7 @@ const ACTIONS = {
   run: { icon: Play, look: 'secondary' },
   saveAsPrompt: { icon: BookmarkPlus, look: 'secondary' },
   saveDraft: { icon: Save, look: 'secondary' },
+  search: { icon: Search, look: 'secondary' },
   settings: { icon: Settings2, look: 'secondary' },
   // The composer's Stop: the one icon-only Main.
   stop: { icon: Square, look: 'main', iconOnly: true },
@@ -112,6 +115,8 @@ const ACTIONS = {
   test: { icon: PlugZap, look: 'secondary' },
   testRetrieval: { icon: SearchCheck, look: 'secondary' },
   transfer: { icon: ArrowRightLeft, look: 'secondary' },
+  turnOff: { icon: PowerOff, look: 'quiet', tint: 'destructive' },
+  undo: { icon: Undo2, look: 'quiet' },
   viewTrace: { icon: Activity, look: 'secondary' },
 } as const satisfies Record<string, ActionEntry>;
 

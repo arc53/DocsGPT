@@ -40,6 +40,49 @@ describe('TraceSheet', () => {
     container.remove();
   });
 
+  it('names the status and level of each round, including unknown outcomes', async () => {
+    const levels = {
+      ok: 'success',
+      error: 'danger',
+      paused: 'warning',
+      pending: 'progress',
+      denied: 'neutral',
+      skipped: 'neutral',
+      cancelled: 'neutral',
+      unknown: 'warning',
+    };
+    const traces = Object.keys(levels).map((status, id) => ({
+      id,
+      status,
+      source: 'chat',
+      started_at: '2026-01-01T00:00:00Z',
+    }));
+    getTraces.mockResolvedValueOnce({
+      ok: true,
+      json: async () => ({ traces }),
+    });
+    act(() =>
+      root.render(
+        <TraceSheet
+          traceRef={{ field: 'id', value: 't-1' }}
+          onClose={() => undefined}
+        />,
+      ),
+    );
+    await flush();
+    expect(
+      Array.from(
+        document.body.querySelectorAll('[data-status-level]'),
+        (tag) => [tag.textContent, tag.getAttribute('data-status-level')],
+      ),
+    ).toEqual(
+      Object.entries(levels).map(([key, level]) => [
+        'settings.logs.trace.status.' + key,
+        level,
+      ]),
+    );
+  });
+
   it('shows a destructive empty state whose Retry refetches the trace', async () => {
     getTraces
       .mockResolvedValueOnce({ ok: false })

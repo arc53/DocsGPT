@@ -169,14 +169,22 @@ describe('TeamItemAccess: who pays for outside access', () => {
       }),
     );
     const row = rowOf('apiKey')!;
-    expect(row.textContent).toContain('payer.access.pausedBecause(reason=');
+    expect(row.textContent).toContain('payer.access.paused');
     expect(row.textContent).toContain(
       'payer.common.pause.outOfAllowance(name=dana@meridian.example,date=',
     );
-    expect(row.querySelector('.text-warning')).not.toBeNull();
+    expect(row.querySelector('[data-status-level="warning"]')).not.toBeNull();
     // An Off row has nothing to pause.
     expect(rowOf('publicLink')?.textContent).not.toContain(
-      'payer.access.pausedBecause',
+      'payer.access.paused',
+    );
+  });
+
+  it('explains an owner lock without a payer warning', () => {
+    render(info({ paused_for: { reason: 'team_locked' } }));
+    expect(rowOf('apiKey')?.querySelector('[data-status-level]')).toBeNull();
+    expect(rowOf('apiKey')?.textContent).toContain(
+      'payer.common.pause.teamLocked',
     );
   });
 

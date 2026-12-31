@@ -1,4 +1,5 @@
-import { Link, Trash2, Users } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { Link, Users } from 'lucide-react';
 import { type ReactNode, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -73,7 +74,11 @@ export function useAgentMenu({
   onKeyRegenerated,
   onConfigChange,
   getSavedConfig,
-}: UseAgentMenuOptions): { menu: ReactNode; modals: ReactNode } {
+}: UseAgentMenuOptions): {
+  options: MenuOption[];
+  menu: ReactNode;
+  modals: ReactNode;
+} {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const token = useSelector(selectToken);
@@ -133,7 +138,7 @@ export function useAgentMenu({
       ? [
           {
             label: t('agents.form.buttons.delete'),
-            icon: Trash2,
+            icon: ACTIONS.delete.icon,
             variant: 'destructive' as const,
             onClick: () => setDeleteState('ACTIVE'),
           },
@@ -220,5 +225,5 @@ export function useAgentMenu({
       </>
     ) : null;
 
-  return { menu, modals };
+  return { menu, modals, options };
 }

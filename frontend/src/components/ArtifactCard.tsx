@@ -1,7 +1,7 @@
+import { ACTIONS } from '@/components/ui/actions';
 import {
   Brain,
   ChevronRight,
-  Download,
   Layers,
   File,
   FileText,
@@ -159,11 +159,10 @@ export function ArtifactCard({
       trailing={
         item.downloadable ? (
           <IconButton
+            place="row"
             label={t('conversation.artifacts.download', { title: item.title })}
-            icon={Download}
+            icon={ACTIONS.download.icon}
             variant="ghost-muted"
-            size="icon-sm"
-            shape="pill"
             loading={downloading}
             onClick={() => download(item)}
             className="relative z-10"

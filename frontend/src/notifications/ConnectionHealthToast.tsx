@@ -1,3 +1,4 @@
+import { IconButton } from '@/components/ui/icon-button';
 import { X } from 'lucide-react';
 import { useCallback, useEffect, useMemo } from 'react';
 import { useTranslation } from 'react-i18next';
@@ -128,21 +129,19 @@ export default function ConnectionHealthToast() {
             <ToastHeader variant="warning">
               <ToastTitle wrap>{title(payload)}</ToastTitle>
               <ToastActions>
-                <Button
-                  type="button"
+                <IconButton
+                  place="row"
                   variant="ghost-muted"
-                  size="icon-sm"
                   onClick={() => onDismiss(event.id as string)}
-                  aria-label={t('notifications.dismiss')}
-                >
-                  <X />
-                </Button>
+                  label={t('notifications.dismiss')}
+                  icon={X}
+                />
               </ToastActions>
             </ToastHeader>
             <ToastFooter>
               {/* Sign in again right here; custom MCP servers reconnect from the
                   connector's drawer. The toast stays until it works. */}
-              <Button asChild size="sm" shape="pill">
+              <Button place="row" asChild>
                 <Link
                   to={`/settings/connectors?connector=${encodeURIComponent(key)}${
                     connectionId

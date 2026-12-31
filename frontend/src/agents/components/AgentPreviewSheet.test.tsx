@@ -152,7 +152,7 @@ describe('AgentPreviewSheet', () => {
     ).toBe('Carrier onboarding FAQ');
   });
 
-  it('puts header actions beside the X in the fixed panel header', async () => {
+  it('keeps the header actions before Close in the fixed header', async () => {
     await render();
     const header = document.querySelector('[data-slot="panel-header"]')!;
     const action = header.querySelector('[data-testid="action"]')!;
@@ -160,8 +160,10 @@ describe('AgentPreviewSheet', () => {
       '[aria-label="sidePanel.close"]',
     )!;
     expect(close).not.toBeNull();
-    // Actions come before the X, in the same row.
-    expect(action.parentElement).toBe(close.parentElement);
+    // The controls can wrap below the title without changing tab order.
+    expect(action.compareDocumentPosition(close)).toBe(
+      Node.DOCUMENT_POSITION_FOLLOWING,
+    );
     expect(
       header.contains(document.querySelector('[data-slot="sheet-title"]')),
     ).toBe(true);
@@ -186,8 +188,7 @@ describe('AgentPreviewSheet', () => {
     expect(onOpenChange).toHaveBeenCalledWith(false);
   });
 
-  // DESIGN maps "running" to info, as schedule runs do (was primary text).
-  it('shows a running run as an info badge in the header', async () => {
+  it('keeps the running status and New chat together in the responsive header row', async () => {
     await act(async () => {
       root.render(
         <AgentPreviewSheet
@@ -195,13 +196,17 @@ describe('AgentPreviewSheet', () => {
           onOpenChange={() => undefined}
           title="Preview"
           running
+          actions={<button type="button">New chat</button>}
         >
           <div />
         </AgentPreviewSheet>,
       );
     });
-    const badge = document.querySelector<HTMLElement>('[data-slot="badge"]')!;
+    const row = document.querySelector('[data-slot="panel-metadata"]');
+    expect(row?.querySelector('button')?.textContent).toBe('New chat');
+    const badge = row!.querySelector<HTMLElement>('[data-slot="badge"]')!;
     expect(badge.dataset.variant).toBe('info');
+    expect(badge.dataset.statusLevel).toBe('progress');
     expect(badge.textContent).toBe('agents.schedules.status.running');
   });
 

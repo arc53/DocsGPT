@@ -44,6 +44,7 @@ describe('ProfileButton', () => {
       'button[aria-label="auth.account"]',
     )!;
     expect(trigger.getAttribute('aria-haspopup')).toBe('menu');
+    expect(trigger.dataset.size).toBe('icon-sm');
     act(() => {
       trigger.dispatchEvent(
         new PointerEvent('pointerdown', { bubbles: true, button: 0 }),

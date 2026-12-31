@@ -1,3 +1,5 @@
+import { StatusTag } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
 import copy from 'copy-to-clipboard';
 import {
   ChevronLeft,
@@ -5,9 +7,7 @@ import {
   Copy,
   FileX,
   Hand,
-  Pencil,
   ShieldCheck,
-  Trash2,
 } from 'lucide-react';
 import React, {
   useEffect,
@@ -122,6 +122,8 @@ interface ChunksProps {
    * (`onOpenChunkChange`) and close it (`controllerRef`).
    */
   embedded?: boolean;
+  /** The source header already has a primary action, such as Sync now. */
+  secondaryAdd?: boolean;
   /** Where the open chunk is; see {@link OpenChunkPosition}. */
   onOpenChunkChange?: (position: OpenChunkPosition) => void;
   /**
@@ -181,18 +183,20 @@ function InjectionBadge({ injection }: { injection?: ChunkInjection | null }) {
   if (!injection?.level) return null;
   if (injection.allowed)
     return (
-      <Badge variant="neutral">
-        {t('settings.sources.injection.markedSafe')}
-      </Badge>
+      <StatusTag
+        level="neutral"
+        label={t('settings.sources.injection.markedSafe')}
+      />
     );
   return (
-    <Badge variant="warning">
-      {t(
+    <StatusTag
+      level="warning"
+      label={t(
         injection.level === 'high'
           ? 'settings.sources.injection.high'
           : 'settings.sources.injection.suspected',
       )}
-    </Badge>
+    />
   );
 }
 
@@ -234,6 +238,7 @@ const Chunks: React.FC<ChunksProps> = ({
   headerAction,
   headerMenu,
   embedded = false,
+  secondaryAdd = false,
   onOpenChunkChange,
   onTotalChange,
   onChunksChanged,
@@ -878,12 +883,13 @@ const Chunks: React.FC<ChunksProps> = ({
       ) : null}
       {canEdit ? (
         <Button
+          place="chrome"
           type="button"
-          size="field"
-          shape="pill"
           className="sm:ml-auto"
+          variant={secondaryAdd ? 'outline' : 'default'}
           onClick={() => openSheet('add')}
         >
+          {secondaryAdd && <ACTIONS.add.icon aria-hidden />}
           {t('settings.sources.addChunk')}
         </Button>
       ) : null}
@@ -930,7 +936,7 @@ const Chunks: React.FC<ChunksProps> = ({
                 padding="lg"
                 interactive
                 asChild
-                className="h-50 w-full justify-between"
+                className="min-h-50 w-full justify-between"
               >
                 <button
                   type="button"
@@ -994,9 +1000,8 @@ const Chunks: React.FC<ChunksProps> = ({
       actions={
         <>
           <IconButton
+            place="row"
             variant="ghost-muted"
-            size="icon-sm"
-            shape="pill"
             label={t('settings.sources.previousChunk')}
             icon={ChevronLeft}
             side="bottom"
@@ -1004,9 +1009,8 @@ const Chunks: React.FC<ChunksProps> = ({
             onClick={() => goToChunk(openPosition - 1)}
           />
           <IconButton
+            place="row"
             variant="ghost-muted"
-            size="icon-sm"
-            shape="pill"
             label={t('settings.sources.nextChunk')}
             icon={ChevronRight}
             side="bottom"
@@ -1017,10 +1021,9 @@ const Chunks: React.FC<ChunksProps> = ({
           isFlagged(chunk.injection) &&
           !chunk.injection?.allowed ? (
             <Button
+              place="row"
               type="button"
               variant="outline"
-              size="sm"
-              shape="pill"
               loading={reviewing}
               data-testid="chunk-mark-safe"
               onClick={() => reviewInjection(chunk, 'allow')}
@@ -1031,13 +1034,12 @@ const Chunks: React.FC<ChunksProps> = ({
           ) : null}
           {canEdit ? (
             <Button
+              place="row"
               type="button"
               variant="outline"
-              size="sm"
-              shape="pill"
               onClick={() => openSheet('edit')}
             >
-              <Pencil />
+              <ACTIONS.edit.icon />
               {t('modals.chunk.edit')}
             </Button>
           ) : null}
@@ -1061,7 +1063,7 @@ const Chunks: React.FC<ChunksProps> = ({
               ...(canEdit
                 ? [
                     {
-                      icon: Trash2,
+                      icon: ACTIONS.delete.icon,
                       label: t('modals.chunk.delete'),
                       variant: 'destructive' as const,
                       onClick: () => confirmDeleteChunk(chunk),

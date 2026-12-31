@@ -1,21 +1,19 @@
-import React, { useState } from 'react';
+import { useId, useRef, useState, type FormEvent } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { FormField } from '../components/ui/form-field';
 import { Input } from '../components/ui/input';
 import { Modal, ModalActions } from '../components/ui/modal';
-import { ActiveState } from '../models/misc';
+import type { ActiveState } from '../models/misc';
 
 type AddActionModalProps = {
   modalState: ActiveState;
   setModalState: (state: ActiveState) => void;
-  handleSubmit: (actionName: string) => void;
+  /** Adds to the draft, returning false if the name is already in use. */
+  handleSubmit: (actionName: string) => boolean;
 };
 
-const isValidFunctionName = (name: string): boolean => {
-  const pattern = /^[a-zA-Z0-9_-]+$/;
-  return pattern.test(name);
-};
+const isValidFunctionName = (name: string) => /^[a-zA-Z0-9_-]+$/.test(name);
 
 export default function AddActionModal({
   modalState,
@@ -23,60 +21,65 @@ export default function AddActionModal({
   handleSubmit,
 }: AddActionModalProps) {
   const { t } = useTranslation();
-  const [actionName, setActionName] = React.useState('');
-  const [functionNameError, setFunctionNameError] = useState<boolean>(false);
+  const formId = useId();
+  const input = useRef<HTMLInputElement>(null);
+  const [actionName, setActionName] = useState('');
+  const [error, setError] = useState<'invalid' | 'duplicate' | null>(null);
+  const hint = t('modals.addAction.formatHelp');
 
-  const handleAddAction = () => {
-    if (!isValidFunctionName(actionName)) {
-      setFunctionNameError(true);
-      return;
-    }
-    setFunctionNameError(false);
-    handleSubmit(actionName);
-    setActionName('');
+  const close = () => {
     setModalState('INACTIVE');
+    setError(null);
+    setActionName('');
   };
 
-  const handleCancel = () => {
-    setFunctionNameError(false);
-    setModalState('INACTIVE');
-    setActionName('');
+  const submit = (event: FormEvent<HTMLFormElement>) => {
+    event.preventDefault();
+    if (!isValidFunctionName(actionName)) setError('invalid');
+    else if (!handleSubmit(actionName)) setError('duplicate');
+    else return close();
+    input.current?.focus();
   };
 
   return (
     <Modal
       open={modalState === 'ACTIVE'}
-      onOpenChange={(open) => {
-        if (!open) handleCancel();
-      }}
-      title={t('modals.addAction.title')}
+      onOpenChange={(open) => !open && close()}
+      title={t('settings.tools.addAction')}
       footer={
         <ModalActions
-          cancelLabel={t('modals.configTool.closeButton')}
-          onCancel={handleCancel}
+          cancelLabel={t('actions.cancel')}
+          onCancel={close}
           submitLabel={t('modals.addAction.addButton')}
-          onSubmit={handleAddAction}
+          submitProps={{ type: 'submit', form: formId }}
         />
       }
     >
-      <FormField
-        label={t('modals.addAction.actionNamePlaceholder')}
-        required
-        hint={functionNameError ? undefined : t('modals.addAction.formatHelp')}
-        error={
-          functionNameError ? t('modals.addAction.invalidFormat') : undefined
-        }
-      >
-        <Input
-          type="text"
-          value={actionName}
-          onChange={(e) => {
-            const value = e.target.value;
-            setActionName(value);
-            setFunctionNameError(!isValidFunctionName(value));
-          }}
-        />
-      </FormField>
+      <form id={formId} onSubmit={submit}>
+        <FormField
+          label={t('modals.addAction.actionNamePlaceholder')}
+          required
+          hint={error ? undefined : hint}
+          error={
+            error === 'duplicate'
+              ? t('settings.tools.actionAlreadyExists')
+              : error === 'invalid'
+                ? hint
+                : undefined
+          }
+        >
+          <Input
+            ref={input}
+            type="text"
+            value={actionName}
+            onChange={(event) => {
+              const value = event.target.value;
+              setActionName(value);
+              setError(isValidFunctionName(value) ? null : 'invalid');
+            }}
+          />
+        </FormField>
+      </form>
     </Modal>
   );
 }

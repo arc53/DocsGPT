@@ -1,4 +1,15 @@
-import { ChevronDown, ChevronRight, Download } from 'lucide-react';
+import {
+  Select,
+  SelectTrigger,
+  SelectValue,
+  SelectContent,
+  SelectItem,
+} from '@/components/ui/select';
+import { InlineMessage } from '@/components/ui/inline-message';
+import { ActionMenu } from '@/components/ui/dropdown-menu';
+import { StatusTag } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
+import { ChevronDown, ChevronRight } from 'lucide-react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useSelector } from 'react-redux';
 import { useSearchParams } from 'react-router-dom';
@@ -26,7 +37,6 @@ import {
   TableRow,
 } from '../components/ui/table';
 import { Pagination } from '../components/ui/pagination';
-import { ToggleGroup, ToggleGroupItem } from '../components/ui/toggle-group';
 import { EmptyState } from '../components/ui/empty-state';
 import { selectToken } from '../preferences/preferenceSlice';
 import { downloadBlob } from '../utils/browserUtils';
@@ -160,6 +170,7 @@ export default function Activity() {
   const [loading, setLoading] = useState(true);
   const [failed, setFailed] = useState(false);
   const [expanded, setExpanded] = useState<string | null>(null);
+  const [exportError, setExportError] = useState(false);
   const [exporting, setExporting] = useState(false);
   const [catalogue, setCatalogue] = useState<Catalogue | null>(null);
 
@@ -240,10 +251,13 @@ export default function Activity() {
 
   const exportAs = async (format: 'csv' | 'ndjson') => {
     setExporting(true);
+    setExportError(false);
     try {
       const res = await adminService.exportActivity(filters, format, token);
-      if (!res.ok) return;
+      if (!res.ok) throw new Error();
       downloadBlob(await res.blob(), `docsgpt-activity.${format}`);
+    } catch {
+      setExportError(true);
     } finally {
       setExporting(false);
     }
@@ -267,14 +281,20 @@ export default function Activity() {
   );
 
   const hasFilters =
-    categories.length > 0 || events.length > 0 || search !== '';
+    categories.length > 0 ||
+    events.length > 0 ||
+    rangeDays !== 30 ||
+    search !== '';
 
-  const applySearch = () => withPageReset(setSearch)(searchDraft.trim());
+  const applySearch = () => {
+    if (searchDraft.trim() !== search)
+      withPageReset(setSearch)(searchDraft.trim());
+  };
 
   return (
     <div>
       <div className="mb-4 flex flex-wrap items-center gap-2">
-        <div className="w-full max-w-xs">
+        <div className="min-w-0 grow basis-full sm:basis-52">
           <SearchInput
             label="Search user, IP or detail"
             value={searchDraft}
@@ -289,7 +309,7 @@ export default function Activity() {
           onChange={withPageReset(setCategories)}
           placeholder="All categories"
           shape="pill"
-          className="w-48"
+          className="w-48 max-w-full grow basis-32 sm:grow-0 sm:basis-48"
         />
         <MultiSelect
           options={eventOptions}
@@ -298,61 +318,62 @@ export default function Activity() {
           placeholder="All events"
           searchPlaceholder="Find an event"
           shape="pill"
-          className="w-56"
+          className="w-48 max-w-full grow basis-32 sm:grow-0 sm:basis-48"
         />
-        <ToggleGroup
-          type="single"
-          size="sm"
+        <Select
           value={String(rangeDays)}
-          onValueChange={(value) =>
-            value && withPageReset(setRangeDays)(Number(value))
-          }
-          aria-label="Range"
+          onValueChange={(value) => withPageReset(setRangeDays)(Number(value))}
         >
-          {RANGES.map((range) => (
-            <ToggleGroupItem key={range.label} value={String(range.days)}>
-              {range.label}
-            </ToggleGroupItem>
-          ))}
-        </ToggleGroup>
-        {hasFilters ? (
+          <SelectTrigger size="field" shape="pill" aria-label="Range">
+            <SelectValue />
+          </SelectTrigger>
+          <SelectContent fit>
+            {RANGES.map((range) => (
+              <SelectItem key={range.days} value={String(range.days)}>
+                {range.label}
+              </SelectItem>
+            ))}
+          </SelectContent>
+        </Select>
+        {hasFilters && (
           <Button
-            variant="ghost"
-            size="sm"
+            place="chrome"
+            variant="ghost-muted"
             onClick={() => {
               setPage(1);
               setCategories([]);
               setEvents([]);
+              setRangeDays(30);
               setSearchDraft('');
               setSearch('');
             }}
           >
+            <ACTIONS.remove.icon />
             Clear
           </Button>
-        ) : null}
-        <div className="ml-auto flex items-center gap-2">
-          <Button
-            variant="outline"
-            size="field"
-            shape="pill"
-            disabled={exporting}
-            onClick={() => exportAs('csv')}
-          >
-            <Download />
-            CSV
-          </Button>
-          <Button
-            variant="outline"
-            size="field"
-            shape="pill"
-            disabled={exporting}
-            onClick={() => exportAs('ndjson')}
-          >
-            <Download />
-            NDJSON
-          </Button>
+        )}
+        <div className="ml-auto">
+          <ActionMenu
+            trigger={
+              <Button place="chrome" variant="outline" loading={exporting}>
+                <ACTIONS.export.icon />
+                Export
+                <ChevronDown />
+              </Button>
+            }
+            options={(['csv', 'ndjson'] as const).map((format) => ({
+              label: format.toUpperCase(),
+              icon: ACTIONS.download.icon,
+              onClick: () => void exportAs(format),
+            }))}
+          />
         </div>
       </div>
+      {exportError && (
+        <InlineMessage level="danger">
+          Could not export activity. Try again.
+        </InlineMessage>
+      )}
 
       {loading ? (
         <LoadingState fill="block" />
@@ -389,8 +410,8 @@ export default function Activity() {
                     <TableRow key={key}>
                       <TableCell>
                         <IconButton
+                          place="row"
                           variant="ghost-muted"
-                          size="icon-xs"
                           aria-expanded={isOpen}
                           label={
                             isOpen
@@ -406,7 +427,12 @@ export default function Activity() {
                           <Badge variant={eventTone(row.event)}>
                             {eventLabel(row.event, row.detail)}
                           </Badge>
-                          {row.outcome ? (
+                          {row.outcome === 'not_evaluated' ? (
+                            <StatusTag
+                              level="danger"
+                              label={outcomeLabel(row.outcome)}
+                            />
+                          ) : row.outcome ? (
                             <Badge variant={outcomeTone(row.outcome)}>
                               {outcomeLabel(row.outcome)}
                             </Badge>

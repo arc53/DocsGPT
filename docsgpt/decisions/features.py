@@ -66,13 +66,24 @@ def shape_of(spec: FeatureSpec, settings: Any = None, runtime: Optional[str] = N
     return spec.shape_for(settings, runtime)
 
 
-def budget(spec: FeatureSpec, settings: Any = None) -> float:
-    """The feature's latency budget in seconds: its budget setting, else its fixed ``budget_s``.
+def budget(spec: FeatureSpec, settings: Any = None, runtime: Optional[str] = None) -> float:
+    """The feature's latency budget in seconds: from ``budget_for`` where it depends on the runtime, else its budget
+    setting, else its fixed ``budget_s``.
 
     Args:
         spec: The feature.
         settings: The settings to read; the process's when omitted.
+        runtime: Where the model runs (``ModelInfo.runtime``); this process's model when ``settings`` is omitted
+            too, else unknown.
     """
+    if spec.budget_for is not None:
+        if settings is None:
+            from docsgpt import decisions
+            from docsgpt.core.settings import settings
+
+            info = decisions.model_info()
+            runtime = info.runtime if info else None
+        return float(spec.budget_for(settings, runtime))
     if spec.budget_setting is None:
         return float(spec.budget_s)
     if settings is None:
@@ -182,16 +193,18 @@ INJECTION_ATTACHMENT = "injection_attachment"
 INJECTION_TOOL_DESCRIPTION = "injection_tool_description"
 INJECTION_ATTACHMENT_PARSE = "injection_attachment_parse"
 INJECTION_LAZY = "injection_lazy"
+#: A workflow's AI decision node; the node itself is the opt-in, so it has no mode setting.
+WORKFLOW_DECISION = "workflow_decision"
 
 
 #: Conversation analytics (``docsgpt.analytics.tasks``): the background sweep's turn calls. It has a switch, not a
 #: mode: ``DECISION_ANALYTICS_ENABLED`` is ``on``, so the model warms at start for the worker to call. It is predicted
-#: on a full state with the eight analytics questions in the background lane, against the background deadline.
+#: on a full state with the eight analytics questions in the background lane, against the sweep's call deadline.
 ANALYTICS_TURN = register(
     FeatureSpec(
         name="analytics_turn",
         mode_setting="DECISION_ANALYTICS_ENABLED",
-        budget_setting="DECISION_BACKGROUND_TIMEOUT",
+        budget_setting="DECISION_ANALYTICS_TIMEOUT",
         shape=ANALYTICS,
     )
 )
@@ -207,15 +220,30 @@ def _rerank_shape(settings: Any, runtime: Optional[str]) -> Shape:
     return Shape(state_tokens=tokens, question_tokens=RELEVANCE.question_tokens, states=DEFAULT_CANDIDATE_K)
 
 
+def relevance_timeout_setting(runtime: Optional[str]) -> str:
+    """The setting holding a relevance call's deadline: ``DECISION_RELEVANCE_CPU_TIMEOUT`` where the model runs on a
+    CPU, else ``DECISION_RELEVANCE_TIMEOUT``."""
+    from docsgpt.decisions.states import cpu_runtime
+
+    return "DECISION_RELEVANCE_CPU_TIMEOUT" if cpu_runtime(runtime) else "DECISION_RELEVANCE_TIMEOUT"
+
+
+def relevance_timeout(settings: Any, runtime: Optional[str]) -> float:
+    """The deadline of one relevance call (``relevance_timeout_setting``). A GPU scores the default candidates well
+    inside 2 s; 4 vCPU need tens of seconds for the same call, which a 2 s deadline would always cut off."""
+    return float(getattr(settings, relevance_timeout_setting(runtime)))
+
+
 #: Relevance in retrieval (``docsgpt.retriever.stages.relevance``) for the sources whose ``reranker`` is set. It has
 #: a switch, not a mode: ``DECISION_RELEVANCE_ENABLED`` is ``on``, so the model warms at start. Its budget is the
-#: call's deadline, which the admin Defaults panel compares the prediction against.
+#: call's deadline (``relevance_timeout``), which the admin Defaults panel compares the prediction against.
 RAG_RERANK = register(
     FeatureSpec(
         name="rag_rerank",
         mode_setting="DECISION_RELEVANCE_ENABLED",
-        budget_setting="DECISION_RELEVANCE_TIMEOUT",
+        budget_setting=None,
         shape=Shape(state_tokens=RELEVANCE.state_tokens, question_tokens=RELEVANCE.question_tokens, states=20),
         shape_for=_rerank_shape,
+        budget_for=relevance_timeout,
     )
 )

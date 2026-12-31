@@ -39,7 +39,9 @@ export default function PageToolbar({
         className={
           stack
             ? 'mb-6 flex flex-col items-start gap-3 @2xl:flex-row @2xl:items-center @2xl:justify-between'
-            : 'mb-6 flex min-h-9.5 items-center justify-between gap-3'
+            : search
+              ? 'relative mb-6 flex min-h-9.5 flex-wrap items-center justify-between gap-3 @max-xs:gap-2'
+              : 'mb-6 flex min-h-9.5 flex-wrap items-center justify-between gap-3'
         }
       >
         {introInRow ? (
@@ -47,12 +49,33 @@ export default function PageToolbar({
             {intro}
           </p>
         ) : search ? (
-          <div className="w-full max-w-md">{search}</div>
+          <div
+            className={
+              stack
+                ? 'w-full max-w-md min-w-0'
+                : '@container/search max-w-md min-w-9.5 grow basis-9.5'
+            }
+          >
+            {stack ? (
+              search
+            ) : (
+              // With a long Add label, keep the search icon in the row.
+              // Focusing that same input opens it over the row until blur.
+              <div className="@max-[6rem]/search:focus-within:bg-background @max-[6rem]/search:focus-within:absolute @max-[6rem]/search:focus-within:inset-x-0 @max-[6rem]/search:focus-within:top-0 @max-[6rem]/search:focus-within:z-10">
+                {search}
+              </div>
+            )}
+          </div>
         ) : null}
-        {/* Spans the stacked row on a narrow page, so a caller can stretch
-            its main button; hugs its buttons once the row fits. */}
+        {/* A lone action stays right-aligned at its natural width. */}
         {action ? (
-          <div className={stack ? 'w-full shrink-0 @2xl:w-auto' : 'shrink-0'}>
+          <div
+            className={
+              stack
+                ? 'ml-auto flex max-w-full shrink-0 justify-end'
+                : 'ml-auto shrink-0'
+            }
+          >
             {action}
           </div>
         ) : null}

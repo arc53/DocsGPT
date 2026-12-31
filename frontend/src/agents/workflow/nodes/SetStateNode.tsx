@@ -58,7 +58,7 @@ const SetStateNode = ({ data, selected }: NodeProps<SetStateNodeData>) => {
             </div>
             {data.value && (
               <div
-                className="text-info truncate text-xs"
+                className="text-muted-foreground truncate text-xs"
                 title={t('agents.workflow.nodes.valueTitle', {
                   ...NO_ESCAPE,
                   value: data.value,

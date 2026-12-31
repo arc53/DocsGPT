@@ -1,6 +1,6 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import { useTranslation } from 'react-i18next';
 
-import { Badge } from '../components/ui/badge';
 import type { ActionInjection } from './types';
 
 /** The score from which a tool description is flagged, as the server flags it. */
@@ -20,8 +20,9 @@ export function injectionFlagged(action: {
 export function InjectionFlagBadge() {
   const { t } = useTranslation();
   return (
-    <Badge variant="warning" className="shrink-0">
-      {t('settings.connectors.injection.flagged')}
-    </Badge>
+    <StatusTag
+      level="warning"
+      label={t('settings.connectors.injection.flagged')}
+    />
   );
 }

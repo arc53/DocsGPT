@@ -129,7 +129,7 @@ vi.mock('../../api/services/teamsService', async (importOriginal) => ({
 }));
 
 import Teams from '../../settings/Teams';
-import { TEAM_TABS, teamPath, visibleTeamTabs } from './teamTabs';
+import { ownsTeam, TEAM_TABS, teamPath, visibleTeamTabs } from './teamTabs';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -170,6 +170,17 @@ describe('the team tabs config', () => {
       'members',
       'shared',
     ]);
+  });
+
+  it('checks live demotion, explicit ownership and the legacy owner id', () => {
+    const old = { id: 't1', name: 'Support', slug: 'support', owner_id: 'me' };
+    expect(ownsTeam(old, 'admin', 'me')).toBe(true);
+    expect(ownsTeam({ ...old, is_owner: false }, 'admin', 'me')).toBe(false);
+    expect(
+      ownsTeam({ ...old, role: 'owner', is_owner: true }, 'admin', 'me'),
+    ).toBe(false);
+    expect(ownsTeam(old, 'editor', 'me')).toBe(false);
+    expect(ownsTeam(old, 'admin', 'someone')).toBe(false);
   });
 
   it('puts the tab in the path, and Members at the team root', () => {
@@ -232,7 +243,7 @@ describe('TeamDetail', () => {
   const tabLinks = () =>
     Array.from(
       body().querySelectorAll<HTMLElement>(
-        'nav[aria-label="settings.teams.tabs.label"] [data-slot="nav-tab"]',
+        '[data-slot="action-bar-lead"] nav[aria-label="settings.teams.tabs.label"] [data-slot="nav-tab"]',
       ),
     );
   const where = () =>
@@ -240,6 +251,7 @@ describe('TeamDetail', () => {
 
   it('opens on Members, with a tab per page the role may open', async () => {
     await render('/teams/t1');
+    expect(body().querySelector('[aria-haspopup="menu"]')).not.toBeNull();
     expect(tabLinks().map((tab) => tab.textContent)).toEqual([
       'settings.teams.tabs.members',
       'settings.teams.tabs.shared',

@@ -1,3 +1,5 @@
+import { SplitButton } from '@/components/ui/split-button';
+import { StatusTag } from '@/components/ui/status-mark';
 import { ChevronDown, RotateCw } from 'lucide-react';
 import {
   type CSSProperties,
@@ -17,7 +19,6 @@ import {
   readMcpAppResult,
   readMcpAppView,
 } from '../api/services/mcpAppsService';
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { CodeBlock } from '../components/ui/code-block';
 import { EmptyState } from '../components/ui/empty-state';
@@ -113,9 +114,11 @@ function sandboxSrc(resource: McpAppResource): string {
 export default function McpAppView({
   toolCall,
   fallback,
+  isLive,
   messageId,
 }: {
   toolCall: ToolCallsType;
+  isLive?: boolean;
   fallback: ReactNode;
   /** The message the call belongs to, to read a saved call's result back. */
   messageId?: string;
@@ -355,7 +358,7 @@ export default function McpAppView({
     >
       <div className="animate-in fade-in my-2 mr-5 ml-6 min-w-0 duration-200 motion-reduce:animate-none">
         <ToolCallCard
-          icon={<StepIcon call={toolCall} />}
+          icon={<StepIcon call={toolCall} pulse={isLive} />}
           title={label}
           meta={
             approval ? (
@@ -369,50 +372,43 @@ export default function McpAppView({
           }
           state={
             approval ? (
-              <Badge variant="info">
-                {t('conversation.toolApproval.state.approval')}
-              </Badge>
-            ) : (
-              <Badge
-                variant={
-                  phase === 'failed'
-                    ? 'destructive'
-                    : phase === 'ready'
-                      ? 'success'
-                      : 'neutral'
-                }
-              >
-                {t(`conversation.mcpApp.state.${phase}`)}
-              </Badge>
+              <StatusTag
+                level="warning"
+                label={t('conversation.toolApproval.state.approval')}
+              />
+            ) : phase === 'ready' ? null : (
+              <StatusTag
+                level={phase === 'failed' ? 'danger' : 'progress'}
+                label={t(`conversation.mcpApp.state.${phase}`)}
+              />
             )
           }
           actions={
             approval ? (
               <>
-                <Button size="xs" shape="pill" onClick={() => decide(true)}>
-                  {t('conversation.mcpApp.allow')}
-                </Button>
+                <SplitButton
+                  place="row"
+                  label={t('conversation.mcpApp.allow')}
+                  menuLabel={t('conversation.mcpApp.allowForView')}
+                  onClick={() => decide(true)}
+                  options={[
+                    {
+                      label: t('conversation.mcpApp.allowForView'),
+                      onClick: () => decide(true, true),
+                    },
+                  ]}
+                />
                 <Button
-                  size="xs"
-                  shape="pill"
-                  variant="outline"
-                  onClick={() => decide(true, true)}
-                >
-                  {t('conversation.mcpApp.allowForView')}
-                </Button>
-                <Button
-                  size="xs"
-                  shape="pill"
-                  variant="outline"
+                  place="row"
+                  variant="ghost"
                   onClick={() => decide(false)}
                 >
                   {t('conversation.mcpApp.deny')}
                 </Button>
                 <IconButton
+                  place="row"
                   label={t('conversation.toolApproval.details')}
                   variant="ghost-muted"
-                  size="icon-xs"
-                  shape="pill"
                   onClick={() => setArgsOpen(!argsOpen)}
                   aria-expanded={argsOpen}
                 >
@@ -427,9 +423,8 @@ export default function McpAppView({
               </>
             ) : (
               <IconButton
+                place="row"
                 variant="ghost-muted"
-                size="icon-xs"
-                shape="pill"
                 icon={RotateCw}
                 label={t('conversation.mcpApp.reload')}
                 onClick={reload}

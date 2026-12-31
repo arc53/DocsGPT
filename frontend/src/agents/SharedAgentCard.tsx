@@ -1,5 +1,5 @@
+import { ACTIONS } from '@/components/ui/actions';
 import { useTranslation } from 'react-i18next';
-import { Pencil } from 'lucide-react';
 
 import ToolIcon from '../components/ToolIcon';
 import { Avatar } from '../components/ui/avatar';
@@ -56,23 +56,21 @@ export default function SharedAgentCard({
           <>
             {/* A phone has no room for a long localised label beside the name. */}
             <IconButton
+              place="row"
               label={t('agents.edit')}
-              icon={Pencil}
+              icon={ACTIONS.edit.icon}
               variant="outline"
-              size="icon-sm"
-              shape="pill"
               onClick={onEdit}
               className="shrink-0 sm:hidden"
             />
             <Button
+              place="row"
               type="button"
               variant="outline"
-              size="sm"
-              shape="pill"
               onClick={onEdit}
               className="hidden shrink-0 sm:inline-flex"
             >
-              <Pencil />
+              <ACTIONS.edit.icon />
               {t('agents.edit')}
             </Button>
           </>

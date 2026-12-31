@@ -212,12 +212,25 @@ class ElasticsearchStore(BaseVectorStore):
             return []
 
     def delete_index(self):
-        self._es_connection.delete_by_query(index=self.index_name, query={"match": {
-                                      "metadata.source_id.keyword": self.source_id}},)
+        """Delete every chunk of this source; a search or scan right after no longer finds them."""
+        self._es_connection.delete_by_query(
+            index=self.index_name,
+            query={"match": {"metadata.source_id.keyword": self.source_id}},
+            refresh=True,
+        )
 
     def _source_filter(self) -> Dict[str, Any]:
         """Term query matching this source's chunks."""
         return {"term": {"metadata.source_id.keyword": self.source_id}}
+
+    def count_chunks(self) -> int:
+        """Count this source's chunks in the refreshed index."""
+        if not self._es_connection.indices.exists(index=self.index_name):
+            return 0
+        result = self._es_connection.count(index=self.index_name, query=self._source_filter())
+        if result.get("_shards", {}).get("failed"):
+            raise RuntimeError("Could not count chunks on all Elasticsearch shards")
+        return int(result["count"])
 
     def _scan_chunks(self) -> List[Dict[str, Any]]:
         """Every chunk of this source, through a scroll; a client error raises.

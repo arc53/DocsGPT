@@ -78,6 +78,7 @@ describe('ActionToast', () => {
     const btn = container.querySelector(
       'button[aria-label="notifications.dismiss"]',
     ) as HTMLButtonElement;
+    expect(btn.dataset.size).toBe('icon-sm');
     await act(async () => btn.click());
     expect(container.querySelector('[data-slot="toast"]')).toBeNull();
   });

@@ -48,7 +48,7 @@ export default function GraphRelationshipEvidence({
         <Button
           type="button"
           variant="link"
-          size="sm"
+          size="inline"
           className="-ml-3 w-fit justify-start"
           aria-expanded={all}
           onClick={() => setAll((open) => !open)}

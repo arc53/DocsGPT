@@ -1,4 +1,4 @@
-import { ArrowRightLeft } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
 import { type ReactNode, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
@@ -64,7 +64,7 @@ export default function useMoveToWorkspace(
     const direction = moveDirection(item, workspaces, currentId);
     if (!direction) return null;
     return {
-      icon: ArrowRightLeft,
+      icon: ACTIONS.transfer.icon,
       label: t(
         direction === 'in'
           ? 'workspace.menu.moveToTeam'

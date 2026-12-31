@@ -1,6 +1,6 @@
 import { Copy, Pencil } from 'lucide-react';
-import { Badge } from '@/components/ui/badge';
 import { IconButton } from '@/components/ui/icon-button';
+import { StatusTag } from '@/components/ui/status-mark';
 import {
   Table,
   TableBody,
@@ -12,11 +12,22 @@ import {
 } from '@/components/ui/table';
 import { Example, Section } from '../shared';
 
+// The last run's state, as Activity › History words it.
 const TABLE_ROWS = [
-  { name: 'Contracts & Policy Assistant', status: 'success', runs: 128 },
-  { name: 'Customer Renewal Desk', status: 'info', runs: 42 },
-  { name: 'Vendor Due Diligence', status: 'warning', runs: 9 },
-  { name: 'Legacy importer', status: 'destructive', runs: 0 },
+  {
+    name: 'Contracts & Policy Assistant',
+    level: 'success',
+    word: 'Success',
+    runs: 128,
+  },
+  {
+    name: 'Customer Renewal Desk',
+    level: 'progress',
+    word: 'Running',
+    runs: 42,
+  },
+  { name: 'Vendor Due Diligence', level: 'neutral', word: 'Skipped', runs: 9 },
+  { name: 'Legacy importer', level: 'danger', word: 'Timed out', runs: 0 },
 ] as const;
 
 export default function TableSection() {
@@ -27,8 +38,8 @@ export default function TableSection() {
       intro="Cells accept alignment and typography classes plus text-muted-foreground; everything else is layout."
     >
       <Example
-        title="Table with status badges"
-        code='<TableCell align="right" className="tabular-nums">'
+        title="Table with a status column"
+        code='<TableCell><StatusTag level label /></TableCell> · <TableCell align="right" className="tabular-nums">'
       >
         <TableContainer>
           <Table>
@@ -45,7 +56,7 @@ export default function TableSection() {
                 <TableRow key={row.name}>
                   <TableCell className="font-medium">{row.name}</TableCell>
                   <TableCell>
-                    <Badge variant={row.status}>{row.status}</Badge>
+                    <StatusTag level={row.level} label={row.word} />
                   </TableCell>
                   <TableCell align="right" className="tabular-nums">
                     {row.runs}

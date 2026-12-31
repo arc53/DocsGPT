@@ -1,10 +1,8 @@
+import { StatusTag } from '@/components/ui/status-mark';
 import { Monitor } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
-import { Link } from 'react-router-dom';
 
-import { Badge } from '@/components/ui/badge';
-import { Button } from '@/components/ui/button';
 import { EmptyState } from '@/components/ui/empty-state';
 import { LoadingState } from '@/components/ui/loading-state';
 
@@ -97,13 +95,10 @@ export default function MobileBlocker({
     );
   }
 
-  // Overview is this page, so it gets no link.
   const tabs = getVisibleGroups(
     buildAgentSection(agent.id, agent.name, true, agent),
     { features: { analytics: analyticsEnabled === true } },
-  )
-    .flatMap((group) => group.items)
-    .filter((item) => item.key !== 'overview');
+  ).flatMap((group) => group.items);
 
   return (
     <div className="h-full lg:hidden">
@@ -112,39 +107,30 @@ export default function MobileBlocker({
           name={agent.name}
           status={
             agent.status !== 'draft' ? (
-              <Badge variant="success">
-                {t('agents.form.status.published')}
-              </Badge>
+              <StatusTag
+                level="success"
+                label={t('agents.form.status.published')}
+              />
             ) : (
-              <Badge variant="neutral">{t('agents.card.draft')}</Badge>
+              <StatusTag level="neutral" label={t('agents.card.draft')} />
             )
           }
           meta={<LastUsedMeta lastUsedAt={agent.last_used_at} />}
-          actions={
-            tabs.length > 0 ? (
-              // Four links don't fit one phone row: they wrap, two by two,
-              // and share a tablet's row.
-              <div className="flex flex-wrap gap-2">
-                {tabs.map(({ key, path, icon: Icon, labelKey }) => (
-                  // flex-1 shares the row, as Preview and Save do.
-                  <Button
-                    key={key}
-                    asChild
-                    variant="outline"
-                    size="field"
-                    shape="pill"
-                    className="flex-1"
-                  >
-                    <Link to={path}>
-                      <Icon />
-                      {t(labelKey)}
-                    </Link>
-                  </Button>
-                ))}
-              </div>
-            ) : undefined
-          }
-          menu={agentMenu.menu}
+          bar={{
+            items: [],
+            menu: agentMenu.options,
+            menuLabel: t('agents.form.buttons.moreActions'),
+            views: {
+              label: t('agents.pageHeader.subnavAriaLabel'),
+              value: 'overview',
+              options: tabs.map((tab) => ({
+                value: tab.key,
+                label: t(tab.labelKey),
+                icon: tab.icon,
+                to: tab.path,
+              })),
+            },
+          }}
         />
         {agentMenu.modals}
         {blocker('p')}

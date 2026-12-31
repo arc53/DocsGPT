@@ -28,6 +28,15 @@
   padding-bottom: env(safe-area-inset-bottom);
 }
 
+/* The drawer fills the screen. Keep the controls clear of the cutout and
+   home indicator in both orientations. */
+@media (width < 64rem) {
+  [data-slot='sheet-content'][data-side='right'] {
+    padding: env(safe-area-inset-top) env(safe-area-inset-right)
+      env(safe-area-inset-bottom) env(safe-area-inset-left);
+  }
+}
+
 /* The bottom-sheet cap. vh is the viewport with the toolbars hidden on iOS
    Safari, so a 90vh sheet slides under the URL bar and covers its scrim.
    dvh follows the visible area; less the top inset (the notch in an installed
@@ -36,6 +45,73 @@
 @utility max-h-sheet {
   max-height: 90svh;
   max-height: calc(100dvh - env(safe-area-inset-top) - 3rem);
+}
+
+/* The surface reaches both edges. Only the content is inset, including on
+   short landscape screens where the camera cutout can be on either side. */
+.bottom-sheet {
+  --sheet-inset: 0px;
+  padding-left: max(var(--sheet-inset), env(safe-area-inset-left));
+  padding-right: max(var(--sheet-inset), env(safe-area-inset-right));
+
+  &[data-mobile-sheet] {
+    --sheet-inset: 1rem;
+  }
+
+  @media (width >= 40rem) {
+    --sheet-inset: 0.75rem;
+  }
+
+  @media (orientation: landscape) and (height < 40rem) {
+    &,
+    &[data-mobile-sheet] {
+      --sheet-inset: 2.25rem;
+    }
+  }
+}
+
+/* Distinct animation names let Radix keep the portal through its exit.
+   The exit starts at the current drag offset, even partway offscreen. */
+@keyframes sheet-enter {
+  from {
+    transform: translateY(100%);
+  }
+}
+@keyframes sheet-exit {
+  to {
+    transform: translateY(100%);
+  }
+}
+
+.bottom-sheet,
+.bottom-sheet-overlay {
+  --sheet-duration: 360ms;
+  --sheet-easing: cubic-bezier(0.32, 0.72, 0, 1);
+}
+.bottom-sheet-overlay {
+  animation-duration: var(--sheet-duration);
+  animation-timing-function: var(--sheet-easing);
+}
+.bottom-sheet[data-state='open'] {
+  transition-property: height, max-height, bottom, transform;
+  transition-duration: var(--sheet-duration);
+  transition-timing-function: var(--sheet-easing);
+
+  &:not([data-sheet-interacted]) {
+    animation: sheet-enter var(--sheet-duration) var(--sheet-easing);
+  }
+  &[data-sheet-dragging] {
+    transition: none;
+  }
+}
+.bottom-sheet[data-state='closed'] {
+  animation: sheet-exit var(--sheet-duration) var(--sheet-easing);
+}
+@media (prefers-reduced-motion: reduce) {
+  .bottom-sheet,
+  .bottom-sheet-overlay {
+    --sheet-duration: 0ms;
+  }
 }
 
 @utility no-scrollbar {
@@ -143,6 +219,14 @@
   @media (prefers-reduced-motion: reduce) {
     animation: none;
   }
+}
+
+/* Mermaid leaves its tooltip at the end of the page, empty but with a border:
+   in the flow of the page it brings a second scroll bar, on every page. */
+.mermaidTooltip {
+  position: fixed !important;
+  top: 0;
+  left: 0;
 }
 
 @layer base {
@@ -363,6 +447,11 @@
   --color-chart-3: var(--chart-3);
   --color-chart-4: var(--chart-4);
   --color-chart-5: var(--chart-5);
+  --color-chart-6: var(--chart-6);
+  --color-chart-7: var(--chart-7);
+  --color-chart-8: var(--chart-8);
+  --color-chart-other: var(--chart-other);
+  --color-chart-quiet: var(--chart-quiet);
   --color-sidebar: var(--sidebar);
   --color-sidebar-accent: var(--sidebar-accent);
   --color-answer-surface: var(--answer-surface);
@@ -372,7 +461,9 @@
   ---break---
 */
 
-:root {
+/* `.light` keeps a part of the page light while the app is dark. */
+:root,
+.light {
   --radius: 0.625rem;
   --background: #ffffff;
   --foreground: #171717;
@@ -418,6 +509,14 @@
   --chart-3: var(--success);
   --chart-4: var(--warning);
   --chart-5: var(--destructive);
+  /* The sixth to eighth name: chart-1, 3 and 2 at 60%, the rest foreground.
+     Hex, because a canvas can't read color-mix() everywhere. */
+  --chart-6: #513c81;
+  --chart-7: #215e3c;
+  --chart-8: #22458f;
+  --chart-other: var(--muted-foreground);
+  /* The bars beside the one that matters: chart-1 at 55% on the background. */
+  --chart-quiet: #b3a3e9;
   --sidebar: #fbfbfb;
   --sidebar-accent: #ececec;
   --answer-surface: #f6f6f6;
@@ -466,6 +565,12 @@
   --chart-3: var(--success);
   --chart-4: var(--warning);
   --chart-5: var(--destructive);
+  /* chart-1 at 50% on foreground; chart-3 and 2 at 70% on the background. */
+  --chart-6: #bdacfa;
+  --chart-7: #45a165;
+  --chart-8: #4e7bb5;
+  --chart-other: var(--muted-foreground);
+  --chart-quiet: #5d459b; /* chart-1 at 60% on the background */
   --sidebar: #161616;
   --sidebar-accent: #222327;
   --answer-surface: #2e303e;

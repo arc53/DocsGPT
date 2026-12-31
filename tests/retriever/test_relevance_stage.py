@@ -142,6 +142,19 @@ class TestRerank:
         assert [r.state for r in call.requests] == [{"query": "x" * QUERY_CHARS, "passage": t} for t in "ab"]
         assert all(r.questions == {"relevant": Q.RELEVANT} for r in call.requests)
 
+    @pytest.mark.parametrize("runtime, setting", [
+        ("onnx-int8", "DECISION_RELEVANCE_CPU_TIMEOUT"), ("api-process:onnx-int8", "DECISION_RELEVANCE_CPU_TIMEOUT"),
+        ("vllm", "DECISION_RELEVANCE_TIMEOUT"), ("torch-cuda-bf16", "DECISION_RELEVANCE_TIMEOUT"),
+    ])
+    def test_the_deadline_follows_where_the_model_runs(self, monkeypatch, runtime, setting):
+        monkeypatch.setattr(settings, "DECISION_RELEVANCE_TIMEOUT", 2.0)
+        monkeypatch.setattr(settings, "DECISION_RELEVANCE_CPU_TIMEOUT", 30.0)
+        fake = FakeDecider(by_passage({"a": 0.5}), tokenizer=WordTokenizer())
+        fake.info = dataclasses.replace(fake.info, runtime=runtime)
+        with installed(fake):
+            rerank()(docs("a"), {"query": "q"})
+        assert fake.calls[0].budget.seconds == getattr(settings, setting)
+
     def test_caps_the_states_per_call(self, monkeypatch):
         monkeypatch.setattr(settings, "DECISION_RELEVANCE_MAX_PASSAGES", 2)
         fake = FakeDecider(by_passage({"a": 0.1, "b": 0.2, "c": 0.9}))
@@ -356,13 +369,14 @@ class TestSettings:
         assert fresh.DECISION_RELEVANCE_MIN_KEEP == 1
         assert (fresh.DECISION_RELEVANCE_MAX_PASSAGES, fresh.DECISION_RELEVANCE_TIMEOUT) == (100, 2.0)
         assert fresh.DECISION_RELEVANCE_CPU_PASSAGE_TOKENS == 256
+        assert fresh.DECISION_RELEVANCE_CPU_TIMEOUT == 30.0
 
     def test_rag_rerank_is_the_switch(self, monkeypatch):
         from docsgpt.decisions import features
 
         monkeypatch.setattr(settings, "DECISION_RELEVANCE_ENABLED", False)
         spec = next(s for s in features.specs() if s.name == "rag_rerank")
-        assert (spec.mode_setting, spec.budget_setting) == ("DECISION_RELEVANCE_ENABLED", "DECISION_RELEVANCE_TIMEOUT")
+        assert spec.mode_setting == "DECISION_RELEVANCE_ENABLED" and spec.budget_for is features.relevance_timeout
         assert features.configured(spec) == "off" and not features.wanted_at_start()
         monkeypatch.setattr(settings, "DECISION_RELEVANCE_ENABLED", True)
         assert features.configured(spec) == "on" and features.wanted_at_start()

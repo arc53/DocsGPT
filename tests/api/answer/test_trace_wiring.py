@@ -6,6 +6,8 @@ from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
 import pytest
+from flask import Flask
+from sqlalchemy.engine import Connection
 
 from docsgpt import tracing
 from docsgpt.core.settings import settings
@@ -43,6 +45,7 @@ def _agent(events):
             yield from events
 
     agent.gen.side_effect = _gen
+    agent.apply_input_guardrails.side_effect = lambda question: (question, None)
     agent.tool_calls = []
     agent.compression_metadata = None
     agent.compression_saved = False
@@ -92,6 +95,18 @@ class TestTraceLifecycle:
         assert flushed == [route_trace]
         assert route_trace.source == "answer"
         assert [s.kind for s in route_trace.spans] == ["retrieval", "agent", "llm"]
+
+    def test_clean_end_after_a_recovered_top_level_error(self, flask_app: Flask) -> None:
+        """An optional call outside the agent can fail before a successful answer."""
+        from docsgpt.api.answer.routes.base import BaseAnswerResource
+
+        trace = tracing.start_trace(source="stream", capture_otel_context=False)
+        trace.start_span(tracing.KIND_LLM, "chat optional").end(error=RuntimeError("unavailable"))
+        with flask_app.app_context(), _captured_flushes() as flushed:
+            _run(BaseAnswerResource(), _agent([{"answer": "done"}]), trace=trace)
+        assert flushed == [trace]
+        assert trace.status == "ok"
+        assert trace.summary()["errors"] == 1
 
     def test_mock_trace_is_ignored(self, flask_app, mock_mongo_db):
         from docsgpt.api.answer.routes.base import BaseAnswerResource
@@ -143,6 +158,72 @@ class TestTraceLifecycle:
             )
         assert flushed[0].status == "error"
 
+    def test_resume_error_survives_consumer_closing_at_first_error(self, flask_app: Flask) -> None:
+        """The non-streaming caller returns as soon as it reads an error event."""
+        from docsgpt.api.answer.routes.base import BaseAnswerResource
+
+        agent = _agent([])
+        agent.gen_continuation.side_effect = lambda **_kw: iter([{"type": "error", "error": "node failed"}])
+        with flask_app.app_context(), _captured_flushes() as flushed:
+            resource = BaseAnswerResource()
+            stream = resource.complete_stream(
+                question="",
+                agent=agent,
+                conversation_id=None,
+                user_api_key=None,
+                decoded_token={"sub": "u"},
+                should_persist=False,
+                _continuation={"messages": [], "tools_dict": {}, "pending_tool_calls": [], "tool_actions": []},
+            )
+            assert resource.process_response_stream(stream)["error"]
+            stream.close()
+        assert flushed[0].status == "error"
+
+    def test_stale_continuation_marks_only_the_resume_trace_failed(self, flask_app: Flask) -> None:
+        """Losing the claim to resume is an error for this caller."""
+        from docsgpt.api.answer.routes.base import BaseAnswerResource
+        from docsgpt.api.answer.services.continuation_service import NOT_PENDING_CODE, ContinuationNotPendingError
+
+        agent = _agent([])
+        agent.gen_continuation.side_effect = ContinuationNotPendingError()
+        with flask_app.app_context(), _captured_flushes() as flushed:
+            frames = _run(
+                BaseAnswerResource(),
+                agent,
+                question="",
+                _continuation={"messages": [], "tools_dict": {}, "pending_tool_calls": [], "tool_actions": []},
+            )
+        assert NOT_PENDING_CODE in frames[-1]
+        assert flushed[0].status == "error"
+
+    @pytest.mark.parametrize("waiting, expected", [(None, "error"), ({"id": "approval"}, "paused")])
+    def test_key_approval_trace_follows_the_request(
+        self, flask_app: Flask, waiting: dict | None, expected: str
+    ) -> None:
+        """Only a tool that could ask for approval leaves a pending pause."""
+        from docsgpt.api.answer.routes.base import BaseAnswerResource
+
+        agent = _agent([{"type": "tool_calls_pending", "data": {"pending_tool_calls": [{"call_id": "c1"}]}}])
+        agent.tool_executor.asks_for_approval = True
+        with (
+            flask_app.app_context(),
+            _captured_flushes() as flushed,
+            patch("docsgpt.person_requests.tool_pause.pause_key_turn", return_value=waiting),
+            patch("docsgpt.agents.unattended_approvals.tool_requests_full", return_value=False),
+        ):
+            frames = _run(BaseAnswerResource(), agent)
+        assert any(("person_request" if waiting else "Nobody could be asked") in frame for frame in frames)
+        assert flushed[0].status == expected
+
+    def test_workflow_waiting_for_a_person_is_paused(self, flask_app: Flask) -> None:
+        """The current response ends while the workflow waits for the next turn."""
+        from docsgpt.api.answer.routes.base import BaseAnswerResource
+
+        agent = _agent([{"type": "person_request", "request": {"id": "req"}}])
+        with flask_app.app_context(), _captured_flushes() as flushed:
+            _run(BaseAnswerResource(), agent)
+        assert flushed[0].status == "paused"
+
     def test_abandoned_stream_still_flushes(self, flask_app, mock_mongo_db):
         from docsgpt.api.answer.routes.base import BaseAnswerResource
 
@@ -158,10 +239,40 @@ class TestTraceLifecycle:
             next(gen)
             gen.close()
         assert len(flushed) == 1
+        assert flushed[0].status == "cancelled"
 
 
 @pytest.mark.unit
 class TestTraceWithPersistence:
+    @pytest.mark.parametrize(
+        "outcome, superseded, expected",
+        [
+            ("already_complete", False, "ok"),
+            ("already_failed", False, "error"),
+            ("invalid", False, "error"),
+            ("not_found", False, "error"),
+            ("not_found", True, "cancelled"),
+        ],
+    )
+    def test_terminal_frame_respects_save_result(
+        self, pg_conn: Connection, flask_app: Flask, outcome: str, superseded: bool, expected: str
+    ) -> None:
+        """Finishing the response can still leave the answer unsaved."""
+        from docsgpt.api.answer.routes.base import BaseAnswerResource
+        from docsgpt.storage.db.repositories.conversations import MessageUpdateOutcome
+        from tests.api.answer.test_base_routes import _patch_db_session
+
+        with flask_app.app_context(), _patch_db_session(pg_conn), _captured_flushes() as flushed:
+            resource = BaseAnswerResource()
+            service = resource.conversation_service
+            with patch.object(service, "finalize_message", return_value=MessageUpdateOutcome(outcome)), patch.object(
+                service, "was_superseded", return_value=superseded
+            ) as lookup:
+                frames = _run(resource, _agent([{"answer": "done"}]), should_persist=True, model_id="m")
+        assert any('"type": "end"' in frame for frame in frames)
+        assert flushed[0].status == expected
+        assert lookup.call_count == int(outcome == "not_found")
+
     def test_message_and_conversation_ids_bound(self, pg_conn, flask_app):
         from docsgpt.api.answer.routes.base import BaseAnswerResource
         from tests.api.answer.test_base_routes import _patch_db_session

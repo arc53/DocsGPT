@@ -26,8 +26,9 @@ export const WAKE_SOURCES = [
  * `schedule` (a one-time scheduled run that answered in its conversation),
  * `schedule_paused` / `schedule_failed` (a recurring schedule that paused
  * itself, or started failing: its name as the title, the last error as the
- * body) and `docs_gaps` (an agent's weekly docs-gap digest: the agent's name
- * as the title, the top gaps as the body) and `payer_left` (a team's admins:
+ * body), `insights_digest` (an agent's weekly Insights summary to its
+ * editors: the agent's name as the title, new and changing topics and the
+ * top docs gaps as the body; `docs_gaps` is its older form) and `payer_left` (a team's admins:
  * a member who left or lost the role pays for schedules or outside access
  * that are now paused), `source_paused` / `source_partial` /
  * `source_ocr_skipped` (a source's owner, once each time its sync pauses
@@ -48,6 +49,7 @@ export const NOTIFICATION_KINDS = [
   'schedule_paused',
   'schedule_failed',
   'docs_gaps',
+  'insights_digest',
   'payer_left',
   'source_paused',
   'source_partial',

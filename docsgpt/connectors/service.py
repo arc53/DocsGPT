@@ -22,6 +22,8 @@ from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.db.source_config import SourceConfig
 
 if TYPE_CHECKING:
+    from sqlalchemy import Connection
+
     from docsgpt.connectors.team import ConnectionAccess
 
 STATUS_CONNECTED = "connected"
@@ -322,6 +324,7 @@ def serialize_parameters(action: dict, account_parameters: Optional[dict] = None
 
 def serialize_tool(
     row: dict, account_parameters: Optional[dict] = None, display_name: Optional[str] = None,
+    *, include_parameters: bool = True,
 ) -> dict:
     """A tool linked to a connection, with its actions, permissions and parameters.
 
@@ -331,6 +334,10 @@ def serialize_tool(
             :func:`connection_parameters`.
         display_name: The name to show instead of the stored one, from
             :func:`account_tool_names`.
+        include_parameters: Include the editable parameter list for a connection manager.
+
+    Returns:
+        The tool with action summaries and, when authorized, fixed values.
     """
     from docsgpt.connectors.permissions import action_access, action_permission
 
@@ -345,7 +352,7 @@ def serialize_tool(
                 "description": action.get("description", ""),
                 "access": access,
                 "permission": action_permission(action),
-                "parameters": serialize_parameters(action, account_parameters),
+                "parameters": serialize_parameters(action, account_parameters) if include_parameters else [],
                 # ``{p, scorer}`` while Admin > Guardrails warns on tool descriptions.
                 "injection": action.get("injection") if isinstance(action.get("injection"), dict) else None,
             }
@@ -360,7 +367,7 @@ def serialize_tool(
     }
 
 
-def connection_detail(conn, row: dict, viewer: Optional[str] = None) -> dict:
+def connection_detail(conn: Connection, row: dict, viewer: Optional[str] = None) -> dict:
     """A connection with the sources and tools it feeds.
 
     Args:
@@ -369,18 +376,33 @@ def connection_detail(conn, row: dict, viewer: Optional[str] = None) -> dict:
         viewer: The person reading it; adds the owner and permission fields (see :func:`serialize_connection`).
 
     Returns:
-        The connection with ``sources``, ``tools`` and ``writes``.
+        The connection with ``sources``, ``tools`` and ``writes``. Only a manager receives the tools'
+        parameters. Other readers can inspect action descriptions, warnings and permissions.
     """
     repo = ConnectorSessionsRepository(conn)
     status = normalize_status(row)
     sources = [serialize_source(s, status) for s in repo.list_sources(str(row["id"]))]
-    account_parameters = connection_parameters(row) if status == STATUS_CONNECTED else {}
     tool_rows = repo.list_tools(str(row["id"]))
+    detail = serialize_connection(row, {"sources": len(sources), "tools": len(tool_rows)}, conn=conn, viewer=viewer)
+    # Sync access doesn't grant access to connection settings. Avoid decrypting
+    # account-set parameters at all when returning the read-only summary.
+    can_manage = "manage" in detail.get("allowed_actions", ())
+    account_parameters = connection_parameters(row) if can_manage and status == STATUS_CONNECTED else {}
     names = account_tool_names(conn, tool_rows)
-    tools = [serialize_tool(t, account_parameters, names.get(str(t["id"]))) for t in tool_rows]
-    detail = serialize_connection(row, {"sources": len(sources), "tools": len(tools)}, conn=conn, viewer=viewer)
     detail["sources"] = sources
-    detail["tools"] = tools
+    detail["tools"] = []
+    for tool in tool_rows:
+        item = serialize_tool(tool, account_parameters, names.get(str(tool["id"])), include_parameters=can_manage)
+        if can_manage and tool.get("name") == "mcp_tool":
+            # The account stores only the origin. Reconnect needs the tool's
+            # actual endpoint and chosen transport, never its secret headers.
+            config = _json(tool.get("config")) or {}
+            item["mcp_config"] = {
+                key: config[key]
+                for key in ("server_url", "transport_type", "auth_type", "timeout", "oauth_scopes", "api_key_header")
+                if key in config
+            }
+        detail["tools"].append(item)
     detail["writes"] = builtin_writes(catalog.get_definition(detail["connector_key"]), tool_rows)
     return detail
 
@@ -1363,6 +1385,7 @@ def create_api_key_connection(
     server_url: Optional[str] = None,
     display_name: Optional[str] = None,
     connected_by: Optional[str] = None,
+    separate: bool = False,
 ) -> tuple[dict, bool]:
     """Store a connection for pasted credentials, or reuse the matching one.
 
@@ -1381,6 +1404,8 @@ def create_api_key_connection(
         connected_by: The person connecting a team's account; None for a
             personal one. A reused team row keeps who connected it (the same
             key changes nothing about whose it is), unless it names nobody.
+        separate: Create a distinct account when adding another personal MCP
+            configuration, even when the credentials match.
 
     Returns:
         ``(row, created)``.
@@ -1401,9 +1426,12 @@ def create_api_key_connection(
     ensure_can_store_credentials()
     secret_values = {k: v for k, v in credentials.items() if (fields.get(k).secret if fields.get(k) else True)}
     repo = ConnectorSessionsRepository(conn)
-    existing, account_label = _api_key_account(
-        repo, user_id, definition.key, server_url, label or credential_hint(secret_values or credentials), credentials,
-    )
+    account_label = label or credential_hint(secret_values or credentials)
+    existing = None
+    if not separate:
+        existing, account_label = _api_key_account(
+            repo, user_id, definition.key, server_url, account_label, credentials,
+        )
     if existing is not None:
         named = {"connected_by": connected_by} if connected_by and not existing.get("connected_by") else {}
         write_secrets(
@@ -1413,7 +1441,8 @@ def create_api_key_connection(
         return repo.get(str(existing["id"])), False
     from docsgpt.security.encryption import encrypt_json
 
-    row = repo.create(
+    create = repo.create_separate if separate else repo.create
+    row = create(
         user_id,
         definition.key,
         connector_key=definition.key,
@@ -1825,6 +1854,37 @@ def read_mcp_secrets(user_id: str, base_url: str, connection_id: Optional[str] =
     if row is None:
         return {}
     return load_secrets(row) or {}
+
+
+def create_mcp_account(conn: Connection, user_id: str, server_url: str, secrets: dict) -> str:
+    """Create the personal account inside the transaction saving its tool.
+
+    Args:
+        conn: Locked save transaction.
+        user_id: Personal account owner.
+        server_url: Full address of the tested server.
+        secrets: This attempt's registration and tokens.
+
+    Returns:
+        The ID of the new connection, independent of earlier sign-ins.
+
+    Raises:
+        ValueError: A team owner or an incomplete sign-in.
+    """
+    from docsgpt.workspaces.principal import is_principal_id
+
+    if is_principal_id(user_id) or not secrets.get("tokens"):
+        raise ValueError("A completed personal sign-in is required")
+    base = catalog.base_url(server_url)
+    preset = catalog.preset_for_url(server_url)
+    host = base.split("://")[-1]
+    row = ConnectorSessionsRepository(conn).create_separate(
+        user_id, mcp_provider(base), server_url=base, account_label=host,
+        connector_key=preset.key if preset else "custom_mcp", auth_kind="mcp_oauth",
+        display_name=preset.name if preset else host, status=STATUS_PENDING,
+    )
+    write_secrets(conn, row, secrets, status=STATUS_CONNECTED)
+    return str(row["id"])
 
 
 def update_mcp_secrets(

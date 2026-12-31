@@ -1,9 +1,9 @@
 """Analytics and reporting routes."""
 
 import datetime
-from typing import Iterable, Optional, Tuple
+from typing import Any, Dict, Iterable, Optional, Tuple
 
-from flask import current_app, jsonify, make_response, request
+from flask import Response, current_app, jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
 from sqlalchemy import Connection, text as _sql_text
 
@@ -21,6 +21,7 @@ from docsgpt.api.user.base import (
     generate_minute_range,
 )
 from docsgpt.api.user.team_sharing import visible_with_access
+from docsgpt.api.user.workflow_runs.access import ErrorDetailFilter
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.base_repository import like_escape, looks_like_uuid
 from docsgpt.storage.db.redaction import redact_secrets
@@ -55,6 +56,7 @@ _FILTER_BUCKETS = {
     "last_7_days": ("day", "%Y-%m-%d", "YYYY-MM-DD"),
     "last_15_days": ("day", "%Y-%m-%d", "YYYY-MM-DD"),
     "last_30_days": ("day", "%Y-%m-%d", "YYYY-MM-DD"),
+    "last_90_days": ("day", "%Y-%m-%d", "YYYY-MM-DD"),
 }
 
 
@@ -77,6 +79,7 @@ def _range_for_filter(filter_option: str):
             "last_7_days": 6,
             "last_15_days": 14,
             "last_30_days": 29,
+            "last_90_days": 89,
         }[filter_option]
         start_date = end_date - datetime.timedelta(days=days)
         start_date = start_date.replace(hour=0, minute=0, second=0, microsecond=0)
@@ -120,6 +123,35 @@ def _resolve_agent(conn, api_key_id, user_id):
     api_key = (agent or {}).get("key") or None
     agent_pg_id = str(agent["id"]) if agent else None
     return agent, api_key, agent_pg_id
+
+
+def _readable_workflow_steps(conn, rows: Iterable, user_id: str) -> Dict[int, Any]:
+    """The saved steps of each workflow run on this Logs page, as this reader may read them.
+
+    A failed step prompt's ``error_detail`` describes the prompt's source, so a run's steps keep it
+    only for a reader who may open that workflow, and for a saved prompt read that prompt's text
+    (``ErrorDetailFilter``): the workflow's owner, or someone with ``view`` on an agent that runs
+    it who may also read the prompt. Anyone else who sees the run here, such as a person who started
+    it through an agent shared with them to use, or an agent viewer allowed its logs, gets the
+    steps' public errors alone. Each workflow and prompt is checked once, and only for a run whose
+    steps hold a detail.
+
+    Args:
+        conn: A database connection.
+        rows: The page's rows of the merged timeline.
+        user_id: The reader.
+
+    Returns:
+        The readable steps of each workflow row, by its position in ``rows``.
+    """
+    details = ErrorDetailFilter(conn, request, user_id)
+    readable: Dict[int, Any] = {}
+    for index, row in enumerate(rows):
+        m = row._mapping
+        if m["event_type"] == "workflow":
+            payload = m["payload"] or {}
+            readable[index] = details.steps(payload.get("workflow_id"), payload.get("steps"))
+    return readable
 
 
 def _denied(err: AccessDenied):
@@ -942,6 +974,11 @@ def _previous_start(start: datetime.datetime, end: datetime.datetime) -> datetim
     return start - (end - start)
 
 
+def _retention_cutoff() -> datetime.datetime:
+    """The oldest time whose labels are all still kept (``ANALYTICS_RETENTION_DAYS`` ago, as the cleanup cuts)."""
+    return datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(days=settings.ANALYTICS_RETENTION_DAYS)
+
+
 def _utc_iso(value) -> Optional[str]:
     if not hasattr(value, "astimezone"):
         return value
@@ -986,7 +1023,8 @@ class GetConversationInsights(Resource):
             "'series' is in 'bucket_unit': the filter's own unit while its buckets average 10 analyzed answers, "
             "else the next coarser one (minute to hour, hour to day, day to week). A week is named by its first day "
             "in the window and carries its last as 'bucket_end'. 'previous' holds answer_status, reaction and "
-            "sentiment totals over the period of the same length just before the window."
+            "sentiment totals over the period of the same length just before the window, or null when that period "
+            "starts before 'retention_days' (ANALYTICS_RETENTION_DAYS) ago, since its labels are no longer all kept."
         )
     )
     def post(self):
@@ -1013,6 +1051,7 @@ class GetConversationInsights(Resource):
             "available": available,
             "backfill_days": backfill_days,
             "labelling_from": _utc_iso(labelling_from),
+            "retention_days": settings.ANALYTICS_RETENTION_DAYS,
             "coverage": dict(_EMPTY_COVERAGE),
             "languages": {},
             "language_warnings": [],
@@ -1059,14 +1098,19 @@ class GetConversationInsights(Resource):
                 bucket_sums = repo.label_sums(
                     scope, schema_hash, start_date, end_date, series_labels, bucket_format=pg_fmt
                 )
-                # The period of the same length just before the window, for the headline figures' change.
+                # The period of the same length just before the window, for the headline figures' change;
+                # none once it reaches past the retained labels, as a partly purged period would mislead.
                 previous_end = start_date - datetime.timedelta(microseconds=1)
                 previous_start = previous_end - (end_date - start_date)
                 previous_labels = list(insights.PREVIOUS_LABELS)
-                previous_counts = repo.label_counts(
-                    scope, schema_hash, previous_start, previous_end, previous_labels
-                )
-                previous_sums = repo.label_sums(scope, schema_hash, previous_start, previous_end, previous_labels)
+                previous_kept = previous_start >= _retention_cutoff()
+                if previous_kept:
+                    previous_counts = repo.label_counts(
+                        scope, schema_hash, previous_start, previous_end, previous_labels
+                    )
+                    previous_sums = repo.label_sums(
+                        scope, schema_hash, previous_start, previous_end, previous_labels
+                    )
 
             buckets = list(_intervals_for_filter(filter_option, start_date, end_date))
             unit = insights.bucket_unit(filter_unit, buckets, int((counts.get("answer_status") or {}).get("n") or 0))
@@ -1074,7 +1118,9 @@ class GetConversationInsights(Resource):
             if unit != filter_unit:
                 buckets, ends, bucket_counts, bucket_sums = insights.rebucket(buckets, bucket_counts, bucket_sums, unit)
             result["bucket_unit"] = unit
-            result["previous"] = insights.totals(previous_labels, previous_counts, previous_sums)
+            result["previous"] = (
+                insights.totals(previous_labels, previous_counts, previous_sums) if previous_kept else None
+            )
             totals = insights.totals(labels, counts, sums)
             result["totals"] = totals
             result["languages"] = insights.languages(counts)
@@ -1142,7 +1188,9 @@ class GetDocsGaps(Resource):
             "trend, and up to five example questions (gaps at even odds or better). Groups with "
             "under half an expected gap are left out; key null means no source was retrieved. "
             "previous_labelled counts the labelled answers in the window before, so a group with no "
-            "earlier gaps can be told from a window that was never labelled; by page, each row's "
+            "earlier gaps can be told from a window that was never labelled. previous_labelled and every row's "
+            "previous_expected are null when the window before starts more than ANALYTICS_RETENTION_DAYS ago, "
+            "since its labels are no longer all kept. By page, each row's "
             "source names the source most of its answers retrieved the page from (null if unknown)."
         )
     )
@@ -1181,13 +1229,16 @@ class GetDocsGaps(Resource):
                 repo = ConversationLabelsRepository(conn)
                 schema_hash = analytics_schema.SCHEMA_HASH
                 previous_start = _previous_start(start_date, end_date)
+                # As the headline figures: no trend once the window before reaches past the retained
+                # labels, as a partly purged period would mislead. An empty window before reads nothing.
+                previous_kept = previous_start >= _retention_cutoff()
                 groups = repo.gap_groups(
                     group_by, scope, schema_hash, start_date, end_date,
-                    previous_start, limit, MIN_GROUP_GAPS,
+                    previous_start if previous_kept else start_date, limit, MIN_GROUP_GAPS,
                 )
                 result["previous_labelled"] = repo.gap_labelled(
                     scope, schema_hash, previous_start, start_date
-                )
+                ) if previous_kept else None
                 examples = repo.gap_examples(
                     group_by, scope, schema_hash, start_date, end_date,
                     [group["key"] for group in groups],
@@ -1216,6 +1267,7 @@ class GetDocsGaps(Resource):
                     by_key.get(group["key"], []),
                     names.get(group["key"], group["key"]) if group_by == "source" else group["name"],
                     names.get(group["source_id"]) if group_by == "page" else None,
+                    compared=previous_kept,
                 )
                 for group in groups
             ]
@@ -1300,6 +1352,160 @@ class GetAgentTopics(Resource):
             return make_response(jsonify({"success": False}), 400)
         listed.sort(key=lambda topic: topic["name"].lower())
         return make_response(jsonify({"success": True, "topics": listed}), 200)
+
+
+def _iso(value):
+    return value.isoformat() if isinstance(value, (datetime.datetime, datetime.date)) else value
+
+
+@analytics_ns.route("/analytics/discovered_topics")
+class GetDiscoveredTopics(Resource):
+    @api.doc(
+        description=(
+            "An agent's discovered topics: groups of similar questions its users asked, found without anyone "
+            "naming them first, each with its questions in the last 7 days, the weeks before, its status (new, "
+            "rising, falling or steady), its not-answered rate and a few example questions; and the trend of each "
+            "of the agent's own topics. 'reason' says why there are none to show (disabled, no_pgvector, "
+            "agent_off). Needs the agent's logs; an agent the caller can't see gives an empty result."
+        ),
+        params={"agent_id": "Agent id"},
+    )
+    def get(self):
+        from docsgpt.analytics import emerging
+
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        agent_id = request.args.get("agent_id")
+        if not agent_id:
+            return make_response(jsonify({"success": False, "message": "agent_id is required"}), 400)
+        empty = {"success": True, "reason": None, "grouped_at": None, "weeks": 0,
+                 "week": {"questions": 0, "unassigned": 0}, "topics": [], "owner_topics": {}}
+        now = datetime.datetime.now(datetime.timezone.utc)
+        try:
+            with db_readonly() as conn:
+                agent, _api_key, agent_pg_id = _resolve_agent(conn, agent_id, user)
+                if agent is None:
+                    return make_response(jsonify(empty), 200)
+                data = emerging.discovered(conn, agent, now)
+                owner_topics = emerging.owner_topic_trends(conn, agent, now)
+        except AccessDenied as denied:
+            return _denied(denied)
+        except Exception as err:
+            current_app.logger.error(f"Error reading discovered topics: {err}", exc_info=True)
+            return make_response(jsonify({"success": False}), 400)
+        data["grouped_at"] = _iso(data["grouped_at"])
+        for topic in data["topics"]:
+            topic["first_seen"] = _iso(topic["first_seen"])
+        return make_response(jsonify({"success": True, **data, "owner_topics": owner_topics}), 200)
+
+
+@analytics_ns.route("/analytics/discovered_topics/<string:topic_id>/promote")
+class PromoteDiscoveredTopic(Resource):
+    @api.expect(
+        api.model(
+            "PromoteDiscoveredTopic",
+            {
+                "agent_id": fields.String(required=True, description="The agent the topic was found for"),
+                "name": fields.String(description="The topic's name; the discovered name when left out"),
+                "description": fields.String(description="Its description; the discovered one when left out"),
+                "expected_displaced_folder": fields.String(
+                    description="Folder the preview says will lose its place, or null for none. "
+                                "Omit to skip the preview check."
+                ),
+            },
+        )
+    )
+    @api.doc(
+        description=(
+            "Add a discovered topic to the agent's own topics (one per question). Classification needs at least "
+            "two options, including folders. Needs edit access to the agent. 409 with code 'topic_limit' when the "
+            "agent already has ANALYTICS_MAX_TOPICS of its own, 'name_taken' for a topic or unhidden folder, and "
+            "'stale_write' when the agent changed or the folder preview is out of date. Returns topic_id and the "
+            "saved topic. A retry returns the current topic without changing it, or adds it again if removed."
+        )
+    )
+    def post(self, topic_id: str) -> Response:
+        """Add a discovered topic once and return the current saved topic on retries."""
+        import secrets
+
+        from pydantic import ValidationError
+
+        from docsgpt.analytics import emerging
+        from docsgpt.analytics.config import STORED_CONTEXT
+        from docsgpt.api.audit import record_event
+        from docsgpt.storage.db.repositories.discovered_topics import DiscoveredTopicsRepository
+        from docsgpt.storage.db.session import db_session
+
+        decoded_token = request.decoded_token
+        if not decoded_token:
+            return make_response(jsonify({"success": False}), 401)
+        user = decoded_token.get("sub")
+        data = request.get_json(silent=True) or {}
+        agent_id = data.get("agent_id")
+        if not agent_id or not looks_like_uuid(topic_id):
+            return make_response(jsonify({"success": False, "message": "agent_id and a topic id are required"}), 400)
+
+        def conflict(code: str, message: str) -> Response:
+            return make_response(jsonify({"success": False, "code": code, "message": message}), 409)
+
+        def promoted(saved: dict) -> Response:
+            """Return the saved topic even if another editor supplied its name and description."""
+            return jsonify(success=True, topic_id=saved["id"], topic=saved)
+
+        try:
+            with db_session() as conn:
+                access = require(conn, "agent", agent_id, user, "edit")
+                agents = AgentsRepository(conn)
+                agent = agents.get_by_id(access.resource_id)
+                repo = DiscoveredTopicsRepository(conn)
+                topic = repo.topic(topic_id) if agent and repo.available() else None
+                if topic is None or topic["agent_id"] != str(agent["id"]):
+                    raise AccessDenied(404, "Topic not found")
+                # Promoting again returns the topic it made, while the agent still has it; one the owner removed
+                # since is added afresh.
+                if topic["promoted_topic_id"]:
+                    existing = emerging.owner_topics_by_id(agent).get(topic["promoted_topic_id"])
+                    if existing is not None:
+                        return promoted(existing)
+                name = (data.get("name") or topic["name"] or "").strip()
+                if not name:
+                    return make_response(jsonify({"success": False, "message": "the topic needs a name"}), 400)
+                rules = analytics_topics.TopicRules.for_agent(conn, agent)
+                if name.lower() in rules.taken_names():
+                    return conflict("name_taken", "A topic or source folder already has this name")
+                if not rules.capacity()["one_per_question_max"]:
+                    return conflict("topic_limit", "The agent already has as many topics as it can")
+                # Filing a source can change the preview without touching the agent's updated_at.
+                if "expected_displaced_folder" in data:
+                    displaced = rules.pushes_out(1)
+                    if data["expected_displaced_folder"] != (displaced[0] if displaced else None):
+                        return conflict("stale_write", "The folder this topic would displace has changed")
+                description = data.get("description")
+                description = (topic["description"] or "") if description is None else str(description)
+                config = dict(agent.get("config") or {})
+                stored = config.get("analytics") if isinstance(config.get("analytics"), dict) else {}
+                new_topic = {"id": secrets.token_hex(8), "name": name, "description": description, "overlap": False}
+                analytics = {**stored, "topics": [*(stored.get("topics") or []), new_topic]}
+                try:
+                    AnalyticsConfig.model_validate(analytics, context={STORED_CONTEXT: stored})
+                except ValidationError:
+                    return make_response(jsonify({"success": False, "message": "The topic is not valid"}), 400)
+                written = agents.update_by_id(str(agent["id"]), {"config": {**config, "analytics": analytics}},
+                                              expected_updated_at=agent.get("updated_at"))
+                if written is None:
+                    return conflict("stale_write", "Agent was modified by someone else")
+                if not written:
+                    raise AccessDenied(404, "Agent not found")  # deleted since it was read
+                repo.promote(topic_id, new_topic["id"])
+                record_event(conn, "agent.updated", actor=user, agent_id=str(agent["id"]), fields=["config"])
+        except AccessDenied as denied:
+            return _denied(denied)
+        except Exception as err:
+            current_app.logger.error(f"Error promoting a discovered topic: {err}", exc_info=True)
+            return make_response(jsonify({"success": False}), 400)
+        return promoted(new_topic)
 
 
 # Scheduled runs the timeline lists: running ones and every finished state the
@@ -1987,6 +2193,7 @@ class GetUserLogs(Resource):
                                    'workflow_name', w.name,
                                    'result', wr.result,
                                    'steps', wr.steps,
+                                   'workflow_id', wr.workflow_id,
                                    'progress', wr.progress,
                                    'started_at', wr.started_at,
                                    'finished_at', wr.ended_at
@@ -2132,10 +2339,11 @@ class GetUserLogs(Resource):
                 # A row filter no branch of the chosen type has (a label on
                 # scheduled runs) matches nothing.
                 rows = conn.execute(_sql_text(sql), params).fetchall() if branch_sqls else []
+                workflow_steps = _readable_workflow_steps(conn, rows[:page_size], user)
 
             has_more = len(rows) > page_size
             results = []
-            for row in rows[:page_size]:
+            for index, row in enumerate(rows[:page_size]):
                 m = row._mapping
                 payload = m["payload"] or {}
                 item = {
@@ -2205,7 +2413,7 @@ class GetUserLogs(Resource):
                             "status": payload.get("status"),
                             "workflow_name": payload.get("workflow_name"),
                             "result": payload.get("result"),
-                            "steps": payload.get("steps"),
+                            "steps": workflow_steps[index],
                             "workflow_progress": payload.get("progress"),
                             "started_at": payload.get("started_at"),
                             "finished_at": payload.get("finished_at"),

@@ -1,59 +1,45 @@
 import { useTranslation } from 'react-i18next';
 
-import { Badge } from '@/components/ui/badge';
-
+import { StatusTag } from '@/components/ui/status-mark';
+import type { HistoryStatus } from '../../activity/historyTypes';
 import type { ScheduleRunStatus, ScheduleStatus } from '../types/schedule';
+import {
+  formatStatusLabel,
+  scheduleStatusLevel,
+  type ScheduleStatusContext,
+} from './scheduleStatusLevel';
 
-export type ScheduleStatusBadgeStatus = ScheduleStatus | ScheduleRunStatus;
+export type ScheduleStatusBadgeStatus =
+  ScheduleStatus | ScheduleRunStatus | HistoryStatus;
 
 export type ScheduleStatusBadgeProps = {
   status: ScheduleStatusBadgeStatus;
+  context?: ScheduleStatusContext;
+  /** A request answer, whose label is supplied by the author. */
+  label?: string;
   className?: string;
 };
 
-type StatusVariant = 'success' | 'warning' | 'info' | 'destructive' | 'neutral';
-
-const STATUS_VARIANTS: Record<ScheduleStatusBadgeStatus, StatusVariant> = {
-  // Schedule statuses
-  active: 'success',
-  paused: 'warning',
-  completed: 'success',
-  cancelled: 'neutral',
-  // Run statuses
-  success: 'success',
-  failed: 'destructive',
-  skipped: 'warning',
-  running: 'info',
-  pending: 'neutral',
-  timeout: 'destructive',
-};
-
-/** Maps a status string to a human label (sentence-cased, underscores spaced). */
-export const formatStatusLabel = (status: string): string => {
-  const spaced = status.replace(/_/g, ' ');
-  return spaced.charAt(0).toUpperCase() + spaced.slice(1);
-};
-
-/** Returns the Badge variant for a given schedule/run status. */
-export const getStatusVariant = (
-  status: ScheduleStatusBadgeStatus,
-): StatusVariant => STATUS_VARIANTS[status] ?? 'neutral';
-
-/** Colored pill for schedule or run statuses. */
+/** Readable status in a table cell, row or opening panel. */
 export default function ScheduleStatusBadge({
   status,
+  context,
+  label,
   className,
 }: ScheduleStatusBadgeProps) {
   const { t } = useTranslation();
+  const { key, level, count } = scheduleStatusLevel(status, context);
   return (
-    <Badge
-      variant={getStatusVariant(status)}
+    <StatusTag
+      level={level}
       className={className}
-      data-status={status}
-    >
-      {t(`agents.schedules.status.${status}`, {
-        defaultValue: formatStatusLabel(status),
-      })}
-    </Badge>
+      label={
+        label ??
+        t(key, {
+          ...(count === undefined ? {} : { count }),
+          defaultValue: formatStatusLabel(status),
+        })
+      }
+    />
   );
 }

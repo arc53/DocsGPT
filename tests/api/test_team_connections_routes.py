@@ -9,12 +9,12 @@ workspace) names the team. Another Admin reconnects it with their own account in
 from __future__ import annotations
 
 import uuid
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import Flask
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from docsgpt.connectors import oauth_flows, service
 from docsgpt.security.encryption import decrypt_json, encrypt_json
@@ -198,6 +198,72 @@ def _manage_calls(cid, tool_id="00000000-0000-0000-0000-000000000000"):
 
 
 class TestById:
+    @pytest.mark.parametrize(
+        "user, manages_account, edits_tool",
+        [
+            ("vi", False, False),
+            ("eddie", False, True),
+            ("ana", True, True),
+            ("alice", True, True),
+            ("personal", True, True),
+        ],
+    )
+    def test_fixed_values_follow_each_resources_permissions(
+        self, app: Flask, pg_conn: Connection, team: str, user: str, manages_account: bool, edits_tool: bool,
+    ) -> None:
+        """Only managers inspect account settings. Tool editing has its own permission."""
+        from docsgpt.agents.tool_pins import resolve_arguments
+        from docsgpt.api.connector.connections import ConnectionDetail
+        from docsgpt.api.user.tools.routes import GetTools
+
+        personal = user == "personal"
+        owner = user if personal else principal_id(team)
+        row = _row(
+            pg_conn, owner, None if personal else "adam", provider="telegram", auth_kind="api_key",
+            secrets={"credentials": {"token": "private-token", "chat_id": "account-setting"}},
+        )
+        cid = str(row["id"])
+        action_name = "telegram_send_message"
+        with _db(pg_conn):
+            tool = service.ensure_connection_tools(pg_conn, owner, row)[0]
+            tool_id = str(tool["id"])
+            service.set_tool_parameters(pg_conn, owner, cid, tool_id, action_name, {"text": "tool-setting"})
+            with patch.object(service, "connection_parameters", wraps=service.connection_parameters) as read:
+                resp = _call(app, ConnectionDetail, "get", f"/api/connections/{cid}", user, args=[cid])
+            assert resp.status_code == 200
+            [connected] = resp.get_json()["connection"]["tools"]
+            action = next(a for a in connected["actions"] if a["name"] == action_name)
+            assert action["description"] and action["permission"] == "ask" and action["access"] == "write"
+            body = resp.get_data(as_text=True)
+            assert "private-token" not in body
+            if manages_account:
+                params = {p["name"]: p for p in action["parameters"]}
+                assert params["chat_id"]["set_by"] == "account" and params["chat_id"]["value"] == "account-setting"
+                assert params["text"]["set_by"] == "tool" and params["text"]["value"] == "tool-setting"
+            else:
+                assert "account-setting" not in body and "tool-setting" not in body
+                assert action["parameters"] == []
+                read.assert_not_called()
+
+            with patch("docsgpt.api.user.tools.routes.db_readonly", return_value=nullcontext(pg_conn)):
+                listing = _call(app, GetTools, "get", "/api/get_tools", user, team=None if personal else team)
+            assert listing.status_code == 200
+            listed = next(t for t in listing.get_json()["tools"] if t["id"] == tool_id)
+            action = next(a for a in listed["actions"] if a["name"] == action_name)
+            assert action["access"] == "write" and action["require_approval"]
+            body = listing.get_data(as_text=True)
+            assert "private-token" not in body and "account-setting" not in body
+            if edits_tool:
+                assert action["parameters"]["properties"]["text"]["value"] == "tool-setting"
+            else:
+                assert "tool-setting" not in body
+
+            # Redaction never changes the values that the tool executes with.
+            [stored] = ConnectorSessionsRepository(pg_conn).list_tools(cid)
+            original = next(a for a in stored["actions"] if a["name"] == action_name)
+            sent = resolve_arguments(original, {}, service.connection_parameters(row))
+            assert sent["parameters"] == {"chat_id": "account-setting", "text": "tool-setting"}
+
     @pytest.mark.parametrize("user", ["vi", "eddie"])
     def test_below_admin_every_manage_route_is_refused(self, app, pg_conn, team, user):
         row = _team_row(pg_conn, team, "adam")

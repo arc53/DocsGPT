@@ -13,6 +13,8 @@ const record = vi.hoisted(() => ({
   actions: undefined as string[] | undefined,
   calls: { agent: 0, insights: 0 },
   ok: true,
+  // Leaves the next insights read unanswered.
+  hold: false,
 }));
 vi.mock('../api/services/userService', () => ({
   default: {
@@ -32,6 +34,7 @@ vi.mock('../api/services/userService', () => ({
     },
     getConversationInsights: () => {
       record.calls.insights += 1;
+      if (record.hold) return new Promise<never>(() => undefined);
       return Promise.resolve({
         ok: true,
         json: () => Promise.resolve(insights.body),
@@ -71,6 +74,7 @@ describe('AgentInsights', () => {
     record.actions = undefined;
     record.calls = { agent: 0, insights: 0 };
     record.ok = true;
+    record.hold = false;
     container = document.createElement('div');
     document.body.appendChild(container);
     root = createRoot(container);
@@ -207,5 +211,39 @@ describe('AgentInsights', () => {
     await act(async () => undefined);
     expect(record.calls.agent).toBe(2);
     expect(container.querySelector('[data-testid="insights"]')).not.toBeNull();
+  });
+  // A new period clears the figures while it loads; the select still
+  // knows how many days are kept, so 90 days can't come back meanwhile.
+  it('keeps 90 days out while a new period loads', async () => {
+    insights.body = { ...examples.insights, retention_days: 60 };
+    await render();
+    record.hold = true;
+    const openSelect = async () => {
+      const trigger = container.querySelector<HTMLElement>(
+        '[data-slot="select-trigger"]',
+      )!;
+      await act(async () => {
+        trigger.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+      });
+      return Array.from(
+        document.querySelectorAll<HTMLElement>('[role="option"]'),
+      );
+    };
+    const fifteen = (await openSelect()).find(
+      (option) =>
+        option.textContent === 'settings.analytics.filterOptions.last15Days',
+    )!;
+    await act(async () => {
+      fifteen.dispatchEvent(
+        new PointerEvent('pointerup', { bubbles: true, pointerType: 'mouse' }),
+      );
+      fifteen.click();
+    });
+    expect(record.calls.insights).toBe(2);
+    expect(
+      (await openSelect()).map((option) => option.textContent),
+    ).not.toContain('settings.analytics.filterOptions.last90Days');
   });
 });

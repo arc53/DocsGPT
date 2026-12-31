@@ -117,8 +117,7 @@ export default function Guardrails() {
         intro="Rules every agent follows, existing agents included. An agent can add stricter controls but cannot remove these."
         action={
           <Button
-            size="field"
-            shape="pill"
+            place="chrome"
             onClick={save}
             loading={saving}
             disabled={(!floorChanged && !warningsChanged) || incomplete}

@@ -1,11 +1,12 @@
-import { useCallback, useEffect, useState } from 'react';
+import { StatusTag } from '@/components/ui/status-mark';
+import { ACTIONS } from '@/components/ui/actions';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
 import adminService, { type QuotaScope } from '../api/services/adminService';
 import SearchInput from '../components/SearchInput';
 import { Alert, AlertDescription, AlertTitle } from '../components/ui/alert';
-import { Badge } from '../components/ui/badge';
 import { Button } from '../components/ui/button';
 import { Modal } from '../components/ui/modal';
 import { Pagination } from '../components/ui/pagination';
@@ -31,9 +32,14 @@ import {
   fmtRelative,
   userName,
 } from './AdminUI';
-import QuotaEditor from './QuotaEditor';
+import useQuotaEditor, { BucketPicker } from './QuotaEditor';
 import TeamPicker, { type PickedTeam } from './TeamPicker';
-import { describeBudget, type QuotaPolicy } from './quotaUtils';
+import {
+  bucketLabel,
+  describeBudget,
+  type QuotaBucket,
+  type QuotaPolicy,
+} from './quotaUtils';
 
 type UserPolicy = QuotaPolicy & { email?: string | null };
 
@@ -90,9 +96,14 @@ export default function Quotas() {
   const { t } = useTranslation();
   const token = useSelector(selectToken);
   const [data, setData] = useState<any | null>(null);
+  // The bucket `data` was read for, set with it; null once a save made it stale.
+  // Until it matches the picked bucket, no editor opens from `data`.
+  const [dataBucket, setDataBucket] = useState<QuotaBucket | null>(null);
   const [loading, setLoading] = useState(true);
   const [editing, setEditing] = useState<Editing | null>(null);
   const [teamPick, setTeamPick] = useState<PickedTeam | null>(null);
+  // Every list shows this bucket's policies, and the editor edits it.
+  const [bucket, setBucket] = useState<QuotaBucket>('all');
   // Each table pages and searches on the server, on its own.
   const [teamsPage, setTeamsPage] = useState(1);
   const [usersPage, setUsersPage] = useState(1);
@@ -104,7 +115,9 @@ export default function Quotas() {
   const [teamsAll, setTeamsAll] = useState(0);
   const [usersAll, setUsersAll] = useState(0);
 
+  const requestId = useRef(0);
   const load = useCallback(async () => {
+    const id = ++requestId.current;
     setLoading(true);
     try {
       const res = await adminService.getQuotas(token, {
@@ -113,8 +126,10 @@ export default function Quotas() {
         pageSize: QUOTA_PAGE_SIZE,
         teamsQ,
         usersQ,
+        bucket,
       });
       const body = await res.json().catch(() => ({ success: false }));
+      if (id !== requestId.current) return;
       // Removing the last row on the last page: the reload of that page is
       // empty, so step back to the new last page (which loads again).
       const pastEnd = (rows: unknown, total: unknown, page: number) =>
@@ -133,40 +148,66 @@ export default function Quotas() {
         if (teamsBack || usersBack) return;
       }
       setData(body);
+      setDataBucket(bucket);
       if (body?.success) {
         if (!teamsQ) setTeamsAll(body.teams_total ?? 0);
         if (!usersQ) setUsersAll(body.users_total ?? 0);
       }
     } catch {
-      setData({ success: false });
+      if (id === requestId.current) {
+        setData({ success: false });
+        setDataBucket(null);
+      }
     } finally {
-      setLoading(false);
+      if (id === requestId.current) setLoading(false);
     }
-  }, [token, teamsPage, usersPage, teamsQ, usersQ]);
+  }, [token, teamsPage, usersPage, teamsQ, usersQ, bucket]);
 
   useEffect(() => {
     load();
   }, [load]);
 
-  // The editor covers the ``all`` bucket; other buckets are listed read-only.
-  const isAll = (p: QuotaPolicy) => p.bucket === 'all';
-  const instancePolicy: QuotaPolicy | null =
-    (data?.instance ?? []).find(isAll) ?? null;
-  const teamPolicies: TeamPolicy[] = data?.teams ?? [];
-  const userPolicies: UserPolicy[] = data?.users ?? [];
+  // The server lists the picked bucket only. The filter keeps the previous
+  // bucket's rows, still shown while the new ones load, from being edited as
+  // this bucket.
+  const ofBucket = (p: QuotaPolicy) => p.bucket === bucket;
+  // A missing instance policy means "none" only in an answer for this bucket;
+  // opening the editor on an older answer would overwrite the stored policy.
+  const current = dataBucket === bucket;
+  const instancePolicy: QuotaPolicy | null = current
+    ? ((data?.instance ?? []).find(ofBucket) ?? null)
+    : null;
+  const teamPolicies: TeamPolicy[] = (data?.teams ?? []).filter(ofBucket);
+  const userPolicies: UserPolicy[] = (data?.users ?? []).filter(ofBucket);
 
+  const editor = useQuotaEditor({
+    open: !!editing,
+    scope: editing?.scope ?? 'instance',
+    subjectId: editing?.subjectId ?? null,
+    bucket,
+    policy: editing?.policy ?? null,
+    inheritHint: editing ? HINTS[editing.scope] : '',
+    onSaved: () => {
+      setEditing(null);
+      setTeamPick(null);
+      setDataBucket(null);
+      load();
+    },
+    onCancel: () => setEditing(null),
+  });
   if (data === null && loading) return <LoadingState fill="block" />;
   if (!data?.success)
     return <LoadError message="Failed to load quotas." onRetry={load} />;
 
-  const bucketPill = (policy: QuotaPolicy) => (
-    <>
-      {isAll(policy) ? null : (
-        <Badge variant="neutral">{policy.bucket} traffic</Badge>
-      )}
-      {policy.enabled ? null : <Badge variant="neutral">Disabled</Badge>}
-    </>
-  );
+  const disabledTag = (policy: QuotaPolicy) =>
+    policy.enabled ? null : <StatusTag level="warning" label="Disabled" />;
+  const pickBucket = (next: QuotaBucket) => {
+    setBucket(next);
+    setTeamsPage(1);
+    setUsersPage(1);
+    setTeamPick(null);
+  };
+  const inBucket = bucket === 'all' ? '' : ` for ${bucketLabel(bucket)}`;
 
   return (
     <div className="flex flex-col gap-8">
@@ -175,6 +216,12 @@ export default function Quotas() {
         current window resets {fmtDate(data.resets_at)}. A request is refused
         once a budget is used up; the request that crosses it still completes.
       </p>
+
+      <BucketPicker
+        value={bucket}
+        onChange={pickBucket}
+        counts={data.bucket_counts}
+      />
 
       {(data.unpriced_models ?? []).length > 0 ? (
         <Alert variant="warning" role="note">
@@ -204,8 +251,9 @@ export default function Quotas() {
           title="Instance default"
           actions={
             <Button
+              place="row"
               variant="outline"
-              size="sm"
+              disabled={!current}
               onClick={() =>
                 setEditing({
                   scope: 'instance',
@@ -215,14 +263,19 @@ export default function Quotas() {
                 })
               }
             >
+              <ACTIONS.edit.icon />
               {instancePolicy ? 'Edit' : 'Set default'}
             </Button>
           }
         />
         <p className="text-muted-foreground mt-1 text-sm">
-          {instancePolicy
-            ? `${instancePolicy.enabled ? '' : 'Disabled · '}Tokens: ${describeBudget(instancePolicy.token_limit, instancePolicy.token_unlimited, 'tokens')} · Cost: ${describeBudget(instancePolicy.cost_limit_usd, instancePolicy.cost_unlimited, 'cost')}`
-            : 'No default: users without a team allowance or override are unlimited.'}
+          {!current
+            ? 'Loading…'
+            : instancePolicy
+              ? `${instancePolicy.enabled ? '' : 'Disabled · '}Tokens: ${describeBudget(instancePolicy.token_limit, instancePolicy.token_unlimited, 'tokens')} · Cost: ${describeBudget(instancePolicy.cost_limit_usd, instancePolicy.cost_unlimited, 'cost')}`
+              : bucket === 'all'
+                ? 'No default: users without a team allowance or override are unlimited.'
+                : `No default${inBucket}: users without a team allowance or override in it are limited only by All traffic.`}
         </p>
       </section>
 
@@ -246,10 +299,11 @@ export default function Quotas() {
                 value={teamPick}
                 onChange={setTeamPick}
                 token={token}
+                bucket={bucket}
               />
               <Button
+                place="form"
                 variant="outline"
-                size="field"
                 disabled={!teamPick}
                 onClick={() => {
                   if (!teamPick) return;
@@ -261,6 +315,7 @@ export default function Quotas() {
                   });
                 }}
               >
+                <ACTIONS.add.icon />
                 Add allowance
               </Button>
             </div>
@@ -268,7 +323,9 @@ export default function Quotas() {
         />
         {teamPolicies.length === 0 ? (
           <p className="text-muted-foreground mt-1 text-sm">
-            {teamsQ ? 'No team matches.' : 'No team has an allowance.'}
+            {teamsQ
+              ? 'No team matches.'
+              : `No team has an allowance${inBucket}.`}
           </p>
         ) : (
           <TableContainer className="mt-3">
@@ -291,29 +348,29 @@ export default function Quotas() {
                       <span className="mr-2">
                         {policy.team_name ?? policy.subject_id}
                       </span>
-                      {bucketPill(policy)}
+                      {disabledTag(policy)}
                     </TableCell>
                     <TableCell className="tabular-nums">
                       {fmtNumber(policy.member_count)}
                     </TableCell>
                     <PolicyCells policy={policy} />
                     <TableCell className="text-right">
-                      {isAll(policy) ? (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() =>
-                            setEditing({
-                              scope: 'team',
-                              subjectId: policy.subject_id,
-                              title: policy.team_name ?? 'Team',
-                              policy,
-                            })
-                          }
-                        >
-                          Edit
-                        </Button>
-                      ) : null}
+                      <Button
+                        place="row"
+                        variant="outline"
+                        disabled={!current}
+                        onClick={() =>
+                          setEditing({
+                            scope: 'team',
+                            subjectId: policy.subject_id,
+                            title: policy.team_name ?? 'Team',
+                            policy,
+                          })
+                        }
+                      >
+                        <ACTIONS.edit.icon />
+                        Edit
+                      </Button>
                     </TableCell>
                   </TableRow>
                 ))}
@@ -353,7 +410,7 @@ export default function Quotas() {
           <p className="text-muted-foreground mt-1 text-sm">
             {usersQ
               ? 'No user matches.'
-              : "No user has an override. Add one from a user's menu on the Users tab."}
+              : `No user has an override${inBucket}. Add one from a user's menu on the Users tab.`}
           </p>
         ) : (
           <TableContainer className="mt-3">
@@ -377,29 +434,29 @@ export default function Quotas() {
                           userId={policy.subject_id ?? ''}
                           email={policy.email}
                         />
-                        {bucketPill(policy)}
+                        {disabledTag(policy)}
                       </div>
                     </TableCell>
                     <PolicyCells policy={policy} />
                     <TableCell className="text-right">
-                      {isAll(policy) ? (
-                        <Button
-                          variant="outline"
-                          size="sm"
-                          onClick={() =>
-                            setEditing({
-                              scope: 'user',
-                              subjectId: policy.subject_id,
-                              title: policy.subject_id
-                                ? userName(policy.subject_id, policy.email)
-                                : 'User',
-                              policy,
-                            })
-                          }
-                        >
-                          Edit
-                        </Button>
-                      ) : null}
+                      <Button
+                        place="row"
+                        variant="outline"
+                        disabled={!current}
+                        onClick={() =>
+                          setEditing({
+                            scope: 'user',
+                            subjectId: policy.subject_id,
+                            title: policy.subject_id
+                              ? userName(policy.subject_id, policy.email)
+                              : 'User',
+                            policy,
+                          })
+                        }
+                      >
+                        <ACTIONS.edit.icon />
+                        Edit
+                      </Button>
                     </TableCell>
                   </TableRow>
                 ))}
@@ -423,21 +480,15 @@ export default function Quotas() {
         onOpenChange={(open) => {
           if (!open) setEditing(null);
         }}
-        title={editing ? `Quota · ${editing.title}` : 'Quota'}
+        title={
+          editing
+            ? `Quota · ${editing.title} · ${bucketLabel(bucket)}`
+            : 'Quota'
+        }
+        isPerformingTask={editor.busy}
+        footer={editor.footer}
       >
-        {editing ? (
-          <QuotaEditor
-            scope={editing.scope}
-            subjectId={editing.subjectId}
-            policy={editing.policy}
-            inheritHint={HINTS[editing.scope]}
-            onSaved={() => {
-              setEditing(null);
-              setTeamPick(null);
-              load();
-            }}
-          />
-        ) : null}
+        {editing && editor.body}
       </Modal>
     </div>
   );

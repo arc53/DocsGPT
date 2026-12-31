@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { CollapsibleTrigger } from '../components/ui/collapsible';
@@ -24,23 +24,22 @@ function ParameterRow({
 }) {
   const { t } = useTranslation();
   const saved = shown(parameter);
-  const [mode, setMode] = useState<Mode>(parameter.fixed ? 'fixed' : 'ai');
-  const [draft, setDraft] = useState(saved);
+  // Every save returns all parameters. Follow the stored value until this
+  // row has an edit of its own, then keep it across other rows' saves.
+  const [edit, setEdit] = useState<{ mode: Mode; draft: string }>();
+  const mode = edit?.mode ?? (parameter.fixed ? 'fixed' : 'ai');
+  const draft = edit?.draft ?? saved;
   const [saving, setSaving] = useState(false);
-  // A save (here or elsewhere) brings the stored value back.
-  useEffect(() => {
-    setMode(parameter.fixed ? 'fixed' : 'ai');
-    setDraft(shown(parameter));
-  }, [parameter]);
 
   const save = async (value: ParameterValue) => {
     setSaving(true);
-    const ok = await onSave(value);
+    await onSave(value);
     setSaving(false);
-    if (!ok) {
-      setMode(parameter.fixed ? 'fixed' : 'ai');
-      setDraft(saved);
-    }
+    // On either success or refusal the parent holds the confirmed value.
+    // Keep any newer text typed while this save was in flight.
+    setEdit((current) =>
+      value === null || current === edit ? undefined : current,
+    );
   };
 
   if (parameter.set_by === 'account')
@@ -87,7 +86,7 @@ function ParameterRow({
           aria-label={choiceLabel}
           onValueChange={(value) => {
             if (!value) return;
-            setMode(value as Mode);
+            setEdit({ mode: value as Mode, draft });
             // Releasing a fixed value saves at once; fixing one waits for it.
             if (value === 'ai' && parameter.fixed) save(null);
           }}
@@ -105,7 +104,7 @@ function ParameterRow({
           className="flex items-center gap-2"
           onSubmit={(event) => {
             event.preventDefault();
-            if (draft.trim() && draft !== saved) save(draft);
+            if (!saving && draft.trim() && draft !== saved) save(draft);
           }}
         >
           <Input
@@ -117,12 +116,18 @@ function ParameterRow({
             })}
             value={draft}
             disabled={readOnly}
-            onChange={(event) => setDraft(event.target.value)}
+            onChange={(event) => {
+              const next = event.target.value;
+              setEdit(
+                !saving && parameter.fixed && next === saved
+                  ? undefined
+                  : { mode: 'fixed', draft: next },
+              );
+            }}
           />
           <Button
+            place="row"
             type="submit"
-            size="sm"
-            shape="pill"
             variant="outline"
             loading={saving}
             disabled={readOnly || !draft.trim() || draft === saved}

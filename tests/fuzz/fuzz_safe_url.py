@@ -119,7 +119,7 @@ def _fake_getaddrinfo(host, port, *args, **kwargs):
 
 socket.getaddrinfo = _fake_getaddrinfo
 # No operator allowlist: every blocked address must stay blocked.
-safe_url._allowlist = lambda: (set(), [])
+safe_url._allowlist = lambda allowed_hosts: (set(), [])
 
 
 def _forbidden(ip: ipaddress.IPv4Address | ipaddress.IPv6Address) -> bool:

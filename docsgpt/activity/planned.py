@@ -31,6 +31,7 @@ from docsgpt.agents.scheduler_utils import (
     ScheduleValidationError,
     cron_interval_seconds,
     cron_runs,
+    is_autopaused,
     resolve_timezone,
 )
 from docsgpt.core.settings import settings
@@ -132,7 +133,7 @@ def _schedules(conn: Connection, user_id: str, end: datetime, team_id: Optional[
         """
         SELECT s.id, s.name, s.instruction, s.agent_id, s.trigger_type, s.status,
                s.cron, s.timezone, s.run_at, s.next_run_at, s.end_at,
-               s.created_at, s.plan_changed_at,
+               s.created_at, s.plan_changed_at, s.consecutive_failure_count,
                s.origin_conversation_id, a.name AS agent_name,
                c.name AS origin_conversation_name
         FROM schedules s
@@ -417,6 +418,7 @@ def build_planned(
         status (``pending``, ``running``, ``success``, ``failed``,
         ``skipped``, ``timeout``), plus ``run_id`` for a run. A summed-up
         event (see ``_sum_up_days``) has ``count`` and ``until`` instead.
+        Paused slots also carry ``autopaused`` and ``consecutive_failure_count``.
 
     Raises:
         WindowError: When ``tz`` is unknown.
@@ -499,7 +501,11 @@ def build_planned(
                 for at in past
                 if (schedule_id, _minute(at)) not in taken and (cut_at is None or at <= cut_at)
             ]
-        events += _sum_up_days(runs.pop(schedule_id, []), slots, _base(row, frequent), zone)
+        base = _base(row, frequent)
+        if state == "paused":
+            base["autopaused"] = is_autopaused(row)
+            base["consecutive_failure_count"] = row["consecutive_failure_count"]
+        events += _sum_up_days(runs.pop(schedule_id, []), slots, base, zone)
     # Runs of schedules that have since ended (completed, cancelled).
     for schedule_runs in runs.values():
         events += _sum_up_days(schedule_runs, [], None, zone)

@@ -20,12 +20,13 @@ interface ConfigFieldsProps {
   onChange: (key: string, value: any) => void;
   errors?: { [key: string]: string };
   isEditing?: boolean;
+  paired?: boolean;
   hasEncryptedCredentials?: boolean;
   /** Surface behind the fields, for the floating labels' notch. */
   labelSurface?: FormFieldProps['labelSurface'];
 }
 
-function shouldShowField(
+export function shouldShowField(
   spec: ConfigRequirements[string],
   values: ConfigValues,
 ): boolean {
@@ -41,6 +42,7 @@ export default function ConfigFields({
   onChange,
   errors = {},
   isEditing = false,
+  paired = false,
   hasEncryptedCredentials = false,
   labelSurface,
 }: ConfigFieldsProps) {
@@ -56,7 +58,13 @@ export default function ConfigFields({
   if (sortedFields.length === 0) return null;
 
   return (
-    <div className="flex flex-col gap-5">
+    <div
+      className={
+        paired
+          ? 'grid grid-cols-1 gap-x-4 gap-y-5 @xl:grid-cols-2'
+          : 'flex flex-col gap-5'
+      }
+    >
       {sortedFields.map(([key, spec]) => {
         if (!shouldShowField(spec, values)) return null;
 

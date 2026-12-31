@@ -12,15 +12,15 @@ from starlette.testclient import TestClient
 
 from docsgpt.core.settings import settings
 from docsgpt.decisions import Q, files, server, tokens
-from docsgpt.decisions.backends import Outcome
+from docsgpt.decisions.backends import Outcome, onnx
 from docsgpt.decisions.backends.http import DecideBackend
 from docsgpt.decisions.backends.onnx import OnnxBackend
 from docsgpt.decisions.latency import SpeedProfile
-from docsgpt.decisions.models import V01, V02
+from docsgpt.decisions.models import V01, V02, V03
 from docsgpt.decisions.types import Request
 
 from .conftest import load_fixture
-from .fakes import CharTokenizer, FakeBackend, FakeEngine
+from .fakes import CharTokenizer, FakeBackend, FakeEngine, stand_in_engine
 
 NOUL = {"type": "noul", "instructions": "Is it?"}
 
@@ -142,9 +142,9 @@ class TestServe:
 
 @pytest.mark.unit
 class TestBuildBackend:
-    def test_cpu_is_onnx_with_v02(self, keyless):
+    def test_cpu_is_onnx_with_v03(self, keyless):
         backend = server.build_backend("cpu")
-        assert isinstance(backend, OnnxBackend) and backend.spec is V02 and backend.status == "idle"
+        assert isinstance(backend, OnnxBackend) and backend.spec is V03 and backend.status == "idle"
 
     def test_torch_devices_need_the_extra(self, keyless, monkeypatch):
         monkeypatch.setattr("docsgpt.core.optional_deps.is_available", lambda module: False)
@@ -280,6 +280,20 @@ class TestLanes:
         response = client.post("/v1/decide/batch", json={"requests": [good, good]},
                                headers={"X-Decision-Deadline-Ms": "0"})
         assert response.json()["responses"] == [{"error": "timeout"}, {"error": "timeout"}]
+
+    def test_v03_answers_a_choice_with_fits_and_its_top_probability(self, keyless):
+        serving = load_fixture("arcd_serving-0.4b-v0.3.json")
+        backend = OnnxBackend(V03, open_engine=lambda b: stand_in_engine(onnx.Engine, serving))
+        backend.warm()
+        end = time.monotonic() + 5
+        while backend.status == "loading" and time.monotonic() < end:
+            time.sleep(0.005)
+        client = TestClient(server.create_app(server.DecideService(backend)))
+        route = {"type": "choice", "instructions": "Which team?", "criteria": {"billing": None, "shipping": None}}
+        response = client.post("/v1/decide", json={"state": {"text": "charged twice"}, "questions": {"r": route}})
+        answer = response.json()["answers"]["r"]
+        assert set(answer["fits"]) == {"billing", "shipping"}
+        assert answer["confidence"] == max(answer["probabilities"].values())
 
     def test_a_full_lane_is_429_with_retry_after(self, app):
         client, _ = app(FakeBackend(outcomes=["queue_full"]))

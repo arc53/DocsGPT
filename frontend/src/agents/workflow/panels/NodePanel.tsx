@@ -1,4 +1,5 @@
-import { Copy, Trash2 } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
+import { Copy } from 'lucide-react';
 import { Fragment, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { type Node } from 'reactflow';
@@ -16,6 +17,8 @@ interface NodePanelProps {
   /** The node being edited. */
   node: Node;
   onClose: () => void;
+  /** Tells the builder when the panel covers the canvas. */
+  onCoverChange?: (panel: HTMLElement | null) => void;
   onDuplicate: () => void;
   onDelete: () => void;
   /** Merge fields into the node's data (used by the title field). */
@@ -55,6 +58,7 @@ const FIXED_HINT_KEYS: Record<string, string> = {
 export default function NodePanel({
   node,
   onClose,
+  onCoverChange,
   onDuplicate,
   onDelete,
   onUpdate,
@@ -75,7 +79,8 @@ export default function NodePanel({
   return (
     <SidePanel
       variant="docked"
-      expandable="workflow-node"
+      surface="workflow-node"
+      onCoverChange={onCoverChange}
       atLeast={subview ? 'half' : undefined}
       open
       onOpenChange={(open) => !open && onClose()}
@@ -104,7 +109,6 @@ export default function NodePanel({
               </span>
               <CopyButton
                 textToCopy={node.id}
-                size="xs"
                 copyLabel={t('agents.workflow.builder.copyNodeId')}
                 side="bottom"
               />
@@ -124,7 +128,7 @@ export default function NodePanel({
                   },
                   {
                     label: t('agents.workflow.builder.deleteNode'),
-                    icon: Trash2,
+                    icon: ACTIONS.delete.icon,
                     variant: 'destructive',
                     onClick: onDelete,
                   },

@@ -1,5 +1,5 @@
 import { FolderPlus, PlugZap, Undo2 } from 'lucide-react';
-import { act } from 'react';
+import { act, createRef } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter } from 'react-router-dom';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -700,6 +700,7 @@ describe('ModalActions', () => {
 describe('Modal mobile sheet', () => {
   afterEach(() => {
     media.isMobile = false;
+    vi.unstubAllGlobals();
   });
 
   it('takes the bottom-sheet shape and handle from ui/sheet on phones', async () => {
@@ -714,6 +715,7 @@ describe('Modal mobile sheet', () => {
     const classes = sheet.className.split(' ');
     expect(classes).toEqual(
       expect.arrayContaining([
+        'bottom-sheet',
         'bg-card',
         'rounded-t-2xl',
         'max-h-sheet',
@@ -729,6 +731,80 @@ describe('Modal mobile sheet', () => {
     expect(sheet.firstElementChild!.getAttribute('data-slot')).toBe(
       'sheet-handle',
     );
+    expect(
+      sheet
+        .querySelector('[data-slot=modal-header]')
+        ?.hasAttribute('data-sheet-drag'),
+    ).toBe(true);
+    expect(sheet.querySelector('[data-sheet-scroll]')?.textContent).toBe(
+      'Body',
+    );
+    expect(document.querySelector('.bottom-sheet-overlay')).not.toBeNull();
+  });
+
+  it('keeps form selections when a tablet rotates across the desktop breakpoint', async () => {
+    const show = (mobile: boolean) => {
+      media.isMobile = mobile;
+      return render(
+        <Modal open onOpenChange={() => undefined} title="Connect">
+          <input type="checkbox" />
+        </Modal>,
+      );
+    };
+    await show(true);
+    const file = content().querySelector('input')!;
+    file.click();
+    expect(file.checked).toBe(true);
+
+    await show(false);
+    expect(content().hasAttribute('data-mobile-sheet')).toBe(false);
+    expect(content().querySelector('input')!.checked).toBe(true);
+    await show(true);
+    expect(content().hasAttribute('data-mobile-sheet')).toBe(true);
+    expect(content().querySelector('input')).toBe(file);
+  });
+
+  it('starts a long form at full, then scrolls its actions with the fields while typing', async () => {
+    media.isMobile = true;
+    const ref = createRef<HTMLDivElement>();
+    const viewport = Object.assign(new EventTarget(), {
+      height: 844,
+      offsetTop: 0,
+    });
+    vi.stubGlobal('innerHeight', 844);
+    vi.stubGlobal('visualViewport', viewport);
+    await render(
+      <Modal
+        ref={ref}
+        open
+        longForm
+        onOpenChange={() => undefined}
+        title="Custom model"
+        footer={<Button>Save</Button>}
+      >
+        <input />
+      </Modal>,
+    );
+    const sheet = content();
+    expect(ref.current).toBe(sheet);
+    expect(sheet.style.height).toBe('796px');
+    const footer = sheet.querySelector('[data-slot=modal-footer]')!;
+    const input = sheet.querySelector('input')!;
+    expect(footer.closest('[data-sheet-scroll]')).toBeNull();
+    await act(async () => {
+      input.focus();
+      viewport.height = 504;
+      viewport.dispatchEvent(new Event('resize'));
+    });
+    expect(footer.closest('[data-sheet-scroll]')?.contains(input)).toBe(true);
+    expect(document.activeElement).toBe(input);
+    await act(async () => {
+      input.blur();
+      viewport.height = 844;
+      viewport.dispatchEvent(new Event('resize'));
+    });
+    expect(footer.isConnected).toBe(true);
+    expect(footer.closest('[data-sheet-scroll]')).toBeNull();
   });
 
   it('is a sheet on phones by default', async () => {
@@ -742,6 +818,54 @@ describe('Modal mobile sheet', () => {
     expect(
       content().querySelector('[data-slot="sheet-handle"]'),
     ).not.toBeNull();
+  });
+
+  it('blocks swipe dismissal while busy and still allows Escape', async () => {
+    media.isMobile = true;
+    vi.stubGlobal('innerHeight', 390);
+    const change = vi.fn();
+    const form = (busy: boolean) => (
+      <Modal
+        open
+        onOpenChange={change}
+        isPerformingTask={busy}
+        title="Connect"
+        longForm
+      >
+        Body
+      </Modal>
+    );
+    const swipe = () =>
+      act(async () => {
+        const header = content().querySelector('[data-slot=modal-header]')!;
+        for (const [type, y] of [
+          ['pointerdown', 0],
+          ['pointermove', 220],
+          ['pointerup', 220],
+        ] as const) {
+          header.dispatchEvent(
+            new PointerEvent(type, { bubbles: true, clientY: y, button: 0 }),
+          );
+        }
+      });
+
+    await render(form(true));
+    await swipe();
+    expect(change).not.toHaveBeenCalled();
+    await act(async () => {
+      document.dispatchEvent(
+        new KeyboardEvent('keydown', {
+          bubbles: true,
+          cancelable: true,
+          key: 'Escape',
+        }),
+      );
+    });
+    expect(change).toHaveBeenCalledExactlyOnceWith(false);
+    change.mockClear();
+    await render(form(false));
+    await swipe();
+    expect(change).toHaveBeenCalledExactlyOnceWith(false);
   });
 
   it('stays a centred dialog on phones with mobileVariant="dialog"', async () => {
@@ -777,9 +901,7 @@ describe('Modal mobile sheet', () => {
       ]),
     );
     expect(classes).not.toContain('grid');
-    const body = [...content().children].find(
-      (el) => el.textContent === 'Body',
-    )!;
+    const body = content().querySelector('[data-slot="modal-body"]')!;
     expect(body.className).toContain('overflow-y-auto');
     expect(body.className).toContain('min-h-0');
     expect(body.className).toContain('grow');

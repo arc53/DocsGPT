@@ -53,11 +53,10 @@ export default function SectionPills({ className }: { className?: string }) {
         const isActive = entry.key === item?.key;
         return (
           <Button
+            place="row"
             key={entry.key}
             asChild
             variant={isActive ? 'outline' : 'ghost-muted'}
-            size="sm"
-            shape="pill"
           >
             <Link to={entry.path} aria-current={isActive ? 'page' : undefined}>
               {t(entry.labelKey)}

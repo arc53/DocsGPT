@@ -2,6 +2,7 @@ import i18n from 'i18next';
 import { initReactI18next } from 'react-i18next';
 import LanguageDetector from 'i18next-browser-languagedetector';
 
+import { isAndroid } from '../utils/browserUtils';
 import { intlLocale } from '../utils/dateTimeUtils';
 
 import en from './en.json'; //English
@@ -75,6 +76,19 @@ i18n.changeLanguage(i18n.language);
 const syncHtmlLang = (lng: string) => {
   if (typeof document !== 'undefined') {
     document.documentElement.lang = intlLocale(lng);
+    // The browser reads the install sheet outside React. Select only a
+    // language we ship, even when the detector supplied a regional tag.
+    if (isAndroid()) {
+      const link = document.querySelector<HTMLLinkElement>(
+        'link[rel="manifest"]',
+      );
+      const language = i18n.resolvedLanguage;
+      const href =
+        language && language !== 'en'
+          ? `/site.${language}.webmanifest`
+          : '/site.webmanifest';
+      if (link && link.getAttribute('href') !== href) link.href = href;
+    }
   }
 };
 i18n.on('languageChanged', syncHtmlLang);

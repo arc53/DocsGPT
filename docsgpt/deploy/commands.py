@@ -1001,8 +1001,8 @@ class _NotABoolean(ValueError):
         super().__init__(f"{name} is not a boolean: {value!r}")
 
 
-def _setting_off(env: Mapping[str, str], name: str) -> bool:
-    """Whether the settings file turns a boolean setting off; unset leaves it at its default, on.
+def _setting_off(env: Mapping[str, str], name: str, *, default: bool = True) -> bool:
+    """Whether the service would load a boolean setting as false.
 
     The value is read by pydantic's own bool rules, and the name matched without regard to case, as the
     backend's settings read and match them.
@@ -1010,9 +1010,10 @@ def _setting_off(env: Mapping[str, str], name: str) -> bool:
     Args:
         env: The stack's settings file.
         name: The setting, such as ``AUTO_MIGRATE``.
+        default: The value the service uses when the file leaves the setting unset.
 
     Returns:
-        True when the file sets it to a value pydantic reads as false.
+        True when the setting is off, including when it defaults to off.
 
     Raises:
         _NotABoolean: The file sets it to something pydantic rejects (empty, ``disabled``, `` false ``), so the
@@ -1023,7 +1024,7 @@ def _setting_off(env: Mapping[str, str], name: str) -> bool:
     # The last one wins where the file spells the name more than one way, as a later line does in dotenv.
     value = next((env[key] for key in reversed(list(env)) if key.upper() == name.upper()), None)
     if value is None:
-        return False
+        return not default
     try:
         return not TypeAdapter(bool).validate_python(value)
     except ValidationError:
@@ -1319,8 +1320,16 @@ def _forget_shell_settings(env: Mapping[str, str]) -> None:
             os.environ.pop(name, None)
 
 
-def _catalog_key_names(env: Mapping[str, str]) -> list[str]:
-    """The ``api_key_env`` variables the ``openai_compatible`` model YAMLs name, built-in and operator ones."""
+def _catalog_keys(env: Mapping[str, str]) -> tuple[list[str], bool]:
+    """The keys the ``openai_compatible`` model YAMLs need, built-in and operator ones.
+
+    Args:
+        env: The settings file's values.
+
+    Returns:
+        The ``api_key_env`` variables the YAMLs name, sorted, and whether any YAML names none: such a YAML
+        describes a server that takes no key, so its models load without one.
+    """
     from docsgpt.core.model_yaml import BUILTIN_MODELS_DIR, load_model_yamls
 
     directories = [BUILTIN_MODELS_DIR]
@@ -1329,39 +1338,63 @@ def _catalog_key_names(env: Mapping[str, str]) -> list[str]:
     try:
         catalogs = load_model_yamls(directories)
     except Exception:  # noqa: BLE001 - the model check reports a catalog that does not load
-        return []
-    return sorted({c.api_key_env for c in catalogs if c.provider == "openai_compatible" and c.api_key_env})
+        return [], False
+    compatible = [c for c in catalogs if c.provider == "openai_compatible"]
+    keys = sorted({c.api_key_env for c in compatible if c.api_key_env})
+    return keys, any(not c.api_key_env for c in compatible)
 
 
 def _check_provider(env: Mapping[str, str]) -> Check:
     """Whether a model provider is set up well enough to answer a question."""
-    provider = env.get("LLM_PROVIDER") or "docsgpt"
+    from docsgpt.llm.credential_scope import PLAINTEXT_ENDPOINT_ERROR, plaintext_allowed, valid_model_endpoint
+
+    def optional(name: str) -> Optional[str]:
+        """Match Settings' optional strings even when unrelated settings prevent importing the service."""
+        value = (env.get(name) or "").strip()
+        return value if value and value.lower() != "none" else None
+
+    provider = env.get("LLM_PROVIDER", "docsgpt")
+    url = optional("OPENAI_BASE_URL")
+    if url and provider in ("openai", "openai_compatible", "docsgpt"):
+        if not valid_model_endpoint(url):
+            return Check("provider", "fail", "Set OPENAI_BASE_URL to a complete HTTP(S) endpoint.")
+        key = optional("OPENAI_API_KEY") or optional("API_KEY")
+        if key:
+            try:
+                allow_plaintext = not _setting_off(env, "LLM_ALLOW_PLAINTEXT_ENDPOINTS", default=False)
+            except _NotABoolean:
+                return Check("provider", "fail", "Set LLM_ALLOW_PLAINTEXT_ENDPOINTS to true or false.")
+            if not plaintext_allowed(url, allow_plaintext=allow_plaintext):
+                return Check("provider", "fail", PLAINTEXT_ENDPOINT_ERROR)
+        if optional("LLM_NAME") or (provider == "openai" and key):
+            # The model check reports a missing name. A local server may legitimately take no key.
+            return Check("provider", "ok", f"{provider} at {_endpoint(url)}")
+        return Check("provider", "fail", "Set LLM_NAME to a model served at OPENAI_BASE_URL.")
     if provider == "docsgpt":
         return Check("provider", "ok", "the DocsGPT public API (no key needed)")
     if provider == "openai_compatible":
-        # OPENAI_BASE_URL plus LLM_NAME registers the server's own models (Ollama, vLLM, ...), no YAML needed.
-        if env.get("OPENAI_BASE_URL") and env.get("LLM_NAME"):
-            return Check("provider", "ok", f"{provider} at {_endpoint(env['OPENAI_BASE_URL'])}")
-        # Otherwise its models carry their own keys, named by each model YAML's api_key_env.
-        keys = _catalog_key_names(env)
-        if not any(env.get(key) for key in keys):
+        # Otherwise its models carry their own keys, named by each model YAML's api_key_env; a YAML naming none
+        # describes a keyless server, whose models load without a key.
+        keys, keyless = _catalog_keys(env)
+        if not keyless and not any(optional(key) for key in keys):
             example = f" such as {keys[0]}" if keys else ""
             return Check("provider", "fail", f"openai_compatible is configured but no model YAML's key{example} is set")
         return Check("provider", "ok", provider)
-    keys = ["API_KEY", "OPENAI_API_KEY"]
+    keys = ["API_KEY"]
     try:
         with _service_environment(env):
             from docsgpt.llm.providers import PROVIDERS_BY_NAME
 
             plugin = PROVIDERS_BY_NAME.get(provider)
+            if plugin is None:
+                return Check("provider", "fail", f"Unknown LLM_PROVIDER {provider!r}.")
     except Exception:  # noqa: BLE001 - settings that do not load are the model check's finding
         plugin = None
     if plugin is not None and plugin.api_key_setting:
         keys.append(plugin.api_key_setting)
-    if not any(env.get(key) for key in keys):
+    if not any(optional(key) for key in keys):
         return Check("provider", "fail", f"{provider} is configured but no API_KEY is set")
-    endpoint = _endpoint(env["OPENAI_BASE_URL"]) if env.get("OPENAI_BASE_URL") else ""
-    return Check("provider", "ok", f"{provider}{' at ' + endpoint if endpoint else ''}")
+    return Check("provider", "ok", provider)
 
 
 def _first_error(exc: Exception) -> str:
@@ -1381,8 +1414,7 @@ def _first_error(exc: Exception) -> str:
 def _check_model(env: Mapping[str, str]) -> Check:
     """Which model answers by default, and whether that is the provider the settings name.
 
-    Fails when the settings do not load, when ``LLM_PROVIDER`` names a provider but the default model is served
-    by the hosted DocsGPT API (a missing key, an unknown provider), or when no model is registered at all.
+    Fails when the settings do not load or no usable default was selected, even with available alternatives.
     Warns when a hosted OCR endpoint's requests would be recorded at cost 0 (no rate in the model catalogs).
     """
     try:
@@ -1397,6 +1429,10 @@ def _check_model(env: Mapping[str, str]) -> Check:
             from docsgpt.core.settings import Settings
 
             _forget_shell_settings(env)
+            # A catalog's api_key_env can be any variable, including one outside Settings.
+            for name in _catalog_keys(env)[0]:
+                if name not in env:
+                    os.environ.pop(name, None)
             settings = Settings(_env_file=None)
             models = load_catalog_models(settings)
             default = resolve_default_model_id(settings, models)
@@ -1404,7 +1440,7 @@ def _check_model(env: Mapping[str, str]) -> Check:
             problems += diagnose_ocr_setup(settings, load_ocr_models(settings))
     except Exception as exc:  # noqa: BLE001 - doctor reports a broken setup rather than tracing back on it
         return Check("model", "fail", f"the settings do not load: {_first_error(exc)}")
-    failing = [p for p in problems if p.hosted_fallback or not models]
+    failing = [p for p in problems if p.level >= logging.ERROR]
     if failing:
         return Check("model", "fail", failing[0].message)
     if problems:
@@ -1496,8 +1532,8 @@ def _check_decisions(env: Mapping[str, str], docker: bool) -> Check:
 
     Relevance in retrieval (``DECISION_RELEVANCE_ENABLED``) is the ``rag_rerank`` feature and injection scanning
     (``DECISION_INJECTION_ENABLED``) is ``injection_input``; a server's measured speed adds each feature's predicted
-    call against its budget (for ``rag_rerank``, DECISION_RELEVANCE_TIMEOUT; for ``injection_input``, the default
-    guardrail stage deadline).
+    call against its budget (for ``rag_rerank``, DECISION_RELEVANCE_CPU_TIMEOUT on a CPU server and
+    DECISION_RELEVANCE_TIMEOUT elsewhere; for ``injection_input``, the default guardrail stage deadline).
 
     Decisions fail open, so this is never a failure: a feature that is on with no model behind it is a warning.
 
@@ -1537,8 +1573,9 @@ def _check_decisions(env: Mapping[str, str], docker: bool) -> Check:
     verdicts = []
     # A server timed on the ONNX plan runs on a CPU, where relevance scores best-window passages.
     runtime = "onnx" if profile is not None and profile.plan == "onnx" else None
-    for name, (mode, budget, spec) in registered.items():
+    for name, (mode, _, spec) in registered.items():
         if mode != "off" and profile is not None:
+            budget = features.budget(spec, settings, runtime)
             predicted = profile.predict_s(features.shape_of(spec, settings, runtime))
             if mode == "auto":
                 mode = f"auto, {'on' if predicted <= budget else 'off'}"
@@ -1678,6 +1715,46 @@ def _check_analytics(env: Mapping[str, str], broker_url: Optional[str]) -> Check
     return Check("analytics", "ok", f"on; {held}")
 
 
+#: RedBeat's keys for this app: ``celeryconfig.redbeat_key_prefix`` plus the ``:lock`` and ``:schedule`` RedBeat
+#: adds. The lock lives ``redbeat_lock_timeout`` (90 s) and each beat tick extends it, so it is the heartbeat.
+BEAT_LOCK_KEY = "redbeat:docsgpt::lock"
+BEAT_SCHEDULE_KEY = "redbeat:docsgpt::schedule"
+
+
+def _check_beat(broker_url: Optional[str]) -> Check:
+    """Whether a beat scheduler runs, and with entries, read from RedBeat's keys on the broker; never a failure.
+
+    Beat fires scheduled agent runs, source syncs, background-job sweeps and retention cleanups; without it they
+    silently never happen. The lock key exists only while a beat holds it (it expires 90 s after the last tick), so
+    a missing lock means no scheduler runs; the schedule set outlives a dead beat, so it alone proves nothing. A
+    lock over an empty set is a live beat with nothing to fire.
+
+    Args:
+        broker_url: The broker the redis row pinged; RedBeat keeps its keys there.
+
+    Returns:
+        The ``beat`` row: ok with the entry count, or a warning that says which case it is.
+    """
+    if not broker_url:
+        return Check("beat", "warn", "not checked: no Redis is configured (CELERY_BROKER_URL)")
+    try:
+        import redis
+
+        client = redis.Redis.from_url(broker_url, socket_connect_timeout=3, socket_timeout=3)
+        locked = bool(client.exists(BEAT_LOCK_KEY))
+        entries = int(client.zcard(BEAT_SCHEDULE_KEY) or 0)
+    except Exception as exc:  # noqa: BLE001 - the redis row reports a broker that does not answer
+        return Check("beat", "warn", f"the scheduler's keys cannot be read on {_endpoint(broker_url)}: "
+                                     f"{_scrub(str(exc).strip(), broker_url)}")
+    if not locked:
+        return Check("beat", "warn", "no beat scheduler is running, so scheduled agents, source syncs and sweeps "
+                                     "don't run: start `docsgpt beat`, or a worker with -B")
+    if not entries:
+        return Check("beat", "warn", "a beat holds the lock but has no schedule entries, so nothing is scheduled: "
+                                     "restart it, or run `docsgpt beat`")
+    return Check("beat", "ok", f"running, {entries} schedule entr{'y' if entries == 1 else 'ies'}")
+
+
 # Settings that ask the vector store for a capability (vectorstore/base.py CAPABILITIES): name -> capability.
 STORE_CAPABILITY_SETTINGS = {"GRAPHRAG_ENABLED": "graphrag"}
 
@@ -1752,6 +1829,147 @@ def _check_vector_store(env: Mapping[str, str], docker: bool = False) -> Check:
     return Check("store", "warn" if client else "ok", detail)
 
 
+def _check_store_baseline(uri: Optional[str], env: Mapping[str, str]) -> Optional[Check]:
+    """The saved store of sources with none on record, next to ``VECTOR_STORE``; never a failure.
+
+    While the two differ those sources are paused, whether the store changed or the first upgraded
+    start saved the wrong name.
+
+    Args:
+        uri: The database to check.
+        env: The stack's settings file.
+
+    Returns:
+        The ``baseline`` line; None without a database, or when the settings don't load (the ``store`` line says so).
+    """
+    if not uri:
+        return None
+    try:
+        with _service_environment(env):
+            from sqlalchemy import create_engine
+            from sqlalchemy.pool import NullPool
+
+            from docsgpt.core.db_uri import normalize_postgres_uri
+            from docsgpt.core.settings import Settings
+            from docsgpt.storage.db import source_store
+            from docsgpt.storage.db.repositories.app_metadata import AppMetadataRepository
+
+            _forget_shell_settings(env)
+            current = Settings(_env_file=None).VECTOR_STORE
+    except Exception:  # noqa: BLE001 - the store check reports settings that do not load
+        return None
+    try:
+        engine = create_engine(
+            normalize_postgres_uri(uri), poolclass=NullPool, connect_args={"connect_timeout": 5},
+        )
+        with engine.connect() as conn:
+            saved = AppMetadataRepository(conn).get(source_store.BASELINE_KEY)
+            unmarked = source_store.count_unmarked(conn) if saved and saved != current else 0
+    except Exception:  # noqa: BLE001 - the postgres check says why the database can't be read
+        return Check("baseline", "warn", "unknown: the saved vector store could not be read, so sources with no store "
+                                         "on record stay paused and can't be rebuilt until it can")
+    if not saved:
+        return Check("baseline", "ok", f"no vector store saved yet; the first start saves VECTOR_STORE ({current})")
+    detail = f"saved vector store {saved}, VECTOR_STORE {current}"
+    if not unmarked:
+        return Check("baseline", "ok", detail)
+    return Check("baseline", "warn", f"{detail}; {unmarked} source(s) with no store on record count as indexed in "
+                                     f"{saved} and are paused. If {saved} was never their store, run `docsgpt "
+                                     f"vector-store-baseline --set {current}`; if it was, rebuild them or restore it")
+
+
+def _check_vector_search(env: Mapping[str, str]) -> Optional[Check]:
+    """pgvector's HNSW search settings, as a search session of the vectors database reads them.
+
+    A source with an HNSW index of its own (built from ``PGVECTOR_SOURCE_INDEX_MIN_ROWS`` chunks) is
+    searched through it. With ``hnsw.ef_search`` below the rows a hybrid search asks for and iterative scan
+    off, the index returns fewer rows than asked, and the search runs again without it, reading the whole
+    source: correct, but slow. With ``relaxed_order`` it may return rows out of distance order. The rule
+    is the sweep's (``source_index.search_settings_problem``), which builds no index while it fails: so
+    ``strict_order``, or iterative scan off with ``hnsw.ef_search`` at least the search's rows. Said as a
+    warning, with the statement that fixes it.
+
+    Args:
+        env: The stack's settings file.
+
+    Returns:
+        The ``vectors`` line; None on a store other than pgvector, with per-source indexes off and none
+        on the table, or when the database can't be read (the ``postgres`` line says why).
+    """
+    try:
+        with _service_environment(env):
+            from docsgpt.core.settings import Settings
+
+            _forget_shell_settings(env)
+            settings = Settings(_env_file=None)
+    except Exception:  # noqa: BLE001 - the model check reports settings that do not load
+        return None
+    try:
+        from docsgpt.vectorstore.pgvector import PGVectorStore
+        from docsgpt.vectorstore.vector_creator import VectorCreator
+
+        if not issubclass(VectorCreator.store_class(settings.VECTOR_STORE), PGVectorStore):
+            return None
+    except Exception:  # noqa: BLE001 - the store check reports a store that can't be loaded
+        return None
+    from docsgpt.core.db_uri import normalize_pgvector_connection_string
+
+    dsn = settings.PGVECTOR_CONNECTION_STRING or (
+        normalize_pgvector_connection_string(settings.POSTGRES_URI) if settings.POSTGRES_URI else None
+    )
+    if not dsn:
+        return None
+    try:
+        import psycopg
+
+        with psycopg.connect(dsn, connect_timeout=5) as connection, connection.cursor() as cursor:
+            cursor.execute("select extversion from pg_extension where extname = 'vector'")
+            row = cursor.fetchone()
+            if not row:
+                return None
+            version = row[0]
+            # Its settings are defined once the extension's library is loaded, as in a search session.
+            cursor.execute("select '[1]'::vector")
+            cursor.execute(
+                "select current_setting('hnsw.ef_search', true), current_setting('hnsw.iterative_scan', true), "
+                "current_database(), exists (select 1 from pg_index i join pg_class c on c.oid = i.indexrelid "
+                "join pg_am am on am.oid = c.relam where i.indrelid = to_regclass('documents') and am.amname = 'hnsw')"
+            )
+            ef_search, iterative, database, has_hnsw = cursor.fetchone()
+    except Exception:  # noqa: BLE001 - the postgres check reports a database that can't be reached
+        return None
+    if not has_hnsw and not settings.PGVECTOR_SOURCE_INDEX_MIN_ROWS:
+        return None
+    from docsgpt.vectorstore.source_index import search_settings_problem
+
+    try:
+        ef = int(ef_search)
+    except (TypeError, ValueError):
+        ef = 40
+    iterative = (iterative or "").strip() or "off"
+    # The sweep's own rule (it builds no index while there is a problem), so the two never disagree.
+    problem = search_settings_problem(ef_search, iterative)
+    if problem is None:
+        return Check("vectors", "ok", f"pgvector {version}, hnsw.ef_search {ef}, hnsw.iterative_scan {iterative}")
+    if not _iterative_scan_known(version):
+        problem += f" (pgvector {version} has no iterative scan; 0.8 does)"
+        fix = f'ALTER DATABASE "{database}" SET hnsw.ef_search = 200'
+    else:
+        fix = f'ALTER DATABASE "{database}" SET hnsw.iterative_scan = strict_order'
+    return Check("vectors", "warn", f"pgvector {version}: {problem}, so a source with its own HNSW index would "
+                                    f"return too few rows (searched again without it, slowly) or rows out of "
+                                    f"order; run {fix}")
+
+
+def _iterative_scan_known(version: str) -> bool:
+    """Whether a pgvector version has ``hnsw.iterative_scan`` (0.8 and later)."""
+    try:
+        major, minor = (int(part) for part in str(version).split(".")[:2])
+    except ValueError:
+        return False
+    return (major, minor) >= (0, 8)
+
+
 def doctor(args, context: Optional[Context] = None) -> int:
     """Check what DocsGPT needs on this machine, and say what is missing."""
     from docsgpt.core import paths
@@ -1784,12 +2002,19 @@ def doctor(args, context: Optional[Context] = None) -> int:
             settings_file=other_settings,
         ),
         _check_redis(redis_urls),
+        _check_beat(redis_urls.get("broker")),
         _check_provider(env),
         _check_model(env),
         _check_decisions(env, docker),
         _check_analytics(env, redis_urls.get("broker")),
         _check_vector_store(env, docker),
     ]
+    baseline = _check_store_baseline(args.postgres_uri or env.get("POSTGRES_URI"), env)
+    if baseline is not None:
+        checks.append(baseline)
+    vector_search = _check_vector_search(env)
+    if vector_search is not None:
+        checks.append(vector_search)
 
     # The one command that exists to explain a broken setup must not fall over on one.
     port = _port_number(env["DOCSGPT_PORT"], f"DOCSGPT_PORT in {env_path}") if env.get("DOCSGPT_PORT") \

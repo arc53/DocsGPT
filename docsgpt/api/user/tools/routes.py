@@ -1,10 +1,15 @@
 """Tool management routes."""
 
 import copy
+import hashlib
+import hmac
+import json
+import uuid
+from collections.abc import Iterator
 from typing import Any, Optional
 from urllib.parse import urlparse
 
-from flask import current_app, jsonify, make_response, request
+from flask import Response, current_app, jsonify, make_response, request
 from flask_restx import fields, Namespace, Resource
 from sqlalchemy import Connection, text
 
@@ -42,6 +47,17 @@ from docsgpt.api.user.received_shares import received_into
 from docsgpt.api.user.resource_usage import attach_used_by, deletable_ids_of
 from docsgpt.api.user.team_sharing import visible_with_access
 from docsgpt.api.user.tools.permission_audit import record_permission_changes
+from docsgpt.api.user.tools.tool_audit import (
+    changed_action_names,
+    changed_config_fields,
+    record_tool_event,
+    record_tool_update,
+    TOOL_ACTIONS_CHANGED,
+    TOOL_CONFIG_CHANGED,
+    TOOL_CREATED,
+    TOOL_DELETED,
+    TOOL_STATUS_CHANGED,
+)
 from docsgpt.connectors.catalog import (
     UrlParametersRequired,
     base_url,
@@ -49,8 +65,9 @@ from docsgpt.connectors.catalog import (
     definition_for_tool,
 )
 from docsgpt.connectors.resolve import carry_removed_connection
-from docsgpt.connectors.service import account_tool_names
+from docsgpt.connectors.service import account_tool_names, ConnectorDisabled, ensure_connector_allowed
 from docsgpt.connectors.permissions import action_access, owner_credential_writes
+from docsgpt.connectors.postgres import InvalidPostgresConnection, connection_params
 from docsgpt.core.settings import settings
 from docsgpt.core.url_validation import SSRFError, validate_url
 from docsgpt.security.encryption import (
@@ -61,6 +78,7 @@ from docsgpt.security.encryption import (
 from docsgpt.storage.db.base_repository import looks_like_uuid
 from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
 from docsgpt.storage.db.repositories.folders import FolderItemsRepository
+from docsgpt.storage.db.repositories.idempotency import IdempotencyRepository
 from docsgpt.storage.db.repositories.notes import NotesRepository
 from docsgpt.storage.db.repositories.team_scope import live_grant_sql
 from docsgpt.storage.db.repositories.todos import TodosRepository
@@ -289,7 +307,7 @@ _MOVE_THROUGH_MCP_SAVE = (
 
 
 class CredentialsRequired(Exception):
-    """A save moved a tool to a new origin without supplying new secrets."""
+    """A save requested a stored secret that cannot be carried forward."""
 
 
 class StoredCredentialsUnreadable(Exception):
@@ -517,11 +535,12 @@ def mask_api_tool_config(config: dict) -> dict:
 def _seal_api_tool_secrets(new_config: dict, existing_config: dict, owner_id: str) -> dict:
     """Move api_tool header/query values into an encrypted blob keyed by the owner.
 
-    An incoming entry with a value replaces the stored one; an empty value with
-    ``has_value`` keeps it (legacy plaintext values included); anything else
-    clears it. When an action's URL origin changes the stored values are not
-    carried over. A blob no key opens is refused only when a value would have
-    to be kept from it; re-entering every value replaces it with a fresh blob.
+    An incoming value replaces the stored one. An empty value keeps the stored
+    one (including legacy plaintext) if ``has_value`` is set and clears it otherwise.
+    Whitespace alone counts as empty for required imported credentials.
+    An authorized rename may consume a stored value once under its original key
+    in the same action and section. No secret follows a change of origin. If a
+    stored blob cannot be opened, the caller must re-enter every value to keep.
 
     Args:
         new_config: The config the client sent.
@@ -532,8 +551,7 @@ def _seal_api_tool_secrets(new_config: dict, existing_config: dict, owner_id: st
         The config to persist.
 
     Raises:
-        CredentialsRequired: an origin changed, the client asked to keep a value,
-            and there is nothing to keep.
+        CredentialsRequired: The origin changed or a saved key is missing or reused.
         StoredCredentialsUnreadable: The stored blob cannot be opened and a
             value it would have supplied was not sent again.
     """
@@ -549,12 +567,25 @@ def _seal_api_tool_secrets(new_config: dict, existing_config: dict, owner_id: st
             action.get("url") if isinstance(action, dict) else ""
         )
         prior = {} if moved else stored.get(name, {})
+        retained: set[tuple[str, str]] = set()
         for section, param, spec in _secret_props(action):
+            source = spec.pop("renamed_from", param)
             value = spec.get("value")
+            # The editor's trim() also treats a byte order mark as whitespace.
+            # Test for a blank entry without trimming any part of a real key.
+            if (
+                spec.get("spec_required") is True
+                and isinstance(value, str)
+                and not value.replace("\ufeff", "").strip()
+            ):
+                value = ""
             if _has_value(value):
                 kept = value
             elif spec.get("has_value"):
-                kept = (prior.get(section) or {}).get(param)
+                if not isinstance(source, str) or (section, source) in retained:
+                    raise CredentialsRequired("Each saved parameter can only be renamed once")
+                retained.add((section, source))
+                kept = (prior.get(section) or {}).get(source)
                 if not _has_value(kept):
                     if moved:
                         raise CredentialsRequired(_CREDENTIALS_FOR_NEW_SERVER)
@@ -562,7 +593,7 @@ def _seal_api_tool_secrets(new_config: dict, existing_config: dict, owner_id: st
                         raise StoredCredentialsUnreadable(
                             _STORED_SECRETS_UNREADABLE
                         )
-                    kept = None
+                    raise CredentialsRequired("Enter a value for the renamed or missing parameter")
             else:
                 kept = None
             spec["value"] = ""
@@ -596,7 +627,7 @@ def _api_tool_config_needs_credentials(new_config: dict, existing_config: dict) 
         if str(action.get("url") or "") != str(old.get("url") or ""):
             return True
         for _section, _param, spec in _secret_props(action):
-            if _has_value(spec.get("value")):
+            if "renamed_from" in spec or _has_value(spec.get("value")):
                 return True
     return False
 
@@ -649,6 +680,9 @@ def _api_tool_fixed_values_changed(new_config: dict, existing_config: dict) -> b
     if not isinstance(old_actions, dict) or not isinstance(new_actions, dict):
         return bool(old_actions) or bool(new_actions)
     for name, action in new_actions.items():
+        # A remap can swap two masked values without changing either key's marker.
+        if any("renamed_from" in spec for _, _, spec in _secret_props(action)):
+            return True
         old = old_actions.get(name)
         if not isinstance(old, dict) or not isinstance(action, dict):
             continue
@@ -717,6 +751,26 @@ def _mcp_origin_changed(new_config: dict, existing_config: dict) -> bool:
     """Whether a save moves an MCP server to another scheme, host or port."""
     old_url = (existing_config or {}).get("server_url")
     return bool(old_url) and url_origin(old_url) != url_origin((new_config or {}).get("server_url"))
+
+
+def keep_mcp_headers(config: dict, saved: dict) -> None:
+    """Keep omitted headers when editing the same account at the exact saved endpoint.
+
+    A header can select a particular project or workspace. Reconnect forms
+    omit this field. An explicit empty mapping clears the saved headers.
+
+    Args:
+        config: The authorized edit, updated in place.
+        saved: The selected account's previous tool configuration.
+    """
+    if (
+        "headers" not in config
+        and isinstance(saved.get("headers"), dict)
+        and saved.get("server_url")
+        and config.get("server_url") == saved["server_url"]
+        and (config.get("auth_type") or "none") == (saved.get("auth_type") or "none")
+    ):
+        config["headers"] = saved["headers"].copy()
 
 
 SHARED_OAUTH_OWNER_ONLY = "Only the owner can change or reconnect this server"
@@ -788,6 +842,11 @@ def _prepare_tool_config(tool_doc: dict, new_config: dict, config_requirements: 
     new_config = carry_removed_connection(new_config, existing_config)
     if tool_doc.get("name") == "api_tool":
         return _seal_api_tool_secrets(new_config, existing_config, owner_id)
+    if tool_doc.get("name") == "mcp_tool":
+        new_config = new_config.copy()
+        if "transport_type" in existing_config:
+            new_config.setdefault("transport_type", existing_config["transport_type"])
+        keep_mcp_headers(new_config, existing_config)
     moved = tool_doc.get("name") == "mcp_tool" and _mcp_origin_changed(new_config, existing_config)
     if moved:
         existing_config = {k: v for k, v in existing_config.items() if k != "encrypted_credentials"}
@@ -834,9 +893,41 @@ def _owner_labels(conn: Connection, owner_ids) -> dict:
     return _user_labels(conn, (str(o) for o in owner_ids if o))
 
 
-def _load_owned_row(conn: Connection, ra: ResourceAccess) -> Optional[dict]:
-    """The tool row behind ``ra``, read as its owner."""
-    return UserToolsRepository(conn).get_any(ra.resource_id, ra.owner_id)
+def _load_owned_row(conn: Connection, ra: ResourceAccess, *, for_update: bool = False) -> Optional[dict]:
+    """The tool row behind ``ra``, read as its owner; ``for_update`` row-locks it until the transaction ends."""
+    return UserToolsRepository(conn).get_any(ra.resource_id, ra.owner_id, for_update=for_update)
+
+
+def _locked_row(conn: Connection, tool_doc: dict, owner_id: str) -> Optional[dict]:
+    """The tool as stored now, locked until the write commits: the baseline of its audit diff.
+
+    The row read to check a save can have been changed by another save since,
+    and a diff against that read would leave out (or invent) a change.
+    """
+    return UserToolsRepository(conn).get(str(tool_doc["id"]), owner_id, for_update=True)
+
+
+def _validate_postgres_edit(user: str, data: dict) -> None:
+    """Check a replacement connection string without holding a database session during DNS.
+
+    The tool type is fixed at creation. Read it from the stored tool, then
+    check permissions again in the write transaction as for any other edit.
+    """
+    from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
+
+    config = data.get("config")
+    if not isinstance(config, dict) or config.get("token") in (None, ""):
+        return
+    with db_readonly() as conn:
+        access = require(conn, "tool", data["id"], user, "use")
+        tool = _load_owned_row(conn, access)
+        if not tool or tool.get("name") != "postgres":
+            return
+        check_action(access, "edit_credentials")
+        if connection_id := tool.get("connection_id"):
+            if ConnectorSessionsRepository(conn).get_for_user(str(connection_id), user) is None:
+                raise AccessDenied(403, "Only the owner can change the credentials")
+    connection_params(config["token"])
 
 
 def transform_actions(actions_metadata: list[dict]) -> list[dict]:
@@ -1020,6 +1111,74 @@ def _stamp_action_access(tool: dict) -> dict:
     return tool
 
 
+def _redact_read_only_values(tool: dict) -> None:
+    """Keep action schemas and permissions while removing stored parameter values.
+
+    Args:
+        tool: A read-only tool response. Its API config is already a masked copy,
+            but ordinary actions still reference the database row.
+    """
+    actions = tool.get("actions")
+    if isinstance(actions, list):
+        actions = copy.deepcopy(actions)
+        tool["actions"] = actions
+    else:
+        actions = []
+    if tool.get("name") == "api_tool":
+        actions = [*actions, *(tool["config"].get("actions") or {}).values()]
+    for action in actions:
+        if isinstance(action, dict):
+            for _, _, param in iter_parameters(action):
+                if _has_value(param.get("value")):
+                    param.pop("value")
+
+
+def _tool_create_key(user: str, workspace: Workspace) -> Optional[str]:
+    """Scope an optional create key to the caller and destination owner."""
+    key = request.headers.get("Idempotency-Key")
+    if not key:
+        return None
+    scope = json.dumps([user, workspace.owner_id, key]).encode()
+    return "create_tool:" + hashlib.sha256(scope).hexdigest()
+
+
+def _created_tool(conn: Connection, key: str) -> dict:
+    """Return a committed create receipt while the 24-hour deduplication window is open."""
+    row = IdempotencyRepository(conn).get_task(key)
+    if row and row["task_name"] == "create_tool" and row["status"] == "completed":
+        return row["result_json"]
+    return {}
+
+
+def _tool_create_fingerprints(key: str, data: dict) -> Iterator[str]:
+    """Yield the fingerprint to store, then any older ones this request can replay.
+
+    Args:
+        key: The idempotency key scoped to the caller and workspace.
+        data: The submitted tool configuration, which may contain secrets.
+
+    Yields:
+        The API signs new receipts independently of credential encryption.
+        Older receipts and callers without an initialized API signing key use
+        the original HMAC format, readable during encryption key rotation.
+    """
+    body = json.dumps([key, data], sort_keys=True).encode()
+    if settings.JWT_SECRET_KEY:
+        message = b"docsgpt:create_tool:v2\0" + body
+        yield "v2:" + hmac.new(settings.JWT_SECRET_KEY.encode(), message, "sha256").hexdigest()
+    for secret in (settings.ENCRYPTION_SECRET_KEY, settings.ENCRYPTION_SECRET_KEY_PREVIOUS):
+        if secret:
+            yield hmac.new(secret.encode(), body, "sha256").hexdigest()
+
+
+def _replay_tool_create(receipt: dict, key: str, data: dict) -> Response:
+    """Replay the original ID for an identical request or reject conflicting key reuse."""
+    saved = receipt.get("fingerprint", "")
+    if any(hmac.compare_digest(saved, candidate) for candidate in _tool_create_fingerprints(key, data)):
+        return make_response(jsonify({"id": receipt["id"]}), 200)
+    return make_response(jsonify({"success": False, "error": "idempotency_conflict"}), 409)
+
+
 @tools_ns.route("/get_tools")
 class GetTools(Resource):
     @api.doc(
@@ -1030,7 +1189,9 @@ class GetTools(Resource):
             "shared with them, never a team's. Each row carries workspace, created_by {user_id, label}, access, "
             "allowed_actions, team_role, origin and its filing in the workspace's folder tree (folder_id, "
             "folder_path [{id, name}] from the top-level folder down; built-in tools have none); the response "
-            "echoes workspace {kind, team_id, role}"
+            "echoes workspace {kind, team_id, role}. With a built-in create's Idempotency-Key header, "
+            "created_tool_id identifies its listed tool for 24 hours, or is null if unavailable. "
+            "Stored parameter values are omitted for callers without edit access."
         )
     )
     def get(self):
@@ -1153,6 +1314,11 @@ class GetTools(Resource):
                 shaped["owner_label"] = access["shared_from"]["name"]
                 user_tools.append(shaped)
 
+            for tool in user_tools:
+                # Tool edits and connection management have different grants.
+                if "edit" not in tool["allowed_actions"]:
+                    _redact_read_only_values(tool)
+
             # ``scheduler`` is dual-registered (default chat tool + agent-
             # selectable builtin) and resolves to the same synthetic uuid5 id.
             # Surface a single row with both flags so the frontend can show it
@@ -1185,7 +1351,11 @@ class GetTools(Resource):
             # A resource-restricted token sees only its allowed tools. Default
             # and builtin rows have ids too, so they follow the same allowlist.
             user_tools = filter_listing(request, "tools", user_tools)
+            body = {"success": True, "tools": user_tools, "workspace": workspace.payload()}
             with db_readonly() as conn:
+                if key := _tool_create_key(user, workspace):
+                    created_id = _created_tool(conn, key).get("id")
+                    body["created_tool_id"] = created_id if any(t["id"] == created_id for t in user_tools) else None
                 attach_used_by(
                     conn, user, "tool", user_tools,
                     deletable_ids=deletable_ids_of(user_tools), agent_allowlist=used_by_agent_allowlist(request),
@@ -1195,7 +1365,7 @@ class GetTools(Resource):
         except Exception as err:
             current_app.logger.error(f"Error getting user tools: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
-        return make_response(jsonify({"success": True, "tools": user_tools, "workspace": workspace.payload()}), 200)
+        return make_response(jsonify(body), 200)
 
 
 @tools_ns.route("/create_tool")
@@ -1226,7 +1396,10 @@ class CreateTool(Resource):
             },
         )
     )
-    @api.doc(description="Create a new tool")
+    @api.doc(description=(
+        "Create a new tool. For built-ins an optional Idempotency-Key header replays the original id "
+        "for the same caller and workspace for 24 hours. Reusing the key with a different body returns 409."
+    ))
     def post(self):
         decoded_token = request.decoded_token
         if not decoded_token:
@@ -1249,20 +1422,31 @@ class CreateTool(Resource):
         try:
             with db_readonly() as conn:
                 workspace = create_workspace(conn)
-        except WorkspaceError as err:
-            return err.response()
-        if workspace.is_team:
-            refusal = team_tool_refusal(data["name"], data.get("config"))
-            if refusal is not None:
-                return personal_only_response(refusal)
-        owner_id, created_by = workspace.owner_for_create(user)
-        try:
-            with db_readonly() as conn:
+                if not isinstance(data["name"], str):
+                    return make_response(jsonify({"success": False}), 400)
+                if workspace.is_team:
+                    refusal = team_tool_refusal(data["name"], data.get("config"))
+                    if refusal is not None:
+                        return personal_only_response(refusal)
+                owner_id, created_by = workspace.owner_for_create(user)
+                definition = definition_for_tool(data["name"])
+                new_postgres_connection = data["name"] == "postgres" and not data.get("connection_id")
+                if new_postgres_connection:
+                    ensure_connector_allowed(conn, "postgres")
+                built_in = definition is None and data["name"] not in _CUSTOM_CONNECTOR_TOOLS
+                key = _tool_create_key(user, workspace) if built_in else None
+                # A completed create no longer needs its original folder or template.
+                if key and (receipt := _created_tool(conn, key)):
+                    return _replay_tool_create(receipt, key, data)
                 # A folder of the tree the new tool lands in: the caller's own, or the team's.
                 folder_pg = filing_folder(conn, owner_id, data.get("folder_id"))
-        except FolderError as err:
+        except (WorkspaceError, FolderError) as err:
             return err.response()
+        except ConnectorDisabled:
+            return make_response(jsonify({"success": False, "message": "PostgreSQL is turned off by an admin."}), 403)
         try:
+            if new_postgres_connection:
+                connection_params((data.get("config") or {}).get("token"))
             if data["name"] == "mcp_tool":
                 server_url = (data.get("config", {}).get("server_url") or "").strip()
                 if server_url:
@@ -1283,12 +1467,13 @@ class CreateTool(Resource):
                 )
             actions_metadata = tool_instance.get_actions_metadata()
             transformed_actions = transform_actions(actions_metadata)
+        except InvalidPostgresConnection as err:
+            return make_response(jsonify({"success": False, "message": str(err)}), 400)
         except Exception as err:
             current_app.logger.error(
                 f"Error getting tool actions: {err}", exc_info=True
             )
             return make_response(jsonify({"success": False}), 400)
-        definition = definition_for_tool(data["name"])
         if definition is not None:
             connected = _create_connected_tool(user, data, definition, tool_instance, folder_id=folder_pg)
             if connected is not None:
@@ -1320,6 +1505,12 @@ class CreateTool(Resource):
                 )
             in_chat = bool(data.get("status", True))
             with db_session() as conn:
+                if key:
+                    # The claim, insertion, filing and receipt commit together. A concurrent
+                    # retry waits for the winner or takes over when that transaction rolls back.
+                    dedup = IdempotencyRepository(conn)
+                    if dedup.claim_task(key, "create_tool", str(uuid.uuid4())) is None:
+                        return _replay_tool_create(_created_tool(conn, key), key, data)
                 created = UserToolsRepository(conn).create(
                     owner_id,
                     data["name"],
@@ -1338,7 +1529,11 @@ class CreateTool(Resource):
                     UserToolPreferencesRepository(conn).set_in_chat(created_by, str(created["id"]), True)
                 if folder_pg:
                     FolderItemsRepository(conn).file(owner_id, "tool", str(created["id"]), folder_pg)
-            new_id = str(created["id"])
+                new_id = str(created["id"])
+                record_tool_event(conn, TOOL_CREATED, actor=user, tool=created)
+                if key:
+                    fingerprint = next(_tool_create_fingerprints(key, data))
+                    dedup.finalize_task(key, status="completed", result_json={"id": new_id, "fingerprint": fingerprint})
         except Exception as err:
             current_app.logger.error(f"Error creating tool: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
@@ -1480,9 +1675,14 @@ class CreateMemberTool(Resource):
             except connection_service.ConnectionUnavailable:
                 return _connect_personal_first(definition.key)
             except Exception as err:
+                from docsgpt.agents.tools.mcp_tool import hint_fields
+
                 current_app.logger.warning(f"Could not read {definition.key} actions: {err}", exc_info=True)
                 return make_response(
-                    jsonify({"success": False, "message": "Could not read the service's actions"}), 502,
+                    jsonify({
+                        "success": False, "message": "Could not read the service's actions", **hint_fields(err),
+                    }),
+                    502,
                 )
             actions = transform_actions(copy.deepcopy(discovered))
             if definition.publisher == "preset" or custom_server:
@@ -1519,6 +1719,7 @@ class CreateMemberTool(Resource):
                     UserToolPreferencesRepository(conn).set_in_chat(created_by, str(created["id"]), True)
                 if folder_pg:
                     FolderItemsRepository(conn).file(owner_id, "tool", str(created["id"]), folder_pg)
+                record_tool_event(conn, TOOL_CREATED, actor=user, tool=created)
         except Exception as err:
             current_app.logger.error(f"Error creating member tool: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)
@@ -1611,6 +1812,7 @@ def _create_connected_tool(user, data, definition, tool_instance, folder_id: Opt
             )
             if folder_id:
                 FolderItemsRepository(conn).file(user, "tool", str(created["id"]), folder_id)
+            record_tool_event(conn, TOOL_CREATED, actor=user, tool=created)
     except connection_service.EncryptionKeyNotConfigured:
         return None
     except connection_service.ConnectorDisabled as err:
@@ -1648,6 +1850,14 @@ def _update_connection_secrets(conn, user, tool_doc, config, config_requirements
     return public
 
 
+_TOOL_CONFIG_DESCRIPTION = (
+    "Tool configuration. To rename a saved API header or query parameter, send its original name as "
+    "renamed_from on the new property with has_value true and an empty value. The caller must be allowed "
+    "to change fixed values. Only one property in the same action and section can retain each saved value, "
+    "and a change of URL origin requires new values."
+)
+
+
 @tools_ns.route("/update_tool")
 class UpdateTool(Resource):
     @api.expect(
@@ -1659,7 +1869,7 @@ class UpdateTool(Resource):
                 "displayName": fields.String(description="Display name for the tool"),
                 "customName": fields.String(description="Custom name for the tool"),
                 "description": fields.String(description="Tool description"),
-                "config": fields.Raw(description="Configuration of the tool"),
+                "config": fields.Raw(description=_TOOL_CONFIG_DESCRIPTION),
                 "actions": fields.List(
                     fields.Raw, description="Actions the tool can perform"
                 ),
@@ -1744,7 +1954,10 @@ class UpdateTool(Resource):
                         ),
                         400,
                     )
+        # The config as sent: a secret in it is sealed away by the save, so only its name is audited.
+        submitted_config = data.get("config") if isinstance(data.get("config"), dict) else None
         try:
+            _validate_postgres_edit(user, data)
             update_data: dict = {}
             for key in _META_KEYS:
                 if key in data:
@@ -1851,15 +2064,20 @@ class UpdateTool(Resource):
                     )
                 if update_data:
                     fields_out = _api_to_update_fields(update_data)
-                    UserToolsRepository(conn).update(str(tool_doc["id"]), ra.owner_id, fields_out)
-                    record_permission_changes(
-                        conn, actor=user, before={**tool_doc, "actions": _stored_actions(tool_doc)}, after=fields_out,
-                    )
+                    current = _locked_row(conn, tool_doc, ra.owner_id)
+                    if current is not None and UserToolsRepository(conn).update(
+                        str(tool_doc["id"]), ra.owner_id, fields_out,
+                    ):
+                        before = {**current, "actions": _stored_actions(current)}
+                        record_permission_changes(conn, actor=user, before=before, after=fields_out)
+                        record_tool_update(
+                            conn, actor=user, before=before, written=fields_out, submitted_config=submitted_config,
+                        )
         except AccessDenied as err:
             return denied_response(err)
         except FolderError as err:
             return err.response()
-        except (CredentialsRequired, StoredCredentialsUnreadable) as err:
+        except (CredentialsRequired, StoredCredentialsUnreadable, InvalidPostgresConnection) as err:
             return make_response(jsonify({"success": False, "message": str(err)}), 400)
         except Exception as err:
             current_app.logger.error(f"Error updating tool: {err}", exc_info=True)
@@ -1874,9 +2092,7 @@ class UpdateToolConfig(Resource):
             "UpdateToolConfigModel",
             {
                 "id": fields.String(required=True, description="Tool ID"),
-                "config": fields.Raw(
-                    required=True, description="Configuration of the tool"
-                ),
+                "config": fields.Raw(required=True, description=_TOOL_CONFIG_DESCRIPTION),
             },
         )
     )
@@ -1912,6 +2128,7 @@ class UpdateToolConfig(Resource):
                 400,
             )
         try:
+            _validate_postgres_edit(user, data)
             with db_session() as conn:
                 repo = UserToolsRepository(conn)
                 ra = require(conn, "tool", data["id"], user, "edit_credentials")
@@ -1975,12 +2192,19 @@ class UpdateToolConfig(Resource):
                         )
                 final_config = _prepare_tool_config(tool_doc, config, config_requirements)
 
-                repo.update(str(tool_doc["id"]), ra.owner_id, {"config": final_config})
+                current = _locked_row(conn, tool_doc, ra.owner_id)
+                written = current is not None and repo.update(
+                    str(tool_doc["id"]), ra.owner_id, {"config": final_config},
+                )
                 # An API tool's actions, and any tool's own approval switch, live in its config.
                 record_permission_changes(conn, actor=user, before=tool_doc, after={"config": final_config})
+                # Names only: the config holds the tool's secrets.
+                changed = changed_config_fields(current.get("config"), final_config, data["config"]) if written else []
+                if changed:
+                    record_tool_event(conn, TOOL_CONFIG_CHANGED, actor=user, tool=current, fields=changed)
         except AccessDenied as err:
             return denied_response(err)
-        except (CredentialsRequired, StoredCredentialsUnreadable) as err:
+        except (CredentialsRequired, StoredCredentialsUnreadable, InvalidPostgresConnection) as err:
             return make_response(jsonify({"success": False, "message": str(err)}), 400)
         except Exception as err:
             current_app.logger.error(
@@ -2031,7 +2255,8 @@ class UpdateToolActions(Resource):
                 # ``edit`` covers action on/off, descriptions and approval
                 # (``require_approval``); actions carry no credentials.
                 ra = require(conn, "tool", data["id"], user, "edit")
-                tool_doc = _load_owned_row(conn, ra)
+                # Locked until the write commits: the audit diff is against the row it overwrites.
+                tool_doc = _load_owned_row(conn, ra, for_update=True)
                 if not tool_doc:
                     return make_response(
                         jsonify({"success": False, "message": "Tool not found"}), 404,
@@ -2048,11 +2273,12 @@ class UpdateToolActions(Resource):
                     return make_response(jsonify({"success": False, "message": str(err)}), 403)
                 except ValueError as err:
                     return make_response(jsonify({"success": False, "message": str(err)}), 400)
-                UserToolsRepository(conn).update(str(tool_doc["id"]), ra.owner_id, {"actions": actions})
-                record_permission_changes(
-                    conn, actor=user, before={**tool_doc, "actions": _stored_actions(tool_doc)},
-                    after={"actions": actions},
-                )
+                written = UserToolsRepository(conn).update(str(tool_doc["id"]), ra.owner_id, {"actions": actions})
+                before = {**tool_doc, "actions": _stored_actions(tool_doc)}
+                record_permission_changes(conn, actor=user, before=before, after={"actions": actions})
+                changed = changed_action_names(before, {**before, "actions": actions}) if written else []
+                if changed:
+                    record_tool_event(conn, TOOL_ACTIONS_CHANGED, actor=user, tool=tool_doc, actions=changed)
         except AccessDenied as err:
             return denied_response(err)
         except Exception as err:
@@ -2091,6 +2317,7 @@ class UpdateToolStatus(Resource):
             # Default branch first so a dual-registered id (e.g. ``scheduler``)
             # writes the per-user opt-out instead of being rejected as a
             # not-editable builtin (both predicates match the same uuid5).
+            # The opt-out is the caller's own, like a member's chat switch: not audited.
             if is_default_tool_id(data["id"]):
                 tool_name = default_tool_name_for_id(data["id"])
                 with db_session() as conn:
@@ -2111,13 +2338,20 @@ class UpdateToolStatus(Resource):
                 )
             with db_session() as conn:
                 ra = require(conn, "tool", data["id"], user, "use")
-                check_token_tool_untouched(decoded_token, _load_owned_row(conn, ra) or {}, ra.owner_id)
+                # The owner's write is audited against the row as locked for it.
+                tool_doc = _load_owned_row(conn, ra, for_update=ra.access == "owner") or {}
+                check_token_tool_untouched(decoded_token, tool_doc, ra.owner_id)
                 if ra.access == "owner":
-                    UserToolsRepository(conn).update(
+                    written = UserToolsRepository(conn).update(
                         ra.resource_id, ra.owner_id, {"status": bool(data["status"])},
                     )
+                    # Only the tool's own switch is audited, and only when it moves.
+                    if written and tool_doc and bool(tool_doc.get("status")) != bool(data["status"]):
+                        record_tool_event(
+                            conn, TOOL_STATUS_CHANGED, actor=user, tool=tool_doc, status=bool(data["status"]),
+                        )
                 else:
-                    # A grantee's "In my chats" switch is personal.
+                    # A grantee's "In my chats" switch is personal, and not audited.
                     check_action(ra, "use_in_own")
                     UserToolPreferencesRepository(conn).set_in_chat(
                         user, ra.resource_id, bool(data["status"])
@@ -2164,10 +2398,14 @@ class DeleteTool(Resource):
         try:
             with db_session() as conn:
                 ra = require(conn, "tool", data["id"], user, "delete")
+                # Locked until the delete commits: the event names the row the delete removes.
+                tool_doc = _load_owned_row(conn, ra, for_update=True)
                 # Grants are removed by the ``user_tools`` delete trigger and
                 # chat preferences by FK cascade; the switches have no FK.
-                UserToolsRepository(conn).delete(ra.resource_id, ra.owner_id)
+                deleted = UserToolsRepository(conn).delete(ra.resource_id, ra.owner_id)
                 delete_settings(conn, "tool", ra.resource_id)
+                if deleted and tool_doc:
+                    record_tool_event(conn, TOOL_DELETED, actor=user, tool=tool_doc)
         except AccessDenied as err:
             return denied_response(err)
         except Exception as err:

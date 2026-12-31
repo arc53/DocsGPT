@@ -196,10 +196,10 @@ describe('Alert onClose', () => {
     expect(button).not.toBeNull();
     expect(alert.contains(button)).toBe(true);
     expect(button.dataset.variant).toBe('ghost');
-    expect(button.dataset.size).toBe('icon-xs');
+    expect(button.dataset.size).toBe('icon-sm');
     const corner = button.closest('[data-slot="alert-close"]')!;
     expect(corner.className.split(' ')).toEqual(
-      expect.arrayContaining(['absolute', 'top-2.5', 'right-2.5']),
+      expect.arrayContaining(['absolute', 'top-2', 'right-2']),
     );
     await act(async () => button.click());
     expect(onClose).toHaveBeenCalledTimes(1);

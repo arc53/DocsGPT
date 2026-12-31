@@ -27,6 +27,12 @@ export type MultiSelectPopoverItem = {
   /** Rich variant of ``description`` — wins when both are set. */
   descriptionNode?: React.ReactNode;
   /**
+   * The row's state, typically one `StatusTag` (the worst): it leads the
+   * meta line, on one line with the description, which truncates. The row
+   * keeps its own icon.
+   */
+  status?: React.ReactNode;
+  /**
    * More text the search matches besides the label: the row's line when
    * it is a `descriptionNode` (a plain `description` is matched already).
    */
@@ -265,7 +271,7 @@ export function MultiSelectPopover({
       >
         <div className="mr-3 flex grow items-center gap-3 overflow-hidden">
           {renderIcon(item.icon)}
-          <div className="overflow-hidden">
+          <div className="min-w-0 overflow-hidden">
             <p
               className={cn(
                 'overflow-hidden text-sm font-medium text-ellipsis whitespace-nowrap',
@@ -275,7 +281,30 @@ export function MultiSelectPopover({
             >
               {item.label}
             </p>
-            {item.descriptionNode ? (
+            {item.status ? (
+              <>
+                {trail && item.descriptionNode ? (
+                  <p className="text-muted-foreground overflow-hidden text-xs text-ellipsis whitespace-nowrap">
+                    {trail}
+                  </p>
+                ) : null}
+                <div
+                  data-slot="multi-select-meta"
+                  className="mt-0.5 flex min-w-0 items-center gap-1.5"
+                >
+                  {item.status}
+                  {item.descriptionNode ? (
+                    <div className="min-w-0 overflow-hidden">
+                      {item.descriptionNode}
+                    </div>
+                  ) : description ? (
+                    <p className="text-muted-foreground min-w-0 overflow-hidden text-xs text-ellipsis whitespace-nowrap">
+                      {description}
+                    </p>
+                  ) : null}
+                </div>
+              </>
+            ) : item.descriptionNode ? (
               <div className="overflow-hidden">
                 {trail ? (
                   <p className="text-muted-foreground overflow-hidden text-xs text-ellipsis whitespace-nowrap">
@@ -306,8 +335,8 @@ export function MultiSelectPopover({
             // Off the tab order like the box: ArrowRight opens the
             // highlighted row, so Tab still runs search → footer.
             <IconButton
+              place="row"
               variant="ghost-muted"
-              size="icon-xs"
               tabIndex={-1}
               data-slot="row-opener"
               label={item.openLabel ?? ''}
@@ -339,7 +368,7 @@ export function MultiSelectPopover({
   const commandBody = (
     <Command
       shouldFilter={shouldFilter ?? searchable}
-      className="min-h-0 flex-1"
+      className={cn('min-h-0 flex-1', isMobile && 'h-auto')}
       onKeyDown={(event) => {
         if (event.key === 'ArrowRight') {
           const opener = event.currentTarget.querySelector<HTMLElement>(
@@ -356,7 +385,10 @@ export function MultiSelectPopover({
       }}
     >
       {title && (
-        <div className="shrink-0 px-4 pt-4">
+        <div
+          data-sheet-drag={isMobile ? '' : undefined}
+          className={cn('shrink-0 px-4 pt-4', isMobile && 'touch-none')}
+        >
           <SectionHeader as="h3" size="xs" title={title} />
         </div>
       )}
@@ -373,7 +405,8 @@ export function MultiSelectPopover({
       {header ? (
         <div
           data-slot="multi-select-header"
-          className="shrink-0"
+          data-sheet-drag={isMobile ? '' : undefined}
+          className={cn('shrink-0', isMobile && 'touch-pan-x')}
           onKeyDown={(event) => event.stopPropagation()}
         >
           {header}
@@ -394,7 +427,10 @@ export function MultiSelectPopover({
       {loading ? (
         <LoadingState fill="block" size="sm" />
       ) : (
-        <CommandList className="max-h-none min-h-0 flex-1 overflow-y-auto">
+        <CommandList
+          data-sheet-scroll={isMobile ? '' : undefined}
+          className="max-h-none min-h-0 flex-1 overflow-y-auto"
+        >
           <CommandEmpty>{renderEmptyState()}</CommandEmpty>
           {hasGroups ? (
             nonEmptyGroups.map((groupKey) => (

@@ -194,6 +194,13 @@ describe('SchedulesView', () => {
     expect(create.dataset.variant).toBe('default');
     expect(create.dataset.size).toBe('field');
     expect(create.dataset.shape).toBe('pill');
+    expect(create.querySelector('svg')).toBeNull();
+    const all = toolbar.querySelector<HTMLAnchorElement>(
+      'a[href="/activity/schedules"]',
+    );
+    expect(all?.dataset.variant).toBe('link');
+    expect(all?.dataset.size).toBe('inline');
+    expect(all?.querySelector('.lucide-arrow-right')).not.toBeNull();
     expect(container.querySelectorAll('h1, h2')).toHaveLength(1);
   });
 
@@ -252,6 +259,7 @@ describe('SchedulesView', () => {
     });
     const empty = container.querySelector('[data-slot="empty-state"]')!;
     expect(empty.textContent).toContain('agents.schedules.noOneTime');
+    expect(empty.querySelector('button svg')).toBeNull();
     expect(empty.querySelector('button')?.textContent).toContain(
       'agents.schedules.newRecurring',
     );

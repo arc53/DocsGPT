@@ -15,6 +15,9 @@ class BaseStorage(ABC):
         Args:
             file_data: File-like object containing the data
             path: Path where the file should be stored
+            if_absent: Keyword. When true, write only where no file is
+                stored yet, checked in the same step as the write, and raise
+                ``FileExistsError`` otherwise.
 
         Returns:
             dict: A dictionary containing metadata about the saved file, including:

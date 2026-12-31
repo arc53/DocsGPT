@@ -1,3 +1,4 @@
+import { ACTIONS } from '@/components/ui/actions';
 import * as React from 'react';
 import { CircleAlert, type LucideIcon } from 'lucide-react';
 import { useTranslation } from 'react-i18next';
@@ -68,13 +69,8 @@ function EmptyState({
   const { t } = useTranslation();
   const sizes = SIZE_CLASSES[size];
   const retry = onRetry ? (
-    <Button
-      type="button"
-      variant="outline"
-      size="sm"
-      shape="pill"
-      onClick={onRetry}
-    >
+    <Button type="button" variant="outline" place="row" onClick={onRetry}>
+      <ACTIONS.retry.icon />
       {t('retry')}
     </Button>
   ) : null;

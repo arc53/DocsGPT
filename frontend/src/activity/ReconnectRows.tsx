@@ -1,8 +1,9 @@
+import { ACTIONS } from '@/components/ui/actions';
+import RowAction from './RowAction';
 import type { ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useNavigate } from 'react-router-dom';
 
-import { Button } from '@/components/ui/button';
 import { ListRow } from '@/components/ui/list-row';
 
 import { useSignInAgain } from '../connectors/SignInAgainNotice';
@@ -66,19 +67,15 @@ export default function ReconnectRows({
             })}
             description={team ? teamMeta(connection) : connection.account_label}
             trailing={
-              <Button
-                type="button"
-                variant="outline"
-                size="sm"
-                shape="pill"
+              <RowAction
+                icon={ACTIONS.reconnect.icon}
+                label={t('activity.now.reconnectAction')}
                 onClick={() =>
                   team
                     ? reconnect(connection)
                     : navigate('/settings/connectors')
                 }
-              >
-                {t('activity.now.reconnectAction')}
-              </Button>
+              />
             }
           />
         );

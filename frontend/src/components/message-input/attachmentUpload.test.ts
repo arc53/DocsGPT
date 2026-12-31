@@ -151,6 +151,27 @@ describe('checkAttachmentTask', () => {
     });
   });
 
+  it('recovers the OCR warning when polling replaces a missed event', async () => {
+    const warning = { unavailable: ['deu'] };
+    await expect(
+      checkAttachmentTask(
+        'c',
+        null,
+        answer(200, {
+          status: 'SUCCESS',
+          result: {
+            token_count: 14,
+            metadata: { ocr_language_warning: warning },
+          },
+        }),
+      ),
+    ).resolves.toEqual({
+      state: 'completed',
+      tokenCount: 14,
+      ocrLanguageWarning: warning,
+    });
+  });
+
   it('reads a zip whose members are still parsing as started', async () => {
     await expect(
       checkAttachmentTask(

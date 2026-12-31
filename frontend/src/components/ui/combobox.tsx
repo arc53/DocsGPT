@@ -362,10 +362,13 @@ function Combobox({
       defaultValue={listedPick?.value.trim()}
       shouldFilter={shouldFilter}
       filter={rankLabelFirst}
-      className={tall ? 'min-h-0 flex-1' : undefined}
+      className={cn(tall && 'min-h-0 flex-1', asSheet && 'h-auto')}
     >
       {title && (
-        <div className="shrink-0 px-4 pt-4">
+        <div
+          data-sheet-drag={asSheet ? '' : undefined}
+          className={cn('shrink-0 px-4 pt-4', asSheet && 'touch-none')}
+        >
           <SectionHeader as="h3" size="xs" title={title} />
         </div>
       )}
@@ -388,6 +391,7 @@ function Combobox({
         </div>
       ) : null}
       <CommandList
+        data-sheet-scroll={asSheet ? '' : undefined}
         className={
           tall ? 'max-h-none min-h-0 flex-1 overflow-y-auto' : undefined
         }

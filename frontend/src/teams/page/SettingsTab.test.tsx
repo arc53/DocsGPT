@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, useCallback, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { MemoryRouter, useLocation } from 'react-router-dom';
 
@@ -96,14 +96,30 @@ vi.mock('../../api/services/teamsService', async (importOriginal) => ({
   },
 }));
 
-// Searches answer at once here.
-vi.mock('../../hooks', async (importOriginal) => ({
-  ...(await importOriginal<typeof import('../../hooks')>()),
-  useDebouncedValue: <T,>(value: T) => value,
-}));
-
 import type { Team } from '../teamsSlice';
-import SettingsTab from './SettingsTab';
+import SettingsForm from './SettingsTab';
+import TeamHeaderActions from './TeamHeaderActions';
+
+// Render the page's Settings pair, including the same queued save in both exits.
+function SettingsTab({
+  onLeaveSave,
+  ...props
+}: Parameters<typeof SettingsForm>[0]) {
+  const [save, setSave] = useState<(() => Promise<void>) | null>(null);
+  const expose = useCallback(
+    (next: (() => Promise<void>) | null) => {
+      onLeaveSave?.(next);
+      setSave(() => next);
+    },
+    [onLeaveSave],
+  );
+  return (
+    <>
+      <TeamHeaderActions team={props.team} role={props.role} save={save} />
+      <SettingsForm {...props} onLeaveSave={expose} />
+    </>
+  );
+}
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -162,6 +178,7 @@ describe('SettingsTab', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     act(() => root.unmount());
     container.remove();
     document.body.innerHTML = '';
@@ -183,9 +200,9 @@ describe('SettingsTab', () => {
   };
 
   const button = (label: string, scope: ParentNode = body()) =>
-    Array.from(scope.querySelectorAll<HTMLButtonElement>('button')).find(
-      (b) => b.textContent === label,
-    );
+    Array.from(
+      scope.querySelectorAll<HTMLButtonElement>('button,[role="menuitem"]'),
+    ).find((b) => b.textContent === label);
 
   const nameField = () =>
     body().querySelector<HTMLInputElement>('input[name="team-name"]')!;
@@ -205,7 +222,20 @@ describe('SettingsTab', () => {
   const actions = () =>
     mockDispatch.mock.calls.map(([action]) => action as { type?: string });
 
+  const openActions = async () => {
+    const trigger = body().querySelector<HTMLButtonElement>(
+      '[aria-haspopup="menu"]',
+    )!;
+    await act(async () => {
+      trigger.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    await flush();
+  };
+
   const deleteAndConfirm = async () => {
+    await openActions();
     act(() => button('settings.teams.deleteTeam')!.click());
     await flush();
     const confirm = body().querySelector('[data-testid="confirm"]')!;
@@ -833,6 +863,12 @@ describe('SettingsTab', () => {
   });
 
   const openPicker = async () => {
+    expect(listMembers).not.toHaveBeenCalled();
+    await openActions();
+    expect(button('settings.teams.leave.action')).toBeUndefined();
+    await act(async () => button('settings.teams.transfer.title')!.click());
+    await flush();
+    expect(body().querySelector('[role="dialog"]')).not.toBeNull();
     const trigger = body().querySelector<HTMLElement>(
       '[role="combobox"][aria-label="settings.teams.transfer.memberLabel"]',
     )!;
@@ -867,6 +903,34 @@ describe('SettingsTab', () => {
     act(() => button('settings.teams.transfer.submit', confirm)!.click());
     await flush();
     expect(transferOwner).toHaveBeenCalledWith('t1', 'dana', TOKEN);
+  });
+
+  it('reopens Transfer immediately without reissuing the previous search', async () => {
+    await render();
+    await openPicker();
+    vi.useFakeTimers();
+    typeInto(
+      body().querySelector<HTMLInputElement>('[data-slot="command-input"]')!,
+      'zed',
+    );
+    await act(async () => vi.advanceTimersByTimeAsync(250));
+    expect(listMembers.mock.lastCall![2].q).toBe('zed');
+    // Dismiss the combobox, then the transfer dialog.
+    for (let i = 0; i < 2; i++) {
+      await act(async () => {
+        document.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }),
+        );
+        await vi.advanceTimersByTimeAsync(0);
+      });
+    }
+    expect(body().querySelector('[role="dialog"]')).toBeNull();
+    listMembers.mockClear();
+    await openPicker();
+    expect(listMembers.mock.calls.map((call) => call[2].q)).toEqual([
+      undefined,
+    ]);
+    expect(pickerOptions().map((o) => o.textContent)).toEqual(['dana@x.io']);
   });
 
   // A team can be larger than one page of members: the server searches.
@@ -904,14 +968,9 @@ describe('SettingsTab', () => {
     const input = body().querySelector<HTMLInputElement>(
       '[data-slot="command-input"]',
     )!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(
-        HTMLInputElement.prototype,
-        'value',
-      )!.set!.call(input, 'zed');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    });
-    await flush();
+    vi.useFakeTimers();
+    typeInto(input, 'zed');
+    await act(async () => vi.advanceTimersByTimeAsync(250));
     expect(listMembers).toHaveBeenCalledWith(
       't1',
       TOKEN,
@@ -931,8 +990,9 @@ describe('SettingsTab', () => {
   it('gives an Admin who is not the owner no transfer or delete', async () => {
     await render({ ...TEAM, is_owner: false, owner_id: 'lena' }, 'admin');
     expect(button('settings.teams.save')).toBeDefined();
+    await openActions();
     expect(button('settings.teams.deleteTeam')).toBeUndefined();
-    expect(button('settings.teams.transfer.action')).toBeUndefined();
+    expect(button('settings.teams.transfer.title')).toBeUndefined();
     expect(listMembers).not.toHaveBeenCalled();
   });
 });

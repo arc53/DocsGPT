@@ -39,6 +39,7 @@ def publish_monitor_updated(monitor: Dict[str, Any]) -> None:
         "last_error": monitor.get("last_error"),
         # Why it paused or ended ("decided", "expired"), so a link's card can say so live.
         "paused_reason": monitor.get("paused_reason"),
+        "paused_kind": monitor.get("paused_kind"),
     }
     try:
         publish_user_event(

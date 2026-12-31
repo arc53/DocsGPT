@@ -1,4 +1,4 @@
-import { Undo2 } from 'lucide-react';
+import { ACTIONS } from '@/components/ui/actions';
 import { useRef, type ReactNode } from 'react';
 import { useTranslation } from 'react-i18next';
 
@@ -64,7 +64,7 @@ export function DraftedBadge({
                 'hover:bg-background relative inline-flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-full outline-none after:absolute after:-inset-1 disabled:pointer-events-none disabled:opacity-50',
               )}
             >
-              <Undo2 className="size-3" aria-hidden="true" />
+              <ACTIONS.undo.icon className="size-3" aria-hidden="true" />
             </button>
           </TooltipTrigger>
           <TooltipContent>{label}</TooltipContent>
