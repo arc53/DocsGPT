@@ -170,37 +170,39 @@ class TestChokepointOverwritesForgedRoles:
     def test_forged_admin_ignored_in_oidc_mode_without_grant(self, client):
         # OIDC is the only privilege-bearing mode: drive a forged admin claim
         # through the real chokepoint with NO DB grant — must resolve to user.
+        from docsgpt.api import account_state
         from docsgpt.api.user import authz
 
         repo = Mock()
-        repo.role_names_for.return_value = []  # no persisted grant
+        repo.account_state.return_value = (True, [])  # no persisted grant
         forged = lambda *a, **k: {"sub": "attacker", "roles": ["admin"]}  # noqa: E731
         with patch("docsgpt.app.handle_auth", side_effect=forged), patch(
             "docsgpt.app.oidc_session_denied", return_value=False
         ), patch.object(authz.settings, "AUTH_TYPE", "oidc"), patch.object(
-            authz, "db_readonly", _fake_readonly
-        ), patch.object(authz, "UserRolesRepository", return_value=repo):
+            account_state, "db_readonly", _fake_readonly
+        ), patch.object(account_state, "UsersRepository", return_value=repo):
             admin_resp = client.get("/api/admin/users")
             me_resp = client.get("/api/user/me")
         assert admin_resp.status_code == 403
         assert json.loads(me_resp.data)["roles"] == ["user"]
         # Proves the chokepoint fired and resolved from the DB, not the claim.
-        repo.role_names_for.assert_called_with("attacker")
+        repo.account_state.assert_called_with("attacker")
 
     def test_oidc_db_grant_yields_admin_end_to_end(self, client):
         # The DB grant (not any claim) is the source of admin, end-to-end.
+        from docsgpt.api import account_state
         from docsgpt.api.user import authz
 
-        authz_repo = Mock()
-        authz_repo.role_names_for.return_value = ["admin"]
+        account_repo = Mock()
+        account_repo.account_state.return_value = (True, ["admin"])
         admin_repo = Mock()
         admin_repo.list_users.return_value = (0, [])
         with patch(
             "docsgpt.app.handle_auth", return_value={"sub": "alice"}
         ), patch("docsgpt.app.oidc_session_denied", return_value=False), patch.object(
             authz.settings, "AUTH_TYPE", "oidc"
-        ), patch.object(authz, "db_readonly", _fake_readonly), patch.object(
-            authz, "UserRolesRepository", return_value=authz_repo
+        ), patch.object(account_state, "db_readonly", _fake_readonly), patch.object(
+            account_state, "UsersRepository", return_value=account_repo
         ), patch("docsgpt.api.admin.routes.db_readonly", _fake_readonly), patch(
             "docsgpt.api.admin.routes.AdminStatsRepository", return_value=admin_repo
         ):
