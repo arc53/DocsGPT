@@ -23,7 +23,7 @@ CANDIDATE_SEPARATORS = (",", ";", "\t", "|")
 
 # How much of the file the detection looks at. A separator that holds for the
 # first rows holds for the file.
-_SAMPLE_CHARS = 64 * 1024
+CSV_SAMPLE_CHARS = 64 * 1024
 _SAMPLE_ROWS = 20
 
 # The read_csv options that change where a field ends. They mean the same to
@@ -119,10 +119,10 @@ def detect_file_separator(
     """
     try:
         with open(file, "r", encoding=encoding or "utf-8", errors="replace", newline="") as handle:
-            sample = handle.read(_SAMPLE_CHARS + 1)
+            sample = handle.read(CSV_SAMPLE_CHARS + 1)
     except OSError:
         return ","
-    return detect_separator(sample[:_SAMPLE_CHARS], truncated=len(sample) > _SAMPLE_CHARS, dialect=dialect)
+    return detect_separator(sample[:CSV_SAMPLE_CHARS], truncated=len(sample) > CSV_SAMPLE_CHARS, dialect=dialect)
 
 
 # pandas reads the literal strings ``N/A``, ``NA``, ``n/a``, ``NULL``, ``None``,
