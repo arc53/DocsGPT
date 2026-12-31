@@ -37,6 +37,7 @@ import tempfile
 import zipfile
 from pathlib import Path
 from typing import List, Optional
+from urllib.parse import urljoin, urlsplit
 
 # --to value -> soffice --convert-to argument. The explicit filters pick the
 # OOXML export whatever the source format is; txt is written as UTF-8.
@@ -191,15 +192,45 @@ def _keep_negative_bars_down(xml: bytes) -> Optional[bytes]:
     return etree.tostring(root.getroottree(), xml_declaration=True, encoding="UTF-8", standalone=True)
 
 
-def correct_charts(source: Path, workdir: Path) -> Path:
+def _absolute_links(xml: bytes, base: str, keep_hyperlinks: bool) -> Optional[bytes]:
+    """Make the relative links of one relationships part absolute, so that they work from a copy.
+
+    Args:
+        xml: The relationships part.
+        base: URL of the document the links are relative to.
+        keep_hyperlinks: Leave hyperlinks as they are.
+
+    Returns:
+        The changed part, or None when it has no such link.
+    """
+    from lxml import etree
+
+    root = etree.fromstring(xml, etree.XMLParser(resolve_entities=False))
+    changed = False
+    for link in root.iter("{*}Relationship"):
+        is_hyperlink = link.get("Type", "").endswith("/hyperlink")
+        if link.get("TargetMode") != "External" or (is_hyperlink and keep_hyperlinks):
+            continue
+        target = link.get("Target", "").replace("\\", "/")  # as LibreOffice reads it
+        with contextlib.suppress(ValueError):  # a link that is no URL, such as https://[your-company].com
+            if not urlsplit(target).scheme:
+                link.set("Target", urljoin(base, target))
+                changed = True
+    if not changed:
+        return None
+    return etree.tostring(root.getroottree(), xml_declaration=True, encoding="UTF-8", standalone=True)
+
+
+def correct_charts(source: Path, workdir: Path, fmt: str) -> Path:
     """Return the file LibreOffice should read: ``source``, or a copy with corrected bar charts.
 
     The correction is best effort: when it fails, ``source`` is converted as it is.
-    From a copy, pictures linked by a path relative to the document are not found.
+    A workbook that prints its own directory (``&Z``, ``CELL("filename")``) prints that of the copy.
 
     Args:
-        source: The document.
+        source: Absolute path of the document.
         workdir: Existing directory for the copy, which keeps the name of ``source``.
+        fmt: The output format.
 
     Returns:
         ``source`` when no chart needs a change, else the copy.
@@ -210,23 +241,30 @@ def correct_charts(source: Path, workdir: Path) -> Path:
         with source.open("rb") as document:
             if document.read(4) != b"PK\x03\x04":
                 return source
-        with zipfile.ZipFile(source) as package:
-            charts = {}
+        # Like LibreOffice, take names without the UTF-8 flag for UTF-8 too: the zip command of macOS writes them so.
+        with zipfile.ZipFile(source, metadata_encoding="utf-8") as package:
+            changes = {}
             for part in package.infolist():
                 name = part.filename.lower()
                 # LibreOffice draws the charts of a Word document right.
                 if "chart" in name and name.endswith(".xml") and not name.startswith("word/"):
                     xml = _keep_negative_bars_down(package.read(part))
                     if xml is not None:
-                        charts[part.filename] = xml
-            if not charts:
+                        changes[part.filename] = xml
+            if not changes:
                 return source
+            for part in package.infolist():
+                if part.filename.lower().endswith(".rels"):
+                    # To html LibreOffice makes hyperlinks absolute itself, to pdf it keeps them relative.
+                    xml = _absolute_links(package.read(part), source.as_uri(), keep_hyperlinks=fmt != "html")
+                    if xml is not None:
+                        changes[part.filename] = xml
             with zipfile.ZipFile(corrected, "w") as out:
                 for part in package.infolist():
                     info = copy.copy(part)
                     info.extra = b""  # may hold the sizes and offset of the original entry (Zip64)
                     with package.open(part) as original, out.open(info, "w") as target:
-                        xml = charts.get(part.filename)
+                        xml = changes.get(part.filename)
                         shutil.copyfileobj(original if xml is None else io.BytesIO(xml), target)
         return corrected
     except Exception as exc:  # noqa: BLE001 - LibreOffice can still convert the original
@@ -284,7 +322,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         profile, copies = workdir / "profile", workdir / "source"
         profile.mkdir()
         copies.mkdir()
-        document = correct_charts(source, copies) if args.to in _DRAWN_FORMATS else source
+        document = correct_charts(source, copies, args.to) if args.to in _DRAWN_FORMATS else source
         try:
             result = run(build_command(soffice, document, args.to, outdir, profile), args.timeout)
         except subprocess.TimeoutExpired:

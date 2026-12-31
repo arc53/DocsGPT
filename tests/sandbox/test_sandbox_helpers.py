@@ -344,6 +344,61 @@ def test_office_convert_corrects_every_series_and_point_of_a_bar_chart(office, t
     assert {etree.QName(node).namespace for node in etree.fromstring(xml).iter()} == {ns}
 
 
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        ("a%20b.png", "{folder}/a%20b.png"),
+        ("img/a.png", "{folder}/img/a.png"),
+        ("..\\a.png", "{parent}/a.png"),
+        ("https://example.com/a.png", "https://example.com/a.png"),
+        ("file:///C:\\pics\\a.png", "file:///C:\\pics\\a.png"),
+        ("C:\\pics\\a.png", "C:\\pics\\a.png"),
+        ("https://[your-company].com/a.png", "https://[your-company].com/a.png"),
+    ],
+)
+@pytest.mark.parametrize(("to", "hyperlink"), [("pdf", "other.docx"), ("html", "{folder}/other.docx")])
+def test_office_convert_keeps_relative_links_working_in_the_copy(
+    office, tmp_path, monkeypatch, target, expected, to, hyperlink
+):
+    """LibreOffice looks linked files up next to the copy, and in html it writes hyperlinks with the copy's directory."""
+    rel = '<Relationship Id="r{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{}" {}/>'
+    rels = "ppt/slides/_rels/slide1.xml.rels"
+    folder = tmp_path / "my docs #1"
+    folder.mkdir()
+    parts = {
+        "ppt/charts/chart1.xml": _chart_xml("<c:barChart><c:ser><c:idx val='0'/></c:ser></c:barChart>"),
+        rels: '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + rel.format(1, "image", f'Target="{target}" TargetMode="External"')
+        + rel.format(2, "hyperlink", 'Target="other.docx" TargetMode="External"')
+        + rel.format(3, "image", 'Target="../media/image1.png"')
+        + rel.format(4, "video", 'Target="a.mp4" TargetMode="External"')
+        + "</Relationships>",
+    }
+
+    copied = _converted(office, monkeypatch, _zip(folder / "deck.pptx", parts), to=to)["parts"][rels]
+
+    targets = [node.get("Target") for node in etree.fromstring(copied)]
+    urls = {"folder": folder.as_uri(), "parent": tmp_path.as_uri()}
+    assert targets == [
+        expected.format(**urls),
+        hyperlink.format(**urls),
+        "../media/image1.png",
+        f"{folder.as_uri()}/a.mp4",
+    ]
+
+
+def test_office_convert_keeps_part_names_stored_without_the_utf8_flag(office, tmp_path, monkeypatch):
+    """The zip command of macOS writes them so; read as cp437, the part would get another name in the copy."""
+    chart = _chart_xml("<c:barChart><c:ser><c:idx val='0'/></c:ser></c:barChart>")
+    src = _zip(tmp_path / "deck.pptx", {"ppt/charts/chart1.xml": chart, "ppt/media/XX.png": "picture"})
+    src.write_bytes(src.read_bytes().replace(b"XX.png", "ü.png".encode()))
+
+    seen = _converted(office, monkeypatch, src)
+
+    assert seen["path"] != src
+    assert list(seen["parts"]) == ["ppt/charts/chart1.xml", "ppt/media/ü.png"]
+
+
 @pytest.mark.parametrize("to", ["pptx", "xlsx", "odp"])
 def test_office_convert_uses_the_file_itself_when_the_output_keeps_the_chart(office, tmp_path, monkeypatch, to):
     """The values survive such a conversion, and links relative to the document would break from a copy."""
@@ -386,7 +441,7 @@ def test_office_convert_drops_the_old_zip_fields_from_the_copy(office, tmp_path)
             package.writestr(part, chart)
     (tmp_path / "copy").mkdir()
 
-    with zipfile.ZipFile(office.correct_charts(src, tmp_path / "copy")) as package:
+    with zipfile.ZipFile(office.correct_charts(src, tmp_path / "copy", "pdf")) as package:
         assert Path(package.filename) != src
         assert [part.extra for part in package.infolist()] == [b"", b""]
         assert package.testzip() is None
