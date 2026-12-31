@@ -195,9 +195,12 @@ class TestLiveContinuation:
         def body(message_id, live):
             raise ModelNotAvailableError("gone")
 
-        monkeypatch.setattr(
-            live_turn.LiveTurn, "finish", lambda self, *a, **kw: live_turn.MessageUpdateOutcome[saved]
-        )
+        def finish(self, *args, **kwargs):
+            # As the real one does: a ticker left running would write to a later test's database.
+            self._close()
+            return live_turn.MessageUpdateOutcome[saved]
+
+        monkeypatch.setattr(live_turn.LiveTurn, "finish", finish)
         discarded = []
         monkeypatch.setattr(live_turn.LiveTurn, "discard", lambda self: discarded.append(self._close()))
         _install(monkeypatch, body)

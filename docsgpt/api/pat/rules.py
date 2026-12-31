@@ -243,6 +243,8 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/user/quota", "GET"): _rule(open=True),
     ("/api/health", "GET"): _rule(open=True),
     ("/api/config", "GET"): _rule(open=True),
+    # The frame a visual runs in: a static public page.
+    ("/api/visual", "GET"): _rule(open=True),
     # Agents
     ("/api/get_agent", "GET"): _rule("agents:read", (QUERY, "id")),
     ("/api/get_agents", "GET"): _rule("agents:read", listing=True),
@@ -468,6 +470,7 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/artifacts/<artifact_id>/versions/<int:version>", "GET"): _rule(
         "artifacts:read", family=None, blocked_by=_ALL_FAMILIES
     ),
+    ("/api/visuals/<visual_id>", "GET"): _rule("artifacts:read", family=None, blocked_by=_ALL_FAMILIES),
     # Conversations and analytics span every agent and carry cited source text and tool
     # output, so they are closed to every restricted token.
     ("/api/get_conversations", "GET"): _rule("conversations:read", blocked_by=_ALL_FAMILIES),

@@ -1,5 +1,6 @@
 """Token counting utilities for compression."""
 
+import json
 import logging
 from typing import Any, Dict, List, Optional
 
@@ -99,7 +100,8 @@ class TokenCounter:
         Calculate total tokens in a list of messages.
 
         Args:
-            messages: List of message dicts with 'content' field
+            messages: List of message dicts with a 'content' field and, on an
+                assistant message, its 'tool_calls'
 
         Returns:
             Total token count
@@ -114,6 +116,9 @@ class TokenCounter:
                 for item in content:
                     if isinstance(item, dict):
                         total_tokens += TokenCounter._count_content_part(item)
+            for tool_call in message.get("tool_calls") or ():
+                if isinstance(tool_call, dict):
+                    total_tokens += TokenCounter._count_tool_call(tool_call)
             # Images a tool returned ride beside its text (``tool_images``).
             images = message.get("images")
             if isinstance(images, list):
@@ -121,6 +126,23 @@ class TokenCounter:
             # Replayed reasoning is sent (and billed) with the message.
             total_tokens += TokenCounter.count_reasoning_items(message.get("responses_reasoning_items"))
         return total_tokens
+
+    @staticmethod
+    def _count_tool_call(tool_call: Dict[str, Any]) -> int:
+        """Tokens of one call in an assistant message: its name and arguments.
+
+        Parsed, as ``count_query_tokens`` counts a stored call: the live check
+        and the one before the turn then agree on the same chat. Replayed
+        arguments are JSON escaped to ASCII, which would count non-Latin text
+        several times over.
+        """
+        function = tool_call.get("function") or {}
+        arguments = function.get("arguments")
+        try:
+            arguments = json.loads(arguments)
+        except (TypeError, ValueError):
+            pass  # Not JSON: counted as written.
+        return num_tokens_from_string(f"{function.get('name')} {arguments}")
 
     @staticmethod
     def _count_content_part(item: Dict) -> int:

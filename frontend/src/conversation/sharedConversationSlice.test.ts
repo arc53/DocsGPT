@@ -23,6 +23,20 @@ import reducer, {
   setIdentifier,
 } from './sharedConversationSlice';
 
+it('shows the slider values that went with a question', () => {
+  const slider_values = [{ visual: 'Fee', label: 'Days', value: '12' }];
+  const { queries } = reducer(
+    undefined,
+    setFetchedData({
+      identifier: 'share-1',
+      title: 'Fee',
+      date: '',
+      queries: [{ prompt: 'Why?', slider_values } as never],
+    }),
+  );
+  expect(queries[0].sliderValues).toEqual(slider_values);
+});
+
 describe('shared chat curated errors', () => {
   const seeded = () => reducer(undefined, addQuery({ prompt: 'q' }));
 

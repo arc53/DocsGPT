@@ -2,6 +2,7 @@
 title: Per-Source Configuration
 sidebarTitle: 🎛️ Per-Source Configuration
 description: Tune how each knowledge source is chunked at ingest time and retrieved at query time — chunking strategy, retriever, exposure, top-k, relevance, LLM screening, review of chunks flagged for prompt injection, defaults for new sources and more.
+website: /product/search
 lastUpdated: 2026-12-15
 ---
 
@@ -21,7 +22,7 @@ You edit this config from a source's **Settings** in the UI (shown below), or th
 />
 
 <Callout type="info">
-Per-source retrieval is enabled by default. Operators can turn it off instance-wide with `PER_SOURCE_RETRIEVAL_ENABLED=false`, in which case all sources fall back to the classic retriever regardless of their stored config. Pre-screening and [relevance](#relevance) then do not run either, and the decision model is never called for retrieval.
+Per-source retrieval is enabled by default. Operators can turn it off instance-wide with `PER_SOURCE_RETRIEVAL_ENABLED=false`, in which case all of an answer's sources are searched with one retriever: the one set on the agent's first source, else the agent's own, or the one a request without an agent names (`classic` by default). Pre-screening and [relevance](#relevance) then do not run either, and the decision model is never called for retrieval.
 </Callout>
 
 ## Two kinds of settings: live vs. bake-time
@@ -137,7 +138,8 @@ Retrieval decides which chunks are pulled in to answer a question. These setting
 | `exposure` | `prefetch` | How retrieved context reaches the model: `prefetch`, `agentic_tool` or `prefetch_and_tool` (see below). |
 | `chunks` | `6` | Final number of chunks (top-k) returned to the answer. Range 1–500. Set here, it **overrides** whatever a request asks for. |
 | `score_threshold` | `null` | Minimum similarity score, shown as **Similarity threshold** in the **Filtering** group: it filters on the retriever's own similarity, not on the relevance model's score. Honored wherever the scores are cosine similarity: on the vector stores with cosine scores, on a FAISS index of unit-length vectors (see [Vector Stores](/Deploying/Vector-Stores#capabilities)) and by the `graphrag` retriever. The other stores and the `hybrid` retriever ignore it, and the source settings hide it there unless one is set, which stays shown with a note so you can clear it; the config API returns a `warnings` entry when you set it on one of those. |
-| `rephrase_query` | `true` | Whether to run a query-rephrasing side-call before retrieval. |
+| `rephrase_query` | `true` | Whether a follow-up question is completed from the conversation before retrieval. `false` searches it as typed. See [Follow-up questions](#follow-up-questions). |
+| `rephrase_with` | `model` | How it is completed: `model` or `previous_question`. The API leaves it out of a source's config while it is the default. |
 | `show_links` | `true` | **Link to the original files**. Include each document's original link in citations, the context the model receives and [search results](/API/agent-api#search-api). Changes apply only to new answers and searches. |
 | `prescreen` | `null` | Optional LLM screening (see below). `null` = off. A source sets this or `reranker`, never both. |
 | `graph` | see [GraphRAG](/Sources/GraphRAG#graph-retrieval-settings) | How the `graphrag` retriever walks the graph: `seed_strategy`, `passage_nodes`, `blend_vector`. Ignored by the other retrievers. |
@@ -145,6 +147,20 @@ Retrieval decides which chunks are pulled in to answer a question. These setting
 | `excerpts` | `true` | `hybrid` retriever only: add up to four short windows of the top documents after the chunks (see [Excerpt windows](#excerpt-windows)). |
 | `catalogue` | `true` | `hybrid` retriever only: answer a question that asks for a list with the list of files whose names match it (see [File list for list questions](#file-list-for-list-questions)). |
 | `name_pattern` | `null` | `hybrid` retriever and `list_documents`: how this source's file names are built, as a regular expression with named groups, at most 300 characters. See [File list for list questions](#file-list-for-list-questions). |
+
+### Follow-up questions
+
+A follow-up such as "and its weight?" finds little when it is searched alone. **Follow-up questions**, in the source's settings and under **Advanced settings** when you add a source, sets what is searched instead. The first message of a chat is always searched as typed.
+
+| Choice in the UI | Config | What is searched |
+| --- | --- | --- |
+| **Rewrite with the chat's model** (default) | `"rephrase_query": true` | A standalone question the chat's model writes from the conversation. It costs one model call before the search. |
+| **Search with the previous question added** | `"rephrase_query": true, "rephrase_with": "previous_question"` | The previous question (its first 300 characters) followed by the new one. No model call, so it is faster. |
+| **Search as typed** | `"rephrase_query": false` | The new question alone. |
+
+Adding the previous question works best with short questions that name what they are about. Keep the rewrite when chats refer back over several turns, or change topic often: the previous question's words stay in the search even when the new one is about something else.
+
+When an answer searches several sources, each follows its own setting, and the model call is made only if one of them needs it. The GraphRAG sources of an answer share one query, so when their settings differ, all of them use the rewrite.
 
 ### Link to the original files
 
@@ -176,14 +192,16 @@ Requests are also bounded: `chunks` is clamped to 0–500, and `0` still means
 ### Retrievers
 
 - **`classic`** — Vector similarity search. The default and a safe choice for any vector store.
-- **`hybrid`** — Fuses vector search with keyword search that weighs words by how rare they are in the source, which finds exact terms, product codes and names that pure vector search misses. See [How hybrid ranks](#how-hybrid-ranks).
+- **`hybrid`** — Fuses vector search with keyword search to find exact terms, product codes and names that vector search can miss. See [How hybrid ranks](#how-hybrid-ranks).
 - **`graphrag`** — Knowledge-graph retrieval. Set indirectly when you enable GraphRAG on a source. See [GraphRAG](/Sources/GraphRAG).
 
 <Callout type="warning">
-Keyword search for the **hybrid** retriever is currently implemented only for the **pgvector** vector store (see [Vector Stores](/Deploying/Vector-Stores#capabilities)). On other stores (FAISS, Qdrant, Milvus, etc.) the keyword half returns nothing, so `hybrid` quietly behaves like `classic` (vector-only). Its [file list](#file-list-for-list-questions) works on every store.
+The **hybrid** retriever uses keyword search on **pgvector** and **OceanBase**. On [other stores](/Deploying/Vector-Stores#capabilities) it ranks by vector search alone. Its [file list](#file-list-for-list-questions) works on every store.
 </Callout>
 
 #### How hybrid ranks
+
+On OceanBase, `hybrid` combines the vector results with full-text matches from the chunk text using reciprocal rank fusion. The word-rarity index and [excerpt windows](#excerpt-windows) are specific to pgvector.
 
 On pgvector, every chunk has a row in a keyword index (`documents_lexical`) beside its vector, written when the chunk is written. The row holds the words of the chunk's text and of its document's title, file name and path, so a code that is only in a file name is found. Words are split on anything that is not a letter or a digit and lowercased; common English words are dropped; a short code that mixes letters and digits (`IK10`) also counts as its parts (`ik`, `10`), while a longer one (`RIDR20FL28CWP`) stays whole; and two parts joined by `-` or `.` also count joined (`X-1241241` finds `X1241241`).
 
@@ -231,7 +249,7 @@ The windows follow the chunks' order in their document, so the small chunks of `
 
 Each search result names its document (title, path, date) and shows the part of its passage that matched, about 1,300 characters, rather than the whole chunk; the answer's sources keep the whole chunk. A search that takes longer than `INTERNAL_SEARCH_TIMEOUT_SECONDS` (default 60) returns a result saying so. The tool's limits per turn (`INTERNAL_SEARCH_MAX_CALLS`, repeated calls) are in [Agents](/Agents/basics#tool-call-limits).
 
-The search tool can narrow a search: to documents an earlier result named (`doc_ids`, the `document:` id each result shows), to documents by name (`name_contains`, [below](#finding-a-document-by-its-name)), to files under a path (`path_prefix`, offered when the source has a file tree; a trailing `/` names a folder) and to an origin date range (`date_from`, `date_to`; a document whose date is unknown is left out). When several are sent, all of them apply. On pgvector, Qdrant and FAISS the filter is part of the search, so the best matches inside it come back. On the other stores, and on a source indexed before documents had ids, the filter runs on a wider search afterwards, and the tool's result says so (see [Vector Stores](/Deploying/Vector-Stores#capabilities)).
+The search tool can narrow a search: to documents an earlier result named (`doc_ids`, the `document:` id each result shows, the result's number or the file's exact name), to documents by name (`name_contains`, [below](#finding-a-document-by-its-name)), to files under a path (`path_prefix`, offered when the source has a file tree; a trailing `/` names a folder) and to an origin date range (`date_from`, `date_to`; a document whose date is unknown is left out). When several are sent, all of them apply. On pgvector, Qdrant, FAISS and OceanBase the filter is part of the search, so the best matches inside it come back. On the other stores, and on a source indexed before documents had ids, the filter runs on a wider search afterwards, and the tool's result says so (see [Vector Stores](/Deploying/Vector-Stores#capabilities)).
 
 A source with a file tree also offers the tool's `list_files` action, which lists a folder (`path`, the top of the tree when empty), folders first. With `name_contains` it lists instead the files and folders in that folder and every folder below it whose names hold every word (an entry's own name and those of the folders between it and the listed folder), by the same rule as the search (below) but over file and folder names only, not document titles. It lists full paths, and a folder whose name matches is listed once, without its contents. One call lists at most 200 entries; a longer listing ends with "Showing 1 to 200 of 4,312. Pass offset=200 for more, or name_contains to narrow it.", and `offset` says where the next call starts.
 
@@ -271,7 +289,7 @@ It does not run, and the search is exactly what it is without it, when:
 - the source's document list does not cover every chunk, as for a source indexed before documents had ids;
 - the question has no code-like term. No document list is read then.
 
-It works in the `classic` retriever, in `hybrid` for a source whose [keyword index](#how-hybrid-ranks) is not complete yet, and in `graphrag` only for a source that falls back to classic search; the graph ranking does not use it. The [search API](/API/agent-api#search-api) (`POST /api/search`, which the search widget and the MCP server's `search_docs` tool call) runs it too, on the search query and whatever the source's retriever: in each source's results the named documents' passages come first, at most half of that source's share. Known limits: a code written with a space (`X 1241241`) is two terms and finds nothing; a code joined to other letters in the name (`X1241241v2`) is not a whole code; and a name with no digit never triggers it, so pass such a name with `name_contains`. [Pre-screening](#pre-screening-llm-screening) and [relevance](#relevance), both off by default, judge the passage text only, so they can still drop or move down a passage found by name when its text does not mention the code.
+It works in the `classic` retriever, in `hybrid` on OceanBase or a pgvector source with an incomplete [word-rarity index](#how-hybrid-ranks), and in `graphrag` only for a source that falls back to classic search; the graph ranking does not use it. The [search API](/API/agent-api#search-api) (`POST /api/search`, which the search widget and the MCP server's `search_docs` tool call) runs it too, on the search query and whatever the source's retriever: in each source's results the named documents' passages come first, at most half of that source's share. Known limits: a code written with a space (`X 1241241`) is two terms and finds nothing; a code joined to other letters in the name (`X1241241v2`) is not a whole code; and a name with no digit never triggers it, so pass such a name with `name_contains`. [Pre-screening](#pre-screening-llm-screening) and [relevance](#relevance), both off by default, judge the passage text only, so they can still drop or move down a passage found by name when its text does not mention the code.
 
 Set `RETRIEVAL_NAME_LOOKUP_ENABLED=false` in `.env` to turn the lookup off for the instance (default `true`).
 
@@ -305,9 +323,9 @@ to a specific enabled model. Leaving it unset uses the chat model during a conve
 for an internal search. Choosing **DocsGPT (hosted)** sends that text to the
 [hosted service](/Models/cloud-providers#hosted-docsgpt).
 
-The screening judges the query retrieval searched with: on a follow-up turn, the standalone rephrase rather than the raw message.
+The screening judges the query retrieval searched with: on a follow-up turn, what the source's [follow-up setting](#follow-up-questions) made of it rather than the raw message.
 
-A prescreen screens only the sources that set it. Sources with the same prescreen settings (`max_keep`, `batch_size` and `model`) are searched and screened together; the other sources are searched in groups of their own, each with its share of the document budget, so a prescreen's `max_keep` never cuts their chunks.
+A prescreen screens only the sources that set it. Sources with the same prescreen settings (`max_keep`, `batch_size` and `model`) and the same [follow-up setting](#follow-up-questions) are searched and screened together; the other sources are searched in groups of their own, each with its share of the document budget, so a prescreen's `max_keep` never cuts their chunks.
 
 ## Relevance
 
@@ -417,7 +435,7 @@ The settings you try are used for that test only. Users who can edit the source 
 The test runs the same retrieval pipeline as an answer: the same retriever, `chunks`, `score_threshold`, pre-screening and token budget. It differs in three ways:
 
 - It never rephrases the query, as with the first message of a chat.
-- It applies the source's settings even when `PER_SOURCE_RETRIEVAL_ENABLED=false`, where answers use the classic retriever. `DECISION_RELEVANCE_ENABLED` still applies, but not `DECISION_RELEVANCE_ROLLOUT_PERCENT`: a test has no conversation to put in an arm.
+- It applies the source's settings even when `PER_SOURCE_RETRIEVAL_ENABLED=false`, where answers search every source with one retriever. `DECISION_RELEVANCE_ENABLED` still applies, but not `DECISION_RELEVANCE_ROLLOUT_PERCENT`: a test has no conversation to put in an arm.
 - Pre-screening without its own `model` uses the instance default. If the selected model or required default is unavailable, the test returns `400` with code `model_unavailable` before sending any chunks. Choose an enabled screening model in this workspace or turn screening off. A plain retrieval test needs no default. Settings that differ from the saved ones may use at most 20 pre-screening LLM calls (`candidate_k` / `batch_size`) and at most `DECISION_RELEVANCE_MAX_PASSAGES` (100) chunks scored by the decision model.
 
 While `DECISION_RELEVANCE_ENABLED` is on, **Relevance for this test** in the **Relevance** group under **Advanced settings** (Off, Reorder, Loose, Balanced, Strict) takes the place of the relevance mode and strictness and runs the test again with that setting. Each chunk shows its **relevance**, the summary says whether the model ordered the result, and **Compare with retriever order** lists every candidate in the order the retriever ranked it, with its relevance and what became of it: kept, promoted from past the retriever's own top-k, or dropped.
@@ -428,7 +446,7 @@ The meaning of a score depends on the retriever and the [vector store](/Deployin
 
 | Label | Comes from | How to read it |
 | --- | --- | --- |
-| **similarity** | `classic` on pgvector, Qdrant (cosine distance), Milvus or FAISS (unit-length index); `graphrag` | Cosine similarity: higher is better, at most 1. This is the value `score_threshold` is compared with. For `graphrag` it is each chunk's similarity to the query. A `graphrag` source that has no graph yet falls back to classic retrieval, so its results carry the vector store's scores. |
+| **similarity** | `classic` on pgvector, Qdrant (cosine distance), Milvus, OceanBase or FAISS (unit-length index); `graphrag` | Cosine similarity: higher is better, at most 1. This is the value `score_threshold` is compared with. For `graphrag` it is each chunk's similarity to the query. A `graphrag` source that has no graph yet falls back to classic retrieval, so its results carry the vector store's scores. |
 | **distance** | `classic` on any other FAISS index | L2 distance: lower is better, with no fixed upper bound. |
 | **RRF** | `hybrid` | A reciprocal-rank-fusion score. It only orders the results of this query; don't compare it across queries or with a threshold. |
 | **score** | `classic` on Elasticsearch, MongoDB Atlas, or Qdrant with another `QDRANT_DISTANCE_FUNC` | The store's own relevance score, on its own scale: higher is better, but it isn't a cosine similarity, so no threshold applies. |
@@ -512,6 +530,35 @@ Notes:
 - Invalid values are rejected with `400` (strict validation on write); a `retrieval` with both `reranker` and `prescreen` says so.
 - The `kind` field (classic / wiki / graphrag) cannot be changed through this endpoint — converting a source to a [Wiki](/Sources/Wiki-sources) or enabling [GraphRAG](/Sources/GraphRAG) uses dedicated endpoints.
 - Editing requires ownership of the source or a team `editor` grant; viewers receive `403`.
+
+## Limits
+
+- With `PER_SOURCE_RETRIEVAL_ENABLED=false`, all of an answer's sources are searched with one retriever: the one set on the agent's first source, else the agent's own, or the one a request without an agent names (`classic` by default). The similarity threshold, LLM screening and relevance don't run then.
+- A workflow's AI Agent step doesn't use a source's own retriever, `chunks`, similarity threshold, LLM screening or exposure: it searches with `classic` and 6 chunks by default. Relevance still orders the chunks the step starts with.
+- Chunking settings change only content ingested after the change: a source's existing chunks change when it is re-ingested. `max_tokens` is at most 4,096; a larger value is refused.
+- The `hybrid` retriever searches keywords on pgvector and OceanBase. Only pgvector adds [excerpt windows](#excerpt-windows). On FAISS, Qdrant, Milvus, Elasticsearch and MongoDB, `hybrid` ranks by vector search alone. Its [file list](#file-list-for-list-questions) works on every store. See [Vector Stores](/Deploying/Vector-Stores#limits).
+- The **Similarity threshold** (`score_threshold`) applies on pgvector, on OceanBase, on Milvus, on Qdrant with its default `Cosine` distance, on a FAISS index of unit-length vectors, and with the `graphrag` retriever. Elasticsearch, MongoDB, other FAISS indexes and the `hybrid` retriever ignore it. See [Vector Stores](/Deploying/Vector-Stores#limits).
+- The automatic name lookup runs on pgvector, Qdrant, FAISS and OceanBase. Milvus, Elasticsearch and MongoDB skip it. It also skips a search with a document filter, a source indexed before documents had ids and, except in the search API, a source ranked by the `hybrid` keyword index or by its knowledge graph. See [The automatic name lookup](#the-automatic-name-lookup).
+- The search tool's document filters (`doc_ids`, `name_contains`, `path_prefix`, `date_from`, `date_to`) run inside the search on pgvector, Qdrant, FAISS and OceanBase. On Milvus, Elasticsearch and MongoDB they filter a search five times wider (at most 1,000 hits) afterwards, so fewer chunks may come back. The same goes on every store for a name, path or date filter on a source indexed before documents had ids. See [Vector Stores](/Deploying/Vector-Stores#limits).
+- `name_contains` takes at most 200 characters and 8 words. A source where more than 200 documents match the name is not searched.
+- The `hybrid` file list answers only list questions asked in English, needs a source with at least 20 documents, and lists at most 120 files within 1,500 tokens.
+- **Search with the previous question added** adds only the one before, cut to its first 300 characters. See [Follow-up questions](#follow-up-questions).
+- A source's `chunks` (top-k) is 1 to 500, and a value the source sets overrides the one a request sends.
+- A source uses LLM screening or relevance, never both; a config that sets both is refused with `400`.
+- When a source's LLM screening model can't be used, for example because it was disabled or removed, answers skip the screening without a notice and use the unscreened chunks: up to `candidate_k` (40 by default), within the document token budget. **Test retrieval** refuses such a run with `400` and the code `model_unavailable`, so it shows whether the model works. See [Pre-screening](#pre-screening-llm-screening).
+- Turning **Link to the original files** off changes only new answers and searches. Earlier answers keep their links, and a link in a document's text or in the answer itself can still appear. Uploads, S3 buckets and wikis have no such links. See [Link to the original files](#link-to-the-original-files).
+- Relevance runs only while the operator sets `DECISION_RELEVANCE_ENABLED` (off by default). One relevance call scores at most 100 chunks (`DECISION_RELEVANCE_MAX_PASSAGES`), and a call past its deadline (30 seconds on a CPU, `DECISION_RELEVANCE_CPU_TIMEOUT`; 2 on a GPU, `DECISION_RELEVANCE_TIMEOUT`) keeps the retriever's order. See [Relevance](#relevance).
+- **Test retrieval** takes a query of at most 2,000 characters. Settings that differ from the saved ones may use at most 20 LLM screening calls and score at most 100 chunks (`DECISION_RELEVANCE_MAX_PASSAGES`); a test over either is refused.
+- The embeddable widget doesn't show the relevance labels of sources.
+- **Read scanned pages and images** applies to a source's own files. Chat attachments and the `read_document` tool follow the deployment's OCR settings.
+- Saving the [defaults for new sources](#defaults-for-new-sources) never changes an existing source.
+- A source's `kind` (classic, wiki or graphrag) can't be changed through the config `PATCH`; converting to a wiki and enabling GraphRAG have their own endpoints.
+
+| Setting | Default | Effect |
+| --- | --- | --- |
+| `PER_SOURCE_RETRIEVAL_ENABLED` | `true` | `false` searches all of an answer's sources with one retriever and turns off their similarity threshold, LLM screening and relevance. |
+| `RETRIEVAL_NAME_LOOKUP_ENABLED` | `true` | `false` turns the automatic name lookup off for the instance. |
+| `INTERNAL_SEARCH_TIMEOUT_SECONDS` | `60` | Seconds one search tool call may take before it returns a timeout result. `0` sets no limit. |
 
 ## Related
 

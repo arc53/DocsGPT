@@ -2,6 +2,7 @@
 title: API Tool
 sidebarTitle: 🗝️ API Tool
 description: Learn how to configure and use the API Tool in DocsGPT to connect with any RESTful API without writing custom code.
+website: /product/connectors
 lastUpdated: 2026-12-05
 ---
 
@@ -35,7 +36,7 @@ The API Tool only calls hosts on the public internet. It refuses `localhost`, lo
     * **Headers:** Define static or dynamic HTTP headers for authentication (e.g., API keys), content type specification, etc.
     * **Query Parameters:** Specify URL query parameters, which can be static or dynamically filled by the LLM based on user input.
     * **Path parameters:** Write a placeholder such as `{userId}` in the URL. A query parameter with the same name fills it (URL-encoded) instead of being appended to the query string.
-    * **Request Body:** Define the fields of the request body, static or filled by the LLM, and pick its **Body content type**: JSON (the default), form-urlencoded, multipart form data, plain text, XML or raw bytes (`application/octet-stream`).
+    * **Request Body:** Define the fields of the request body, static or filled by the LLM, and pick its **Body Content Type**: JSON (the default), form-urlencoded, multipart form data, plain text, XML or raw bytes (`application/octet-stream`).
 
 **Timeout:** Each request times out after 90 seconds, the response included. `API_TOOL_TIMEOUT_SECONDS` changes it for the instance.
 
@@ -89,7 +90,7 @@ When you configure a new API action, you'll fill in the following fields:
     * `Description`: Context for the LLM if the parameter is to be filled dynamically, or for your own reference if static.
     * `Value`: The static value if not filled by LLM.
 
--   **`Request Body`:** Used to send data to the API, encoded as the selected **Body content type**. Similar to Query Parameters, you define fields with `Name`, `Type`, whether it's `Filled by LLM`, a `Description` for dynamic fields, and a static `Value` if applicable.
+-   **`Request Body`:** Used to send data to the API, encoded as the selected **Body Content Type**. Similar to Query Parameters, you define fields with `Name`, `Type`, whether it's `Filled by LLM`, a `Description` for dynamic fields, and a static `Value` if applicable.
 
 **Response Handling Guidance for the LLM:**
 
@@ -140,9 +141,9 @@ Once an API action is configured and enabled, DocsGPT's LLM can decide to use it
 
 DocsGPT treats an action by its HTTP method: `GET`, `HEAD` and `OPTIONS` are reads, and every other method is a write.
 
-- **Approval.** Each action has an **Approval** switch in the tool's settings, off by default. When it is on, the agent pauses and asks before running the action (in chat, the approval card; through the API, a [pause you resume](/API/agent-api#tools-that-need-approval)). Turn it on for actions that change data, such as `POST`, `PUT`, `PATCH` and `DELETE`.
-- **API keys, widgets and public links.** Someone who uses the agent through its API key, the chat widget or its public link can't approve on your behalf. So a write action that sends a header or query value you saved (a key or token) is refused for them unless you allow it in the agent's **Access Details > Changes others can make as you**. An allowed action then runs without asking. Reads, and actions that send no saved value, are not limited. See [Letting API callers make changes](/API/agent-api#letting-api-callers-make-changes) and [Agents used through an API key](/Sources/Connectors#agents-used-through-an-api-key).
-- **Webhooks and schedules.** Nobody can approve during a [webhook](/API/webhooks#how-a-webhook-run-behaves) or scheduled run, so an action with **Approval** on is skipped there, unless the schedule lists the tool in its `tool_allowlist`.
+- **Approval.** Each action has a permission in the tool's settings: **Allow** (the default for a new action), **Ask first** or **Off**. With **Ask first**, the agent pauses and asks before running the action (in chat, the approval card; through the API, a [pause you resume](/API/agent-api#tools-that-need-approval)). Use it for actions that change data, such as `POST`, `PUT`, `PATCH` and `DELETE`.
+- **API keys, widgets and public links.** Someone who uses the agent through its API key, the chat widget or its public link can't approve on your behalf. So a write action that sends a header or query value you saved (a key or token) is refused for them unless you allow it in the agent's **Access details > Changes others can make as you**. An allowed action then runs without asking. Reads, and actions that send no saved value, are not limited. See [Letting API callers make changes](/API/agent-api#letting-api-callers-make-changes) and [Agents used through an API key](/Sources/Connectors#agents-used-through-an-api-key).
+- **Webhooks and schedules.** Nobody can approve during a [webhook](/API/webhooks#how-a-webhook-run-behaves) or scheduled run, so an action set to **Ask first** is refused there, unless the schedule lists the tool in its `tool_allowlist` or the agent is a Classic or Agentic agent whose **When a tool needs approval and nobody is in the chat** setting is **Ask in Activity and wait** (see [Agent basics](/Agents/basics#core-components-of-an-agent)).
 
 ## Response schemas and tool scripts
 
@@ -150,7 +151,7 @@ When you import an OpenAPI or Swagger spec, DocsGPT keeps each operation's succe
 
 The schema is not sent to the model with the tool. [Tool search](/Tools/large-toolsets#tool-search) shows it in a match, and [tool scripts](/Tools/large-toolsets#tool-scripts) type the action's function from it.
 
-`GET`, `HEAD` and `OPTIONS` actions count as read-only, as they do for permissions, so a model can call them from a [tool script](/Tools/large-toolsets#tool-scripts) unless their **Approval** switch is on. Actions with any other method can't be called from a script. A script gets the response body of a `2xx` response as JSON data.
+`GET`, `HEAD` and `OPTIONS` actions count as read-only, as they do for permissions, so a model can call them from a [tool script](/Tools/large-toolsets#tool-scripts) unless they are set to **Ask first**. Actions with any other method can't be called from a script. A script gets the response body of a `2xx` response as JSON data.
 
 ## Advanced Tips and Best Practices
 
@@ -168,13 +169,23 @@ The schema is not sent to the model with the tool. [Tool search](/Tools/large-to
     * **Data Privacy:** Consider the data privacy implications of sending user query data to third-party APIs.
 -   **Idempotency:** For tools that modify data (POST, PUT, DELETE), be aware of whether the API operations are idempotent to avoid unintended consequences from repeated calls if the LLM retries an action.
 
-## Limitations
+<a id="limitations"></a>
 
-While powerful, the Generic API Tool has some limitations:
+## Limits
 
--   **Complex Authentication:** Advanced authentication flows like OAuth 2.0 (especially 3-legged OAuth requiring user redirection) or custom signature-based authentication often require custom Python tools.
--   **Multi-Step API Interactions:** If a task requires multiple API calls that depend on each other (e.g., fetch a list, then for each item, fetch details), the model can chain `GET` actions in a [tool script](/Tools/large-toolsets#tool-scripts). Chains that write, or that need logic the model shouldn't write each time, are better handled by a custom Python tool.
--   **Complex Data Transformations:** If the API response needs significant transformation or processing before being useful to the LLM, a custom Python tool offers more flexibility.
--   **Real-time Streaming (SSE, WebSockets):** The tool is designed for request-response interactions, not for maintaining persistent streaming connections.
-
-For scenarios that exceed these limitations, developing a [Custom Python Tool](/Tools/creating-a-tool) is the recommended approach.
+- The API Tool calls only hosts on the public internet. It refuses loopback, private and other reserved addresses unless the operator allows them in `SAFE_URL_ALLOWED_HOSTS` (loopback only through an IP entry), and it refuses cloud metadata and link-local addresses whatever is listed. See [Outbound network access](/Deploying/Security#outbound-network-access).
+- The API Tool doesn't follow redirects. A `301`, `302`, `303`, `307` or `308` response returns an error naming the new address, and the action's URL has to be changed in the tool's settings.
+- The API Tool sends `GET`, `POST`, `PUT`, `PATCH`, `DELETE`, `HEAD` and `OPTIONS` requests. An action with any other method fails with `Unsupported HTTP method`.
+- The API Tool authenticates only with fixed values saved in the action, such as an API key or a bearer token in a header, a query parameter or a body field. It has no OAuth sign-in and doesn't sign requests.
+- An API Tool request may take at most `API_TOOL_TIMEOUT_SECONDS` (90 seconds) from connecting to the last byte of the response. Past it the action fails with a timeout error.
+- The API Tool makes one request and waits for the whole response. It doesn't hold a streaming connection open (server-sent events or WebSockets), and it calls only `http` and `https` URLs.
+- The API Tool parses a successful response as JSON only when its `Content-Type` is `application/json`. Any other one reaches the model as text, so a binary response such as an image or a PDF is not saved as a file or an artifact.
+- The API Tool reads at most `API_TOOL_MAX_RESPONSE_BYTES` (8,000,000 bytes) of a response, counted after decompression. An action whose response is larger fails with an error; the body of an error response is cut at that size instead.
+- An API Tool response over `TOOL_RESULT_MAX_TOKENS` (20,000 tokens) doesn't reach the model whole; it is handled as any [large tool result](/Tools/large-toolsets#large-tool-results) is.
+- A multipart request body from the API Tool carries form fields only; the API Tool can't upload a file.
+- **Import Spec** reads OpenAPI 3.x and Swagger 2.0 files of up to 10 MB (`PARSE_SPEC_MAX_BYTES`). Other versions and larger files are refused.
+- **Import Spec** resolves only references inside the spec file, not references to other files or URLs.
+- **Import Spec** imports a spec's API keys (in a header or query parameter), bearer tokens and basic auth as empty values to fill in. It doesn't import OAuth, OpenID Connect or cookie authentication, or any other cookie parameter.
+- A parameter or body field of an API Tool action is either a string or an integer. **Import Spec** turns numbers into integers and every other type, nested objects and arrays included, into strings.
+- An API Tool write action that sends a saved header or query value is refused for callers through the agent's API key, widget or public link, unless the owner allows it. See [Permissions and approval](#permissions-and-approval).
+- A [tool script](/Tools/large-toolsets#tool-scripts) can call only the API Tool's `GET`, `HEAD` and `OPTIONS` actions. See [Response schemas and tool scripts](#response-schemas-and-tool-scripts).

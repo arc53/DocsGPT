@@ -638,3 +638,20 @@ def test_parse_file_preamble_before_first_header_has_no_none_label():
     assert not any("None" in chunk for chunk in result)
     assert result[0] == "Intro text here."
     assert result[1] == "\n\nTitle - Chunk 1\nBody text."
+
+
+def test_rst_to_tups_without_headers_keeps_line_breaks() -> None:
+    """Text with no section title keeps its inner line breaks, and drops only the trailing ones."""
+    content = "The first line ends here\nand the second starts.\n\n- one\n- two\n\n"
+
+    assert RstParser().rst_to_tups(content) == [
+        (None, "The first line ends here\nand the second starts.\n\n- one\n- two")
+    ]
+
+
+def test_rst_parse_file_without_headers_keeps_words_apart(tmp_path: Path) -> None:
+    """Words on neighbouring lines are not joined in the text that gets indexed."""
+    file = tmp_path / "notes.rst"
+    file.write_text("The first line ends here\nand the second starts.\n", encoding="utf-8")
+
+    assert RstParser().parse_file(file) == ["The first line ends here\nand the second starts."]

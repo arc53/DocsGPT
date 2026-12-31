@@ -7,6 +7,8 @@ from typing import Any, Dict, Generator, List, Optional
 
 from docsgpt import tracing
 from docsgpt.core.run_budget import is_budget_exhausted
+from docsgpt.agents.attachment_budget import _attachment_id, assign_refs
+from docsgpt.agents.attachment_context import sanitize_filename
 from docsgpt.agents.base import BaseAgent
 from docsgpt.agents.cannot_complete import cannot_complete_reason, drop_cannot_complete_marker
 from docsgpt.agents.citations import document_key
@@ -16,7 +18,14 @@ from docsgpt.agents.tools.internal_search import add_internal_search_tool
 from docsgpt.agents.tools.wiki import add_wiki_tool
 from docsgpt.agents.tools.think import THINK_TOOL_ENTRY, THINK_TOOL_ID
 from docsgpt.agents.tool_search import activate_called
-from docsgpt.llm.handlers.base import ToolCall, bound_tool_result_for_llm, take_tool_images
+from docsgpt.llm.handlers.base import (
+    CUT_OFF_RESULT,
+    ToolCall,
+    bound_tool_result_for_llm,
+    mark_cut_off_call,
+    record_cut_off_call,
+    take_tool_images,
+)
 from docsgpt.logging import LogContext
 from docsgpt.retriever.base import quote_source_name
 from docsgpt.retriever.labels import UNTITLED, prompt_fields, title_withheld
@@ -192,6 +201,8 @@ class ResearchAgent(BaseAgent):
         self._start_time: float = 0
         self._tokens_used: int = 0
         self._last_token_snapshot: int = 0
+        # Names of this turn's files an attachment control withheld, for the report to mention.
+        self._withheld_names: List[str] = []
 
     # ------------------------------------------------------------------
     # Budget & timeout helpers
@@ -404,7 +415,28 @@ class ResearchAgent(BaseAgent):
 
         self._add_attachments_tool(tools_dict)
         self._prepare_tools(tools_dict)
+        # Not in a workflow's step: the run checked its files, which come here without their text.
+        if self.attachment_planning:
+            self._withhold_attachments()
         return tools_dict
+
+    def _withhold_attachments(self) -> None:
+        """Keep a file an attachment control blocks from the research steps and from the report.
+
+        No plan is made of the files here: the steps open them with the attachments tool, and the report's
+        request carries ``self.attachments``.
+        """
+        self._screen_attachments()
+        withheld = self.withheld_attachments
+        if self._attachments_tool_config:
+            self._attachments_tool_config["withheld_refs"] = [
+                file.ref for file in assign_refs(self.attachments, self.earlier_attachments)
+                if withheld.intersection(file.attachment_ids)
+            ]
+        self._withheld_names = [
+            sanitize_filename(a.get("filename")) for a in self.attachments if _attachment_id(a) in withheld
+        ]
+        self.attachments = [a for a in self.attachments if _attachment_id(a) not in withheld]
 
     # ------------------------------------------------------------------
     # Phase 0: Clarification
@@ -670,6 +702,9 @@ class ResearchAgent(BaseAgent):
                 report = parsed.content or "No findings for this step."
                 return self._take_step_marker(report, executor) if marks_answer else report
 
+            if parsed.finish_reason == "length":
+                mark_cut_off_call(parsed.tool_calls, self.tools)
+
             # Execute tool calls
             messages, last_search_empty = self._execute_step_tools_with_refinement(
                 parsed.tool_calls,
@@ -742,7 +777,12 @@ class ResearchAgent(BaseAgent):
             # A step runs inside one turn and nobody can answer a pause here,
             # so a call that would pause (approval, a connection, the client,
             # an outside caller's write on the owner's account) is refused.
-            refusal = self._refuse_paused_call(tools_dict, call, executor)
+            if call.cut_off:
+                call.id = call.id or str(uuid.uuid4())
+                record_cut_off_call(self, tools_dict, call, CUT_OFF_RESULT)
+                refusal = CUT_OFF_RESULT, call.id
+            else:
+                refusal = self._refuse_paused_call(tools_dict, call, executor)
             if refusal is not None:
                 result, call_id = refusal
             else:
@@ -931,9 +971,15 @@ class ResearchAgent(BaseAgent):
         synthesis_prompt = synthesis_prompt.replace("{findings}", findings)
         synthesis_prompt = synthesis_prompt.replace("{references}", references)
 
+        request = f"Please write the research report for: {question}"
+        if self._withheld_names:
+            request += (
+                "\n\nThese attached files were withheld by a content policy; tell the user they could not be used: "
+                f"{', '.join(self._withheld_names)}."
+            )
         messages = [
             {"role": "system", "content": synthesis_prompt},
-            {"role": "user", "content": f"Please write the research report for: {question}"},
+            {"role": "user", "content": request},
         ]
 
         from docsgpt.activity.flags import check_stream

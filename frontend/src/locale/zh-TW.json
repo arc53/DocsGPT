@@ -417,6 +417,9 @@
         "searchCallsCount": "每次回答的知識搜尋次數",
         "searchCallsDescription": "一次回答中搜尋代理知識的最大次數。超過後，代理根據已找到的內容回答。0 表示不設上限。關閉則使用此執行個體的設定。",
         "searchCallsRange": "請輸入 {{min, number}} 到 {{max, number}} 之間的搜尋次數。",
+        "searchModel": "搜尋模型",
+        "searchModelDescription": "由快速模型先查閱代理的來源並挑選相關段落，減少代理自己的模型需要進行的搜尋。關閉則由代理的模型自行搜尋。",
+        "searchModelOff": "關閉",
         "systemPromptOverride": "允許覆蓋提示詞",
         "systemPromptOverrideDescription": "允許 v1 API 呼叫者替換此代理的系統提示詞",
         "tokenLimit": "權杖上限",
@@ -783,6 +786,10 @@
       "upload": {
         "clickToUpload": "點擊上傳",
         "dragAndDrop": " 或拖放"
+      },
+      "visuals": {
+        "elsewhere": "小工具的訪客、機器人和 API 會收到文字和表格。",
+        "notHere": "研究型代理和設定了 JSON 回應架構的代理不會顯示圖形。"
       }
     },
     "guardrailEvents": {
@@ -1785,11 +1792,13 @@
     "errors": {
       "agentUnavailable": "你無法使用此代理。它的連結可能已被關閉或更換，請向擁有者索取目前的連結。",
       "clientDisconnect": "回覆在產生任何內容之前就中斷了。請重試。",
+      "clientDisconnectPart": "回覆中途中斷了。請重試。",
       "contextLength": "此訊息及其附件太大，超出模型的上下文視窗。請傳送更少或更小的檔案。",
       "contextLengthKnowledge": "此訊息及其附件太大，超出模型的上下文視窗。請傳送更少或更小的檔案，或將它們設為聊天可搜尋的知識來源，而不是整個傳送。",
       "contextLengthSized": "此訊息及其附件大約需要 {{needed, number}} 個 token，超出模型可接受的上限（{{available, number}} 個 token）。請傳送更少或更小的檔案。",
       "contextLengthSizedKnowledge": "此訊息及其附件大約需要 {{needed, number}} 個 token，超出模型可接受的上限（{{available, number}} 個 token）。請傳送更少或更小的檔案，或將它們設為聊天可搜尋的知識來源，而不是整個傳送。",
       "conversationNotFound": "此聊天不存在，或您已無權存取。",
+      "modelLimit": "此模型已達使用上限。請稍後再試，或選擇其他模型。",
       "modelUnavailable": "尚未選擇可用的模型。請選擇可用的模型，或聯絡管理員檢查代理程式和預設模型的設定。",
       "noAnswer": "模型一直在推理卻沒有開始回答，因此已停止。請重試，或選擇其他模型。",
       "requestCheckFailed": "無法檢查此聊天是否在等待某人的回答，因此未做任何變更。請重試。",
@@ -1798,6 +1807,7 @@
       "serverError": "請稍後再試。造成不便，敬請見諒。",
       "shareLinkNotFound": "此連結在這裡已失效。請重新載入頁面後再試一次。",
       "stopped": "你在回覆寫出任何內容之前停止了它。請重試以取得回覆。",
+      "stoppedPart": "你停止了此回覆。",
       "timeLimit": "已停止：達到時間限制。目前進度已儲存。",
       "workflowLoopModelUnavailable": "在迴圈「{{loop}}」中處理第 {{item}} 項（共 {{total}} 項）時發生錯誤。步驟「{{step}}」的模型無法使用。請在工作流程編輯器中開啟此步驟，選擇其他模型並儲存工作流程。",
       "workflowModelUnavailable": "步驟「{{step}}」的模型無法使用。請在工作流程編輯器中開啟此步驟，選擇其他模型並儲存工作流程。"
@@ -1810,14 +1820,17 @@
       "removeDislike": "取消倒讚",
       "removeLike": "取消讚"
     },
+    "incompleteTitle": "回覆不完整",
     "inlineSteps": {
       "arguments": "參數",
+      "code": "程式碼",
       "denied": "已被使用者拒絕",
       "failed": "失敗",
       "notRun": "未執行",
       "notRunExpired": "未執行：核准請求已過期。",
       "notRunMovedOn": "未執行：在核准之前，對話已繼續。",
       "response": "回應",
+      "result": "結果",
       "running": "執行中…"
     },
     "loadingAudio": "正在載入音訊",
@@ -1891,6 +1904,11 @@
     "scrollToStart": "捲動到開頭",
     "selectModel": "選擇模型",
     "send": "傳送",
+    "sliderValues": {
+      "label": "滑桿的值",
+      "remove": "移除滑桿的值",
+      "results": "結果"
+    },
     "sources": {
       "forAnswer": "此回答的 {{count}} 個來源",
       "fromConnector": "來自 {{name}}",
@@ -1960,6 +1978,7 @@
       "creatingArtifact": "正在建立 Artifact…",
       "cryptoPrice": "正在查詢 {{symbol}} 的 {{currency}} 價格…",
       "dbSchema": "正在讀取資料庫結構描述…",
+      "drawingVisual": "正在繪製圖形…",
       "generating": "生成中…",
       "memoryDelete": "正在從記憶刪除 {{path}}…",
       "memoryList": "正在列出記憶…",
@@ -2031,6 +2050,8 @@
     },
     "toolChip": {
       "accessingMemory": "已存取記憶",
+      "analyzedFile": "已分析 {{name}}",
+      "analyzedFiles_other": "已分析 {{count}} 個檔案",
       "attachmentsImage": "已檢視圖片 {{ref}}",
       "attachmentsList": "已列出檔案",
       "attachmentsRead": "已讀取 {{ref}}",
@@ -2043,6 +2064,7 @@
       "creatingArtifact": "已建立 Artifact",
       "cryptoPrice": "已查詢 {{symbol}} 的 {{currency}} 價格",
       "dbSchema": "已讀取資料庫結構描述",
+      "drawingVisual": "繪製圖形",
       "memoryDelete": "已從記憶刪除 {{path}}",
       "memoryList": "已列出記憶",
       "memoryRead": "已從記憶讀取 {{path}}",
@@ -2074,6 +2096,28 @@
       "usingTool": "已使用 {{tool}}",
       "wikiList": "已列出 Wiki 頁面",
       "wikiRead": "已閱讀 Wiki 頁面 {{path}}"
+    },
+    "visual": {
+      "again": "再次顯示",
+      "asText": "以下是其文字內容：",
+      "chart": "顯示為圖表",
+      "csv": "下載為 CSV",
+      "failed": "無法繪製此圖形。",
+      "field": "此圖形要求輸入密碼、卡片資料或選擇檔案。該欄位已移除。",
+      "frameTitle": "{{title}}（圖形）",
+      "froze": "此圖形上次導致頁面當掉，因此沒有自動啟動。",
+      "internet": "此圖形需要來自網際網路的內容{{site}}，因此無法繪製。",
+      "left": "此圖形試圖開啟其他頁面，因此已停止。",
+      "more": "圖形的更多操作",
+      "off": "圖形已關閉。",
+      "part": "此圖形的一部分未能正常運作。",
+      "partInternet": "此圖形的一部分需要網際網路{{site}}，因此未顯示。",
+      "png": "下載為 PNG",
+      "reload": "重新載入",
+      "reported": "圖形回報：",
+      "slow": "此圖形拖慢了你的瀏覽器，因此已停止。",
+      "still": "此圖形中的滑桿和按鈕在這裡已停用。",
+      "table": "顯示為表格"
     },
     "voice": {
       "fileFallback": "{{message}} 請改為選取或錄製音訊檔案。",
@@ -2685,17 +2729,10 @@
   "loading": "載入中...",
   "manageAgents": "管理代理",
   "mermaid": {
-    "code": "程式碼",
-    "codeTitle": "Mermaid 程式碼",
-    "decreaseZoom": "縮小",
-    "download": "下載",
     "downloadAs": "下載為 {{format}}",
-    "downloadOptions": "下載選項",
-    "increaseZoom": "放大",
-    "loading": "正在載入圖表...",
-    "renderFailed": "無法繪製圖表：{{message}}",
-    "resetZoom": "重設縮放",
-    "viewCode": "查看程式碼"
+    "showCode": "顯示為程式碼",
+    "showDrawing": "顯示為圖形",
+    "title": "圖表"
   },
   "modals": {
     "addAction": {
@@ -3505,8 +3542,8 @@
         "other": "DocsGPT 已經會加入這一行"
       },
       "templateInvalid": "範本無法解析",
-      "toolVariables_one": "{{variables}} 會在每則訊息之前執行它的工具",
-      "toolVariables_other": "{{variables}} 會在每則訊息之前執行它們的工具"
+      "toolVariables_one": "{{variables}} 會在每則訊息之前執行它的工具（僅限讀取操作）",
+      "toolVariables_other": "{{variables}} 會在每則訊息之前執行它們的工具（僅限讀取操作）"
     },
     "checksHint": {
       "count_one": "{{count}} 處需要檢查",
@@ -3871,7 +3908,6 @@
           "shareOfMessages_one": "佔 {{formatted}} 則訊息的比例",
           "shareOfMessages_other": "佔 {{formatted}} 則訊息的比例",
           "tone": "情緒",
-          "tooltipItem": "{{name}}：{{value}}",
           "topics": "主題",
           "whyNot": "未完整回答的原因"
         },
@@ -4009,8 +4045,10 @@
         "mcp_excalidraw": "繪製圖表並取得可在 Excalidraw 中編輯的連結。",
         "mcp_linear": "將議題和文件同步到知識庫，並讓代理尋找、建立和更新議題。",
         "mcp_miro": "尋找 Miro 白板、閱讀內容和留言、建立圖表並回覆留言。",
+        "mcp_motherduck": "瀏覽 MotherDuck 資料庫和結構描述，並執行 SQL。",
         "mcp_neon": "查看 Neon Postgres 專案、分支和結構描述，並執行 SQL。",
         "mcp_notion": "搜尋、閱讀和更新 Notion 頁面與資料庫。",
+        "mcp_posthog": "查詢 PostHog 分析，並管理功能旗標、實驗和錯誤。",
         "mcp_resend": "傳送電子郵件並管理聯絡人、受眾和網域。",
         "mcp_sentry": "查看 Sentry 問題、事件和發行版本。",
         "mcp_stripe": "查看 Stripe 中的客戶、付款和訂閱。",
@@ -4087,7 +4125,7 @@
         "defaultKey": "管理員必須先設定 ENCRYPTION_SECRET_KEY，才能連線服務。"
       },
       "fieldHints": {
-        "github_access_token": "細部權杖，授予 Contents 和 Metadata 的讀取權限。如要讓代理進行變更，還需授予 Issues 和 Pull requests 的讀寫權限。<link>在 GitHub 上建立權杖</link>",
+        "github_access_token": "細部權杖，授予 Contents 和 Metadata 的讀取權限。如要讓代理進行變更，還需僅針對代理可變更的項目授予讀寫權限：Issues、Pull requests 或 Contents（檔案）。<link>在 GitHub 上建立權杖</link>",
         "mcp_supabase_project_ref": "在 Supabase 控制台的 Project Settings > General 中複製。此連線只能存取該專案。",
         "ntfy_server_url": "設定後，所有訊息和存取權杖都會傳送到此伺服器。留空時，權杖只會傳送到 ntfy.sh。",
         "telegram_chat_id": "訊息只會傳送到此聊天。加入機器人並傳送一則訊息給它，然後用 <link>getUpdates</link> 找到聊天 ID。"
@@ -5298,8 +5336,14 @@
             "agentic_tool": "隨選搜尋工具",
             "prefetch": "預先載入至脈絡"
           },
+          "followUp": "追問",
+          "followUpHint": "如何將追問轉換為搜尋。加上前一個問題無需呼叫模型，因此更快。",
+          "followUps": {
+            "as_typed": "依輸入原文搜尋",
+            "model": "用對話的模型改寫",
+            "previous_question": "加上前一個問題一起搜尋"
+          },
           "note": "這些變更立即生效，無需重新索引。",
-          "rephraseQuery": "搜尋前改寫查詢",
           "retriever": "檢索器",
           "retrieverHint": "混合檢索結合關鍵字與向量搜尋。GraphRAG 會為此來源建立知識圖譜，適合需要多步推理的問題。",
           "retrievers": {
@@ -5670,7 +5714,7 @@
         "settings": {
           "loadError": "無法載入 Wiki 設定。",
           "outsideEdits": {
-            "description": "關閉時，透過代理的 API 金鑰或小工具使用它的人可以閱讀此 Wiki，但無法變更。公開連結的訪客只能編輯他們自己有權編輯的 Wiki，且每次變更前都會被詢問。你和此 Wiki 的編輯者隨時都能編輯它。",
+            "description": "關閉時，透過代理的 API 金鑰或小工具使用它的人可以閱讀此 Wiki，但無法變更。公開連結的訪客只能編輯他們自己有權編輯的 Wiki，且每次變更前都會被詢問。工作流程無法詢問，因此以此設定為準。你和此 Wiki 的編輯者隨時都能編輯它。",
             "label": "允許 API 和小工具使用者編輯此 Wiki"
           },
           "saveError": "無法儲存變更。請再試一次。",
@@ -6273,6 +6317,8 @@
       "loadError": "無法載入你的工具。",
       "manageInConnectors": "在連接器中管理",
       "manageTools": "前往工具",
+      "maxResultTokens": "最大結果權杖數",
+      "maxResultTokensDefault": "使用全域上限",
       "mcp": {
         "aTeammate": "一位隊友",
         "addServer": "新增 MCP 伺服器",
@@ -6422,7 +6468,11 @@
       "urlPlaceholder": "輸入url",
       "useInMyChatsAria": "在我的聊天中使用 {{toolName}}",
       "value": "值",
-      "view": "檢視"
+      "view": "檢視",
+      "visuals": {
+        "description": "在回答中顯示圖表和小型計算機。",
+        "name": "圖形"
+      }
     },
     "usage": {
       "agentsAndWorkflows": "{{agents}}和{{workflows}}正在使用",

@@ -43,6 +43,11 @@ const CHART_TOKENS = [
   'bg-chart-3',
   'bg-chart-4',
   'bg-chart-5',
+  'bg-chart-6',
+  'bg-chart-7',
+  'bg-chart-8',
+  'bg-chart-other',
+  'bg-chart-quiet',
 ] as const;
 
 /** Reads a CSS custom property after the theme class has been applied. */
@@ -123,7 +128,9 @@ export default function TokensSection({ isDark }: { isDark: boolean }) {
               <div key={cls} className={`${cls} h-10 w-6 rounded-sm`} />
             ))}
             <span className="text-muted-foreground ml-2 text-xs">
-              chart-1 to chart-5: primary, info, success, warning, destructive
+              chart-1 to chart-5: primary, info, success, warning, destructive;
+              chart-6 to chart-8: shades of primary, success, info; chart-other;
+              chart-quiet
             </span>
           </div>
         </div>

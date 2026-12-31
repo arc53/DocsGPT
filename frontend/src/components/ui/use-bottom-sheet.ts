@@ -6,13 +6,15 @@ import {
   type Ref,
 } from 'react';
 
-type Options = {
+type Options<T> = {
   enabled: boolean;
   onDismiss: () => void;
   dismissible?: boolean;
   longForm?: boolean;
   picker?: boolean;
-  forwardedRef?: Ref<HTMLDivElement>;
+  /** For a drawing: one stop, as high as the content, which can grow and be zoomed. */
+  fitContent?: boolean;
+  forwardedRef?: Ref<T>;
 };
 
 const field =
@@ -65,20 +67,21 @@ function revealField() {
  * Radix mounts the content in a portal, so the node's lifetime drives the
  * sheet. React owns the handle and footer. Only the element moves per frame.
  */
-export function useBottomSheet({
+export function useBottomSheet<T extends HTMLElement = HTMLDivElement>({
   enabled,
   onDismiss,
   dismissible = true,
   longForm = false,
   picker = false,
+  fitContent = false,
   forwardedRef,
-}: Options) {
-  const [sheet, setSheet] = useState<HTMLDivElement | null>(null);
+}: Options<T>) {
+  const [sheet, setSheet] = useState<T | null>(null);
   const [state, setState] = useState(idle);
   const latest = useRef({ onDismiss, dismissible });
   const toggle = useRef<() => void>(() => {});
   const ref = useCallback(
-    (element: HTMLDivElement | null) => {
+    (element: T | null) => {
       setSheet(element);
       if (typeof forwardedRef === 'function') {
         const cleanup = forwardedRef(element);
@@ -166,7 +169,10 @@ export function useBottomSheet({
       const visible = keyboardOpen ? cap - inset : cap;
       const peek = Math.round(window.innerHeight * 0.66);
       stops.high = Math.max(0, Math.min(natural, visible));
-      stops.low = keyboardOpen || stops.high - peek < 96 ? stops.high : peek;
+      stops.low =
+        fitContent || keyboardOpen || stops.high - peek < 96
+          ? stops.high
+          : peek;
       sheet.style.bottom = keyboard + 'px';
       settle(expanded || !!editing);
       if (editing) revealField();
@@ -208,6 +214,11 @@ export function useBottomSheet({
       attributeFilter: ['data-state'],
     });
 
+    // A frame in the drawing grows without a change in the page.
+    const sizes = new ResizeObserver(contentChanged);
+    const content = sheet.querySelector(scrollArea)?.firstElementChild;
+    if (fitContent && content) sizes.observe(content);
+
     layout();
     toggle.current = () => {
       if (stops.high !== stops.low) settle(!expanded);
@@ -233,17 +244,25 @@ export function useBottomSheet({
       settle(full);
       if (needsMeasure) layout();
     };
-    attachDrag(sheet, stops, () => latest.current, settleDrag, signal);
+    attachDrag(
+      sheet,
+      stops,
+      () => latest.current,
+      settleDrag,
+      signal,
+      fitContent,
+    );
 
     return () => {
       observer.disconnect();
+      sizes.disconnect();
       controller.abort();
       toggle.current = () => {};
       Object.assign(sheet.style, { height, maxHeight, bottom, transform });
       delete sheet.dataset.sheetDragging;
       delete sheet.dataset.sheetInteracted;
     };
-  }, [enabled, sheet, longForm, picker]);
+  }, [enabled, sheet, longForm, picker, fitContent]);
 
   return { ref, ...state, toggle: () => toggle.current() };
 }
@@ -270,6 +289,7 @@ function attachDrag(
   options: () => { dismissible: boolean; onDismiss: () => void },
   settle: (full: boolean) => void,
   signal: AbortSignal,
+  isDrawing: boolean,
 ) {
   let gesture: Gesture | undefined;
   let moved = false;
@@ -285,6 +305,8 @@ function attachDrag(
   ) {
     if (
       gesture ||
+      // Zoomed in to a detail, a finger moves the view.
+      (isDrawing && (window.visualViewport?.scale ?? 1) > 1.01) ||
       !(target instanceof Element) ||
       sheet.dataset.state === 'closed'
     )
@@ -313,7 +335,9 @@ function attachDrag(
     } else if (
       !body ||
       pointer?.pointerType === 'touch' ||
-      target.closest('input,textarea,select,[contenteditable=true]')
+      target.closest('input,textarea,select,[contenteditable=true]') ||
+      // A mouse selects this text.
+      (pointer && target.closest('[data-sheet-text]'))
     ) {
       return;
     }
