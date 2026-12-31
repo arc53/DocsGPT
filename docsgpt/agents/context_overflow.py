@@ -72,6 +72,17 @@ _CONTEXT_LENGTH_PHRASES = (
     "input is too long",
     "too many input tokens",
     "reduce the length of the messages",
+    "exceeds the maximum number of tokens allowed",  # Google
+    "exceed context limit",  # Anthropic, input plus max_tokens
+    "exceeds the available context size",  # llama.cpp
+    "exceeded max context length",  # Ollama
+    "longer than the maximum model length",  # vLLM
+    "context length is only",  # vLLM
+    "tokens) exceeds the maximum allowed length",  # SGLang
+    "`inputs` tokens + `max_new_tokens` must be",  # TGI
+    "`inputs` must have less than",  # TGI
+    "greater than the context length",  # LM Studio
+    "when context the overflows",  # LM Studio (sic)
 )
 
 
