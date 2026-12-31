@@ -244,14 +244,33 @@ class TestPlan:
         with pytest.raises(DeployError, match="npm"):
             dev.plan(_args(ui=True), tmp_path, watching=False)
 
-    def test_the_ui_runs_in_the_frontend_directory(self, tmp_path, monkeypatch):
+    @pytest.mark.parametrize(
+        "npm",
+        ["/usr/local/bin/npm", r"C:\nodejs\npm.CMD", r"C:\Program Files\nodejs\npm.CMD", "bin/npm", "link/../bin/npm"],
+    )
+    def test_the_ui_runs_in_the_frontend_directory(self, tmp_path, monkeypatch, npm):
         (tmp_path / "frontend" / "node_modules").mkdir(parents=True)
-        monkeypatch.setattr(dev.shutil, "which", lambda name: "/usr/local/bin/npm")
+        monkeypatch.setattr(dev.shutil, "which", lambda name: npm)
         children = dev.plan(_args(ui=True), tmp_path, watching=False)
         ui = children[-1]
         assert ui.name == "ui"
-        assert ui.command == ["npm", "run", "dev"]
+        assert ui.command == [str(Path(npm).absolute()), "run", "dev"]
         assert ui.cwd == tmp_path / "frontend"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX follows a symlink before the .. after it")
+    def test_the_ui_runs_the_npm_found_through_a_symlink(self, tmp_path, monkeypatch):
+        (tmp_path / "frontend" / "node_modules").mkdir(parents=True)
+        (tmp_path / "real" / "nested").mkdir(parents=True)
+        npm = tmp_path / "real" / "bin" / "npm"
+        npm.parent.mkdir()
+        npm.write_text("#!/bin/sh\n", encoding="utf-8")
+        npm.chmod(0o755)
+        (tmp_path / "link").symlink_to(tmp_path / "real" / "nested")
+        monkeypatch.chdir(tmp_path)
+        monkeypatch.setenv("PATH", "link/../bin")
+        ui = dev.plan(_args(ui=True), tmp_path, watching=False)[-1]
+        assert os.path.isabs(ui.command[0])
+        assert os.path.samefile(ui.command[0], npm)
 
 
 class TestRun:

@@ -77,5 +77,7 @@ A sync stops before replacing the index if the new and retained text together ex
 - The token limit of an Amazon S3 source (`INGEST_MAX_TOKENS`) includes the text of retained older copies. A sync past it stops and keeps the previous index.
 - On Milvus, Elasticsearch, MongoDB and OceanBase, a full rebuild of an Amazon S3 source that holds a retained older copy, for example after a change of its chunking settings, stops and keeps the previous index (see [How the limits are checked](#how-the-limits-are-checked)).
 - An Amazon S3 custom endpoint URL must be on the public internet unless the operator lists its host in `SAFE_URL_ALLOWED_HOSTS`; a loopback endpoint must be entered and listed by IP address (such as `127.0.0.1`), since `localhost` is always refused. DocsGPT addresses a custom endpoint path-style.
+- Every address an Amazon S3 custom endpoint's name resolves to must be allowed, each time DocsGPT connects. If one isn't, the sync stops with `Invalid S3 endpoint_url` and keeps what it had indexed.
+- DocsGPT connects to an Amazon S3 custom endpoint directly, without the proxy in `HTTP_PROXY` or `HTTPS_PROXY`. Without a custom endpoint the proxy is used.
 - When an S3-compatible service ends a bucket listing early, the sync keeps the files it did not reach and tries them again next time (see [Sync into Knowledge](#sync-into-knowledge)).
 - The limits every connector shares, such as sync schedules and source size caps, are in [Connectors](/Sources/Connectors#limits).

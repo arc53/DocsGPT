@@ -188,4 +188,41 @@ describe('connectEventStream', () => {
     await vi.advanceTimersByTimeAsync(60_000);
     expect(fetchMock).toHaveBeenCalledTimes(3);
   });
+
+  it("hands a 403's error code to the caller", async () => {
+    fetchMock.mockImplementation(async () =>
+      Response.json({ error: 'account_deactivated' }, { status: 403 }),
+    );
+    const onForbidden = vi.fn();
+    const conn = connect({ onForbidden });
+    await vi.advanceTimersByTimeAsync(100);
+    expect(onForbidden).toHaveBeenCalledWith('account_deactivated');
+    conn.close();
+  });
+
+  it('retries when the body of a 403 never ends', async () => {
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+      const { body } = openBody(init.signal as AbortSignal);
+      return new Response(body, { status: 403 });
+    });
+    const conn = connect();
+    await vi.advanceTimersByTimeAsync(4_000);
+    expect(fetchMock).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3_000);
+    expect(fetchMock).toHaveBeenCalledTimes(2);
+    conn.close();
+  });
+
+  it('says nothing about a 403 once the stream is closed', async () => {
+    fetchMock.mockImplementation(async (_url: string, init: RequestInit) => {
+      const { body } = openBody(init.signal as AbortSignal);
+      return new Response(body, { status: 403 });
+    });
+    const onForbidden = vi.fn();
+    const conn = connect({ onForbidden });
+    await vi.advanceTimersByTimeAsync(100);
+    conn.close();
+    await vi.advanceTimersByTimeAsync(10_000);
+    expect(onForbidden).not.toHaveBeenCalled();
+  });
 });

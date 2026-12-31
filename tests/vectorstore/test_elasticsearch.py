@@ -269,6 +269,7 @@ class TestElasticsearchStoreDeleteIndex:
 
     def test_delete_index_calls_delete_by_query(self):
         store, mock_es, _ = _make_es_store(source_id="src1")
+        mock_es.indices.exists.return_value = True
 
         store.delete_index()
 
@@ -278,6 +279,14 @@ class TestElasticsearchStoreDeleteIndex:
             # The rebuild lists the source's chunks right after: unrefreshed, it would still find these.
             refresh=True,
         )
+
+    def test_delete_index_skips_missing_index(self):
+        store, mock_es, _ = _make_es_store(source_id="src1")
+        mock_es.indices.exists.return_value = False
+
+        store.delete_index()
+
+        mock_es.delete_by_query.assert_not_called()
 
 
     def test_a_scan_right_after_finds_none_of_the_source(self, monkeypatch):
