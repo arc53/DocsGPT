@@ -8,6 +8,8 @@ from unittest.mock import Mock, patch
 
 import pytest
 
+from docsgpt.api.account_state import AccountState
+
 
 @pytest.fixture
 def client():
@@ -149,7 +151,7 @@ class TestChokepointOverwritesForgedRoles:
         forged = lambda *a, **k: {"sub": "attacker", "roles": ["admin"]}  # noqa: E731
         with patch("docsgpt.app.handle_auth", side_effect=forged), patch.object(
             authz.settings, "AUTH_TYPE", "session_jwt"
-        ):
+        ), patch("docsgpt.app.read_account", return_value=AccountState()):
             admin_resp = client.get("/api/admin/users")
             me_resp = client.get("/api/user/me")
         assert admin_resp.status_code == 403

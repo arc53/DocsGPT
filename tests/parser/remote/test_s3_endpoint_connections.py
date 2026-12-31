@@ -20,7 +20,8 @@ from botocore.exceptions import ClientError, EndpointConnectionError, SSLError
 
 from docsgpt.core.settings import settings
 from docsgpt.parser.connectors.listing_filter import FILE_TOO_BIG
-from docsgpt.parser.remote.s3_loader import S3Loader
+from docsgpt.parser.remote.s3_loader import S3EndpointRefused, S3Loader
+from docsgpt.worker import _remote_fingerprint
 
 HOST = "s3.example.test"
 PUBLIC = "93.184.216.34"
@@ -41,6 +42,7 @@ class Store:
         self.requests: list[tuple[str, dict[str, str]]] = []
         #: When set, a download sends its first byte and waits for it before the rest.
         self.gate: threading.Event | None = None
+        self.bodies_sent = 0
         store = self
 
         class Handler(http.server.BaseHTTPRequestHandler):
@@ -83,6 +85,7 @@ class Store:
             self.gate.wait(5)
             body = body[1:]
         handler.wfile.write(body)
+        self.bodies_sent += 1
 
     def listing(self) -> bytes:
         """The ListObjectsV2 answer."""
@@ -180,7 +183,7 @@ class TestEveryConnectionIsChecked:
         self, network: Network, answers: list[list[str]], served: int
     ) -> None:
         network.answers = answers
-        with pytest.raises(ValueError, match=f"Invalid S3 endpoint_url: .*{PRIVATE}"):
+        with pytest.raises(S3EndpointRefused, match=f"Invalid S3 endpoint_url: .*{PRIVATE}"):
             S3Loader().load_data(_inputs())
         assert len(network.stores[PUBLIC].requests) == served
         assert PRIVATE not in network.dialled
@@ -189,7 +192,7 @@ class TestEveryConnectionIsChecked:
     def test_a_retry_checks_again(self, network: Network) -> None:
         network.stores[PUBLIC].failures = [(503, {})]
         network.answers = [[PUBLIC], [PUBLIC], [PRIVATE]]
-        with pytest.raises(ValueError, match="Invalid S3 endpoint_url"):
+        with pytest.raises(S3EndpointRefused, match="Invalid S3 endpoint_url"):
             S3Loader().load_data(_inputs())
         assert network.dialled == [PUBLIC]
 
@@ -202,9 +205,30 @@ class TestEveryConnectionIsChecked:
         resolve = network.resolve
         monkeypatch.setattr(network, "resolve", lambda name: lookups.append(name) or resolve(name))
         network.answers = [[PUBLIC], [PRIVATE]]
-        with pytest.raises(ValueError, match="Invalid S3 endpoint_url"):
+        with pytest.raises(S3EndpointRefused, match="Invalid S3 endpoint_url"):
             S3Loader().load_data(_inputs())
         assert len(lookups) == 2
+
+    def test_a_sync_stops_when_the_fingerprint_listing_is_refused(self, network: Network) -> None:
+        network.answers = [[PUBLIC], [PRIVATE], [PUBLIC]]
+        with pytest.raises(S3EndpointRefused):
+            _remote_fingerprint(S3Loader(), _inputs(), _inputs())
+
+    def test_the_task_is_not_run_again_for_a_refused_address(self, network: Network) -> None:
+        from docsgpt.api.user.tasks import ingest_remote
+
+        assert S3EndpointRefused in ingest_remote.dont_autoretry_for
+        network.answers = [[PRIVATE]]
+        with pytest.raises(S3EndpointRefused, match="Invalid S3 endpoint_url"):
+            S3Loader().load_data(_inputs())
+
+    def test_the_task_is_run_again_when_the_first_lookup_fails(
+        self, network: Network, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("docsgpt.core.url_validation.resolve_hostname", lambda host: None)
+        with pytest.raises(ValueError, match="Unable to resolve") as failed:
+            S3Loader().load_data(_inputs())
+        assert not isinstance(failed.value, S3EndpointRefused)
 
     def test_a_redirect_to_another_address_is_not_followed(self, network: Network) -> None:
         client = _client()
@@ -278,10 +302,14 @@ class TestWhatBotocoreDoesIsKept:
         assert unchanged.value.response["ResponseMetadata"]["HTTPStatusCode"] == 304
 
     def test_a_body_is_streamed(self, network: Network) -> None:
-        network.stores[PUBLIC].gate = gate = threading.Event()
-        body = _client().get_object(Bucket="b", Key="notes.txt")["Body"]
-        assert body.read(1) == b"h"
-        gate.set()
+        store = network.stores[PUBLIC]
+        store.gate = threading.Event()
+        try:
+            body = _client().get_object(Bucket="b", Key="notes.txt")["Body"]
+            assert body.read(1) == b"h"
+            assert store.bodies_sent == 0, "the answer was held until the whole body had arrived"
+        finally:
+            store.gate.set()
         assert body.read() == b"ello"
 
     def test_an_object_past_the_size_cap_is_skipped(
@@ -337,6 +365,7 @@ def https_store(network: Network, tmp_path: Path, monkeypatch: pytest.MonkeyPatc
             serialization.Encoding.PEM, serialization.PrivateFormat.PKCS8, serialization.NoEncryption(),
         ))
         context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.minimum_version = ssl.TLSVersion.TLSv1_2
         context.load_cert_chain(bundle, private)
         seen: list = []
         context.sni_callback = lambda sock, server_name, ctx: seen.append(server_name)

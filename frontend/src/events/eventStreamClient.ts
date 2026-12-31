@@ -1,3 +1,4 @@
+import { reportAccountRefusal } from '../api/accountRefusal';
 import { baseURL } from '../api/client';
 import type { SSEEvent } from '../notifications/notificationsSlice';
 
@@ -263,6 +264,13 @@ export function connectEventStream(
             }
           } else {
             consecutive401 = 0;
+          }
+          // An idle tab may send nothing else: say why the stream is refused.
+          if (response.status === 403) {
+            response
+              .json()
+              .then((body) => reportAccountRefusal(403, body?.error))
+              .catch(() => undefined);
           }
           recordFailure();
           // 429: server-side per-user concurrency cap; backoff harder.

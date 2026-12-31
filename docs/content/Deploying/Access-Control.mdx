@@ -132,7 +132,7 @@ Admins get a dashboard backed by a REST surface under `/api/admin` (every endpoi
 | `GET` `PUT` | `/api/admin/defaults/visuals` | **Admin → Defaults**, visuals: whether answers show visuals. `mode` is `on`, `no_scripts` or `off`. Until an admin saves one, `INLINE_VISUALS` decides. It applies to every chat, older answers included. |
 
 <Callout type="info">
-Deactivating a user (from the dashboard or through [SCIM](/Deploying/OIDC-SSO#scim-user-provisioning)) blocks their sign-in, revokes their live sessions and disables their personal access tokens. Every signed-in request of a deactivated account is refused with `403` and `"error": "account_deactivated"`, whatever the `AUTH_TYPE`, and the web app says that the account is disabled. Reactivating the account restores access; a session that was revoked has to sign in again. With `AUTH_TYPE` unset there is one user and no account to deactivate.
+Deactivating a user (from the dashboard or through [SCIM](/Deploying/OIDC-SSO#scim-user-provisioning)) blocks their sign-in, revokes their live sessions and disables their personal access tokens. Every signed-in request of a deactivated account is refused with `403` and `"error": "account_deactivated"`, whatever the `AUTH_TYPE`, and the web app says that the account is disabled. A session that was also revoked gets `401` with `"error": "token_revoked"` instead, and has to sign in again once the account is reactivated. With `AUTH_TYPE` unset there is one user and no account to deactivate.
 </Callout>
 
 ## Teams

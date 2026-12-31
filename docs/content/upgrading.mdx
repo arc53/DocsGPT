@@ -394,7 +394,8 @@ resolves to must be public or listed in
 #### Deactivated accounts are refused on every request
 
 A user deactivated by an admin or over SCIM now gets `403` with `"error": "account_deactivated"` on every
-signed-in request, under any `AUTH_TYPE`. Before upgrading, check that no account still in use is deactivated:
+signed-in request, under any `AUTH_TYPE` (a session that was also revoked still gets `401` with
+`token_revoked`). Before upgrading, check that no account still in use is deactivated:
 `SELECT user_id FROM users WHERE active = false;`. See
 [Access Control](/Deploying/Access-Control#admin-dashboard).
 

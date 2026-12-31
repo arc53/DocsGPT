@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
+import { onAccountDeactivated } from '../api/accountRefusal';
 import {
   connectEventStream,
   type EventStreamHealth,
@@ -187,5 +188,23 @@ describe('connectEventStream', () => {
     window.dispatchEvent(new Event('online'));
     await vi.advanceTimersByTimeAsync(60_000);
     expect(fetchMock).toHaveBeenCalledTimes(3);
+  });
+
+  it('reports a deactivated account, and no other 403', async () => {
+    const deactivated = vi.fn();
+    const off = onAccountDeactivated(deactivated);
+    const refuse = (error: string) =>
+      fetchMock.mockImplementation(async () =>
+        Response.json({ error }, { status: 403 }),
+      );
+    refuse('insufficient_scope');
+    const conn = connect();
+    await vi.advanceTimersByTimeAsync(5_000);
+    expect(deactivated).not.toHaveBeenCalled();
+    refuse('account_deactivated');
+    await vi.advanceTimersByTimeAsync(60_000);
+    expect(deactivated).toHaveBeenCalled();
+    conn.close();
+    off();
   });
 });

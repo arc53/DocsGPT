@@ -27,3 +27,20 @@ export function reportAccountRefusal(status: number, error: unknown): void {
   if (status !== 403 || error !== 'account_deactivated') return;
   deactivatedHandlers.forEach((handler) => handler());
 }
+
+/**
+ * The same for a request outside the API client, from its body as text (an
+ * upload's XHR).
+ *
+ * Args:
+ *   status: The response's HTTP status.
+ *   text: The body; one that isn't JSON reports nothing.
+ */
+export function reportAccountRefusalText(status: number, text: string): void {
+  if (status !== 403) return;
+  try {
+    reportAccountRefusal(status, JSON.parse(text)?.error);
+  } catch {
+    // Not JSON: nothing to report.
+  }
+}

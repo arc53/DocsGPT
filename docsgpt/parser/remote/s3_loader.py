@@ -9,7 +9,7 @@ from contextlib import closing
 from typing import Any, Dict, Iterable, List, Mapping, Optional
 
 from docsgpt.core.settings import settings
-from docsgpt.core.url_validation import SSRFError, validate_url
+from docsgpt.core.url_validation import HostLookupError, SSRFError, validate_url
 from docsgpt.parser.connectors.listing_filter import EXCLUDED_TYPE, FILE_TOO_BIG, ListingFilter, listed_size
 from docsgpt.parser.file.base_parser import OcrRefusedError
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_DOCUMENT_EXTENSIONS, SUPPORTED_SOURCE_IMAGE_EXTENSIONS
@@ -159,6 +159,10 @@ def _user_metadata(metadata: Any) -> Optional[List[Dict[str, str]]]:
     return [{"name": str(name), "value": str(value)} for name, value in sorted(metadata.items())]
 
 
+class S3EndpointRefused(ValueError):
+    """An S3 source's custom endpoint is at an address that may not be connected to; loading again won't help."""
+
+
 def _check_client_connections(client: Any) -> None:
     """Make every connection of an S3 client go to an address that passed the check for user-supplied URLs.
 
@@ -180,11 +184,11 @@ def _raise_refused_address(caught_exception: Optional[Exception] = None, **_: An
     A botocore ``needs-retry`` handler; any other outcome is left to botocore's own.
 
     Raises:
-        ValueError: The endpoint's host may not be connected to, worded as at the start of a load.
+        S3EndpointRefused: The endpoint's host may not be connected to, worded as at the start of a load.
     """
     refused = getattr(caught_exception, "kwargs", {}).get("error")
     if isinstance(refused, UnsafeUserUrlError):
-        raise ValueError(f"Invalid S3 endpoint_url: {refused}") from caught_exception
+        raise S3EndpointRefused(f"Invalid S3 endpoint_url: {refused}") from caught_exception
 
 
 # Plain-text suffixes the loader reads directly (no document parser).
@@ -368,8 +372,10 @@ class S3Loader(BaseRemote):
 
             try:
                 normalized_endpoint = validate_url(normalized_endpoint)
-            except SSRFError as e:
+            except HostLookupError as e:
                 raise ValueError(f"Invalid S3 endpoint_url: {e}") from e
+            except SSRFError as e:
+                raise S3EndpointRefused(f"Invalid S3 endpoint_url: {e}") from e
 
             client_kwargs["endpoint_url"] = normalized_endpoint
             # Use path-style addressing for S3-compatible services
