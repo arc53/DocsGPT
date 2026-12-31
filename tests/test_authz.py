@@ -2,31 +2,19 @@
 
 from __future__ import annotations
 
-from contextlib import contextmanager
-from unittest.mock import Mock, patch
+from unittest.mock import patch
 
 import pytest
 from flask import Flask, request
 
+from docsgpt.api.account_state import AccountState
 from docsgpt.api.user import authz
 
 
-@contextmanager
-def _fake_conn():
-    yield Mock()
-
-
-def _patch_oidc(role_names=None, raise_db=False):
-    """Patch authz for OIDC mode with a stubbed UserRolesRepository."""
-    repo = Mock()
-    repo.role_names_for.return_value = role_names or []
-    settings_patch = patch.object(authz, "settings")
-    db_patch = patch.object(authz, "db_readonly", _fake_conn)
-    if raise_db:
-        repo_patch = patch.object(authz, "UserRolesRepository", side_effect=RuntimeError("db down"))
-    else:
-        repo_patch = patch.object(authz, "UserRolesRepository", return_value=repo)
-    return settings_patch, db_patch, repo_patch, repo
+def _patch_oidc(role_names=None):
+    """Patch authz for OIDC mode with a stubbed account read."""
+    state = AccountState(granted_roles=tuple(role_names or ()))
+    return patch.object(authz, "settings"), patch.object(authz, "read_account", return_value=state)
 
 
 @pytest.mark.unit
@@ -57,30 +45,38 @@ class TestResolveRoles:
             assert authz.resolve_roles({"sub": "local"}) == ["admin", "user"]
 
     def test_oidc_db_grant_makes_admin(self):
-        sp, dp, rp, repo = _patch_oidc(role_names=["admin"])
-        with sp as s, dp, rp:
+        sp, rp = _patch_oidc(role_names=["admin"])
+        with sp as s, rp as read:
             s.AUTH_TYPE = "oidc"
             assert authz.resolve_roles({"sub": "alice"}) == ["admin", "user"]
-            repo.role_names_for.assert_called_once_with("alice")
+            read.assert_called_once_with({"sub": "alice"})
+
+    def test_oidc_grants_already_read_are_not_read_again(self):
+        sp, rp = _patch_oidc()
+        with sp as s, rp as read:
+            s.AUTH_TYPE = "oidc"
+            assert authz.resolve_roles({"sub": "alice"}, ("admin",)) == ["admin", "user"]
+            assert authz.resolve_roles({"sub": "alice"}, ()) == ["user"]
+            read.assert_not_called()
+
+    @pytest.mark.parametrize("auth_type", ["simple_jwt", "session_jwt"])
+    def test_grants_count_only_under_oidc(self, auth_type):
+        with patch.object(authz, "settings") as s:
+            s.AUTH_TYPE = auth_type
+            assert authz.resolve_roles({"sub": "local"}, ("admin",)) == ["user"]
 
     def test_oidc_no_grant_is_user(self):
-        sp, dp, rp, _ = _patch_oidc(role_names=[])
-        with sp as s, dp, rp:
+        sp, rp = _patch_oidc(role_names=[])
+        with sp as s, rp:
             s.AUTH_TYPE = "oidc"
             assert authz.resolve_roles({"sub": "bob"}) == ["user"]
 
     def test_oidc_ignores_forged_roles_claim(self):
-        sp, dp, rp, _ = _patch_oidc(role_names=[])
-        with sp as s, dp, rp:
+        sp, rp = _patch_oidc(role_names=[])
+        with sp as s, rp:
             s.AUTH_TYPE = "oidc"
             # A self-minted token asserting admin must NOT be trusted.
             assert authz.resolve_roles({"sub": "bob", "roles": ["admin"]}) == ["user"]
-
-    def test_oidc_db_error_fails_open_to_user(self):
-        sp, dp, rp, _ = _patch_oidc(raise_db=True)
-        with sp as s, dp, rp:
-            s.AUTH_TYPE = "oidc"
-            assert authz.resolve_roles({"sub": "bob"}) == ["user"]
 
 
 @pytest.mark.unit

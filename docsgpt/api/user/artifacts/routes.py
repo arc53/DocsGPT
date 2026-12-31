@@ -1,6 +1,7 @@
-"""Artifact metadata, restore and delete routes (parent-derived authz).
+"""Artifact metadata, restore and delete routes (parent-derived authz), and the visuals in answers.
 
-Downloads are served by the native-async route in ``download.py``.
+Downloads are served by the native-async route in ``download.py``. A visual is
+read only through ``/api/visuals``; the artifact routes don't know it.
 """
 
 from __future__ import annotations
@@ -31,6 +32,8 @@ from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.storage.storage_creator import StorageCreator
+from docsgpt.visuals import mode as visuals_mode
+from docsgpt.visuals.text import visual_blocks
 from docsgpt.workspaces.context import WorkspaceError, current_workspace
 
 artifacts_ns = Namespace("artifacts", description="Artifact operations", path="/api")
@@ -350,4 +353,36 @@ class RestoreArtifact(Resource):
             )
         except Exception as err:
             current_app.logger.error(f"Error restoring artifact: {err}", exc_info=True)
+            return make_response(jsonify({"success": False}), 400)
+
+
+@artifacts_ns.route("/visuals/<visual_id>")
+class GetVisual(Resource):
+    @api.doc(
+        description=(
+            "Get a visual shown in an answer, for whoever may read that answer. ``mode`` is the instance's setting "
+            "now: with ``off``, ``html`` is null. ``blocks`` has the page's text and tables."
+        ),
+        params={"share_token": "A share link's token, for a visual in the answers it shares."},
+    )
+    def get(self, visual_id: str):
+        principal = resolve_principal()
+        try:
+            with db_readonly() as conn:
+                visual = ArtifactsRepository(conn).get_visual(visual_id) if looks_like_uuid(visual_id) else None
+                if visual is None:
+                    return make_response(jsonify({"success": False, "message": "Visual not found"}), 404)
+                if not authorize_artifact(conn, visual, principal):
+                    return make_response(jsonify({"success": False, "message": "Forbidden"}), 403)
+                mode = visuals_mode.read(conn)
+            payload = {
+                "id": visual_id,
+                "title": visual["title"],
+                "mode": mode,
+                "html": None if mode == visuals_mode.OFF else visual["html"],
+                "blocks": visual_blocks(visual["html"], visual["title"]),
+            }
+            return make_response(jsonify({"success": True, "visual": payload}), 200)
+        except Exception as err:
+            current_app.logger.error(f"Error retrieving visual: {err}", exc_info=True)
             return make_response(jsonify({"success": False}), 400)

@@ -35,6 +35,8 @@ export interface EventStreamOptions {
    * token spins forever at the 30s backoff cap.
    */
   onAuthFailure?: () => void;
+  /** Called on every 403 with the body's ``error`` code, if it has one. */
+  onForbidden?: (error: unknown) => void;
   /**
    * Invoked once per failure streak, when ``MAX_CONSECUTIVE_ERRORS``
    * non-401 failures in a row drop the loop to its slow retry. The loop
@@ -79,6 +81,8 @@ const STREAM_IDLE_TIMEOUT_MS = 60_000;
  * timeout.
  */
 const STREAM_WAKE_STALE_MS = 30_000;
+/** How long a 403's body may take before the loop retries without it. */
+const REFUSAL_BODY_TIMEOUT_MS = 5_000;
 
 /** Up-to-±20% random jitter so N tabs reconnecting in lockstep stagger. */
 function withJitter(delayMs: number): number {
@@ -263,6 +267,14 @@ export function connectEventStream(
             }
           } else {
             consecutive401 = 0;
+          }
+          // An idle tab may send nothing else: say why the stream is refused.
+          if (response.status === 403) {
+            clearTimeout(idleTimer);
+            idleTimer = setTimeout(abortAttempt, REFUSAL_BODY_TIMEOUT_MS);
+            const body = await response.json().catch(() => null);
+            if (closed) return;
+            opts.onForbidden?.(body?.error);
           }
           recordFailure();
           // 429: server-side per-user concurrency cap; backoff harder.

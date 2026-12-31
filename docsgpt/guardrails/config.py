@@ -61,6 +61,8 @@ MAX_TOOL_ROUNDS = 200
 MAX_TURN_DEADLINE_SECONDS = 86_400
 # Ceiling of ``AgentConfig.max_search_calls``; 0 sets no limit.
 MAX_SEARCH_CALLS = 1000
+# Longest ``AgentConfig.search_model``: a registry id.
+MAX_SEARCH_MODEL_CHARS = 200
 
 
 def _item_level(check: str) -> bool:
@@ -186,14 +188,15 @@ class GuardrailsConfig(BaseModel):
         Args:
             stage: The stage.
             item_level: ``True`` for only the checks that score items one by
-                one (``GuardrailCheck.item_level``), ``False`` for only the
-                others, ``None`` for both.
+                one (``GuardrailCheck.item_level``, and every check on
+                attached files), ``False`` for only the others, ``None`` for
+                both.
         """
         if not self.enabled:
             return []
         selected = [c for c in self.controls if c.enabled and c.stage == stage]
         if item_level is not None:
-            selected = [c for c in selected if _item_level(c.check) is item_level]
+            selected = [c for c in selected if (stage is Stage.ATTACHMENT or _item_level(c.check)) is item_level]
         if self.mode != "scan_all":
             return [c.model_copy(update={"action": Action.FLAG}) for c in selected]
         return selected
@@ -397,6 +400,19 @@ class AgentConfig(BaseModel):
     # None keeps the instance's INTERNAL_SEARCH_MAX_CALLS. Set in the agent
     # form's advanced settings.
     max_search_calls: Optional[StrictInt] = None
+    # The model that looks for a question's passages before the agent's own
+    # model answers (``docsgpt.agents.search_scout``), by registry id; None
+    # leaves the searching to the agent's model. An id that stops resolving is
+    # kept and skipped at run time. Set in the agent form's advanced settings.
+    search_model: Optional[str] = None
+
+    @field_validator("search_model")
+    @classmethod
+    def _clean_search_model(cls, value: Optional[str]) -> Optional[str]:
+        value = value.strip() if value else None
+        if value and len(value) > MAX_SEARCH_MODEL_CHARS:
+            raise ValueError(f"search_model must be at most {MAX_SEARCH_MODEL_CHARS} characters")
+        return value or None
 
     @field_validator("max_search_calls")
     @classmethod
@@ -498,6 +514,7 @@ class AgentConfig(BaseModel):
                 max_tool_rounds=max_tool_rounds_of(raw),
                 turn_deadline_seconds=turn_deadline_seconds_of(raw),
                 max_search_calls=max_search_calls_of(raw),
+                search_model=search_model_of(raw),
             )
 
 
@@ -614,6 +631,26 @@ def max_tool_rounds_of(raw: Optional[dict]) -> Optional[int]:
         return None
     try:
         return AgentConfig.model_validate({"max_tool_rounds": raw.get("max_tool_rounds")}).max_tool_rounds
+    except Exception:
+        return None
+
+
+def search_model_of(raw: Optional[dict]) -> Optional[str]:
+    """The search model in a stored ``agents.config``, without validating the rest.
+
+    Lenient like ``context_window_limit_of``: a missing or invalid value is
+    None, which leaves the searching to the agent's own model.
+
+    Args:
+        raw: The agent's stored ``config``.
+
+    Returns:
+        The model's registry id, or None.
+    """
+    if not isinstance(raw, dict):
+        return None
+    try:
+        return AgentConfig.model_validate({"search_model": raw.get("search_model")}).search_model
     except Exception:
         return None
 

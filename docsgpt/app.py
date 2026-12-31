@@ -16,6 +16,7 @@ from docsgpt.core.logging_config import setup_logging
 setup_logging()
 
 from docsgpt.api import api  # noqa: E402
+from docsgpt.api.account_state import ACCOUNT_DEACTIVATED, read_account  # noqa: E402
 from docsgpt.api.admin import admin_ns  # noqa: E402
 from docsgpt.api.agent_origins import enforce_agent_origin  # noqa: E402
 from docsgpt.api.answer import answer  # noqa: E402
@@ -33,6 +34,7 @@ from docsgpt.api.user.routes import user  # noqa: E402
 from docsgpt.api.connector.routes import connector  # noqa: E402
 from docsgpt.api.connector import connections as _connections  # noqa: E402,F401
 from docsgpt.api.v1 import v1_bp  # noqa: E402
+from docsgpt.api.visual import visual_bp  # noqa: E402
 from docsgpt.celery_init import celery  # noqa: E402
 from docsgpt.core.secret_key import resolve_jwt_secret_key  # noqa: E402
 from docsgpt.core.settings import settings  # noqa: E402
@@ -132,6 +134,7 @@ app.register_blueprint(devices_bp)
 app.register_blueprint(oidc_bp)
 app.register_blueprint(scim_bp)
 app.register_blueprint(v1_bp)
+app.register_blueprint(visual_bp)
 # Register the admin namespace once. The membership guard makes this idempotent
 # if docsgpt.app is re-imported (coverage tests reload the module): without
 # it, re-running add_namespace would re-register routes on the already-served
@@ -450,13 +453,13 @@ def authenticate_request():
     if request.path.startswith("/scim/"):
         request.decoded_token = None
         return None
-    # An agent API key sent as ``Authorization: Bearer`` to the artifact
-    # routes is not a session token either: the routes resolve it to the
+    # An agent API key sent as ``Authorization: Bearer`` to the artifact and
+    # visual routes is not a session token either: the routes resolve it to the
     # agent-scoped principal (``docsgpt/api/user/artifacts/authz.py``).
     # Only a UUID-shaped value counts, so JWTs and PATs are decoded as usual.
-    if (request.path == "/api/artifacts" or request.path.startswith("/api/artifacts/")) and bearer_agent_key(
-        request.headers
-    ):
+    if (
+        request.path == "/api/artifacts" or request.path.startswith(("/api/artifacts/", "/api/visuals/"))
+    ) and bearer_agent_key(request.headers):
         request.decoded_token = None
         return None
     decoded_token = handle_auth(request)
@@ -492,11 +495,15 @@ def authenticate_request():
             401,
         )
     else:
+        # One read per request: whether the account is active, and its grants.
+        account = read_account(decoded_token)
+        if account.deactivated:
+            return jsonify(ACCOUNT_DEACTIVATED), 403
         # Resolve roles once here, the single authenticated chokepoint. Roles
         # are computed (never read from the JWT) and overwrite any inbound
         # 'roles' claim. /v1, device, oidc, and scim paths set decoded_token
         # above and never reach here, so they stay role-less by design.
-        decoded_token["roles"] = resolve_roles(decoded_token)
+        decoded_token["roles"] = resolve_roles(decoded_token, account.granted_roles)
         request.decoded_token = decoded_token
 
 

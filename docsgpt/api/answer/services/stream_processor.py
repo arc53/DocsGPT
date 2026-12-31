@@ -59,11 +59,19 @@ from docsgpt.core.model_utils import (
     model_is_usable,
     resolve_dispatch_provider,
 )
-from docsgpt.agents.client_capabilities import FORMS, parse_capabilities
+from docsgpt.agents.client_capabilities import FORMS, VISUALS, parse_capabilities
+from docsgpt.agents.prompt_tools import prompt_tool_values
+from docsgpt.agents.search_scout import outcome_after, scout_documents, scouts
 from docsgpt.agents.tools.ask_user import is_awaiting_answer, offered_questions
 from docsgpt.agents.tools.wiki import apply_resume_caller_rules, outside_edits_allowed
+from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.core.settings import settings
-from docsgpt.guardrails.config import AgentConfig, context_window_limit_of, history_token_limit_of
+from docsgpt.guardrails.config import (
+    AgentConfig,
+    context_window_limit_of,
+    history_token_limit_of,
+    search_model_of,
+)
 from sqlalchemy import text as sql_text
 
 from docsgpt.storage.db.base_repository import looks_like_uuid
@@ -85,6 +93,8 @@ from docsgpt.utils import (
     calculate_doc_token_budget,
     limit_chat_history,
 )
+from docsgpt.visuals import mode as visuals_mode
+from docsgpt.visuals.pages import with_visual_texts
 from docsgpt.workspaces.context import WORKSPACE_HEADER, WORKSPACE_PARAM, parse_workspace_ref
 from docsgpt.workspaces.principal import canonical_team_id, is_principal_id, principal_id, team_of_principal
 from docsgpt.workspaces.roles import team_role_for
@@ -308,10 +318,6 @@ def is_preset_prompt_id(prompt_id: Any) -> bool:
     pid = str(prompt_id)
     return is_composed_preset(pid) or pid in _PROMPT_PRESETS_WITHOUT_ROW
 
-# Tools whose approval is decided per call from live state, not the stored
-# ``require_approval`` flags (see ``ToolExecutor.check_pause``).
-_LIVE_APPROVAL_TOOLS = frozenset({"remote_device", "code_executor"})
-
 
 def authorized_prompt_id(
     prompt_id: Any, principal: Optional[str], agent: Optional[dict] = None, *, holder_type: str = "agent"
@@ -504,7 +510,9 @@ class SourceUse(NamedTuple):
     agentic_sources: Optional[list]
 
 
-def plan_source_use(agent_type: Optional[str], agentic_sources: list) -> SourceUse:
+def plan_source_use(
+    agent_type: Optional[str], agentic_sources: list, search_model: Optional[str] = None
+) -> SourceUse:
     """Decide pre-fetch and the search tool's scope from the tool-exposed sources (D11).
 
     With no source opted into the search tool (``agentic_tool`` or
@@ -512,15 +520,19 @@ def plan_source_use(agent_type: Optional[str], agentic_sources: list) -> SourceU
     search every source on demand, while classic agents pre-fetch every
     source and get no search tool. Otherwise both pre-fetch the ``prefetch``
     subset and search the ``agentic_tool`` subset; a ``prefetch_and_tool``
-    source is in both.
+    source is in both. With a search model, every source is searched before
+    the answer whatever its exposure; the search tool's scope stays the same.
 
     Args:
         agent_type: The agent's type.
         agentic_sources: ``per_source_list(..., "agentic_tool")``.
+        search_model: The agent's ``config.search_model``.
 
     Returns:
         The run's ``SourceUse``.
     """
+    if scouts(agent_type, search_model):
+        return SourceUse(True, None, agentic_sources or None)
     if agentic_sources:
         return SourceUse(True, PREFETCH, agentic_sources)
     if agent_type in SEARCHING_AGENT_TYPES:
@@ -635,6 +647,34 @@ def wiki_tool_config(
             "channel": channel or ("api_key" if outside_caller else "agent"),
         }
     return None
+
+
+def unattended_wiki_config(
+    conn: Any,
+    source_ids: List[Any],
+    user_id: Optional[str],
+    *,
+    endpoint: Optional[str],
+    external_caller: bool,
+    public_link_caller: bool,
+) -> Optional[Dict[str, Any]]:
+    """The WikiTool config of a headless run or a workflow's step, which can't stop to ask, or None.
+
+    A webhook's input comes from whoever holds its URL, and a run for an API
+    key, a widget or a public link (a schedule set through one included) is
+    that caller's. Such a run edits only when the wiki's owner allows outside
+    edits. Nobody can approve an edit here, so no action waits for one.
+
+    Args:
+        conn: An open database connection.
+        source_ids: The run's or the step's source ids, in order.
+        user_id: Whose rights to the wiki the run has, and whose its edits are.
+        endpoint: The run's endpoint (``webhook``, ``schedule``, ``stream``...).
+        external_caller: The run is for an API-key or widget caller.
+        public_link_caller: The run is for someone who uses the agent's public link.
+    """
+    outside_caller = bool(external_caller or public_link_caller or endpoint == "webhook")
+    return wiki_tool_config(conn, source_ids, {"sub": user_id}, outside_caller=outside_caller)
 
 
 T = TypeVar("T")
@@ -803,6 +843,10 @@ class StreamProcessor:
         # Which sources the pre-fetch searched and which failed to (see
         # ``pre_fetch_docs``); None when no pre-fetch ran.
         self.search_outcome: Optional[SearchOutcome] = None
+        # The tool rows this build read, shared by the executors it makes (``ToolExecutor.shared_tools``).
+        self._shared_tools: Dict[tuple, Dict[str, Dict]] = {}
+        # Whether the agent's search model chose ``retrieved_docs`` (``_scouted_documents``).
+        self.documents_scouted = False
         self.agent_config = {}
         # The workflow builder's Preview of its canvas graph, decided once by
         # ``_is_builder_preview`` while the agent is configured.
@@ -845,7 +889,6 @@ class StreamProcessor:
         self.prompt_renderer = PromptRenderer()
         self._prompt_content: Optional[str] = None
         self._persona: Optional[str] = None
-        self._required_tool_actions: Optional[Dict[str, Set[Optional[str]]]] = None
         self.compressed_summary: Optional[str] = None
         self.compressed_summary_tokens: int = 0
         # When the conversation's history was last compressed (DB point or
@@ -881,6 +924,27 @@ class StreamProcessor:
     def _client_draws_forms(self) -> bool:
         """Whether the client draws question forms; without them a turn has no ``ask_user``."""
         return FORMS in self.client_capabilities
+
+    def _offers_visuals(self, agent_config: Dict[str, Any]) -> bool:
+        """Whether this turn may show visuals (``show_visual``).
+
+        Only a chat turn of a client that draws them, while the instance has them on: never a new question on
+        a shared page, nor an answer that must be structured output.
+
+        Args:
+            agent_config: The turn's agent. A paused turn saves its ``agent_type`` as the class name.
+
+        Returns:
+            True when an agentless chat gets the tool, and an agent that has it keeps it.
+        """
+        kind = str(agent_config.get("agent_type") or "").strip().lower().removesuffix("agent")
+        return (
+            VISUALS in self.client_capabilities
+            and kind in QUESTION_AGENT_TYPES
+            and not self.share_link_id
+            and not (agent_config.get("json_schema") or agent_config.get("json_object"))
+            and visuals_mode.current() != visuals_mode.OFF
+        )
 
     def initialize(self):
         """Initialize all required components for processing.
@@ -968,7 +1032,7 @@ class StreamProcessor:
             # Sources by exposure (D11), decided the same way for a headless run:
             # see ``plan_source_use``.
             _, agentic_sources = self._exposure_partition()
-            use = plan_source_use(agent_type, agentic_sources)
+            use = plan_source_use(agent_type, agentic_sources, self._search_model())
             docs_together, docs_list = None, None
             if use.prefetch:
                 docs_together, docs_list = self.pre_fetch_docs(question, exposure=use.exposure)
@@ -1161,6 +1225,7 @@ class StreamProcessor:
             )
             if not conversation:
                 raise ValueError("Conversation not found or unauthorized")
+            read = conversation
             # A summary that doesn't say whose snapshot it holds is from before
             # they did, when a question through a link began a chat of its own.
             conversation = without_other_snapshots(
@@ -1182,7 +1247,7 @@ class StreamProcessor:
 
             # Check if compression is enabled and needed
             if settings.ENABLE_CONVERSATION_COMPRESSION:
-                self._handle_compression(conversation)
+                self._handle_compression(conversation, read)
             else:
                 # Original behavior - load all history (include metadata if present)
                 self.history = [
@@ -1296,8 +1361,14 @@ class StreamProcessor:
                 return index - 1
         return len(queries) - 1
 
-    def _handle_compression(self, conversation: Dict[str, Any]):
-        """Handle conversation compression logic using orchestrator."""
+    def _handle_compression(self, conversation: Dict[str, Any], read: Optional[Dict[str, Any]] = None):
+        """Handle conversation compression logic using orchestrator.
+
+        Args:
+            conversation: The conversation without what this turn leaves out.
+            read: The conversation as it was just read, so the orchestrator
+                doesn't read it again; None makes it read its own.
+        """
         try:
             # initial_user_id for conversation access; model_user_id
             # for BYOM context-window / provider lookups.
@@ -1316,6 +1387,7 @@ class StreamProcessor:
                 skip_failed_turns=bool(self.share_link_id),
                 snapshot=snapshot_id(self.share_link_id, self._link_snapshot),
                 unrecorded_summaries=not self.share_link_id,
+                conversation=read,
             )
 
             if not result.success:
@@ -2283,10 +2355,11 @@ class StreamProcessor:
                 conversation = link_conversation(conn, link)
                 if conversation is not None and not chat_link_paused(conn, conversation):
                     self._link_snapshot = snapshot_history(conn, link)
-                    return
-        raise ChatWorkspaceError(
-            404, "share_link_not_found", "This link might be broken, or the shared chat is no longer there."
-        )
+        if self._link_snapshot is None:
+            raise ChatWorkspaceError(
+                404, "share_link_not_found", "This link might be broken, or the shared chat is no longer there."
+            )
+        self._link_snapshot = with_visual_texts(self._link_snapshot, str(link["conversation_id"]))
 
     def _refuse_other_key_conversation(self, owner: Optional[str], agent_id: Optional[str]) -> None:
         """Refuse a key request that names a chat its agent's key may not carry on.
@@ -2948,6 +3021,7 @@ class StreamProcessor:
             docs = retriever.search(question)
             self.search_outcome = search_outcome_of(retriever, source_ids)
             logger.info(f"Pre-fetch retrieved {len(docs) if docs else 0} documents")
+            docs = self._scouted_documents(question, docs, exposure)
 
             if not docs:
                 logger.info("Pre-fetch: No documents returned from search")
@@ -2960,132 +3034,97 @@ class StreamProcessor:
 
             return docs_together, docs
         except Exception as e:
+            if is_budget_exhausted(e) and not getattr(e, "stops_run", False):
+                # The run is out of time: that ends it, rather than leaving it without documents.
+                raise
             logger.error(f"Failed to pre-fetch docs: {str(e)}", exc_info=True)
             return None, None
+
+    def _search_model(self) -> Optional[str]:
+        """The agent's ``config.search_model``, or None."""
+        config = self.agent_config.get("config") if isinstance(self.agent_config, dict) else None
+        return search_model_of(config)
+
+    def _scouted_documents(self, question: str, docs: Optional[list], exposure: Optional[str]) -> Optional[list]:
+        """The pre-fetched documents as the agent's search model left them; ``docs`` itself without one.
+
+        Args:
+            question: The user's message.
+            docs: What the pre-fetch found.
+            exposure: The exposure the pre-fetch was scoped to.
+        """
+        search_model = self._search_model()
+        if not question or not scouts(self.agent_config.get("agent_type"), search_model):
+            return docs
+        outcome = self.search_outcome
+        if not docs and outcome is not None and not outcome.answered:
+            # No source could be searched, and the scout would search the same ones.
+            return docs
+        sources = self._build_per_source_list(exposure=exposure)
+        try:
+            report = scout_documents(
+                question,
+                docs,
+                search_model=search_model,
+                search_config=self._search_config(
+                    source=(
+                        self.source if exposure is None
+                        else self._source_for_docs([entry["id"] for entry in sources])
+                    ),
+                    sources=sources,
+                ),
+                chat_history=self.history,
+            )
+        except Exception as exc:
+            if not getattr(exc, "stops_run", False):
+                raise
+            # A used-up limit: the agent's own first call stops on it too, where the turn can say so.
+            return docs
+        if report is None:
+            return docs
+        self.documents_scouted = report.finished
+        if outcome is not None:
+            self.search_outcome = outcome_after(outcome, report)
+        return report.documents
+
+    def _search_config(self, **scope: Any) -> Dict[str, Any]:
+        """The retriever, model and identity fields a search on this turn's behalf runs with.
+
+        Args:
+            **scope: Fields to add: the sources searched, the provider in use.
+        """
+        return {
+            "retriever_name": self.retriever_config.get("retriever_name", "classic"),
+            "chunks": self.retriever_config.get("chunks", 6),
+            "doc_token_limit": self.retriever_config.get("doc_token_limit", 50000),
+            "model_id": self.model_id,
+            "model_user_id": self.model_user_id,
+            # Agent owner: internal_search resolves the agent's sources as
+            # their owner so a team member running a shared agent can read
+            # nested-source structure (the sources aren't theirs).
+            "source_owner_id": self.agent_config.get("user_id"),
+            "user_api_key": self.agent_config["user_api_key"],
+            "agent_id": self.agent_id,
+            "decoded_token": self.decoded_token,
+            "request_id": self.request_id or self.data.get("request_id"),
+            **scope,
+        }
 
     def pre_fetch_tools(self) -> Optional[Dict[str, Any]]:
         """Pre-fetch tool data for template rendering before agent creation.
 
-        Runs the actions the prompt template names on the toolset the agent
-        run gets, so a teammate or public-link user renders the owner's
-        prompt with the owner's tools, never their own.
+        Runs the read-only actions the prompt template names on the toolset
+        the agent run gets, so a teammate or public-link user renders the
+        owner's prompt with the owner's tools, never their own.
 
         Returns:
             Action results keyed by tool name and tool id, or None when
             nothing was fetched.
         """
-        if not settings.ENABLE_TOOL_PREFETCH:
-            logger.info(
-                "Tool pre-fetching disabled globally via ENABLE_TOOL_PREFETCH setting"
-            )
-            return None
-
         if self.data.get("disable_tool_prefetch", False):
             logger.info("Tool pre-fetching disabled for this request")
             return None
-
-        required_tool_actions = self._get_required_tool_actions()
-        filtering_enabled = required_tool_actions is not None
-
-        try:
-            user_id = self.initial_user_id or "local"
-            outside_caller = bool(
-                self.agent_config.get("external_api_caller") or self.agent_config.get("public_link_caller")
-            )
-            # The same toolset the run gets: an agent's own tools (resolved as
-            # its owner, or the editor who attached them), else the caller's
-            # tools plus defaults. Explicit rows first, so they claim names.
-            run_tools = [
-                tool for tool in self._run_tool_executor().get_tools().values()
-                if isinstance(tool, dict) and not tool.get("client_side")
-            ]
-            tool_docs = sorted(run_tools, key=lambda tool: bool(tool.get("default")))
-            if not tool_docs:
-                return None
-
-            tools_data = {}
-
-            for tool_doc in tool_docs:
-                tool_name = tool_doc.get("name")
-                tool_id = str(tool_doc.get("_id") or tool_doc.get("id"))
-                is_default = bool(tool_doc.get("default"))
-
-                if filtering_enabled:
-                    required_actions_by_name = required_tool_actions.get(
-                        tool_name, set()
-                    )
-                    required_actions_by_id = required_tool_actions.get(tool_id, set())
-
-                    required_actions = required_actions_by_name | required_actions_by_id
-
-                    if not required_actions:
-                        continue
-                else:
-                    # No template names a default tool, so running its
-                    # actions blind would only inject noise.
-                    if is_default:
-                        continue
-                    required_actions = None
-
-                owner = tool_doc.get("user_id")
-                if owner and (owner != user_id or outside_caller):
-                    # Someone else's tool (a widget or API run carries the
-                    # owner's id but isn't the owner): pre-fetch asks nobody,
-                    # so only what the run would do without asking.
-                    required_actions = self._unasked_actions(tool_doc, required_actions)
-                    if not required_actions:
-                        continue
-
-                tool_data = self._fetch_tool_data(tool_doc, required_actions)
-                if tool_data:
-                    # Explicit rows claim the name key; a default tool takes
-                    # it only when no explicit row of the same name exists
-                    # (explicit rows are processed first).
-                    if not is_default:
-                        tools_data[tool_name] = tool_data
-                    else:
-                        tools_data.setdefault(tool_name, tool_data)
-                    tools_data[tool_id] = tool_data
-
-            return tools_data if tools_data else None
-        except Exception as e:
-            logger.warning(f"Failed to pre-fetch tools: {type(e).__name__}")
-            return None
-
-    @staticmethod
-    def _unasked_actions(
-        tool_doc: Dict[str, Any], required_actions: Optional[Set[Optional[str]]]
-    ) -> Set[Optional[str]]:
-        """The required actions of someone else's tool that run without asking.
-
-        A tool on someone else's connected account runs on their account or
-        needs the caller's own connection, a tool that decides approval per
-        call (a remote device, the code executor) can't be judged from its
-        stored flags, an approval-gated action waits for a person, and a
-        write with the owner's credentials needs the owner's say-so;
-        pre-fetch has none of these, so all are left out.
-
-        Args:
-            tool_doc: The tool row, owned by someone other than the caller.
-            required_actions: Action names the template needs; None, or a set
-                holding None, means all of them.
-
-        Returns:
-            The action names to run, empty when there are none.
-        """
-        from docsgpt.connectors.permissions import owner_credential_writes, tool_actions
-
-        if tool_doc.get("connection_id") or tool_doc.get("name") in _LIVE_APPROVAL_TOOLS:
-            return set()
-        owner_writes = set(owner_credential_writes(tool_doc))
-        unasked = {
-            action.get("name") for action in tool_actions(tool_doc)
-            if action.get("name") and action.get("active", True) and not action.get("require_approval")
-            and action.get("name") not in owner_writes
-        }
-        if required_actions is None or None in required_actions:
-            return unasked
-        return {name for name in required_actions if name in unasked}
+        return prompt_tool_values(self._run_tool_executor(), self._get_prompt_content(), self.initial_user_id)
 
     def _run_tool_executor(self):
         """A ``ToolExecutor`` resolving the toolset this turn's agent run gets.
@@ -3104,6 +3143,8 @@ class StreamProcessor:
         )
         # In-chat tools come from the chat's workspace (read by ToolExecutor).
         executor.workspace_team_id = getattr(self, "workspace_team_id", None)
+        executor.offers_visuals = self._offers_visuals(self.agent_config)
+        executor.shared_tools = self._shared_tools
         return executor
 
     def _local_timezone(self) -> Optional[str]:
@@ -3136,96 +3177,6 @@ class StreamProcessor:
             logger.warning("Failed to resolve enabled tool names for prompt gating")
             return None
 
-    def _fetch_tool_data(
-        self,
-        tool_doc: Dict[str, Any],
-        required_actions: Optional[Set[Optional[str]]],
-    ) -> Optional[Dict[str, Any]]:
-        """Fetch and execute tool actions with saved parameters"""
-        try:
-            from docsgpt.agents.tools.tool_manager import ToolManager
-
-            tool_name = tool_doc.get("name")
-            tool_config = tool_doc.get("config", {}).copy()
-            tool_config["tool_id"] = str(tool_doc["_id"])
-
-            tool_manager = ToolManager(config={tool_name: tool_config})
-            user_id = self.initial_user_id or "local"
-            tool = tool_manager.load_tool(tool_name, tool_config, user_id=user_id)
-
-            if not tool:
-                logger.debug(f"Tool '{tool_name}' failed to load")
-                return None
-
-            tool_actions = tool.get_actions_metadata()
-            if not tool_actions:
-                logger.debug(f"Tool '{tool_name}' has no actions")
-                return None
-
-            saved_actions = tool_doc.get("actions", [])
-
-            include_all_actions = required_actions is None or (
-                required_actions and None in required_actions
-            )
-            allowed_actions: Set[str] = (
-                {action for action in required_actions if isinstance(action, str)}
-                if required_actions
-                else set()
-            )
-
-            action_results = {}
-            for action_meta in tool_actions:
-                action_name = action_meta.get("name")
-                if action_name is None:
-                    continue
-                if (
-                    not include_all_actions
-                    and allowed_actions
-                    and action_name not in allowed_actions
-                ):
-                    continue
-
-                try:
-                    saved_action = None
-                    for sa in saved_actions:
-                        if sa.get("name") == action_name:
-                            saved_action = sa
-                            break
-
-                    action_params = action_meta.get("parameters", {})
-                    properties = action_params.get("properties", {})
-
-                    kwargs = {}
-                    for param_name, param_spec in properties.items():
-                        if saved_action:
-                            saved_props = saved_action.get("parameters", {}).get(
-                                "properties", {}
-                            )
-                            if param_name in saved_props:
-                                param_value = saved_props[param_name].get("value")
-                                if param_value is not None:
-                                    kwargs[param_name] = param_value
-                                    continue
-
-                        if param_name in tool_config:
-                            kwargs[param_name] = tool_config[param_name]
-                        elif "default" in param_spec:
-                            kwargs[param_name] = param_spec["default"]
-
-                    result = tool.execute_action(action_name, **kwargs)
-                    action_results[action_name] = result
-                except Exception as e:
-                    logger.debug(
-                        f"Action '{action_name}' execution failed: {type(e).__name__}"
-                    )
-                    continue
-
-            return action_results if action_results else None
-
-        except Exception as e:
-            logger.debug(f"Tool pre-fetch failed for '{tool_name}': {type(e).__name__}")
-            return None
-
     def _get_prompt_content(self) -> Optional[str]:
         """Retrieve and cache the raw prompt content for the current agent configuration."""
         if self._prompt_content is not None:
@@ -3248,31 +3199,6 @@ class StreamProcessor:
             logger.debug(f"Failed to fetch prompt '{prompt_id}': {type(e).__name__}")
             self._prompt_content = None
         return self._prompt_content
-
-    def _get_required_tool_actions(self) -> Optional[Dict[str, Set[Optional[str]]]]:
-        """Determine which tool actions are referenced in the prompt template"""
-        if self._required_tool_actions is not None:
-            return self._required_tool_actions
-
-        prompt_content = self._get_prompt_content()
-        if prompt_content is None:
-            return None
-
-        if "{{" not in prompt_content or "}}" not in prompt_content:
-            self._required_tool_actions = {}
-            return self._required_tool_actions
-
-        try:
-            from docsgpt.templates.template_engine import TemplateEngine
-
-            template_engine = TemplateEngine()
-            usages = template_engine.extract_tool_usages(prompt_content)
-            self._required_tool_actions = usages
-            return self._required_tool_actions
-        except Exception as e:
-            logger.debug(f"Failed to extract tool usages: {type(e).__name__}")
-            self._required_tool_actions = {}
-            return self._required_tool_actions
 
     def _resume_output_format(self, agent_config: Dict[str, Any]) -> Tuple[Optional[Dict], bool, bool]:
         """Pick the structured-output settings for a resumed turn.
@@ -3583,6 +3509,9 @@ class StreamProcessor:
         if live:
             allowed = AgentConfig.parse(live.get("config")).api_write_allowlist
             tool_executor.api_write_allowlist.intersection_update(allowed)
+        tool_executor.offers_visuals = self._offers_visuals(
+            {**agent_config, "json_schema": json_schema, "json_object": json_object}
+        )
         with run_reader(self._run_reader):
             tools_dict = restore_tools(tool_executor, tools_dict, credentials)
         apply_resume_caller_rules(
@@ -3969,6 +3898,9 @@ class StreamProcessor:
         # the turn without ``ask_user``, as before questions existed.
         if str(agent_type or "").strip().lower() in QUESTION_AGENT_TYPES:
             tool_executor.offers_questions = self._client_draws_forms()
+        tool_executor.offers_visuals = self._offers_visuals(self.agent_config)
+        # The rows the prompt's rendering just read, not a third read of them.
+        tool_executor.shared_tools = self._shared_tools
         # Pass client-side tools so they get merged in get_tools()
         client_tools = self.data.get("client_tools")
         if client_tools:
@@ -4022,6 +3954,7 @@ class StreamProcessor:
             # "searched, nothing found" kept it from calling its search tool.
             "sources_were_searched": bool(search_outcome and search_outcome.searched),
             "search_outcome": search_outcome,
+            "documents_scouted": self.documents_scouted,
             "decoded_token": self.decoded_token,
             "attachments": self.attachments,
             "json_schema": self.agent_config.get("json_schema"),
@@ -4062,21 +3995,7 @@ class StreamProcessor:
             agentic_sources,
             self.all_sources,
             self.source,
-            retriever_name=self.retriever_config.get("retriever_name", "classic"),
-            chunks=self.retriever_config.get("chunks", 6),
-            doc_token_limit=self.retriever_config.get("doc_token_limit", 50000),
-            model_id=self.model_id,
-            model_user_id=self.model_user_id,
-            # Agent owner — internal_search resolves the agent's sources as
-            # their owner so a team member running a shared agent can read
-            # nested-source structure (the sources aren't theirs).
-            source_owner_id=self.agent_config.get("user_id"),
-            user_api_key=self.agent_config["user_api_key"],
-            agent_id=self.agent_id,
-            llm_name=provider or settings.LLM_PROVIDER,
-            api_key=system_api_key,
-            decoded_token=self.decoded_token,
-            request_id=self.request_id or self.data.get("request_id"),
+            **self._search_config(llm_name=provider or settings.LLM_PROVIDER, api_key=system_api_key),
         )
         if retriever_config is not None:
             agent_kwargs["retriever_config"] = retriever_config

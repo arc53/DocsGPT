@@ -627,6 +627,9 @@ def load_tools(
     for tool_id, row in builtin.items():
         if is_server_attached_tool(row.get("name")):
             continue
+        # Visuals change how an agent answers, so only its owner adds them.
+        if row.get("name") == "show_visual" and tool_id not in pinned:
+            continue
         listed.append(_tool_entry(row, kind="built-in"))
         ws.tool_details[tool_id] = {**_tool_entry(row, kind="built-in", chars=DESCRIPTION_CHARS),
                                     "actions": _tool_actions(row)}

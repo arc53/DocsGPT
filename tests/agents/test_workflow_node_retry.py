@@ -1,7 +1,6 @@
 """Workflow nodes retry transient model and sandbox failures before failing the run."""
 
 import threading
-from types import SimpleNamespace
 from typing import Any, Dict, List, Optional
 
 import httpx
@@ -32,6 +31,7 @@ from docsgpt.api.user.workflows.routes import validate_workflow_structure
 from docsgpt.core.run_budget import RunDeadlineExceeded, run_budget
 from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.quotas.service import QuotaExceededError
+from tests.agents.stand_ins import StandInNodeAgent, StandInRunAgent
 
 _REQUEST = httpx2.Request("POST", "https://llm.example.com/v1/chat/completions")
 
@@ -41,7 +41,7 @@ def _status_error(status: int, headers: Optional[Dict[str, str]] = None) -> open
     return openai.APIStatusError(f"Error code: {status}", response=response, body=None)
 
 
-class ScriptedAgent:
+class ScriptedAgent(StandInNodeAgent):
     """A node agent that plays one scripted attempt per ``gen`` call.
 
     Each script entry is an exception to raise, or a list of events to yield
@@ -96,7 +96,7 @@ def _engine(node: WorkflowNode, retry_defaults: Optional[Dict[str, Any]] = None)
     graph = WorkflowGraph(
         workflow=Workflow(name="Retry", retry_defaults=retry_defaults), nodes=nodes, edges=edges
     )
-    agent = SimpleNamespace(
+    agent = StandInRunAgent(
         endpoint="stream",
         llm_name="openai",
         model_id="gpt-4o-mini",

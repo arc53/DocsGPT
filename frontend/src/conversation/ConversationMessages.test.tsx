@@ -8,6 +8,7 @@ vi.mock('react-i18next', () => ({
 vi.mock('./ConversationBubble', () => ({
   default: ({
     message,
+    error,
     retryBtn,
     errorCode,
     errorAction,
@@ -26,6 +27,7 @@ vi.mock('./ConversationBubble', () => ({
     personRequest?: { title: string };
     personRequestMode?: string;
     message?: string;
+    error?: string;
     retryBtn?: React.ReactNode;
     errorCode?: string;
     errorAction?: React.ReactNode;
@@ -43,6 +45,7 @@ vi.mock('./ConversationBubble', () => ({
     >
       {personRequest && <span>{personRequest.title}</span>}
       {message}
+      {error}
       {retryBtn}
       {errorAction}
       {research?.plan?.map((step) => (
@@ -85,12 +88,26 @@ vi.mock('./AddToKnowledgeAction', () => ({
 // The scroller's own props, to read whether it may follow the bottom.
 const scroller = vi.hoisted(() => ({
   autoScroll: [] as (boolean | undefined)[],
+  scrolls: [] as [string, unknown][],
 }));
 vi.mock('../components/ui/message-scroller', async (importOriginal) => {
   const actual =
     await importOriginal<typeof import('../components/ui/message-scroller')>();
   return {
     ...actual,
+    useMessageScroller: () => {
+      const api = actual.useMessageScroller();
+      return {
+        ...api,
+        scrollToMessage: (
+          messageId: string,
+          options?: Parameters<typeof api.scrollToMessage>[1],
+        ) => {
+          scroller.scrolls.push([messageId, options]);
+          return api.scrollToMessage(messageId, options);
+        },
+      };
+    },
     MessageScrollerProvider: (
       props: React.ComponentProps<typeof actual.MessageScrollerProvider>,
     ) => {
@@ -345,6 +362,436 @@ describe('ConversationMessages', () => {
     expect(container.querySelector('[data-slot="skeleton"]')).toBeNull();
   });
 
+  it('jumps to a prompt through the message scroller', () => {
+    scroller.scrolls.length = 0;
+    const register = vi.fn();
+    act(() => {
+      root.render(
+        <ConversationMessages
+          handleQuestion={() => undefined}
+          handleQuestionSubmission={() => undefined}
+          queries={[{ prompt: 'first' }, { prompt: 'second' }]}
+          status="idle"
+          registerPromptJump={register}
+        />,
+      );
+    });
+
+    const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
+    act(() => jump(0));
+
+    expect(scroller.scrolls).toHaveLength(1);
+    expect(scroller.scrolls[0][0]).toBe('q-0');
+    expect(scroller.scrolls[0][1]).toMatchObject({ align: 'start' });
+  });
+
+  it('keeps a jumped-to prompt in view when the viewport resizes', () => {
+    scroller.scrolls.length = 0;
+    const observers: { cb: ResizeObserverCallback; el?: Element }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        cb: ResizeObserverCallback;
+        el?: Element;
+        constructor(cb: ResizeObserverCallback) {
+          this.cb = cb;
+          observers.push(this);
+        }
+        observe(el: Element) {
+          this.el = el;
+        }
+        unobserve() {}
+        disconnect() {
+          this.el = undefined;
+        }
+      },
+    );
+    try {
+      const register = vi.fn();
+      act(() => {
+        root.render(
+          <ConversationMessages
+            handleQuestion={() => undefined}
+            handleQuestionSubmission={() => undefined}
+            queries={[{ prompt: 'first' }, { prompt: 'second' }]}
+            status="idle"
+            registerPromptJump={register}
+          />,
+        );
+      });
+
+      const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
+      act(() => jump(0));
+      expect(scroller.scrolls).toHaveLength(1);
+
+      const viewport = container.querySelector<HTMLElement>(
+        '[data-slot="message-scroller-viewport"]',
+      )!;
+      const resized = () =>
+        act(() => {
+          for (const observer of observers.filter((o) => o.el === viewport))
+            observer.cb([], observer as unknown as ResizeObserver);
+        });
+
+      resized();
+      // The narrower layout moved the prompt, so it is measured again.
+      expect(scroller.scrolls).toHaveLength(2);
+      expect(scroller.scrolls[1][0]).toBe('q-0');
+      expect(scroller.scrolls[1][1]).toMatchObject({
+        align: 'start',
+        behavior: 'auto',
+      });
+
+      // A scroll gesture hands the view back to the reader.
+      act(() => {
+        viewport.dispatchEvent(
+          new WheelEvent('wheel', { deltaY: 40, bubbles: true }),
+        );
+      });
+      resized();
+      expect(scroller.scrolls).toHaveLength(2);
+
+      // A native scrollbar drag starts with a pointer down on the viewport,
+      // which must release the target too.
+      act(() => jump(0));
+      expect(scroller.scrolls).toHaveLength(3);
+      act(() => {
+        viewport.dispatchEvent(
+          new PointerEvent('pointerdown', { bubbles: true }),
+        );
+      });
+      resized();
+      expect(scroller.scrolls).toHaveLength(3);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('a new turn releases the pinned prompt', () => {
+    scroller.scrolls.length = 0;
+    const observers: { cb: ResizeObserverCallback; el?: Element }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        cb: ResizeObserverCallback;
+        el?: Element;
+        constructor(cb: ResizeObserverCallback) {
+          this.cb = cb;
+          observers.push(this);
+        }
+        observe(el: Element) {
+          this.el = el;
+        }
+        unobserve() {}
+        disconnect() {
+          this.el = undefined;
+        }
+      },
+    );
+    try {
+      const register = vi.fn();
+      const render = (queries: { prompt: string }[]) =>
+        act(() => {
+          root.render(
+            <ConversationMessages
+              handleQuestion={() => undefined}
+              handleQuestionSubmission={() => undefined}
+              queries={queries}
+              status="idle"
+              registerPromptJump={register}
+            />,
+          );
+        });
+      render([{ prompt: 'first' }, { prompt: 'second' }]);
+      const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
+      act(() => jump(0));
+      expect(scroller.scrolls).toHaveLength(1);
+
+      // Sending the next question pins its own turn; the older target must
+      // not pull the view back when the panel resizes after sending.
+      render([{ prompt: 'first' }, { prompt: 'second' }, { prompt: 'third' }]);
+      const viewport = container.querySelector<HTMLElement>(
+        '[data-slot="message-scroller-viewport"]',
+      )!;
+      act(() => {
+        for (const observer of observers.filter((o) => o.el === viewport))
+          observer.cb([], observer as unknown as ResizeObserver);
+      });
+      expect(scroller.scrolls).toHaveLength(1);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('holds a jump that starts at the end until the reader scrolls back to it', () => {
+    scroller.scrolls.length = 0;
+    const observers: { cb: ResizeObserverCallback; el?: Element }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        cb: ResizeObserverCallback;
+        el?: Element;
+        constructor(cb: ResizeObserverCallback) {
+          this.cb = cb;
+          observers.push(this);
+        }
+        observe(el: Element) {
+          this.el = el;
+        }
+        unobserve() {}
+        disconnect() {
+          this.el = undefined;
+        }
+      },
+    );
+    try {
+      const register = vi.fn();
+      act(() => {
+        root.render(
+          <ConversationMessages
+            handleQuestion={() => undefined}
+            handleQuestionSubmission={() => undefined}
+            queries={[{ prompt: 'first' }, { prompt: 'second' }]}
+            status="idle"
+            registerPromptJump={register}
+          />,
+        );
+      });
+      const viewport = container.querySelector<HTMLElement>(
+        '[data-slot="message-scroller-viewport"]',
+      )!;
+      Object.defineProperty(viewport, 'scrollHeight', { value: 1000 });
+      Object.defineProperty(viewport, 'clientHeight', { value: 500 });
+      const scrollTo = (top: number) => {
+        viewport.scrollTop = top;
+        act(() => viewport.dispatchEvent(new Event('scroll')));
+      };
+      const resize = () =>
+        act(() => {
+          for (const observer of observers.filter((o) => o.el === viewport))
+            observer.cb([], observer as unknown as ResizeObserver);
+        });
+
+      // The jump starts at the end, so its first frames are still near it.
+      scrollTo(500);
+      const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
+      act(() => jump(0));
+      expect(scroller.scrolls).toHaveLength(1);
+      scrollTo(490);
+      scrollTo(200);
+      resize();
+      expect(scroller.scrolls).toHaveLength(2);
+
+      // The scroll-to-end button lands on the content's end: the latest turn
+      // is what the reader chose, so there is no earlier prompt to hold.
+      scrollTo(500);
+      resize();
+      expect(scroller.scrolls).toHaveLength(2);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('releases the streaming follow before jumping to a prompt', () => {
+    scroller.scrolls.length = 0;
+    const observers: { cb: ResizeObserverCallback; el?: Element }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        cb: ResizeObserverCallback;
+        el?: Element;
+        constructor(cb: ResizeObserverCallback) {
+          this.cb = cb;
+          observers.push(this);
+        }
+        observe(el: Element) {
+          this.el = el;
+        }
+        unobserve() {}
+        disconnect() {
+          this.el = undefined;
+        }
+      },
+    );
+    try {
+      const register = vi.fn();
+      const render = (response: string) =>
+        act(() => {
+          root.render(
+            <ConversationMessages
+              handleQuestion={() => undefined}
+              handleQuestionSubmission={() => undefined}
+              queries={[{ prompt: 'first', response }]}
+              status="loading"
+              registerPromptJump={register}
+            />,
+          );
+        });
+      render('partial');
+      const viewport = container.querySelector<HTMLElement>(
+        '[data-slot="message-scroller-viewport"]',
+      )!;
+      Object.defineProperty(viewport, 'scrollHeight', {
+        value: 1000,
+        configurable: true,
+      });
+      Object.defineProperty(viewport, 'clientHeight', { value: 500 });
+      viewport.scrollTop = 500;
+      const wheels: Event[] = [];
+      viewport.addEventListener('wheel', (event) => wheels.push(event));
+      const resize = () =>
+        act(() => {
+          for (const observer of observers.filter((o) => o.el === viewport))
+            observer.cb([], observer as unknown as ResizeObserver);
+        });
+
+      const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
+      act(() => jump(0));
+      expect(wheels).toHaveLength(1);
+      expect(scroller.scrolls).toHaveLength(1);
+      expect(scroller.scrolls[0][1]).toMatchObject({
+        align: 'start',
+        behavior: 'auto',
+      });
+
+      resize();
+      expect(scroller.scrolls).toHaveLength(2);
+      expect(scroller.scrolls[1][0]).toBe('q-0');
+      expect(scroller.scrolls[1][1]).toMatchObject({
+        align: 'start',
+        behavior: 'auto',
+      });
+
+      // A real user scroll still releases the hold.
+      act(() => {
+        viewport.dispatchEvent(
+          new WheelEvent('wheel', { deltaY: 40, bubbles: true }),
+        );
+      });
+      resize();
+      expect(scroller.scrolls).toHaveLength(2);
+
+      act(() => jump(0));
+      expect(scroller.scrolls).toHaveLength(3);
+      // The jumped-to prompt stays in view while the answer keeps growing.
+      act(() => {
+        viewport.scrollTop = 100;
+      });
+      Object.defineProperty(viewport, 'scrollHeight', {
+        value: 1400,
+        configurable: true,
+      });
+      render('partial answer that grew');
+      expect(viewport.scrollTop).toBe(100);
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it('keeps the jumped-to prompt at the top after the chat reflows', async () => {
+    const observers: { cb: ResizeObserverCallback; el?: Element }[] = [];
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        cb: ResizeObserverCallback;
+        el?: Element;
+        constructor(cb: ResizeObserverCallback) {
+          this.cb = cb;
+          observers.push(this);
+        }
+        observe(el: Element) {
+          this.el = el;
+        }
+        unobserve() {}
+        disconnect() {
+          this.el = undefined;
+        }
+      },
+    );
+    vi.stubGlobal(
+      'matchMedia',
+      vi.fn(() => ({ matches: true })),
+    );
+    const frames: FrameRequestCallback[] = [];
+    vi.stubGlobal('requestAnimationFrame', (frame: FrameRequestCallback) => {
+      frames.push(frame);
+      return frames.length;
+    });
+    vi.stubGlobal('cancelAnimationFrame', () => undefined);
+    const flush = () =>
+      act(async () => {
+        await Promise.resolve();
+        for (let pass = 0; pass < 10 && frames.length > 0; pass += 1)
+          for (const frame of frames.splice(0)) frame(0);
+      });
+    let viewport: HTMLElement | null = null;
+    const layout = (
+      offset: number,
+    ): Record<string, { top: number; height: number }> => ({
+      'q-0': { top: 1000 + offset, height: 120 },
+      'q-1': { top: 1300 + offset, height: 120 },
+      'q-2': { top: 1500 + offset, height: 120 },
+    });
+    let positions = layout(0);
+    const box = (top: number, height: number) =>
+      ({ top, bottom: top + height, height }) as DOMRect;
+    const geometry = vi
+      .spyOn(HTMLElement.prototype, 'getBoundingClientRect')
+      .mockImplementation(function (this: HTMLElement) {
+        const position = positions[this.dataset.messageId ?? ''];
+        if (position) {
+          const scrollTop = viewport?.scrollTop ?? 0;
+          return box(position.top - scrollTop, position.height);
+        }
+        if (this.dataset.slot === 'message-scroller-viewport')
+          return box(0, 400);
+        if (this.dataset.slot === 'message-scroller-content')
+          return box(-(viewport?.scrollTop ?? 0), 2000);
+        return box(0, 0);
+      });
+    try {
+      const register = vi.fn();
+      const render = (queries: { prompt: string }[]) =>
+        act(() => {
+          root.render(
+            <ConversationMessages
+              handleQuestion={() => undefined}
+              handleQuestionSubmission={() => undefined}
+              queries={queries}
+              status="idle"
+              registerPromptJump={register}
+            />,
+          );
+        });
+      render([{ prompt: 'first' }, { prompt: 'second' }]);
+      viewport = container.querySelector<HTMLElement>(
+        '[data-slot="message-scroller-viewport"]',
+      )!;
+      await flush();
+
+      render([{ prompt: 'first' }, { prompt: 'second' }, { prompt: 'third' }]);
+      await flush();
+      expect(positions['q-2'].top - viewport.scrollTop).toBe(64);
+
+      const jump = register.mock.calls.at(-1)?.[0] as (index: number) => void;
+      act(() => jump(0));
+      await flush();
+      expect(viewport.scrollTop).toBe(1000);
+
+      // A narrower panel wraps the text, so the prompt sits lower than before.
+      positions = layout(200);
+      act(() => {
+        for (const observer of observers.filter((o) => o.el === viewport))
+          observer.cb([], observer as unknown as ResizeObserver);
+      });
+      await flush();
+      expect(viewport.scrollTop).toBe(1200);
+    } finally {
+      geometry.mockRestore();
+      vi.unstubAllGlobals();
+    }
+  });
+
   it('collapses the pin spacer once it has scrolled below the fold', () => {
     render([{ prompt: 'hi', response: 'hello' }]);
 
@@ -510,6 +957,56 @@ describe('ConversationMessages', () => {
       expect(autoScroll()).toBe(false);
     });
 
+    // A swipe over a frame reaches this page only as a scroll.
+    describe('a scroll with the focus in a frame', () => {
+      const scrollInFrame = (place: string, questionTop = 0) => {
+        const holder = document.createElement('div');
+        holder.innerHTML = `<div ${place}><iframe></iframe></div>`;
+        vi.spyOn(document, 'activeElement', 'get').mockReturnValue(
+          holder.querySelector('iframe'),
+        );
+        vi.spyOn(Element.prototype, 'getBoundingClientRect').mockImplementation(
+          function (this: Element) {
+            const top =
+              this.getAttribute('data-scroll-anchor') === 'true'
+                ? questionTop
+                : 0;
+            return { top, bottom: top, height: 0 } as DOMRect;
+          },
+        );
+        stream('a');
+        container.querySelector<HTMLElement>(
+          '[data-message-scroller-spacer]',
+        )!.style.height = '200px';
+        growByOneRow(200, new Event('scroll', { bubbles: true }), holder);
+      };
+      afterEach(() => {
+        vi.restoreAllMocks();
+      });
+
+      it('releases the pin when the frame is a visual', () => {
+        scrollInFrame('data-visual');
+        expect(autoScroll()).toBe(false);
+      });
+
+      it('is the app’s own when it ends where the question is pinned', () => {
+        scrollInFrame('data-visual', 64);
+        expect(autoScroll()).toBe(true);
+      });
+
+      it('changes nothing in a chat without visuals', () => {
+        scrollInFrame('data-app');
+        expect(autoScroll()).toBe(true);
+      });
+    });
+
+    it('stops following when a visual is pressed', () => {
+      const visual = document.createElement('div');
+      visual.setAttribute('data-visual', '');
+      const click = new MouseEvent('click', { bubbles: true });
+      expect(growByOneRow(0, click, visual).scrollTop).toBe(500);
+    });
+
     it('pins the next question again after a release', () => {
       const viewport = growByOneRow(
         3,
@@ -522,6 +1019,37 @@ describe('ConversationMessages', () => {
       });
       stream('a longer answer', 'third');
       expect(viewport.scrollTop).toBe(500);
+    });
+  });
+
+  // Firefox stops anchoring for good after a few corrections in a row, as when
+  // the visuals of a chat that opens get their heights.
+  describe('scroll anchoring as a chat opens', () => {
+    const open = (toolCalls?: Query['tool_calls']) => {
+      render([{ prompt: 'hi', response: 'hello', tool_calls: toolCalls }]);
+      return container.querySelector<HTMLElement>(
+        '[data-slot="message-scroller-viewport"]',
+      )!;
+    };
+    const visual: Query['tool_calls'] = [
+      {
+        tool_name: 'show_visual',
+        action_name: 'show_visual',
+        call_id: 'v',
+        arguments: {},
+        visual: { id: 'v1', title: 'Fees' },
+      },
+    ];
+
+    it('waits for the first gesture in a chat with visuals', () => {
+      const viewport = open(visual);
+      expect(viewport.style.overflowAnchor).toBe('none');
+      viewport.dispatchEvent(new WheelEvent('wheel', { bubbles: true }));
+      expect(viewport.style.overflowAnchor).toBe('');
+    });
+
+    it('is left alone in any other chat', () => {
+      expect(open().style.overflowAnchor ?? '').toBe('');
     });
   });
 
@@ -840,6 +1368,81 @@ describe('ConversationMessages', () => {
       ).not.toBeNull();
     });
 
+    const drawn = {
+      call_id: 'v',
+      tool_name: 'show_visual',
+      action_name: 'show_visual',
+      arguments: {},
+      status: 'completed',
+      visual: { id: 'v1', title: 'Fees' },
+    } as const;
+    const waitingStep: Partial<Query> = {
+      tool_calls: [
+        { ...drawn, visual: undefined, status: 'awaiting_approval' },
+      ],
+    };
+    const bubbles = () =>
+      [...container.querySelectorAll<HTMLElement>('[data-type]')]
+        .map((bubble) => bubble.dataset.type)
+        .slice(1);
+
+    it.each([
+      ['connection_lost', cut({ errorCode: 'connection_lost' })],
+      ['time_limit', cut({ errorCode: 'time_limit' })],
+      ['a failed workflow', cut({ workflow_run_id: 'run-1' })],
+      ['model_limit', cut({ errorCode: 'model_limit' })],
+      ['an error without a code', cut()],
+      [
+        'model_limit, with only a chart',
+        cut({ response: '', errorCode: 'model_limit', tool_calls: [drawn] }),
+      ],
+    ])('shows the part and what stopped it as one answer: %s', (_, query) => {
+      render([query]);
+      expect(bubbles()).toEqual(['ANSWER']);
+      expect(
+        container.querySelectorAll('[aria-label="conversation.retry"]'),
+      ).toHaveLength(1);
+    });
+
+    // A visual starts again when its place in the page is new.
+    it.each([
+      ['its text', { response: 'Half an ans' }],
+      ['its visual', { response: '', tool_calls: [drawn] }],
+      ['a step that waits', { ...waitingStep, response: '' }],
+    ])('leaves %s where it is when the error comes', (_, part) => {
+      const { error, ...answer } = cut(part);
+      render([answer]);
+      const bubble = container.querySelector('[data-type="ANSWER"]');
+      expect(bubble).not.toBeNull();
+      render([{ ...answer, error }]);
+      expect(container.querySelector('[data-type="ANSWER"]')).toBe(bubble);
+    });
+
+    it('is a failed answer while only its steps are there', () => {
+      render([
+        cut({
+          response: '',
+          errorCode: 'time_limit',
+          tool_calls: [{ ...drawn, tool_name: 'search', visual: undefined }],
+        }),
+      ]);
+      expect(bubbles()).toEqual(['ANSWER', 'ERROR']);
+    });
+
+    it.each([
+      ['stopped', 'conversation.errors.stoppedPart'],
+      ['client_disconnect', 'conversation.errors.clientDisconnectPart'],
+    ])('does not say that nothing was written: %s', (errorCode, text) => {
+      render([cut({ response: '', errorCode, tool_calls: [drawn] })]);
+      expect(bubbles()).toEqual(['ANSWER']);
+      expect(container.textContent).toContain(text);
+    });
+
+    it('takes an answer of blank lines for none', () => {
+      render([cut({ response: '\n\n' })]);
+      expect(bubbles()).toEqual(['ERROR']);
+    });
+
     it('shows no empty bubble when nothing had arrived', () => {
       render([cut({ response: '', errorCode: 'connection_lost' })]);
       expect(container.textContent).toBe('qBroken.');
@@ -939,6 +1542,35 @@ describe('ConversationMessages', () => {
       expect(container.textContent).toContain('saved-call');
       expect(container.textContent).not.toContain('Response was terminated');
       expect(container.textContent).toContain('conversation.errors.timeLimit');
+    },
+  );
+
+  it.each(['Here is the chart.', undefined])(
+    'keeps the visual the reader saw above an error that came after it: %s',
+    (response) => {
+      render([
+        {
+          prompt: 'q',
+          response,
+          error: 'x',
+          errorCode: 'server_error',
+          tool_calls: [
+            {
+              call_id: 'drawn',
+              tool_name: 'show_visual',
+              action_name: 'show_visual',
+              arguments: { title: 'Fees' },
+              status: 'completed',
+              visual: { id: 'v1', title: 'Fees' },
+            },
+          ],
+        },
+      ]);
+      expect(container.textContent).toContain('drawn');
+      expect(container.textContent).toContain(response ?? 'drawn');
+      expect(container.textContent).toContain(
+        'conversation.errors.serverError',
+      );
     },
   );
 

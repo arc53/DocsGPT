@@ -9,6 +9,7 @@ import uuid
 from typing import Any, Dict, List, Optional
 
 from docsgpt.core.settings import settings
+from docsgpt.visuals import mode as visuals_mode
 
 logger = logging.getLogger(__name__)
 
@@ -24,7 +25,7 @@ _FK_BOUND_TOOLS = frozenset({"notes", "todo_list"})
 # ``scheduler`` only makes sense from an interactive chat — letting an LLM
 # call ``schedule_task`` from a scheduled run chains new schedules each fire,
 # bounded only by ``SCHEDULE_MAX_PER_USER`` (cost foot-gun, confusing UX).
-_HEADLESS_EXCLUDED_TOOLS = frozenset({"scheduler", "check_job", "ask_user"})
+_HEADLESS_EXCLUDED_TOOLS = frozenset({"scheduler", "check_job", "ask_user", "show_visual"})
 
 # Default tools that exist only while their feature is on.
 _FEATURE_GATED_TOOLS = {"monitor": "MONITORS_ENABLED"}
@@ -48,7 +49,9 @@ def is_server_attached_tool_id(tool_id: Any) -> bool:
 
 
 def _feature_enabled(tool_name: str) -> bool:
-    """False for a default tool whose feature setting is off (``monitor`` without monitors)."""
+    """False for a default tool whose feature is off (``monitor`` without monitors, ``show_visual`` without visuals)."""
+    if tool_name == "show_visual":
+        return visuals_mode.current() != visuals_mode.OFF
     flag = _FEATURE_GATED_TOOLS.get(tool_name)
     return flag is None or bool(getattr(settings, flag, True))
 
@@ -69,6 +72,7 @@ BUILTIN_AGENT_TOOLS: tuple = (
     "code_executor",
     "artifact_generator",
     "monitor",
+    "show_visual",
 )
 
 # Builtins shown only in the workflow-node tool picker, never the classic
@@ -120,9 +124,15 @@ def default_tool_id(tool_name: str) -> str:
     return str(uuid.uuid5(_DEFAULT_TOOL_NAMESPACE, tool_name))
 
 
+def _default_tool_names() -> tuple:
+    """``DEFAULT_CHAT_TOOLS`` and ``show_visual``, which only an empty list leaves out (``INLINE_VISUALS`` decides)."""
+    names = tuple(settings.DEFAULT_CHAT_TOOLS)
+    return names + ("show_visual",) if names and "show_visual" not in names else names
+
+
 def default_tool_ids() -> Dict[str, str]:
     """Map each configured default-tool name to its synthetic id (memoized)."""
-    key = tuple(settings.DEFAULT_CHAT_TOOLS)
+    key = _default_tool_names()
     cached = _ids_cache.get(key)
     if cached is None:
         cached = {name: default_tool_id(name) for name in key}
@@ -134,7 +144,7 @@ def is_default_tool_id(tool_id: Any) -> bool:
     """Return True if ``tool_id`` is a synthetic default-tool id."""
     if not tool_id:
         return False
-    key = tuple(settings.DEFAULT_CHAT_TOOLS)
+    key = _default_tool_names()
     cached = _id_set_cache.get(key)
     if cached is None:
         cached = frozenset(default_tool_ids().values())
@@ -196,7 +206,7 @@ def loaded_default_tools() -> List[str]:
     """Return configured default-tool names that resolve to a loaded tool."""
     # Silent + memoized — runs per request; the one-time skip notice
     # for unimplemented names lives in ``validate_default_chat_tools``.
-    key = tuple(settings.DEFAULT_CHAT_TOOLS)
+    key = _default_tool_names()
     cached = _loaded_cache.get(key)
     if cached is None:
         cached = [name for name in key if name not in SERVER_ATTACHED_TOOLS and _load_tool(name) is not None]
@@ -225,7 +235,7 @@ def validate_default_chat_tools() -> List[str]:
             "Each activates automatically once its tool exists.",
             ", ".join(skipped),
         )
-    usable = loaded_default_tools()
+    usable = [name for name in loaded_default_tools() if name in settings.DEFAULT_CHAT_TOOLS]
     for name in usable:
         if name in _FK_BOUND_TOOLS:
             raise ValueError(
@@ -334,8 +344,9 @@ def synthesized_default_tools(
     user_doc: Optional[Dict[str, Any]] = None,
     *,
     headless: bool = False,
+    visuals: bool = False,
 ) -> List[Dict[str, Any]]:
-    """Return synthesized default-tool rows for an agentless chat."""
+    """Return synthesized default-tool rows for an agentless chat; ``show_visual`` only with ``visuals``."""
     # Agent-bound chats must NOT call this — they resolve exactly
     # ``agents.tools``. Disabled defaults are dropped. ``headless=True``
     # additionally drops chat-only tools (e.g. ``scheduler``) so a scheduled
@@ -343,7 +354,7 @@ def synthesized_default_tools(
     disabled = set(disabled_default_tools(user_doc))
     rows: List[Dict[str, Any]] = []
     for name in loaded_default_tools():
-        if name in disabled or not _feature_enabled(name):
+        if name in disabled or (name == "show_visual" and not visuals) or not _feature_enabled(name):
             continue
         if headless and name in _HEADLESS_EXCLUDED_TOOLS:
             continue
