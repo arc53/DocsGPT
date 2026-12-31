@@ -180,8 +180,8 @@ class TestBuiltinCacheRates:
             ("gemini-3.1-pro-preview", ModelRates(prompt=4.0, generated=18.0, cached_input=0.4)),
             ("gemini-3.5-flash", ModelRates(prompt=1.5, generated=9.0, cached_input=0.15)),
             ("gemini-3.1-flash-lite", ModelRates(prompt=0.25, generated=1.5, cached_input=0.025)),
-            ("deepseek-v4-flash", ModelRates(prompt=0.15, generated=0.6, cached_input=0.003)),
-            ("deepseek-v4-pro", ModelRates(prompt=0.66, generated=1.98, cached_input=0.022)),
+            ("deepseek-v4-flash", ModelRates(prompt=0.3, generated=1.2, cached_input=0.006)),
+            ("deepseek-v4-pro", ModelRates(prompt=1.32, generated=3.96, cached_input=0.044)),
         ],
     )
     def test_catalog_prices_cache_reads(self, model, expected):

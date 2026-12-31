@@ -12,15 +12,16 @@ models:
   - id: deepseek-v4-flash
     display_name: DeepSeek V4 Flash
     description: Cost-efficient 1M-context model with hybrid thinking / non-thinking modes, tool calling and FIM completion
-    # Off-peak rates. Peak hours (01:00-04:00 and 06:00-10:00 UTC, Monday to Friday) bill at double.
-    input_cost_per_million: 0.15
-    output_cost_per_million: 0.6
-    cached_input_cost_per_million: 0.003
+    # Peak rates, so cost limits never undercount; off-peak hours bill at half.
+    # Source: https://api-docs.deepseek.com/quick_start/pricing
+    input_cost_per_million: 0.3
+    output_cost_per_million: 1.2
+    cached_input_cost_per_million: 0.006
 
   - id: deepseek-v4-pro
     display_name: DeepSeek V4 Pro
     description: Frontier 1M-context model with hybrid thinking / non-thinking modes for advanced reasoning and agentic coding
-    # Off-peak rates, as above.
-    input_cost_per_million: 0.66
-    output_cost_per_million: 1.98
-    cached_input_cost_per_million: 0.022
+    # Peak rates, as above.
+    input_cost_per_million: 1.32
+    output_cost_per_million: 3.96
+    cached_input_cost_per_million: 0.044
