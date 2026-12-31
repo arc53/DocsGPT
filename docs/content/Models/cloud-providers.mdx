@@ -78,7 +78,7 @@ Each provider's models are registered when its key is set. `API_KEY` counts as t
 | `ANUBIS_ROUTER_API_KEY` | Anubis Router (`anubisrouter/anthropic/claude-sonnet-5.5`, `anubisrouter/google/gemini-3.8-flash`, ...) |
 | `ZAI_API_KEY`         | Z.ai GLM (`glm-5.3`)                               |
 
-With `LLM_NAME` unset, `LLM_PROVIDER` decides the default. With `LLM_PROVIDER=openai`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` both set, both providers appear in the picker and `gpt-5.5` is the default. To make a DeepSeek, Qwen or GLM model the default, set `LLM_NAME` to its id (for example `LLM_NAME=deepseek-v4-flash`).
+With `LLM_NAME` unset, `LLM_PROVIDER` decides the default. The exception is `LLM_PROVIDER=openai_compatible` with keys for more than one compatible endpoint: there is no default then (see [Limits](#limits)). With `LLM_PROVIDER=openai`, `OPENAI_API_KEY` and `ANTHROPIC_API_KEY` both set, both providers appear in the picker and `gpt-5.5` is the default. To make a DeepSeek, Qwen, GLM or Anubis Router model the default, set `LLM_NAME` to its id (for example `LLM_NAME=deepseek-v4-flash`).
 
 Anubis Router ids carry an `anubisrouter/` prefix so they never replace the same model from another provider. To offer another model from [its list](https://anubisrouter.com/models), write a model YAML and load it with [`MODELS_CONFIG_DIR`](/Deploying/DocsGPT-Settings#adding-custom-models-models_config_dir). A file takes nothing from the built-in `anubisrouter.yaml`, so it needs the provider, key and endpoint lines and its own `defaults` as well as the entry under `models:`:
 
