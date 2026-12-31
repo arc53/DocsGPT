@@ -75,9 +75,24 @@ def is_ref(value: Any) -> bool:
     return isinstance(value, str) and _REF_RE.match(value) is not None
 
 
-def enabled() -> bool:
-    """Whether large results are stored by reference rather than cut."""
-    return bool(getattr(settings, "TOOL_RESULT_REFS_ENABLED", True)) and int(settings.TOOL_RESULT_MAX_TOKENS or 0) > 0
+def reader_enabled() -> bool:
+    """Whether stored results can be read independently of the write budget."""
+    return bool(getattr(settings, "TOOL_RESULT_REFS_ENABLED", True))
+
+
+def enabled(max_tokens: Optional[int] = None) -> bool:
+    """Whether large results are stored by reference rather than cut.
+
+    Args:
+        max_tokens: An explicit per-call budget. A positive one keeps offloading
+            available even when the global cap is off; otherwise the global cap
+            decides, as before.
+    """
+    if not reader_enabled():
+        return False
+    if isinstance(max_tokens, int) and not isinstance(max_tokens, bool) and max_tokens > 0:
+        return True
+    return int(settings.TOOL_RESULT_MAX_TOKENS or 0) > 0
 
 
 def result_scope(executor: Any) -> Optional[Tuple[str, str]]:
@@ -407,10 +422,24 @@ def offload_result(
     tool: str,
     tokens: int,
     text: str,
+    max_tokens: Optional[int] = None,
     structured: Optional[Callable[[], Any]] = None,
 ) -> Optional[Offloaded]:
-    """Store an over-limit result and return the ref text the model gets instead, or None to cut it."""
-    if not enabled() or result_scope(executor) is None:
+    """Store an over-limit result and return the ref text the model gets instead, or None to cut it.
+
+    Args:
+        value: The result the tool returned.
+        executor: The turn's executor, which scopes storage and supplies secrets.
+        tool: The action (or tool) name the result came from.
+        tokens: The result's token count.
+        text: Its text form, used to size the preview.
+        max_tokens: The limit this result exceeded; the global one when omitted.
+        structured: The result's structured content, when the tool supplied it.
+
+    Returns:
+        The ref text, or None when refs are off or the result could not be stored.
+    """
+    if not enabled(max_tokens) or result_scope(executor) is None:
         return None
     value = stored_value(value, structured)
     exposed = getattr(executor, "exposed_secrets", None)
@@ -428,19 +457,19 @@ def offload_result(
     stored = store_result(value, executor=executor, tool=tool)
     if stored is None:
         return None
-    max_tokens = int(settings.TOOL_RESULT_MAX_TOKENS)
+    limit = int(max_tokens if max_tokens is not None else settings.TOOL_RESULT_MAX_TOKENS)
     chars_per_token = len(text) / tokens if tokens > 0 else 4
-    preview_tokens = min(int(settings.TOOL_RESULT_PREVIEW_TOKENS), max(max_tokens // 2, 1))
+    preview_tokens = min(int(settings.TOOL_RESULT_PREVIEW_TOKENS), max(limit // 2, 1))
     head = (
         f"The result of {tool or 'this tool'} is too large for the context ({tokens:,} tokens; the limit is "
-        f"{max_tokens:,}), so it was stored whole as ref {stored.ref}."
+        f"{limit:,}), so it was stored whole as ref {stored.ref}."
     )
-    message = _fitted_ref_text(stored, head, int(preview_tokens * chars_per_token), max_tokens)
+    message = _fitted_ref_text(stored, head, int(preview_tokens * chars_per_token), limit)
     return Offloaded(ref=stored.ref, text=message)
 
 
 def _fitted_ref_text(stored: StoredResult, head: str, preview_chars: int, max_tokens: int) -> str:
-    """``ref_text`` shrunk toward ``max_tokens``, keeping at least the ref and how to query it."""
+    """Fit the message to the token limit, retaining a whole ref whenever possible."""
     text = ref_text(stored, head, preview_chars)
     if max_tokens <= 0:
         return text
@@ -451,7 +480,23 @@ def _fitted_ref_text(stored: StoredResult, head: str, preview_chars: int, max_to
         if not _over(text, max_tokens):
             break
         text = ref_text(stored, head, 0, shape_chars=shape_chars)
-    return text
+    if _count(text) <= max_tokens:
+        return text
+    # A very small cap may not fit the usual instructions, even with no
+    # preview or shape. Prefer an actionable complete reference; never cut
+    # the reference itself into an invalid handle. The full stored result
+    # and its reference remain available to subsequent turns.
+    for fallback in (
+        f'query_tool_result(ref="{stored.ref}")',
+        stored.ref,
+        "Result stored.",
+        "Stored",
+        "...",
+        "",
+    ):
+        if _count(fallback) <= max_tokens:
+            return fallback
+    return ""
 
 
 def ref_text(stored: StoredResult, head: str, preview_chars: int, shape_chars: int = SHAPE_MAX_CHARS) -> str:

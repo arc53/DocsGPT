@@ -286,6 +286,11 @@ export type AgentConfig = {
    * absent keeps the instance's INTERNAL_SEARCH_MAX_CALLS.
    */
   max_search_calls?: number | null;
+  /**
+   * The model that runs the knowledge searches before the agent's own model
+   * answers; null or absent leaves the searching to the agent's model.
+   */
+  search_model?: string | null;
 };
 
 export type GuardrailCheckInfo = {

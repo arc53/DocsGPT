@@ -9,6 +9,7 @@ class VectorCreator:
     # ``VECTOR_STORE`` name -> "module:Class". A store is imported on first
     # use, so an install without a store's optional extra still imports this.
     vectorstores = {
+        "oceanbase": "docsgpt.vectorstore.oceanbase:OceanBaseStore",
         "faiss": "docsgpt.vectorstore.faiss:FaissStore",
         "elasticsearch": "docsgpt.vectorstore.elasticsearch:ElasticsearchStore",
         "mongodb": "docsgpt.vectorstore.mongodb:MongoDBVectorStore",
@@ -21,6 +22,7 @@ class VectorCreator:
     extras = {
         "elasticsearch": "elasticsearch",
         "mongodb": "mongodb",
+        "oceanbase": "oceanbase",
         "milvus": "milvus",
     }
 
