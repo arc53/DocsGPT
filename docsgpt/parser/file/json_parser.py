@@ -33,7 +33,7 @@ def _row_text(item: Any) -> str:
     """
     if isinstance(item, (dict, list)):
         return _escape_lone_surrogates(json.dumps(item, ensure_ascii=False, default=str))
-    return str(item)
+    return _escape_lone_surrogates(str(item))
 
 
 class JSONParser(BaseParser):
