@@ -147,6 +147,7 @@ import GuardrailsSection, {
 } from './components/GuardrailsSection';
 import AnalyticsSection from './components/AnalyticsSection';
 import ContextLimitRows from './components/ContextLimitRows';
+import SearchModelRow from './components/SearchModelRow';
 import TurnLimitRows from './components/TurnLimitRows';
 import UnattendedApprovalsRow from './components/UnattendedApprovalsRow';
 import {
@@ -346,6 +347,7 @@ function agentSavePayload(agent: Agent, jsonSchemaText: string) {
       max_tool_rounds: agent.config?.max_tool_rounds ?? null,
       turn_deadline_seconds: agent.config?.turn_deadline_seconds ?? null,
       max_search_calls: agent.config?.max_search_calls ?? null,
+      search_model: agent.config?.search_model ?? null,
     },
   };
 }
@@ -520,12 +522,24 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       ? t('conversation.models.hostedDocsGPT')
       : t('agents.form.modelsPopup.unavailableLabel');
   };
-  const missingModelIds = modelsLoaded
-    ? [...selectedModelIds].filter(
-        (id) =>
-          !ownerModelUnlisted(id) && !availableModels.some((m) => m.id === id),
-      )
-    : [];
+  const modelMissing = (id: string) =>
+    modelsLoaded &&
+    !ownerModelUnlisted(id) &&
+    !availableModels.some((m) => m.id === id);
+  const missingModelIds = [...selectedModelIds].filter(modelMissing);
+  // The models a picker offers, the hidden ones only where `saved`. Custom
+  // models are the workspace's (a person's own or the team's): none for an
+  // agent whose owner's list this isn't.
+  const pickableModels = (saved: (string | null | undefined)[]) => {
+    const groups = groupModels(offeredModels(availableModels, saved));
+    return canListOwnerModels ? groups : { ...groups, team: [], user: [] };
+  };
+  const searchModelId = agent.config?.search_model;
+  const searchModelMissingLabel =
+    searchModelId &&
+    (ownerModelUnlisted(searchModelId) || modelMissing(searchModelId))
+      ? modelLabel(searchModelId)
+      : null;
   const defaultPlaceholder =
     agent.default_model_id &&
     (ownerModelUnlisted(agent.default_model_id) ||
@@ -644,6 +658,11 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
       interpolation: { escapeValue: false },
     });
   })();
+  const setSearchModel = (id: string | null) =>
+    setAgent((prev) => ({
+      ...prev,
+      config: { ...(prev.config ?? {}), search_model: id },
+    }));
   const modelsToRemove = refusedModelIds.length
     ? refusedModelIds
     : missingModelIds;
@@ -653,6 +672,13 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
         [...selectedModelIds].filter((id) => !modelsToRemove.includes(id)),
       ),
     );
+    // A refused save may name the search model too.
+    if (
+      searchModelId &&
+      modelsToRemove.includes(searchModelId) &&
+      can(agent, 'edit_policy')
+    )
+      setSearchModel(null);
     setRefusedModelIds([]);
   };
 
@@ -3020,39 +3046,30 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                       items={(() => {
                         // A saved hidden model stays listed, so it can be
                         // unticked and ticked again.
-                        const groups = groupModels(
-                          offeredModels(availableModels, [
-                            ...selectedModelIds,
-                            ...(baseline?.models ?? []),
-                            baseline?.default_model_id,
-                          ]),
-                        );
+                        const groups = pickableModels([
+                          ...selectedModelIds,
+                          ...(baseline?.models ?? []),
+                          baseline?.default_model_id,
+                        ]);
                         const items = (models: Model[], group: string) =>
                           models.map((model): MultiSelectPopoverItem => ({
                             id: model.id,
                             label: model.display_name,
                             group,
                           }));
-                        // Custom models are the workspace's (a person's own
-                        // or the team's): none for an agent that lives in
-                        // another workspace than the list.
                         return [
                           ...items(
                             groups.builtin,
                             t('settings.customModels.modelsGroup.builtin'),
                           ),
-                          ...(canListOwnerModels
-                            ? items(
-                                groups.team,
-                                t('settings.customModels.team.pickerGroup'),
-                              )
-                            : []),
-                          ...(canListOwnerModels
-                            ? items(
-                                groups.user,
-                                t('settings.customModels.modelsGroup.user'),
-                              )
-                            : []),
+                          ...items(
+                            groups.team,
+                            t('settings.customModels.team.pickerGroup'),
+                          ),
+                          ...items(
+                            groups.user,
+                            t('settings.customModels.modelsGroup.user'),
+                          ),
                         ];
                       })()}
                       selectedIds={Array.from(selectedModelIds)}
@@ -3251,6 +3268,20 @@ export default function NewAgent({ mode }: { mode: 'new' | 'edit' | 'draft' }) {
                                 },
                               }))
                             }
+                          />
+                        )}
+                        {/* The model that searches, for a turn that runs in
+                            tool rounds, as the limits above. */}
+                        {turnLimitsShown && (
+                          <SearchModelRow
+                            value={searchModelId}
+                            groups={pickableModels([
+                              searchModelId,
+                              baseline?.config.search_model,
+                            ])}
+                            missingLabel={searchModelMissingLabel}
+                            disabled={!canEditPolicy}
+                            onChange={setSearchModel}
                           />
                         )}
                         <DraftedSettingRow
