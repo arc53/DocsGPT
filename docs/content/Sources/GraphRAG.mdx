@@ -189,7 +189,7 @@ In the entity panel, a relationship's arrow opens its links to that entity: each
 
 ## Limits
 
-- GraphRAG runs only with `GRAPHRAG_ENABLED=true` (off by default) and `VECTOR_STORE=pgvector`. On FAISS, Qdrant, Milvus, Elasticsearch and MongoDB, **Enable GraphRAG** is refused with `400`.
+- GraphRAG runs only with `GRAPHRAG_ENABLED=true` (off by default) and `VECTOR_STORE=pgvector`. On FAISS, Qdrant, Milvus, Elasticsearch, MongoDB and OceanBase, **Enable GraphRAG** is refused with `400`.
 - GraphRAG extracts at most 2,000 chunks per source (`GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION`, or the source's `graph.max_chunks`). Chunks past the cap stay out of the graph, and `GRAPHRAG_MAX_CHUNKS_FOR_EXTRACTION=0` extracts nothing from a source that sets no `graph.max_chunks`.
 - GraphRAG extraction makes about one LLM call per chunk. When no extraction model can be used, the build fails; see [Configuration](#configuration).
 - With `FALLBACK_LLM_PROVIDER` and `FALLBACK_LLM_NAME` set, a chunk whose extraction call fails is sent to that fallback model, so its text can reach a second provider. A chunk that still fails stays out of the graph.

@@ -3,6 +3,7 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Provider } from 'react-redux';
 
+import { onAccountDeactivated } from '../api/accountRefusal';
 import { storeOidcSession } from '../hooks/oidcRenewal';
 import { prefSlice } from '../preferences/preferenceSlice';
 import { connectEventStream } from './eventStreamClient';
@@ -32,8 +33,13 @@ function mount(token = 'original') {
       </Provider>,
     );
   });
-  const { onAuthFailure } = vi.mocked(connectEventStream).mock.calls[0][0];
-  return { store, fail: () => act(() => onAuthFailure?.()) };
+  const { onAuthFailure, onForbidden } =
+    vi.mocked(connectEventStream).mock.calls[0][0];
+  return {
+    store,
+    fail: () => act(() => onAuthFailure?.()),
+    forbid: (error: unknown) => act(() => onForbidden?.(error)),
+  };
 }
 
 afterEach(() => {
@@ -85,5 +91,24 @@ describe('event stream authentication failure', () => {
     fail();
     expect(localStorage.getItem('authToken')).toBe('another-account');
     expect(reload).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('event stream account refusal', () => {
+  it('reports a deactivated account, but not for a replaced token', () => {
+    const deactivated = vi.fn();
+    const off = onAccountDeactivated(deactivated);
+    const { store, forbid } = mount();
+    forbid('insufficient_scope');
+    expect(deactivated).not.toHaveBeenCalled();
+    forbid('account_deactivated');
+    expect(deactivated).toHaveBeenCalledTimes(1);
+
+    act(() => {
+      store.dispatch(prefSlice.actions.setToken('renewed'));
+    });
+    forbid('account_deactivated');
+    expect(deactivated).toHaveBeenCalledTimes(1);
+    off();
   });
 });

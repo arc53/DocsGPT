@@ -577,6 +577,27 @@ class UsersRepository:
         ).fetchall()
         return {row[0] for row in rows}
 
+    def account_state(self, user_id: str) -> tuple[bool, list[str]]:
+        """Return whether an account is active and the elevated roles granted to it, in one query.
+
+        Read on every signed-in request. An id with no row counts as active, as in
+        :meth:`deactivated_among`.
+
+        Args:
+            user_id: Auth-provider ``sub``.
+
+        Returns:
+            ``(active, roles)``; ``roles`` as in ``UserRolesRepository.role_names_for``.
+        """
+        row = self._conn.execute(
+            text(
+                "SELECT NOT EXISTS (SELECT 1 FROM users WHERE user_id = :user_id AND active = false), "
+                "ARRAY(SELECT DISTINCT role FROM user_roles WHERE user_id = :user_id)"
+            ),
+            {"user_id": user_id},
+        ).one()
+        return bool(row[0]), list(row[1])
+
     def list_paginated(
         self, user_name: Optional[str], offset: int, limit: int
     ) -> tuple[int, list[dict]]:

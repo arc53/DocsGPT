@@ -2740,8 +2740,8 @@ class TestSessionAccess:
 
     @pytest.fixture(autouse=True)
     def _wire(self, pg_conn, fake_redis, monkeypatch):
+        from docsgpt.api import account_state
         from docsgpt.api.oidc import routes
-        from docsgpt.api.user import authz
         from docsgpt.auth import handle_auth
         from docsgpt.storage.db.repositories.auth_events import AuthEventsRepository
         from docsgpt.storage.db.repositories.user_roles import UserRolesRepository
@@ -2753,7 +2753,7 @@ class TestSessionAccess:
 
         monkeypatch.setattr(routes, "db_session", session)
         monkeypatch.setattr(routes, "db_readonly", session)
-        monkeypatch.setattr(authz, "db_readonly", session)
+        monkeypatch.setattr(account_state, "db_readonly", session)
         monkeypatch.setattr("docsgpt.app.handle_auth", handle_auth)
         monkeypatch.setattr(settings, "OIDC_ALLOWED_GROUPS", "users")
         monkeypatch.setattr(settings, "OIDC_ADMIN_GROUPS", "admins")

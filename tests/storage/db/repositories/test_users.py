@@ -7,6 +7,7 @@ in the parent conftest) so no data leaks between tests.
 from __future__ import annotations
 
 
+from docsgpt.storage.db.repositories.user_roles import UserRolesRepository
 from docsgpt.storage.db.repositories.users import UsersRepository
 
 
@@ -393,3 +394,27 @@ class TestListPaginated:
         assert {r["user_id"] for r in first}.isdisjoint(
             {r["user_id"] for r in second}
         )
+
+
+class TestAccountState:
+    def test_an_unknown_id_is_active_without_roles(self, pg_conn):
+        assert _repo(pg_conn).account_state("nobody") == (True, [])
+
+    def test_follows_the_active_flag_both_ways(self, pg_conn):
+        repo = _repo(pg_conn)
+        pk = repo.upsert("alice")["id"]
+        assert repo.account_state("alice") == (True, [])
+        repo.set_active(pk, False)
+        assert repo.account_state("alice") == (False, [])
+        assert repo.account_state("bob") == (True, [])
+        repo.set_active(pk, True)
+        assert repo.account_state("alice") == (True, [])
+
+    def test_names_each_granted_role_once(self, pg_conn):
+        repo = _repo(pg_conn)
+        repo.upsert("alice")
+        roles = UserRolesRepository(pg_conn)
+        roles.grant("alice", source="manual")
+        roles.grant("alice", source="oidc_group")
+        roles.grant("bob", source="manual")
+        assert repo.account_state("alice") == (True, ["admin"])
