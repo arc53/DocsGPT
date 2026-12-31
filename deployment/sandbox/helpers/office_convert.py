@@ -13,6 +13,11 @@ in a sandbox session easily hits. The helper exits non-zero with a message
 when no output file appears, prints the output path on success, and stops
 soffice (and the soffice.bin it forks) after --timeout seconds.
 
+LibreOffice draws the negative bars of many PowerPoint and Excel charts upward
+and without their minus sign. To pdf, png and html, a file with such a chart is
+converted from a corrected temporary copy (see _keep_negative_bars_down). The
+input is never changed.
+
 Exit codes: 0 converted, 1 conversion failed, 2 bad arguments or input,
 124 timed out, 127 LibreOffice not installed.
 """
@@ -21,12 +26,15 @@ from __future__ import annotations
 
 import argparse
 import contextlib
+import copy
+import io
 import os
 import shutil
 import signal
 import subprocess
 import sys
 import tempfile
+import zipfile
 from pathlib import Path
 from typing import List, Optional
 
@@ -51,6 +59,10 @@ FORMATS = {
 DEFAULT_TIMEOUT = 45.0
 
 _STDERR_TAIL = 1500
+
+# Formats where LibreOffice draws the charts. The others keep the values, and
+# links relative to the document would break when converted from a copy.
+_DRAWN_FORMATS = ("pdf", "png", "html")
 
 
 def _positive_float(value: str) -> float:
@@ -145,6 +157,84 @@ def build_command(soffice: str, source: Path, fmt: str, outdir: Path, profile: P
     ]
 
 
+def _keep_negative_bars_down(xml: bytes) -> Optional[bytes]:
+    """Turn "invert if negative" off in the bar charts of one chart part.
+
+    The setting only recolours negative bars, but in PowerPoint and Excel files
+    LibreOffice (25.2 and 26.8) drops their minus sign when it is on, and takes
+    a missing one as on. python-pptx and openpyxl leave it out. A point with
+    formatting of its own has its own setting, so it is set along with its series.
+
+    Args:
+        xml: The chart part.
+
+    Returns:
+        The corrected part, or None when it needs no change.
+    """
+    # Imported here so that a broken lxml costs the correction, not the conversion.
+    from lxml import etree
+
+    root = etree.fromstring(xml, etree.XMLParser(resolve_entities=False))
+    changed = False
+    for chart in root.iter("{*}barChart", "{*}bar3DChart"):
+        for series in chart.iterchildren("{*}ser"):
+            for node in (series, *series.iterchildren("{*}dPt")):
+                setting = node.find("{*}invertIfNegative")
+                if setting is None:
+                    # Last, not where the schema wants it: only LibreOffice reads this, and it takes any order.
+                    setting = etree.SubElement(node, etree.QName(etree.QName(node).namespace, "invertIfNegative"))
+                if setting.get("val") not in ("0", "false"):
+                    setting.set("val", "0")
+                    changed = True
+    if not changed:
+        return None
+    return etree.tostring(root.getroottree(), xml_declaration=True, encoding="UTF-8", standalone=True)
+
+
+def correct_charts(source: Path, workdir: Path) -> Path:
+    """Return the file LibreOffice should read: ``source``, or a copy with corrected bar charts.
+
+    The correction is best effort: when it fails, ``source`` is converted as it is.
+    From a copy, pictures linked by a path relative to the document are not found.
+
+    Args:
+        source: The document.
+        workdir: Existing directory for the copy, which keeps the name of ``source``.
+
+    Returns:
+        ``source`` when no chart needs a change, else the copy.
+    """
+    corrected = workdir / source.name
+    try:
+        # Not zipfile.is_zipfile: it also accepts a PDF or .doc that ends with an embedded workbook.
+        with source.open("rb") as document:
+            if document.read(4) != b"PK\x03\x04":
+                return source
+        with zipfile.ZipFile(source) as package:
+            charts = {}
+            for part in package.infolist():
+                name = part.filename.lower()
+                # LibreOffice draws the charts of a Word document right.
+                if "chart" in name and name.endswith(".xml") and not name.startswith("word/"):
+                    xml = _keep_negative_bars_down(package.read(part))
+                    if xml is not None:
+                        charts[part.filename] = xml
+            if not charts:
+                return source
+            with zipfile.ZipFile(corrected, "w") as out:
+                for part in package.infolist():
+                    info = copy.copy(part)
+                    info.extra = b""  # may hold the sizes and offset of the original entry (Zip64)
+                    with package.open(part) as original, out.open(info, "w") as target:
+                        xml = charts.get(part.filename)
+                        shutil.copyfileobj(original if xml is None else io.BytesIO(xml), target)
+        return corrected
+    except Exception as exc:  # noqa: BLE001 - LibreOffice can still convert the original
+        corrected.unlink(missing_ok=True)
+        print(f"office-convert: could not check the charts, negative bars may point up: {exc}", file=sys.stderr)
+        return source
+
+
 def _mtime(path: Path) -> Optional[int]:
     """Return ``path``'s modification time in ns, or None when it does not exist."""
     try:
@@ -189,15 +279,19 @@ def main(argv: Optional[List[str]] = None) -> int:
     outdir.mkdir(parents=True, exist_ok=True)
 
     before = _mtime(output)
-    profile = Path(tempfile.mkdtemp(prefix="lo-"))
+    workdir = Path(tempfile.mkdtemp(prefix="lo-"))
     try:
+        profile, copies = workdir / "profile", workdir / "source"
+        profile.mkdir()
+        copies.mkdir()
+        document = correct_charts(source, copies) if args.to in _DRAWN_FORMATS else source
         try:
-            result = run(build_command(soffice, source, args.to, outdir, profile), args.timeout)
+            result = run(build_command(soffice, document, args.to, outdir, profile), args.timeout)
         except subprocess.TimeoutExpired:
             print(f"office-convert: LibreOffice timed out after {args.timeout:g}s on {source.name}", file=sys.stderr)
             return 124
     finally:
-        shutil.rmtree(profile, ignore_errors=True)
+        shutil.rmtree(workdir, ignore_errors=True)
 
     if result.returncode != 0:
         print(f"office-convert: soffice exited with {result.returncode}", file=sys.stderr)
