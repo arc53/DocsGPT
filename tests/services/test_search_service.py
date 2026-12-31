@@ -6,6 +6,10 @@ stubbed via a patched ``db_readonly`` context manager, and
 vectorstore. No Flask app context, no real DB, no real embeddings.
 """
 
+import importlib.util
+import os
+import subprocess
+import sys
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
@@ -161,6 +165,21 @@ class TestSearchChunksBound:
 class TestSearchResults:
     @pytest.mark.parametrize("document_format", ["dict", "document", "langchain"])
     def test_distinct_passages_with_shared_prefix_are_retained(self, document_format):
+        if document_format == "langchain" and not os.environ.get("DOCSGPT_TEST_LANGCHAIN_CHILD"):
+            if importlib.util.find_spec("langchain_core") is None:
+                pytest.skip("langchain_core is not installed")
+            # Import LangChain only in a child process so its modules cannot leak into other tests.
+            node = f"{__file__}::TestSearchResults::test_distinct_passages_with_shared_prefix_are_retained[langchain]"
+            result = subprocess.run(
+                [sys.executable, "-m", "pytest", node, "-q", "--tb=short"],
+                env={**os.environ, "DOCSGPT_TEST_LANGCHAIN_CHILD": "1"},
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            assert result.returncode == 0, result.stdout + result.stderr
+            return
+
         from docsgpt.services import search_service
 
         prefix = "P" * 200
