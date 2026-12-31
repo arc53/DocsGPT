@@ -520,6 +520,19 @@ class TestPromptRenderer:
         assert "{summaries}" not in result
         assert "Question: What is this?" in result
 
+    @pytest.mark.parametrize("docs_together,shown", [("This is the document content", True), (None, False)])
+    def test_summaries_beside_a_variable_never_reach_the_model_as_typed(self, docs_together, shown):
+        from docsgpt.api.answer.services.prompt_renderer import PromptRenderer
+
+        prompt = "For {{ passthrough.user }}. Context: {summaries}\nQuestion: What is this?"
+
+        result = PromptRenderer().render_prompt(
+            prompt, passthrough_data={"user": "Alice"}, docs_together=docs_together
+        )
+
+        context = "This is the document content" if shown else ""
+        assert result == f"For Alice. Context: {context}\nQuestion: What is this?"
+
     def test_render_prompt_combined_namespace_variables(self):
         from docsgpt.api.answer.services.prompt_renderer import PromptRenderer
 

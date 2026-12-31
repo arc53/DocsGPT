@@ -19,11 +19,14 @@ import ErrorBoundary from '../components/ErrorBoundary';
 import MessageInput from '../components/MessageInput';
 import { SidePanel } from '../components/ui/side-panel';
 import { agentChatPath, agentEditPathFor } from '../agents/paths';
+import { HeroModelSelect } from '../Hero';
 import { useMediaQuery } from '../hooks';
 import {
   selectAgents,
   selectConversationId,
+  selectModelFallback,
   selectSelectedAgent,
+  selectSelectedModel,
   selectToken,
   setSelectedAgent,
 } from '../preferences/preferenceSlice';
@@ -36,6 +39,8 @@ import { AgentCardSkeleton } from './ChatLoadingSkeleton';
 import { useConfirmSkip } from './useConfirmSkip';
 import { useToolPauseExpiry } from './useToolPauseExpiry';
 import ConversationMessages from './ConversationMessages';
+import { MovedSlidersContext, useMovedSliders } from './movedSliders';
+import SliderValues from './SliderValues';
 import SourcesPanel from './SourcesPanel';
 import { FEEDBACK, Query } from './conversationModels';
 import { pendingQuestionCall, type QuestionAction } from './questionCall';
@@ -66,6 +71,7 @@ import {
   toSendableAttachments,
 } from '../upload/uploadSlice';
 import type { ArtifactCardItem, OpenArtifactRequest } from './artifactCards';
+import { promptIndexForArtifactVersion } from './artifactPrompts';
 import ArtifactsPanel from './ArtifactsPanel';
 import { cn } from '@/lib/utils';
 
@@ -109,6 +115,13 @@ export default function Conversation() {
   useToolPauseExpiry(queries, status, expireToolPause);
   const conversationId = useSelector(selectConversationId);
   const selectedAgent = useSelector(selectSelectedAgent);
+  const selectedModel = useSelector(selectSelectedModel);
+  // While the model list can't be loaded, a send can still name the saved
+  // choice or leave the instance default to the server, which checks either.
+  const modelFallback = useSelector(selectModelFallback);
+  const needsModel = !selectedAgent && !selectedModel && !modelFallback;
+  const modelRefused =
+    queries[lastShownIndex(queries)]?.errorCode === 'model_unavailable';
   const agents = useSelector(selectAgents);
   const draftKey = composerDraftKey({
     token,
@@ -126,12 +139,14 @@ export default function Conversation() {
     () => toSendableAttachments(attachments),
     [attachments],
   );
-  // A direct send (hero card) that must wait for pending attachments is
-  // parked here; MessageInput consumes it into an armed composer send.
+  // MessageInput treats a suggestion as a draft while model selection
+  // blocks sending. With a model it can queue the send behind an upload.
   const [queuedQuestion, setQueuedQuestion] = useState<string | null>(null);
 
   const [lastQueryReturnedErr, setLastQueryReturnedErr] =
     useState<boolean>(false);
+  const sliders = useMovedSliders();
+  const { take: takeSliders, restore: restoreSliders } = sliders;
 
   // The chat the URL moved to, until it has been applied: while it loads.
   // Not set by a sidebar click, which applies the chat before the URL
@@ -277,11 +292,16 @@ export default function Conversation() {
   );
   // The latest turn waits on clarifying questions: the composer answers them.
   const waitingQuestion = pendingQuestionCall(queries);
+  // An answer continues the original turn on its saved model. A new turn,
+  // including a message with files, needs a current selection.
+  const answeringQuestion = !!waitingQuestion && !sendableAttachments.length;
   const { confirmSkip, dialog, editConfirmation, skipPauseExpiresAt } =
-    useConfirmSkip(queries, status === 'loading' || isLoadingUrlChat);
+    useConfirmSkip(
+      queries,
+      status === 'loading' || isLoadingUrlChat || needsModel,
+    );
   // Text by itself answers a waiting question. Files start a new turn.
-  const confirmSend =
-    waitingQuestion && !sendableAttachments.length ? undefined : confirmSkip;
+  const confirmSend = answeringQuestion ? undefined : confirmSkip;
 
   const lastAutoOpenedArtifactId = useRef<string | null>(null);
   // The mount key the auto-open below last saw; a new one is a chat
@@ -344,10 +364,12 @@ export default function Conversation() {
       question,
       index,
       attachmentIds,
+      onRefused,
     }: {
       question: string;
       index?: number;
       attachmentIds?: string[];
+      onRefused?: () => void;
     }) => {
       dispatch(
         fetchAnswer({
@@ -355,6 +377,7 @@ export default function Conversation() {
           indx: index,
           attachmentIds,
           skipPauseExpiresAt,
+          onRefused,
         }),
       );
     },
@@ -373,6 +396,10 @@ export default function Conversation() {
     }) => {
       const trimmedQuestion = question.trim();
       if (trimmedQuestion === '') return;
+      if (needsModel) {
+        if (index === undefined) setQueuedQuestion(trimmedQuestion);
+        return;
+      }
 
       if (index !== undefined) {
         // Retry/edit of an existing turn: re-send the ids bound to that
@@ -413,6 +440,7 @@ export default function Conversation() {
             addQuery({
               prompt: trimmedQuestion,
               attachments: filesAttached,
+              sliderValues: takeSliders(),
             }),
           );
         // One source of truth: the ids on the wire are exactly the ids
@@ -421,13 +449,23 @@ export default function Conversation() {
           question: trimmedQuestion,
           index,
           attachmentIds: filesAttached.map((f) => f.id),
+          onRefused: restoreSliders,
         });
         // Clears the sent files and drops any failed ones, which never
         // hold a send (nothing is pending here, so nothing else remains).
         if (attachments.length > 0) dispatch(clearAttachments());
       }
     },
-    [dispatch, handleFetchAnswer, sendableAttachments, attachments, queries],
+    [
+      dispatch,
+      handleFetchAnswer,
+      sendableAttachments,
+      attachments,
+      queries,
+      needsModel,
+      takeSliders,
+      restoreSliders,
+    ],
   );
 
   const handleFeedback = (query: Query, feedback: FEEDBACK, index: number) => {
@@ -473,20 +511,24 @@ export default function Conversation() {
         // instead of starting a new one.
         handleQuestionAction(target.callId, { answer: question.trim() });
       } else if (target.kind === 'retry') {
-        // Different prompt = new logical action, fresh idempotency key.
-        if (!target.samePrompt) {
+        // Different prompt or slider values = new logical action, fresh
+        // idempotency key.
+        const sliderValues = takeSliders();
+        const isRetry = target.samePrompt && !sliderValues;
+        if (!isRetry) {
           dispatch(
             updateQuery({
               index: target.index,
               query: {
                 prompt: question,
+                sliderValues,
               },
             }),
           );
         }
         handleQuestion({
           question,
-          isRetry: target.samePrompt,
+          isRetry,
           index: target.index,
         });
       } else {
@@ -560,6 +602,18 @@ export default function Conversation() {
     setCompanion({ kind: 'artifact', ...artifact });
   }, []);
 
+  const promptJumpRef = useRef<((index: number) => void) | null>(null);
+  const registerPromptJump = useCallback(
+    (jump: ((index: number) => void) | null) => {
+      promptJumpRef.current = jump;
+    },
+    [],
+  );
+
+  const handleScrollToPrompt = useCallback((index: number) => {
+    promptJumpRef.current?.(index);
+  }, []);
+
   // The artifact showing, whether opened from its card or from a list.
   const shownArtifact =
     companion?.kind === 'artifact'
@@ -615,6 +669,10 @@ export default function Conversation() {
         toolName={shownCompanion.toolName}
         version={shownCompanion.version}
         conversationId={conversationId}
+        promptIndexForVersion={(artifactId, version) =>
+          promptIndexForArtifactVersion(queries, artifactId, version)
+        }
+        onScrollToPrompt={handleScrollToPrompt}
       />
     ) : shownCompanion?.kind === 'artifacts' ? (
       <ArtifactsPanel
@@ -626,6 +684,10 @@ export default function Conversation() {
           )
         }
         conversationId={conversationId}
+        promptIndexForVersion={(artifactId, version) =>
+          promptIndexForArtifactVersion(queries, artifactId, version)
+        }
+        onScrollToPrompt={handleScrollToPrompt}
       />
     ) : shownCompanion?.kind === 'sources' ? (
       <SourcesPanel
@@ -654,49 +716,53 @@ export default function Conversation() {
             {/* A render crash in the message list must leave the composer
               usable; the boundary resets on conversation switch. */}
             <ErrorBoundary key={conversationMountKey}>
-              <ConversationMessages
-                handleQuestion={(args) =>
-                  confirmSkip(() => handleQuestion(args))
-                }
-                handleQuestionSubmission={handleQuestionSubmission}
-                editConfirmation={editConfirmation}
-                handleFeedback={handleFeedback}
-                // Not the last chat's turns under the URL of the one loading.
-                queries={isLoadingUrlChat ? [] : queries}
-                status={status}
-                showHeroOnEmpty={selectedAgent ? false : true}
-                isLoading={isLoadingUrlChat}
-                starters={selectedAgent?.starters}
-                onOpenArtifact={handleOpenArtifact}
-                onToolAction={handleToolAction}
-                onQuestionAction={handleQuestionAction}
-                isSplitView={isCompanionDocked}
-                agentId={selectedAgent?.id}
-                // Same rule as the composer's Knowledge picker: an agent's
-                // sources are its own.
-                canAddToKnowledge={!selectedAgent}
-                onKnowledgeAdded={handleKnowledgeAdded}
-                headerContent={
-                  selectedAgent ? (
-                    <div className="flex w-full items-center justify-center py-4">
-                      <SharedAgentCard
-                        agent={selectedAgent}
-                        onEdit={
-                          // Only a role that may open the edit page gets Edit.
-                          canOpenAgentEditor(selectedAgent, agents)
-                            ? () => navigate(agentEditPathFor(selectedAgent))
-                            : undefined
-                        }
-                      />
-                    </div>
-                  ) : isLoadingUrlChat && urlAgentId ? (
-                    // The agent arrives with its chat; hold its card's place.
-                    <div className="flex w-full items-center justify-center py-4">
-                      <AgentCardSkeleton />
-                    </div>
-                  ) : undefined
-                }
-              />
+              <MovedSlidersContext.Provider value={sliders.report}>
+                <ConversationMessages
+                  handleQuestion={(args) =>
+                    confirmSkip(() => handleQuestion(args))
+                  }
+                  handleQuestionSubmission={handleQuestionSubmission}
+                  editConfirmation={editConfirmation}
+                  needsModel={needsModel}
+                  handleFeedback={handleFeedback}
+                  // Not the last chat's turns under the URL of the one loading.
+                  queries={isLoadingUrlChat ? [] : queries}
+                  status={status}
+                  showHeroOnEmpty={selectedAgent ? false : true}
+                  isLoading={isLoadingUrlChat}
+                  starters={selectedAgent?.starters}
+                  onOpenArtifact={handleOpenArtifact}
+                  onToolAction={handleToolAction}
+                  onQuestionAction={handleQuestionAction}
+                  isSplitView={isCompanionDocked}
+                  agentId={selectedAgent?.id}
+                  // Same rule as the composer's Knowledge picker: an agent's
+                  // sources are its own.
+                  canAddToKnowledge={!selectedAgent}
+                  onKnowledgeAdded={handleKnowledgeAdded}
+                  registerPromptJump={registerPromptJump}
+                  headerContent={
+                    selectedAgent ? (
+                      <div className="flex w-full items-center justify-center py-4">
+                        <SharedAgentCard
+                          agent={selectedAgent}
+                          onEdit={
+                            // Only a role that may open the edit page gets Edit.
+                            canOpenAgentEditor(selectedAgent, agents)
+                              ? () => navigate(agentEditPathFor(selectedAgent))
+                              : undefined
+                          }
+                        />
+                      </div>
+                    ) : isLoadingUrlChat && urlAgentId ? (
+                      // The agent arrives with its chat; hold its card's place.
+                      <div className="flex w-full items-center justify-center py-4">
+                        <AgentCardSkeleton />
+                      </div>
+                    ) : undefined
+                  }
+                />
+              </MovedSlidersContext.Provider>
             </ErrorBoundary>
             <div
               className={cn(
@@ -718,6 +784,22 @@ export default function Conversation() {
                 : 'max-w-290 md:w-10/12 lg:w-9/12 xl:w-8/12 2xl:w-7/12',
             )}
           >
+            {queries.length > 0 &&
+              !isLoadingUrlChat &&
+              !selectedAgent &&
+              !answeringQuestion &&
+              (!selectedModel || modelRefused) && (
+                <div className="mb-2 w-72 max-w-full self-center">
+                  <HeroModelSelect requireChoice={modelRefused} />
+                </div>
+              )}
+            {sliders.values.length > 0 && !answeringQuestion && (
+              <SliderValues
+                values={sliders.values}
+                onRemove={sliders.clear}
+                className="mx-2 mb-2 self-start"
+              />
+            )}
             <div className="flex w-full items-center rounded-full px-2">
               <MessageInput
                 confirmSend={confirmSend}
@@ -733,7 +815,9 @@ export default function Conversation() {
                   waitingQuestion ? t('questions.typeAnswer') : undefined
                 }
                 // A send now would go to the chat still applied, not the URL's.
-                sendBlocked={isLoadingUrlChat}
+                sendBlocked={
+                  isLoadingUrlChat || (needsModel && !answeringQuestion)
+                }
                 usageNotice
                 showSourceButton={selectedAgent ? false : true}
                 showToolButton={selectedAgent ? false : true}

@@ -390,10 +390,19 @@ def connection_detail(conn: Connection, row: dict, viewer: Optional[str] = None)
     account_parameters = connection_parameters(row) if can_manage and status == STATUS_CONNECTED else {}
     names = account_tool_names(conn, tool_rows)
     detail["sources"] = sources
-    detail["tools"] = [
-        serialize_tool(t, account_parameters, names.get(str(t["id"])), include_parameters=can_manage)
-        for t in tool_rows
-    ]
+    detail["tools"] = []
+    for tool in tool_rows:
+        item = serialize_tool(tool, account_parameters, names.get(str(tool["id"])), include_parameters=can_manage)
+        if can_manage and tool.get("name") == "mcp_tool":
+            # The account stores only the origin. Reconnect needs the tool's
+            # actual endpoint and chosen transport, never its secret headers.
+            config = _json(tool.get("config")) or {}
+            item["mcp_config"] = {
+                key: config[key]
+                for key in ("server_url", "transport_type", "auth_type", "timeout", "oauth_scopes", "api_key_header")
+                if key in config
+            }
+        detail["tools"].append(item)
     detail["writes"] = builtin_writes(catalog.get_definition(detail["connector_key"]), tool_rows)
     return detail
 

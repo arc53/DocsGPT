@@ -542,6 +542,36 @@ class TestPayloadConnectionTest:
     connection' button work *before* the model is saved — operators
     expect to validate their endpoint + key before committing."""
 
+    @pytest.mark.parametrize("opt_in", [False, True])
+    def test_hosted_alias_requires_operator_opt_in(self, app, monkeypatch, opt_in):
+        """Test connection must respect the same hosted destination policy as chat."""
+        from flask import request
+
+        from docsgpt.api.user.models.routes import UserModelTestPayloadResource
+        from docsgpt.core.settings import settings
+
+        monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
+        monkeypatch.setattr(settings, "ENABLE_HOSTED_DOCSGPT", opt_in)
+        with patch("docsgpt.api.user.models.routes.pinned_post") as post, app.test_request_context(
+            "/api/user/models/test",
+            method="POST",
+            json={
+                "base_url": "https://OAI.arc53.com/v1",
+                "api_key": "test-key",
+                "upstream_model_id": "custom-name",
+            },
+        ):
+            post.return_value.status_code = 200
+            request.decoded_token = {"sub": "user-1"}
+            response = UserModelTestPayloadResource().post()
+        if opt_in:
+            post.assert_called_once()
+            assert response.status_code == 200
+        else:
+            post.assert_not_called()
+            assert response.status_code == 400
+            assert response.json["code"] == "hosted_docsgpt_disabled"
+
     def test_payload_test_rejects_unsafe_url(self, app, pg_conn):
         from docsgpt.api.user.models.routes import (
             UserModelTestPayloadResource,

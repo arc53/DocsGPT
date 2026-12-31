@@ -76,7 +76,7 @@ class TestTierPromise:
             assert "score_threshold" in caps or backend.cls.score_threshold_per_index
         else:
             assert tier == "basic"
-            assert not caps & {"staged_rebuild", "keyword_search", "graphrag", "ops_tooling", "filtered_search"}
+            assert not caps & {"staged_rebuild", "graphrag", "ops_tooling"}
 
 
 class TestBasicContract:

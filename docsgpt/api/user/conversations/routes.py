@@ -13,6 +13,9 @@ from docsgpt.api.answer.services.continuation_service import RETIRED_EXPIRED, pa
 from docsgpt.api.answer.services.conversation_service import (
     TERMINATED_RESPONSE_PLACEHOLDER,
 )
+from docsgpt.api.pat.rules import used_by_agent_allowlist
+from docsgpt.api.user.conversations.agent_links import agent_link_tokens
+from docsgpt.api.user.sharing.snapshot import key_may_use_conversation
 from docsgpt.person_requests.chat import is_request_turn, outside_metadata
 from docsgpt.storage.db.base_repository import looks_like_uuid, row_to_dict
 from docsgpt.storage.db.repositories.agents import AgentsRepository
@@ -26,6 +29,7 @@ from docsgpt.storage.db.repositories.message_events import MessageEventsReposito
 from docsgpt.storage.db.repositories.pending_tool_state import PendingToolStateRepository
 from docsgpt.storage.db.session import db_readonly, db_session
 from docsgpt.utils import check_required_fields
+from docsgpt.visuals.sliders import question_parts
 from docsgpt.workspaces.context import WorkspaceError, current_workspace
 
 conversations_ns = Namespace(
@@ -187,6 +191,7 @@ class GetConversations(Resource):
                 conversations = ConversationsRepository(conn).list_for_user(
                     user_id, limit=limit, before=before, before_id=before_id, team_id=workspace.team_id
                 )
+                links = agent_link_tokens(conn, user_id, conversations, used_by_agent_allowlist(request))
             list_conversations = [
                 {
                     "id": str(conversation["id"]),
@@ -197,7 +202,8 @@ class GetConversations(Resource):
                         else None
                     ),
                     "is_shared_usage": conversation.get("is_shared_usage", False),
-                    "shared_token": conversation.get("shared_token", None),
+                    # The agent's live link, never a copy stored on the chat.
+                    "shared_token": links.get(str(conversation["id"])),
                     "date": conversation.get("date"),
                     # A message landed the user has not seen (cleared by
                     # POST /api/conversations/<id>/read).
@@ -271,6 +277,7 @@ class SearchConversations(Resource):
                 conversations = ConversationsRepository(conn).search_for_user(
                     user_id, query, limit=limit, team_id=workspace.team_id
                 )
+                links = agent_link_tokens(conn, user_id, conversations, used_by_agent_allowlist(request))
             list_conversations = [
                 {
                     "id": str(conversation["id"]),
@@ -281,7 +288,8 @@ class SearchConversations(Resource):
                         else None
                     ),
                     "is_shared_usage": conversation.get("is_shared_usage", False),
-                    "shared_token": conversation.get("shared_token", None),
+                    # The agent's live link, never a copy stored on the chat.
+                    "shared_token": links.get(str(conversation["id"])),
                     "match_field": conversation.get("match_field"),
                     "match_snippet": self._build_match_snippet(
                         conversation.get("match_text") or "", query
@@ -322,6 +330,7 @@ class GetSingleConversation(Resource):
                     return make_response(jsonify({"status": "not found"}), 404)
                 conv_pg_id = str(conversation["id"])
                 messages = repo.get_messages(conv_pg_id)
+                link = agent_link_tokens(conn, user_id, [conversation], used_by_agent_allowlist(request)).get(conv_pg_id)
                 # Someone the chat is shared with reads a request as a share's reader does: never who was
                 # asked, who answered or the comment.
                 outsider = str(conversation.get("user_id")) != str(user_id)
@@ -336,7 +345,7 @@ class GetSingleConversation(Resource):
                         metadata = outside_metadata(metadata)
                     query = {
                         # The rest of a run after its request: the prompt names the answer and the comment.
-                        "prompt": "" if hide_prompt else msg.get("prompt"),
+                        **question_parts("" if hide_prompt else msg.get("prompt")),
                         "response": msg.get("response"),
                         "thought": msg.get("thought"),
                         "sources": msg.get("sources") or [],
@@ -419,7 +428,8 @@ class GetSingleConversation(Resource):
                 str(conversation["agent_id"]) if conversation.get("agent_id") else None
             ),
             "is_shared_usage": conversation.get("is_shared_usage", False),
-            "shared_token": conversation.get("shared_token", None),
+            # The agent's live link, never a copy stored on the chat.
+            "shared_token": link,
             # The chat's own workspace; a link to it switches the app there.
             "workspace": conversation_workspace(conversation),
         }
@@ -498,17 +508,15 @@ class SubmitFeedback(Resource):
         data = request.get_json() or {}
         decoded_token = request.decoded_token
         # api_key callers (widgets) carry no JWT; resolve the key to its owner.
-        scoped_api_key = None
+        key_agent = None
+        api_key = data.get("api_key")
         if not decoded_token:
-            api_key = data.get("api_key")
-            agent = None
             if api_key:
                 with db_readonly() as conn:
-                    agent = AgentsRepository(conn).find_by_key(api_key)
-            if not agent:
+                    key_agent = AgentsRepository(conn).find_by_key(api_key)
+            if not key_agent:
                 return make_response(jsonify({"success": False}), 401)
-            decoded_token = {"sub": agent.get("user_id")}
-            scoped_api_key = api_key
+            decoded_token = {"sub": key_agent.get("user_id")}
         required_fields = ["feedback", "conversation_id", "question_index"]
         missing_fields = check_required_fields(data, required_fields)
         if missing_fields:
@@ -535,9 +543,13 @@ class SubmitFeedback(Resource):
             with db_session() as conn:
                 repo = ConversationsRepository(conn)
                 conv = repo.get_any(data["conversation_id"], user_id)
-                # A key may only rate conversations it created.
+                # A key may only rate conversations it started, and of those the ones it may continue.
                 if conv is None or (
-                    scoped_api_key and conv.get("api_key") != scoped_api_key
+                    key_agent
+                    and (
+                        conv.get("api_key") != key_agent["key"]
+                        or not key_may_use_conversation(conn, conv, key_agent["key"], key_agent["id"])
+                    )
                 ):
                     return make_response(
                         jsonify({"success": False, "message": "Not found"}), 404

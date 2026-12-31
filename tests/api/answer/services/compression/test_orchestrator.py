@@ -68,6 +68,17 @@ class TestCompressIfNeeded:
         assert result.success is False
         assert "not found" in result.error
 
+    def test_a_conversation_handed_in_is_not_read_again(
+        self, orchestrator, mock_conversation_service, mock_threshold_checker, sample_conversation, decoded_token
+    ):
+        mock_threshold_checker.should_compress.return_value = False
+        result = orchestrator.compress_if_needed(
+            conversation_id="conv1", user_id="user1", model_id="gpt-4", decoded_token=decoded_token,
+            conversation=sample_conversation,
+        )
+        assert result.success and result.recent_queries == sample_conversation["queries"]
+        mock_conversation_service.get_conversation.assert_not_called()
+
     def test_no_compression_needed(
         self,
         orchestrator,
@@ -375,6 +386,8 @@ class TestCompressMidExecution:
                 user_id="user1",
                 model_user_id=None, persist_query_index=None, turn_index=None, turn_message_id=None,
                 persist_point=True,
+                excluded_failed=None,
+                history_snapshot=None,
             )
 
     def test_loads_conversation_when_not_provided(

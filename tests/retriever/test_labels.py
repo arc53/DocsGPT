@@ -12,6 +12,7 @@ from docsgpt.retriever.labels import (
     location_text,
     prompt_fields,
     screened_values,
+    without_withheld_fields,
 )
 
 
@@ -345,6 +346,15 @@ class TestPromptFieldsPath:
     def test_a_withheld_path_leaves_the_title(self):
         assert prompt_fields(self.doc(prompt_withheld=("path",)))[:1] == [("source", "setup.md")]
         assert "path" not in dict(prompt_fields(self.doc(prompt_withheld=("path",))))
+
+    @pytest.mark.parametrize("withheld,kept", [
+        ((), {"title", "path", "filename", "source"}), (("path",), {"title"}), (("title",), set()),
+        (("location",), {"title"}), (("author",), {"title", "path", "filename", "source"}),
+    ])
+    def test_a_template_gets_no_other_name_of_a_withheld_file(self, withheld, kept):
+        doc = without_withheld_fields(self.doc(prompt_withheld=withheld))
+        assert {"title", "path", "filename", "source"} & doc.keys() == kept
+        assert doc["text"] == "Torque: 261.92 Nm"
 
     def test_the_path_is_screened_like_the_title(self):
         assert "path" in SCREENED_FIELDS

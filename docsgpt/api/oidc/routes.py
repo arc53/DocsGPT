@@ -17,12 +17,18 @@ import logging
 import secrets
 import time
 import uuid
+from collections.abc import Callable
 from urllib.parse import quote, urlencode
 
 import jwt
 from flask import Blueprint, Response, jsonify, make_response, redirect, request
+from redis import Redis
+from redis.client import Pipeline
+from redis.exceptions import RedisError, WatchError
+from sqlalchemy import Connection
 
 from docsgpt.api.oidc import denylist, provider
+from docsgpt.api.oidc.groups import GroupDecision, allowlist_enabled, decide_groups, rules_enabled
 from docsgpt.auth import handle_auth
 from docsgpt.cache import get_redis_instance
 from docsgpt.core.settings import settings
@@ -48,6 +54,14 @@ STATE_COOKIE_NAME = "oidc_state"
 STATE_COOKIE_PATH = "/api/auth/oidc/"
 
 
+class _IdentityChanged(provider.OIDCError):
+    """The provider subject or the mapped DocsGPT account changed during authentication."""
+
+
+class _RoleUpdateCancelled(Exception):
+    """Roll back a pending role change and its audit when the final access check fails."""
+
+
 def _state_key(state: str) -> str:
     return f"oidc:state:{state}"
 
@@ -58,6 +72,11 @@ def _handoff_key(code: str) -> str:
 
 def _refresh_key(jti: str) -> str:
     return f"oidc:refresh:{jti}"
+
+
+def _demotion_key(user_id: str) -> str:
+    """Track the outstanding removal for the account across sessions and sign-ins."""
+    return f"oidc:pending_demotion:{user_id}"
 
 
 def _logout_jti_key(jti: str) -> str:
@@ -82,9 +101,26 @@ def _state_cookie_secure() -> bool:
     return (settings.OIDC_FRONTEND_URL or "").lower().startswith("https")
 
 
-def _frontend_redirect(fragment: str):
+def _state_cookie_name(state: str) -> str:
+    """Give each tab its own binding, keeping query-string characters out of cookie names."""
+    return f"{STATE_COOKIE_NAME}_{hashlib.sha256(state.encode()).hexdigest()}"
+
+
+def _frontend_redirect(fragment: str) -> Response:
+    """Finish a callback and clear only this sign-in's temporary binding."""
     base = (settings.OIDC_FRONTEND_URL or "").rstrip("/")
-    return redirect(f"{base}/#{fragment}", code=302)
+    response = redirect(f"{base}/#{fragment}", code=302)
+    state = request.args.get("state")
+    if state and _state_cookie_name(state) in request.cookies:
+        response.delete_cookie(_state_cookie_name(state), path=STATE_COOKIE_PATH, secure=_state_cookie_secure())
+    return response
+
+
+def _login_unavailable(error: str) -> Response:
+    """Offer browser users a retry on the original frontend and keep the API's JSON 503."""
+    if request.accept_mimetypes.best == "text/html":
+        return _frontend_redirect("oidc_error=auth_unavailable")
+    return make_response(jsonify({"error": error}), 503)
 
 
 def _no_store(payload, status: int = 200) -> Response:
@@ -94,38 +130,58 @@ def _no_store(payload, status: int = 200) -> Response:
     return response
 
 
-def _allowed_groups() -> list[str]:
-    """Parse the comma-separated group allowlist; empty/unset means everyone."""
-    raw = settings.OIDC_ALLOWED_GROUPS or ""
-    return [group.strip() for group in raw.split(",") if group.strip()]
+def _remember_demotion(redis: Redis, user_id: str) -> bool:
+    """Record verified loss before later checks can interrupt the role update.
 
-
-def _admin_groups() -> list[str]:
-    """Parse the comma-separated admin-group list; empty/unset disables OIDC admin mapping."""
-    raw = settings.OIDC_ADMIN_GROUPS or ""
-    return [group.strip() for group in raw.split(",") if group.strip()]
-
-
-def _reconcile_oidc_admin(user_id: str, groups: list[str] | None) -> None:
-    """Sync the OIDC-group-derived admin grant for ``user_id``; best-effort, never raises.
-
-    Empty/unset ``OIDC_ADMIN_GROUPS`` disables the mapping entirely (no-op), so a
-    blank env var never mass-revokes. ``groups`` is ``None`` when the IdP asserted
-    no groups claim at all (absent from both id_token and userinfo); admin-ness is
-    then unknowable, so we skip rather than revoke — otherwise a silent refresh
-    whose token omits groups would demote a still-eligible admin. Only the
-    ``oidc_group`` grant source is touched — manual grants are left intact. A
-    change is audited.
+    The database grant outlives every session, so the pending removal has no TTL.
     """
-    admin_groups = _admin_groups()
-    if not admin_groups:
-        return
-    if groups is None:
-        return
-    is_admin = bool(set(groups) & set(admin_groups))
+    try:
+        if redis.set(_demotion_key(user_id), "1"):
+            return True
+    except Exception:
+        logger.warning("Cannot record pending OIDC admin removal for %s", user_id, exc_info=True)
+    return False
+
+
+def _finish_demotion(watch: Pipeline, key: str) -> None:
+    """Clear only the removal observed by this request, even if the key changed twice."""
+    watch.multi()
+    watch.delete(key)
+    watch.execute()
+
+
+def _reconcile_oidc_admin(
+    user_id: str,
+    is_admin: bool,
+    *,
+    watch: Pipeline | None = None,
+    session: dict | None = None,
+    additional_sid: str | None = None,
+) -> str | None:
+    """Commit a verified provider role change and its audit together.
+
+    Args:
+        user_id: The verified local account.
+        is_admin: Only fresh, authorized membership can grant admin.
+        watch: Guard against a concurrent removal. Omitted only for a direct
+            withdrawal when Redis could not store verified loss.
+        session: At renewal, the original session to check before committing a promotion.
+        additional_sid: The provider session ID that the replacement would carry.
+
+    Returns:
+        A refusal code if no session may be issued, otherwise None.
+    """
+    key = _demotion_key(user_id)
+    refusal = None
     try:
         with db_session() as conn:
-            change = UserRolesRepository(conn).reconcile_oidc_admin(user_id, is_admin)
+            roles = UserRolesRepository(conn)
+            roles.lock_oidc_admin(user_id)
+            if not is_admin and watch is not None and watch.get(key) is None:
+                # Another request already committed or superseded this removal.
+                # Logout may also have landed while we waited for the lock.
+                return _refresh_refusal(session, additional_sid, conn=conn) if session is not None else None
+            change = roles.reconcile_oidc_admin(user_id, is_admin)
             if change:
                 AuthEventsRepository(conn).insert(
                     user_id,
@@ -133,112 +189,215 @@ def _reconcile_oidc_admin(user_id: str, groups: list[str] | None) -> None:
                     ip=request.remote_addr,
                     user_agent=request.headers.get("User-Agent"),
                     metadata={"role": "admin", "source": "oidc_group"},
-                    # The provider's group membership drove this, not the user.
                     actor_id=SYSTEM_ACTOR_OIDC,
                     target_id=user_id,
                 )
+            if session is not None:
+                # A revoked session cannot promote the account, but an explicit
+                # removal still applies to the user's other sessions.
+                refusal = _refresh_refusal(session, additional_sid, conn=conn)
+                if refusal and (is_admin or refusal == "refresh_unavailable"):
+                    raise _RoleUpdateCancelled(refusal)
+            if is_admin and watch is not None:
+                # An authorized confirmation supersedes the removal under
+                # the lock, before a waiting retry can act on it. WATCH also
+                # detects a concurrent removal that has already been cleared.
+                _finish_demotion(watch, key)
+        if not is_admin and watch is not None:
+            # Only acknowledge the withdrawal after its transaction commits.
+            _finish_demotion(watch, key)
+        return refusal
+    except _RoleUpdateCancelled as exc:
+        return str(exc)
+    except WatchError:
+        # Another session changed the evidence, or the connection dropped
+        # while watching. Do not treat either as a failed database write.
+        return refusal or "refresh_unavailable"
+    except RedisError:
+        logger.warning("OIDC admin decision unavailable for %s", user_id, exc_info=True)
+        return refusal or "refresh_unavailable"
     except Exception:
         logger.error("OIDC admin reconcile failed for %s", user_id, exc_info=True)
+        return "role_update_failed"
 
 
-def _claim_groups(claims: dict) -> list[str]:
-    """Read the groups claim as a list of strings; missing means no groups."""
-    value = claims.get(settings.OIDC_GROUPS_CLAIM)
-    if value is None:
-        return []
-    if isinstance(value, str):
-        return [value]
-    if isinstance(value, (list, tuple)):
-        return [str(member) for member in value]
-    return [str(value)]
-
-
-def _groups_overage(claims: dict) -> bool:
-    """Whether the IdP left the groups claim out and pointed elsewhere for it (an Entra groups overage).
-
-    Entra drops the ``groups`` claim from an ID token for a user in more than 200 groups and names a
-    Microsoft Graph source in ``_claim_names`` / ``_claim_sources`` instead (OIDC Core 5.6.2,
-    distributed claims). DocsGPT doesn't follow that source, so the user's groups read as empty.
+def _check_access_and_roles(
+    redis: Redis,
+    user_id: str,
+    admin: bool | None,
+    *,
+    check_access: Callable[[], str | None] | None = None,
+    session: dict | None = None,
+    additional_sid: str | None = None,
+) -> str | None:
+    """Preserve verified removals across failed access checks, writes and sign-ins.
 
     Args:
-        claims: The merged id_token and userinfo claims.
+        redis: Shared OIDC state across workers.
+        user_id: Verified local account.
+        admin: Explicit membership decision, or None when membership is unknown.
+        check_access: Login provisioning or renewal gate. An already denied
+            allowlist check only needs to withdraw a grant.
+        session: Original signed session at renewal.
+        additional_sid: Replacement provider session ID, if supplied.
 
     Returns:
-        True when the groups claim is absent and ``_claim_names`` names it.
+        A refusal code or None. A failed withdrawal also revokes live sessions.
     """
-    if settings.OIDC_GROUPS_CLAIM in claims:
-        return False
-    claim_names = claims.get("_claim_names")
-    return isinstance(claim_names, dict) and settings.OIDC_GROUPS_CLAIM in claim_names
+    key = _demotion_key(user_id)
+    refusal = None
+    if admin is False and not _remember_demotion(redis, user_id):
+        # No session is issued on a storage outage. PostgreSQL can still
+        # withdraw the verified grant independently of Redis.
+        result = _reconcile_oidc_admin(user_id, False)
+        if not result and check_access is not None:
+            return "refresh_unavailable"
+    else:
+        try:
+            with redis.pipeline() as watch:
+                if admin is True:
+                    # A removal can arrive and finish during the access check.
+                    # Comparing the key before and after would miss it.
+                    watch.watch(key)
+                if check_access is not None:
+                    refusal = check_access()
+                if refusal and (session is None or admin is True or refusal == "refresh_unavailable"):
+                    return refusal
+                if admin is not True:
+                    if redis.get(key) is None:
+                        return refusal
+                    watch.watch(key)
+                result = _reconcile_oidc_admin(
+                    user_id,
+                    admin is True,
+                    watch=watch,
+                    session=None if refusal else session,
+                    additional_sid=additional_sid,
+                )
+        except Exception:
+            logger.warning("Pending OIDC admin removal unavailable for %s", user_id, exc_info=True)
+            return refusal or "refresh_unavailable"
+    if result == "role_update_failed" and admin is not True and check_access is not None:
+        # Until withdrawal commits, existing sessions could still use the old grant.
+        denylist.deny_user(user_id)
+        return refusal or "demotion_failed"
+    return refusal or result
 
 
-def _deny_for_groups(user_id: str, groups: list[str], effective: dict, via: str | None = None) -> None:
-    """Log and audit a group-allowlist denial, naming a groups overage when that is the cause.
-
-    Args:
-        user_id: The id the denial is recorded against.
-        groups: The groups the claim held (empty in an overage).
-        effective: The merged claims the denial was decided on.
-        via: ``"refresh"`` for a denied silent renewal, None for a login.
-
-    The Graph endpoint in ``_claim_sources`` is never logged or audited.
-    """
-    stage = "refresh" if via == "refresh" else "login"
-    metadata: dict = {"reason": "not_authorized"}
+def _deny_for_groups(redis: Redis, user_id: str, decision: GroupDecision, via: str | None = None) -> None:
+    """Audit an access denial, distinguishing missing information from explicit group loss."""
+    stage = via or "login"
+    metadata = {"reason": "not_authorized", "groups": decision.groups, **decision.audit_metadata()}
     if via:
         metadata["via"] = via
-    metadata["groups"] = groups
-    if _groups_overage(effective):
-        logger.info(
-            "OIDC %s denied for %s: groups overage, the IdP sent no groups claim (more than 200 groups on Entra), "
-            "so it can't match the allowlist",
-            stage,
-            user_id,
-        )
-        metadata["groups_overage"] = True
+    if decision.groups is not None:
+        # An explicit non-match ends access on every device. Do not let a
+        # failed role write hide that revocation, or vice versa.
+        if not denylist.deny_user(user_id):
+            metadata["revocation_failed"] = True
+            logger.error("Failed to revoke OIDC sessions after group loss for %s", user_id)
+        if decision.admin is False and _check_access_and_roles(redis, user_id, False):
+            metadata["role_update_failed"] = True
+    if decision.overage:
+        logger.info("OIDC %s denied for %s: groups overage", stage, user_id)
     else:
-        logger.info("OIDC %s denied for %s: groups %s not in allowlist", stage, user_id, groups)
-    _record_login_denied(user_id, metadata)
+        logger.info("OIDC %s denied for %s: no matching group", stage, user_id)
+    _record_event(user_id, "oidc_login_denied", metadata)
 
 
 def _effective_claims(tokens: dict, claims: dict) -> dict:
-    """Merge userinfo into the id_token claims when required claims are missing."""
+    """Merge userinfo into the id_token claims when required claims are missing.
+
+    Args:
+        tokens: The provider's token response.
+        claims: The verified ID token claims.
+
+    Returns:
+        The ID token claims, with any other UserInfo claims added.
+
+    Raises:
+        _IdentityChanged: UserInfo describes a different subject.
+        provider.OIDCTransientError: UserInfo is temporarily unavailable.
+        provider.OIDCError: UserInfo rejected the call and an allowlist is set.
+    """
     effective = dict(claims)
     need_user_id = not effective.get(settings.OIDC_USER_ID_CLAIM)
     # Fetch userinfo to backfill groups when EITHER a login allowlist or an admin
     # mapping is configured — many IdPs (Okta/Auth0/Azure AD) only expose groups
     # via userinfo, and without this the admin reconcile would see no groups.
-    need_groups = (
-        bool(_allowed_groups()) or bool(_admin_groups())
-    ) and settings.OIDC_GROUPS_CLAIM not in effective
+    need_groups = rules_enabled() and settings.OIDC_GROUPS_CLAIM not in effective
     if not (need_user_id or need_groups) or not tokens.get("access_token"):
         return effective
     try:
         userinfo = provider.fetch_userinfo(tokens["access_token"])
+    except provider.OIDCTransientError:
+        raise
     except provider.OIDCError:
-        logger.warning("OIDC userinfo fetch failed; continuing with id_token claims", exc_info=True)
+        # A rejected call must not read as "groups missing" under an allowlist:
+        # that could renew access on the session's earlier decision. Without
+        # one, unknown groups only leave the admin grant as it is.
+        if allowlist_enabled():
+            raise
+        logger.warning("OIDC UserInfo rejected the request; continuing with the ID token claims", exc_info=True)
+        return effective
+    if userinfo is None:
         return effective
     if userinfo.get("sub") != claims.get("sub"):
-        raise provider.OIDCError("userinfo sub does not match id_token sub")
+        raise _IdentityChanged("UserInfo sub does not match ID token sub")
     for key, value in userinfo.items():
         effective.setdefault(key, value)
     return effective
 
 
-def _mint_session_token(identity: dict) -> tuple[str, str]:
-    """Mint the local HS256 session JWT for ``identity``; returns (token, jti)."""
-    now = int(time.time())
+def _refresh_claims(tokens: dict, session: dict) -> dict | None:
+    """Validate a refreshed ID token and bind its claims to the original login.
+
+    Args:
+        tokens: The refresh grant response.
+        session: The verified DocsGPT session. Its local sub may be an email or object ID.
+
+    Returns:
+        Claims for the same person, or None when the grant omits an ID token.
+
+    Raises:
+        _IdentityChanged: The provider subject or mapped account cannot be verified.
+        provider.OIDCError: The grant or a provider lookup failed.
+    """
+    if "id_token" not in tokens:
+        if not isinstance(tokens.get("access_token"), str) or not tokens["access_token"]:
+            raise provider.OIDCError("Refresh grant returned no token")
+        return None
+    claims = provider.validate_id_token(tokens["id_token"], nonce=None)
+    if not session.get("oidc_sub") or claims["sub"] != session["oidc_sub"]:
+        raise _IdentityChanged("Refreshed subject does not match the original ID token")
+    effective = _effective_claims(tokens, claims)
+    user_id = effective.get(settings.OIDC_USER_ID_CLAIM)
+    if not user_id or str(user_id) != session["sub"]:
+        raise _IdentityChanged("Refreshed identity does not match the original DocsGPT account")
+    return effective
+
+
+def _mint_session_token(identity: dict, issued_at: float) -> tuple[str, str]:
+    """Mint a local session anchored to the instant before the final access checks.
+
+    A revocation between those checks and signing still covers this session.
+    Sub-second precision distinguishes an immediate re-login from a revoked token.
+    """
     jti = str(uuid.uuid4())
     payload = {
         "sub": str(identity["sub"]),
         "jti": jti,
-        "iat": now,
-        "exp": now + settings.OIDC_SESSION_LIFETIME_SECONDS,
+        "iat": issued_at,
+        "exp": int(issued_at) + settings.OIDC_SESSION_LIFETIME_SECONDS,
     }
     if identity.get("oidc_sub"):
         payload["oidc_sub"] = str(identity["oidc_sub"])
     if identity.get("oidc_sid"):
         payload["oidc_sid"] = str(identity["oidc_sid"])
+    if identity.get("oidc_group_policy"):
+        payload["oidc_group_policy"] = identity["oidc_group_policy"]
+    if identity.get("oidc_groups_verified_at"):
+        payload["oidc_groups_verified_at"] = identity["oidc_groups_verified_at"]
     for claim in ("email", "name"):
         if identity.get(claim):
             payload[claim] = identity[claim]
@@ -248,105 +407,77 @@ def _mint_session_token(identity: dict) -> tuple[str, str]:
     return jwt.encode(payload, settings.JWT_SECRET_KEY, algorithm="HS256"), jti
 
 
-def _record_login_denied(user_id: str, metadata: dict) -> None:
-    """Best-effort audit of a denied login; never raises."""
+def _record_event(user_id: str, event: str, metadata: dict) -> None:
+    """Record a login or renewal separately so audit outages cannot change an access decision."""
     try:
         with db_session() as conn:
             AuthEventsRepository(conn).insert(
                 user_id,
-                "oidc_login_denied",
+                event,
                 ip=request.remote_addr,
                 user_agent=request.headers.get("User-Agent"),
                 metadata=metadata,
             )
     except Exception:
-        logger.warning("Failed to record oidc_login_denied for %s", user_id, exc_info=True)
+        logger.warning("Failed to record %s for %s", event, user_id, exc_info=True)
 
 
-def _not_a_person(row: dict | None) -> bool:
-    """Whether a ``users`` row exists and is not a person (a team principal, ``__system__``)."""
-    return row is not None and row.get("kind", "user") != "user"
+def _account_refusal(row: dict | None) -> str | None:
+    """Refuse disabled accounts and non-person rows, including system principals."""
+    if row is not None:
+        if row.get("kind", "user") != "user":
+            return "not_authorized"
+        if row.get("active") is False:
+            return "account_disabled"
+    return None
 
 
-def _gate_and_audit_login(user_id: str, effective: dict, groups: list[str]) -> str | None:
-    """Reject disabled users and rows that are not a person, provision new users, audit the login.
+def _provision_login(user_id: str, email: str | None) -> str | None:
+    """Provision an eligible person, refusing login if the account cannot be checked.
 
-    Args:
-        user_id: The id the user-id claim maps to.
-        effective: The merged id_token and userinfo claims.
-        groups: The groups claim, for the audit row.
-
-    Returns:
-        str | None: The ``oidc_error`` code that refuses the login
-        (``account_disabled`` or ``not_authorized``), or None to let it
-        through. A DB outage logs an error and lets the login proceed; the
-        callback refuses a principal id by syntax before this runs.
+    The upsert may find an account created concurrently by SCIM. Its active
+    flag matters as much as the one from the initial read.
     """
-    refusal = None
     try:
         with db_session() as conn:
             users = UsersRepository(conn)
             row = users.get(user_id)
-            if _not_a_person(row):
-                refusal = "not_authorized"
-                reason = "account_not_a_person"
-            elif row is not None and row.get("active") is False:
-                refusal = "account_disabled"
-                reason = "account_disabled"
-            if refusal is not None:
-                AuthEventsRepository(conn).insert(
-                    user_id,
-                    "oidc_login_denied",
-                    ip=request.remote_addr,
-                    user_agent=request.headers.get("User-Agent"),
-                    metadata={"reason": reason},
-                )
-            else:
-                if row is None:
-                    # New user: provision with the email claim so a team admin
-                    # can later add them by email.
-                    users.upsert(user_id, email=effective.get("email"))
-                else:
-                    # Existing user: targeted email backfill only (don't re-run
-                    # the full upsert — preserves the no-upsert-on-login path).
-                    users.set_email(user_id, effective.get("email"))
-                AuthEventsRepository(conn).insert(
-                    user_id,
-                    "oidc_login",
-                    ip=request.remote_addr,
-                    user_agent=request.headers.get("User-Agent"),
-                    metadata={"email": effective.get("email"), "groups": groups or None},
-                )
+            if row is None:
+                row = users.upsert(user_id, email=email)
+            elif not _account_refusal(row):
+                users.set_email(user_id, email)
+            return _account_refusal(row)
     except Exception:
-        logger.error(
-            "OIDC provisioning/audit failed for %s%s",
-            user_id,
-            "" if refusal else "; continuing login",
-            exc_info=True,
-        )
-    return refusal
+        logger.error("OIDC account check failed for %s", user_id, exc_info=True)
+        return "auth_unavailable"
 
 
-def oidc_login():
+def oidc_login() -> Response:
     """Start the Authorization Code + PKCE flow with a 302 to the IdP."""
     redis = get_redis_instance()
     if redis is None:
-        return make_response(jsonify({"error": "redis_unavailable"}), 503)
+        return _login_unavailable("redis_unavailable")
     try:
         authorization_endpoint = provider.get_discovery()["authorization_endpoint"]
     except (provider.OIDCError, KeyError):
         logger.error("OIDC discovery failed during login", exc_info=True)
-        return make_response(jsonify({"error": "idp_unavailable"}), 503)
+        return _login_unavailable("idp_unavailable")
 
     state = secrets.token_urlsafe(32)
     nonce = secrets.token_urlsafe(32)
     code_verifier = secrets.token_urlsafe(64)
-    redis.set(
-        _state_key(state),
-        json.dumps({"code_verifier": code_verifier, "nonce": nonce}),
-        ex=STATE_TTL_SECONDS,
-        nx=True,
-    )
+    try:
+        saved = redis.set(
+            _state_key(state),
+            json.dumps({"code_verifier": code_verifier, "nonce": nonce}),
+            ex=STATE_TTL_SECONDS,
+            nx=True,
+        )
+    except Exception:
+        logger.warning("Failed to store OIDC state", exc_info=True)
+        return _login_unavailable("redis_unavailable")
+    if not saved:
+        return _login_unavailable("redis_unavailable")
     params = {
         "response_type": "code",
         "client_id": settings.OIDC_CLIENT_ID,
@@ -362,7 +493,7 @@ def oidc_login():
     # isn't echoed by this cookie, so a code+state captured from another
     # browser (login CSRF / session fixation) can't complete the flow.
     response.set_cookie(
-        STATE_COOKIE_NAME,
+        _state_cookie_name(state),
         state,
         max_age=STATE_TTL_SECONDS,
         httponly=True,
@@ -373,7 +504,7 @@ def oidc_login():
     return response
 
 
-def oidc_callback():
+def oidc_callback() -> Response:
     """Validate the IdP response, mint a session JWT, redirect with a handoff code."""
     if request.args.get("error"):
         return _frontend_redirect("oidc_error=" + quote(request.args["error"]))
@@ -385,16 +516,21 @@ def oidc_callback():
     # Browser binding: the state must match the cookie set at login. Without
     # this, an attacker could feed a victim a code+state from the attacker's
     # own login and silently sign the victim into the attacker's account.
-    cookie_state = request.cookies.get(STATE_COOKIE_NAME)
-    if not cookie_state or not hmac.compare_digest(cookie_state, state):
+    # Also accept a still-pending sign-in started just before the upgrade.
+    cookie_state = request.cookies.get(_state_cookie_name(state)) or request.cookies.get(STATE_COOKIE_NAME)
+    if not cookie_state or not hmac.compare_digest(cookie_state.encode(), state.encode()):
         logger.warning("OIDC callback rejected: state cookie missing or mismatched")
         return _frontend_redirect("oidc_error=invalid_state")
 
     redis = get_redis_instance()
     if redis is None:
         logger.error("Redis unavailable during OIDC callback")
-        return _frontend_redirect("oidc_error=auth_failed")
-    raw_state = redis.getdel(_state_key(state))
+        return _frontend_redirect("oidc_error=auth_unavailable")
+    try:
+        raw_state = redis.getdel(_state_key(state))
+    except Exception:
+        logger.warning("Failed to read OIDC state", exc_info=True)
+        return _frontend_redirect("oidc_error=auth_unavailable")
     if raw_state is None:
         return _frontend_redirect("oidc_error=invalid_state")
     stored = json.loads(raw_state)
@@ -403,6 +539,10 @@ def oidc_callback():
         tokens = provider.exchange_code(code, stored["code_verifier"], _redirect_uri())
         claims = provider.validate_id_token(tokens["id_token"], stored["nonce"])
         effective = _effective_claims(tokens, claims)
+        decision = decide_groups(effective)
+    except provider.OIDCTransientError:
+        logger.warning("OIDC provider unavailable during login", exc_info=True)
+        return _frontend_redirect("oidc_error=auth_unavailable")
     except (provider.OIDCError, KeyError):
         logger.error("OIDC callback failed", exc_info=True)
         return _frontend_redirect("oidc_error=auth_failed")
@@ -417,29 +557,24 @@ def oidc_callback():
         # A team principal owns its team's items; a claim that maps to one
         # must never sign in as it. Refused by syntax, so a DB outage can't let it through.
         logger.warning("OIDC login denied for %s: the id names a team principal", user_id)
-        _record_login_denied(user_id, {"reason": "account_not_a_person"})
+        _record_event(user_id, "oidc_login_denied", {"reason": "account_not_a_person"})
         return _frontend_redirect("oidc_error=not_authorized")
 
-    allowed = _allowed_groups()
-    groups = _claim_groups(effective)
-    if allowed and not set(groups) & set(allowed):
-        _deny_for_groups(user_id, groups, effective)
+    if decision.refusal:
+        _deny_for_groups(redis, user_id, decision)
         return _frontend_redirect("oidc_error=not_authorized")
 
-    refusal = _gate_and_audit_login(user_id, effective, groups)
+    issued_at = time.time()
+    refusal = _check_access_and_roles(
+        redis, user_id, decision.admin, check_access=lambda: _provision_login(user_id, effective.get("email"))
+    )
+    if refusal in ("role_update_failed", "demotion_failed", "refresh_unavailable"):
+        return _frontend_redirect("oidc_error=auth_unavailable")
     if refusal is not None:
+        reason = "account_not_a_person" if refusal == "not_authorized" else refusal
+        _record_event(user_id, "oidc_login_denied", {"reason": reason})
         return _frontend_redirect(f"oidc_error={refusal}")
 
-    # Reconcile OIDC-group-derived admin against the fresh group claims so
-    # adds/removals take effect at login (manual grants are untouched). Pass
-    # None when the claim is absent entirely so a missing claim never revokes.
-    groups_present = settings.OIDC_GROUPS_CLAIM in effective
-    _reconcile_oidc_admin(user_id, groups if groups_present else None)
-
-    # No need to lift prior revocations here: the denylist keys on a revocation
-    # timestamp and the session minted below carries a newer ``iat``, so it is
-    # allowed automatically while still-live sessions revoked on other devices
-    # stay denied.
     session_token, jti = _mint_session_token(
         {
             "sub": user_id,
@@ -448,22 +583,31 @@ def oidc_callback():
             "picture": effective.get("picture"),
             "oidc_sub": claims["sub"],
             "oidc_sid": claims.get("sid"),
-        }
+            "oidc_group_policy": decision.verified_policy,
+            "oidc_groups_verified_at": decision.verified_at,
+        },
+        issued_at,
     )
 
     refresh_token = tokens.get("refresh_token")
-    if refresh_token:
-        try:
-            redis.set(_refresh_key(jti), refresh_token, ex=settings.OIDC_SESSION_LIFETIME_SECONDS)
-        except Exception:
-            logger.warning("Failed to store OIDC refresh token", exc_info=True)
-
     handoff = secrets.token_urlsafe(32)
-    redis.set(_handoff_key(handoff), session_token, ex=HANDOFF_TTL_SECONDS, nx=True)
+    try:
+        expires = int(issued_at) + settings.OIDC_SESSION_LIFETIME_SECONDS
+        if refresh_token and not redis.set(_refresh_key(jti), refresh_token, exat=expires):
+            return _frontend_redirect("oidc_error=auth_unavailable")
+        handoff_expiry = min(expires, int(time.time()) + HANDOFF_TTL_SECONDS)
+        if not redis.set(_handoff_key(handoff), session_token, exat=handoff_expiry, nx=True):
+            return _frontend_redirect("oidc_error=auth_unavailable")
+    except Exception:
+        logger.warning("Failed to store OIDC login credentials", exc_info=True)
+        return _frontend_redirect("oidc_error=auth_unavailable")
+    _record_event(
+        user_id, "oidc_login", {"email": effective.get("email"), "groups": decision.groups, **decision.audit_metadata()}
+    )
     return _frontend_redirect("oidc_code=" + handoff)
 
 
-def oidc_token():
+def oidc_token() -> Response:
     """Redeem a single-use handoff code for the minted session JWT."""
     body = request.get_json(silent=True) or {}
     code = body.get("code")
@@ -472,175 +616,156 @@ def oidc_token():
     redis = get_redis_instance()
     if redis is None:
         return make_response(jsonify({"error": "redis_unavailable"}), 503)
-    raw = redis.getdel(_handoff_key(code))
+    try:
+        raw = redis.getdel(_handoff_key(code))
+    except Exception:
+        logger.warning("Failed to read OIDC handoff", exc_info=True)
+        return make_response(jsonify({"error": "redis_unavailable"}), 503)
     if raw is None:
         return make_response(jsonify({"error": "invalid_code"}), 401)
     token = raw.decode("utf-8") if isinstance(raw, bytes) else raw
-    return jsonify({"token": token})
+    return _no_store(jsonify({"token": token}))
 
 
-def _refresh_refusal(user_id: str) -> str | None:
-    """Why a refresh may not mint a session for ``user_id``, or None.
+def _refresh_refusal(
+    session: dict, additional_sid: str | None = None, *, conn: Connection | None = None
+) -> str | None:
+    """Check the original session before and after the provider grant and during a role write.
 
     Args:
-        user_id: The session's (or the remapped) user id.
+        session: The original signed session.
+        additional_sid: Also check a replacement provider session ID.
+        conn: Reuse the role transaction when checking access before commit.
 
     Returns:
-        str | None: ``not_authorized`` for a team principal (by syntax) or a
-        row that is not a person, ``account_disabled`` for an inactive row,
-        else None. A DB outage fails open, as the login gate does.
+        None to proceed, refresh_unavailable to retry, or a terminal refusal code.
     """
-    if is_principal_id(user_id):
+    if session["exp"] <= time.time():
+        return "token_expired"
+    if is_principal_id(session["sub"]):
         return "not_authorized"
     try:
-        with db_readonly() as conn:
-            row = UsersRepository(conn).get(user_id)
+        if denylist.is_denied(session, strict=True, additional_sid=additional_sid):
+            return "token_revoked"
+        if conn is not None:
+            return _account_refusal(UsersRepository(conn).get(session["sub"]))
+        with db_readonly() as reader:
+            return _account_refusal(UsersRepository(reader).get(session["sub"]))
     except Exception:
-        logger.error("User lookup failed during OIDC refresh", exc_info=True)
-        return None
-    if _not_a_person(row):
-        return "not_authorized"
-    if row is not None and row.get("active") is False:
-        return "account_disabled"
-    return None
+        logger.warning("OIDC account or revocation lookup unavailable", exc_info=True)
+        return "refresh_unavailable"
 
 
-def oidc_refresh():
-    """Rotate the stored IdP refresh token and mint a fresh session JWT."""
+def _retry_refresh(redis: Redis, session: dict, refresh_token: str) -> Response:
+    """Put the latest provider token back under the original, still-live session.
+
+    The grant may have rotated the token before JWKS or UserInfo failed. Use
+    the session's absolute expiry so retries never extend the credential.
+    """
+    if session["exp"] <= time.time():
+        return make_response(jsonify({"error": "token_expired"}), 401)
+    try:
+        redis.set(_refresh_key(session["jti"]), refresh_token, exat=session["exp"], nx=True)
+    except Exception:
+        logger.warning("Failed to restore refresh token after transient error", exc_info=True)
+    return make_response(jsonify({"error": "refresh_unavailable"}), 503)
+
+
+def oidc_refresh() -> Response:
+    """Rotate the provider token for an unexpired session without switching identities."""
     decoded = handle_auth(request)
     if (
         not isinstance(decoded, dict)
         or "error" in decoded
         or not decoded.get("sub")
         or not decoded.get("jti")
+        or not isinstance(decoded.get("exp"), int)
     ):
         error = "invalid_token"
         if isinstance(decoded, dict) and decoded.get("error") == "token_expired":
             error = "token_expired"
         return make_response(jsonify({"error": error}), 401)
 
-    if denylist.is_denied(decoded):
-        return make_response(jsonify({"error": "token_revoked"}), 401)
-
-    # Gate the current session identity before spending the refresh token.
-    refusal = _refresh_refusal(str(decoded["sub"]))
-    if refusal is not None:
-        return make_response(jsonify({"error": refusal}), 401)
-
     redis = get_redis_instance()
     if redis is None:
         return make_response(jsonify({"error": "redis_unavailable"}), 503)
-    raw = redis.getdel(_refresh_key(str(decoded["jti"])))
+    refusal = _refresh_refusal(decoded)
+    if refusal:
+        return make_response(jsonify({"error": refusal}), 503 if refusal == "refresh_unavailable" else 401)
+    try:
+        raw = redis.getdel(_refresh_key(decoded["jti"]))
+    except Exception:
+        logger.warning("OIDC refresh preflight unavailable", exc_info=True)
+        return make_response(jsonify({"error": "refresh_unavailable"}), 503)
     if raw is None:
         return make_response(jsonify({"error": "no_refresh_token"}), 404)
     refresh_token = raw.decode("utf-8") if isinstance(raw, bytes) else str(raw)
 
     try:
         tokens = provider.refresh_grant(refresh_token)
+        refresh_token = tokens.get("refresh_token") or refresh_token
+        effective = _refresh_claims(tokens, decoded)
+        decision = decide_groups(effective, decoded)
     except provider.OIDCTransientError:
-        # IdP unreachable / 5xx — the refresh token is still valid. Put it back
-        # and tell the client to retry instead of killing a live session over a
-        # transient blip (the frontend reschedules a renewal on 503).
-        try:
-            redis.set(
-                _refresh_key(str(decoded["jti"])),
-                refresh_token,
-                ex=settings.OIDC_SESSION_LIFETIME_SECONDS,
-            )
-        except Exception:
-            logger.warning("Failed to restore refresh token after transient error", exc_info=True)
-        logger.warning("OIDC refresh grant failed transiently", exc_info=True)
-        return make_response(jsonify({"error": "refresh_unavailable"}), 503)
+        logger.warning("OIDC refresh temporarily unavailable", exc_info=True)
+        return _retry_refresh(redis, decoded, refresh_token)
+    except _IdentityChanged:
+        logger.warning("OIDC refresh identity changed, requiring a fresh login")
+        return make_response(jsonify({"error": "reauth_required"}), 401)
     except provider.OIDCError:
-        # invalid_grant / 4xx — the refresh token is spent or revoked; leave it
-        # consumed so the client falls back to a fresh login.
+        # Leave rejected grants and invalid ID tokens consumed.
         logger.warning("OIDC refresh grant rejected", exc_info=True)
         return make_response(jsonify({"error": "refresh_failed"}), 401)
 
+    if decision.refusal:
+        if decision.refusal == "not_authorized":
+            _deny_for_groups(redis, decoded["sub"], decision, via="refresh")
+        return make_response(jsonify({"error": decision.refusal}), 401)
+
     identity = {
         "sub": str(decoded["sub"]),
+        "oidc_group_policy": decision.verified_policy,
+        "oidc_groups_verified_at": decision.verified_at,
         "email": decoded.get("email"),
         "name": decoded.get("name"),
         "picture": decoded.get("picture"),
         "oidc_sub": decoded.get("oidc_sub"),
         "oidc_sid": decoded.get("oidc_sid"),
     }
-    id_token = tokens.get("id_token")
-    if id_token:
-        try:
-            claims = provider.validate_id_token(id_token, nonce=None)
-            effective = _effective_claims(tokens, claims)
-        except provider.OIDCError:
-            logger.warning("Refresh-issued id_token failed validation", exc_info=True)
-            return make_response(jsonify({"error": "refresh_failed"}), 401)
-        # Re-gate group membership on every renewal that carries fresh
-        # claims — otherwise removal from the allowlist would never bite
-        # while silent renewal keeps extending the session.
-        allowed = _allowed_groups()
-        groups = _claim_groups(effective)
-        if allowed and not (set(groups) & set(allowed)):
-            denied_user = str(effective.get(settings.OIDC_USER_ID_CLAIM) or decoded["sub"])
-            _deny_for_groups(denied_user, groups, effective, via="refresh")
-            return make_response(jsonify({"error": "not_authorized"}), 401)
-        user_id = effective.get(settings.OIDC_USER_ID_CLAIM)
-        if user_id:
-            user_id = str(user_id)
-            # The pre-grant gate only saw the old sub. If the refreshed identity
-            # maps to a different user id, re-check that account is enabled
-            # (and is a person) before minting a session for it.
-            refusal = _refresh_refusal(user_id) if user_id != str(decoded["sub"]) else None
-            if refusal == "not_authorized":
-                _record_login_denied(user_id, {"reason": "account_not_a_person", "via": "refresh"})
-            if refusal is not None:
-                return make_response(jsonify({"error": refusal}), 401)
-            identity["sub"] = user_id
+    if effective is not None:
         for claim in ("email", "name", "picture"):
             if effective.get(claim):
                 identity[claim] = effective[claim]
-        identity["oidc_sub"] = effective.get("sub") or identity["oidc_sub"]
         if effective.get("sid"):
             identity["oidc_sid"] = effective["sid"]
-        # Re-reconcile admin on every renewal carrying fresh group claims, so an
-        # OIDC group add/remove takes effect without waiting for a full re-login.
-        # None when the claim is absent so a missing claim never revokes admin.
-        groups_present = settings.OIDC_GROUPS_CLAIM in effective
-        _reconcile_oidc_admin(identity["sub"], groups if groups_present else None)
 
-    # Re-check revocation right before minting, against the (possibly remapped)
-    # identity but with the ORIGINAL session's iat: a back-channel logout or
-    # SCIM deny that landed during the IdP grant — or one targeting the
-    # refreshed sub/sid — sets a watermark newer than this iat and must block
-    # renewal. The renewed token's own (fresh) iat would post-date the
-    # watermark and slip past the per-request check, so anchor on the old iat.
-    if denylist.is_denied(
-        {
-            "sub": identity["sub"],
-            "oidc_sub": identity.get("oidc_sub"),
-            "oidc_sid": identity.get("oidc_sid"),
-            "iat": decoded.get("iat"),
-        }
-    ):
-        return make_response(jsonify({"error": "token_revoked"}), 401)
+    issued_at = time.time()
+    refusal = _check_access_and_roles(
+        redis,
+        identity["sub"],
+        decision.admin,
+        check_access=lambda: _refresh_refusal(decoded, identity["oidc_sid"]),
+        session=decoded,
+        additional_sid=identity["oidc_sid"],
+    )
+    if refusal == "demotion_failed":
+        return make_response(jsonify({"error": "refresh_unavailable"}), 503)
+    if refusal in ("role_update_failed", "refresh_unavailable"):
+        return _retry_refresh(redis, decoded, refresh_token)
+    if refusal:
+        return make_response(jsonify({"error": refusal}), 401)
 
-    new_token, new_jti = _mint_session_token(identity)
-    new_refresh = tokens.get("refresh_token") or refresh_token
+    new_token, new_jti = _mint_session_token(identity, issued_at)
     try:
-        redis.set(_refresh_key(new_jti), new_refresh, ex=settings.OIDC_SESSION_LIFETIME_SECONDS)
+        expires = int(issued_at) + settings.OIDC_SESSION_LIFETIME_SECONDS
+        if not redis.set(_refresh_key(new_jti), refresh_token, exat=expires):
+            return _retry_refresh(redis, decoded, refresh_token)
     except Exception:
         logger.warning("Failed to store rotated OIDC refresh token", exc_info=True)
+        return _retry_refresh(redis, decoded, refresh_token)
 
-    try:
-        with db_session() as conn:
-            AuthEventsRepository(conn).insert(
-                identity["sub"],
-                "oidc_refresh",
-                ip=request.remote_addr,
-                user_agent=request.headers.get("User-Agent"),
-            )
-    except Exception:
-        logger.warning("Failed to record oidc_refresh for %s", identity["sub"], exc_info=True)
-
-    return jsonify({"token": new_token})
+    _record_event(identity["sub"], "oidc_refresh", decision.audit_metadata())
+    return _no_store(jsonify({"token": new_token}))
 
 
 def oidc_backchannel_logout():

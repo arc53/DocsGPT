@@ -51,8 +51,8 @@ def _action() -> dict:
 
 
 @pytest.fixture
-def db(pg_conn: Connection, monkeypatch: pytest.MonkeyPatch) -> Connection:
-    """Use the test transaction for the separate requests, with no model or network calls."""
+def pause_db(pg_conn: Connection, monkeypatch: pytest.MonkeyPatch) -> Connection:
+    """Use the test transaction for the separate requests."""
     from docsgpt.agents import approval_recheck, chat_pause, tool_executor
     from docsgpt.api.answer.services import continuation_service, stream_processor
     from docsgpt.connectors import resolve, service
@@ -69,12 +69,18 @@ def db(pg_conn: Connection, monkeypatch: pytest.MonkeyPatch) -> Connection:
         monkeypatch.setattr(module, "db_readonly", lambda: nullcontext(pg_conn))
         if hasattr(module, "db_session"):
             monkeypatch.setattr(module, "db_session", lambda: nullcontext(pg_conn))
-    monkeypatch.setattr(LLMCreator, "create_llm", lambda *a, **kw: MagicMock(capabilities=None))
     monkeypatch.setattr(stream_processor, "get_api_key_for_provider", lambda *_: "new-provider-key")
     monkeypatch.setattr(tool_executor, "_record_proposed", Mock(return_value=False))
     monkeypatch.setattr("docsgpt.agents.base.record_tool_decision", Mock())
     monkeypatch.setattr(ToolExecutor, "_sealed", lambda self, args: args)
     return pg_conn
+
+
+@pytest.fixture
+def db(pause_db: Connection, monkeypatch: pytest.MonkeyPatch) -> Connection:
+    """Tests of the tools alone need no real model."""
+    monkeypatch.setattr(LLMCreator, "create_llm", lambda *a, **kw: MagicMock(capabilities=None))
+    return pause_db
 
 
 def _pause(
@@ -86,6 +92,8 @@ def _pause(
     legacy_mongo_id: str | None = None,
     question: bool = False,
     reserve: bool = False,
+    model_id: str = "gpt-test",
+    provider: str = "openai",
 ) -> str:
     """Ask with the real tool parser and save through the streaming route."""
     conversation = ConversationsRepository(db).create(
@@ -114,7 +122,7 @@ def _pause(
     agent = SimpleNamespace(
         tool_executor=executor,
         tools=schemas,
-        llm_name="openai",
+        llm_name=provider,
         llm=None,
         api_key="old-provider-key",
         retriever_config=retriever,
@@ -125,7 +133,7 @@ def _pause(
         continuation={"messages": [], "tools_dict": tools, "pending_tool_calls": [pending]},
         conversation_id=conversation_id,
         decoded_token=token,
-        model_id="gpt-test",
+        model_id=model_id,
         model_user_id=None,
         user_api_key=key,
         agent_id=agent_id,
@@ -962,3 +970,65 @@ def test_implicit_mcp_account_is_bound_to_approval(db: Connection, change: str |
 
     run, _ = _execute(resume, after_pending=reconnect if change else None)
     assert run.call_count == (1 if change is None else 0)
+
+
+@pytest.mark.parametrize("question", [False, True])
+def test_hosted_opt_out_after_a_pause_blocks_the_resume_and_keeps_it_retryable(
+    pause_db: Connection, monkeypatch: pytest.MonkeyPatch, question: bool,
+) -> None:
+    """Rebuild the paused model with the real factory after a provider change."""
+    from docsgpt.core.model_registry import ModelRegistry
+    from docsgpt.core.settings import settings
+
+    tool = UserToolsRepository(pause_db).create("alice", "example", actions=[_action()])
+    conversation = _pause(
+        pause_db, tool, question=question, reserve=True, model_id="docsgpt-local", provider="docsgpt",
+    )
+    pending = ContinuationService().load_state(conversation, "alice")
+    client = Mock()
+    monkeypatch.setattr("docsgpt.llm.openai.OpenAI", client)
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "openai")
+    monkeypatch.setattr(settings, "OPENAI_API_KEY", "valid-other-key")
+    monkeypatch.setattr(settings, "ENABLE_HOSTED_DOCSGPT", False)
+    monkeypatch.setattr(ModelRegistry, "_user_models_for", lambda *_: {})
+    ModelRegistry.reset()
+    try:
+        with pytest.raises(ResumeModelUnavailableError):
+            _resume(conversation, question=question)
+        client.assert_not_called()
+        assert ContinuationService().load_state(conversation, "alice") == pending
+
+        monkeypatch.setattr(settings, "ENABLE_HOSTED_DOCSGPT", True)
+        ModelRegistry.reset()
+        agent = _resume(conversation, question=question)[0]
+        client.assert_called_once()
+        assert agent.llm._effective_base_url == "https://oai.arc53.com"
+    finally:
+        ModelRegistry.reset()
+
+
+def test_resume_uses_the_enabled_model_for_both_the_handler_and_internal_search(
+    pause_db: Connection, monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A saved provider label cannot change the destination of the paused model or its searches."""
+    from docsgpt.core.model_registry import ModelRegistry
+    from docsgpt.core.settings import settings
+
+    tool = UserToolsRepository(pause_db).create("alice", "example", actions=[_action()])
+    conversation = _pause(pause_db, tool, model_id="deepseek-v4-flash", provider="docsgpt")
+    client = Mock()
+    monkeypatch.setattr("docsgpt.llm.openai.OpenAI", client)
+    monkeypatch.setattr(settings, "LLM_PROVIDER", "opeani")
+    monkeypatch.setattr(settings, "ENABLE_HOSTED_DOCSGPT", False)
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "my-key")
+    monkeypatch.setattr(ModelRegistry, "_user_models_for", lambda *_: {})
+    ModelRegistry.reset()
+    try:
+        agent, _, tools, *_ = _resume(conversation)
+        client.assert_called_once_with(api_key="my-key", base_url="https://api.deepseek.com/v1")
+        assert agent.llm_name == "openai_compatible"
+        for config in (agent.retriever_config, tools["internal"]["config"]):
+            assert config["model_id"] == "deepseek-v4-flash"
+            assert config["llm_name"] == "openai_compatible"
+    finally:
+        ModelRegistry.reset()

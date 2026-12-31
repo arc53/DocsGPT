@@ -2,6 +2,7 @@
 title: Agent Basics
 sidebarTitle: 🤖 Agent Basics
 description: Learn about DocsGPT Agents, their types, how to create and manage them, and how they can enhance your interaction with documents and tools.
+website: /product/agents
 lastUpdated: 2026-12-08
 ---
 
@@ -45,13 +46,19 @@ The main set of instructions or system [prompt](/Agents/prompts) that defines th
 
 **Agent type:** The underlying operational logic or architecture the agent uses. DocsGPT supports different types of agents, each suited for different kinds of tasks. The agent form offers **Classic** and **Research**; workflow agents are chosen when you create the agent, and the Agentic type is set through the API or an imported YAML file.
 
-**Context limit:** Under **Advanced settings**, the most tokens of conversation history, documents and tool results the agent sends to the model in one request. Leave it empty to use the model's full context window; set it for agents with long-running conversations, such as chat bots, to keep each message's cost down. See [Per-agent context limit](/Agents/context-compression#per-agent-context-limit).
+**Models** controls where this agent sends requests. A new agent starts with the instance default
+if one is available. Otherwise, choose an enabled model and check **Default Model**. Additional
+models are [backups](/Models/fallback). If a saved primary becomes unavailable, replace it explicitly.
+A shared agent uses the owner's models and credentials. **DocsGPT (hosted)** sends the prompt and
+included context to the [hosted service](/Models/cloud-providers#hosted-docsgpt).
+
+**Context limit:** Under **Advanced settings**, the most tokens of conversation history, documents and tool results the agent sends to the model in one request. Leave it off to use the model's full context window; set it for agents with long-running conversations, such as chat bots, to keep each message's cost down. See [Per-agent context limit](/Agents/context-compression#per-agent-context-limit).
 
 **Tool rounds, Tool time limit and Knowledge searches** appear under **Advanced settings** for Classic and Agentic agents. They limit the number of tool rounds, the time available to call tools and the number of searches of the agent's sources in one answer. The time limit includes time spent waiting for the model. Leaving a switch off uses the instance setting. See [Limits on a turn's tool calls](#tool-call-limits).
 
 **Tool approvals in chat.** In the web app, a Classic or Agentic agent can wait 3 days (72 hours) for you to approve a call or answer a clarifying question. Open **Activity → Now → Needs you** and choose **Review** or **Answer** to return to the [chat card](/Using/web-app#tool-approvals). At the deadline the turn ends and unapproved calls never run.
 
-**When a tool needs approval and nobody is in the chat** applies to scheduled runs, [webhook](/API/webhooks) runs and [eligible calls with a team agent's API key](/API/agent-api#tools-that-need-approval). For Classic and Agentic agents, choose how to handle actions marked **Needs approval** under **Advanced settings**.
+**When a tool needs approval and nobody is in the chat** applies to scheduled runs, [webhook](/API/webhooks) runs and [eligible calls with a team agent's API key](/API/agent-api#tools-that-need-approval). For Classic and Agentic agents, choose how to handle actions set to **Ask first** under **Advanced settings**.
 
 - **Deny the action** (the default) refuses the call and the agent continues without it. No request appears in Activity.
 - **Ask in Activity and wait** pauses the run. Under **Activity → Now → Needs you**, reviewers choose **Review** to open the [request panel](/Using/activity#answer-a-request). They see the tool, the action and what it would send. Values fixed in the tool's settings stay masked. The first **Approve** or **Deny** counts. DocsGPT records the decision under the reviewer's name.
@@ -64,7 +71,7 @@ Whoever set the schedule can see who the run is waiting for under **Running** in
 
 For example, to ask the team's Admins and wait one hour, set `config.unattended_approvals` to `{"mode": "ask", "ask": {"mode": "roles"}, "wait": "1h"}`. The other choices for `ask.mode` are `"starter"` and `"people"` (list user IDs in `ask.people`). The other waits are `"1d"`, `"3d"`, `"7d"` and `"30d"`. Set `mode` to `"deny"` to stop asking.
 
-Exporting an agent or moving it to another workspace clears the named people. An agent set to **Specific people** then asks the team's Admins, or the owner in Personal.
+An exported file omits named people. The original agent keeps them. [Importing the file](/Using/web-app#import-an-agent-from-yaml) over an agent with named approvers requires confirmation before removing them. After import or a move to another workspace, **Specific people** falls back to the team's Admins or the owner in Personal.
 
 ## Understanding Agent Types
 
@@ -105,13 +112,13 @@ Includes budget controls for max steps, timeout, and token limits to keep resear
 
 The planner rates each question simple, moderate or complex, and a simple question gets a third of `RESEARCH_MAX_STEPS` and a moderate one two thirds (2 and 4 steps at the default). The time and token budgets are checked before each step and each round, so a running call is never cut off; once one is spent, the agent writes its report from what it has found.
 
-Research steps can't stop to ask you anything, so a tool action that needs approval, a connection or the user's app isn't run there; the step is told why and carries on. The same goes for actions an API, widget or public-link user can't take on the owner's accounts.
+Research steps can't stop to ask you anything, so a tool action that needs approval, a connection or the user's app isn't run there; the step is told why and carries on. The exception is a tool a [schedule](/Agents/schedules#tools-in-a-scheduled-run) approved in advance. The same goes for actions an API, widget or public-link user can't take on the owner's accounts.
 
 **Best for:** Complex questions that require multi-step investigation, gathering information from multiple sources, and producing structured reports with citations.
 
 ### 4. Workflow Agent
 
-Executes predefined workflows composed of connected nodes: AI Agent, Set State, If / Else (Condition), Code and Note, between a Start node and one or more End nodes. See the [Workflow Nodes](/Agents/nodes) page for details on building workflows.
+Executes predefined workflows composed of connected nodes: AI Agent, Set State, If / Else (Condition), Ask a Person, Code, Loop and Note, between a Start node and one or more End nodes. See the [Workflow Nodes](/Agents/nodes) page for details on building workflows.
 
 **Best for:** Structured, multi-step processes with branching logic and shared state between steps.
 
@@ -151,6 +158,31 @@ Set the per-agent values in the agent form under **Advanced settings**: **Tool r
 
 **Content filters.** Some providers refuse a request when a tool result trips their content filter, for example legal text in a retrieved document flagged as a jailbreak attempt. When the call after a tool round is refused that way, and nothing of the answer has been shown yet, that round's results are withheld (each is replaced with a note that the provider's filter refused it) and the model answers once more without tools from the rest. This happens at most once per turn; a second refusal fails the turn as before. The notes the agent adds to the conversation are worded as plain statements, not commands, so they don't look like an injection attempt to such filters.
 
+## Search model [#search-model]
+
+By default the agent's own model does the searching: each search costs a round of that model, which adds up when the model is large or slow. A **search model** is a second, faster model that does this part. It reads what the first search found, runs up to two rounds of searches, reads and file listings of its own (up to five at once), picks the passages that matter, and hands them to the agent's model, which writes the answer.
+
+Choose it in the agent form under **Advanced settings** > **Search model**, or set `config.search_model` to a model ID through the [Agents API](/API/agent-api#letting-api-callers-make-changes) or in an imported agent YAML file. Off (the default, `null`) leaves the searching to the agent's model. Changing it needs permission to edit the agent's policy.
+
+```json
+{
+  "config": {
+    "search_model": "gemini-3.1-flash-lite"
+  }
+}
+```
+
+With a search model set:
+
+- **Every source is searched before the answer**, whatever its [exposure](/Sources/Per-source-configuration#exposure-prefetch-vs-agentic-tool). Sources offered as a search tool stay available to the agent's model, so it can still look for something that is missing.
+- **The agent's model searches less.** When the search model found what the question asks for, and searching its sources is all the agent's tools do, the agent's model gets one round of searches of its own. A question the search model could cover only in part, an agent with other tools, and an agent with its own **Tool rounds** value keep their usual limit.
+- **Its searches are its own.** They don't count towards the agent's **Knowledge searches** limit, which covers what the agent's model does. The search model's fixed bounds above apply instead.
+- **It never blocks an answer.** The search model has 15 seconds in total (`SEARCH_MODEL_TIMEOUT_SECONDS`). When it runs out of time or fails, the agent answers from what was found by then.
+- **It reads passages and file names** from the agent's sources, the question and the last three turns of the conversation, before the agent's [guardrails](/Agents/guardrails) check retrieved content. Choose a model that may see that content.
+- **Its tokens count towards usage** like the agent's own, listed as **Search model** in the admin usage view.
+
+Pick a model that is fast and follows instructions well. It suits agents whose model is slow and usually searches several times before it answers. The search model runs for every message, so a question the agent's model would answer without searching takes a few seconds longer. Compare both on your own questions before you turn it on for everyone.
+
 ## Navigating and Managing Agents in DocsGPT
 
 You can easily access and manage your agents through the DocsGPT user interface. Recently used agents appear at the top of the left sidebar for quick access. The grid button next to the **Agents** heading (**Manage Agents**) takes you to the main Agents page. While you have no pinned or published agents, the sidebar shows a **Manage Agents** row instead of the list.
@@ -172,13 +204,13 @@ You can easily access and manage your agents through the DocsGPT user interface.
   <source src="/create-agent.mp4" type="video/mp4" />
 </video>
 
-*The recording clicks **New Agent** on the Agents page and chooses **Classic Agent**. It names the agent "Contract Terms Helper" and adds a description. In **Knowledge** it picks the "Policies & Contracts Library" source, in **Tools** the **Read Webpage (browser)** tool, and in **Prompt** the included **strict** prompt, each row with a line saying what it is. It then clicks **Publish**. Publishing opens **Access Details** with the agent's new API key; the same dialog is under the **⋯** menu later. Finally it opens **Preview** and asks what credit applies when an Assured Plus shipment is late, and the agent answers from the library's SLA schedule with its sources listed.*
+*The recording clicks **New Agent** on the Agents page and chooses **Classic Agent**. It names the agent "Contract Terms Helper" and adds a description. In **Knowledge** it picks the "Policies & Contracts Library" source, in **Tools** the **Read Webpage (browser)** tool, and in **Prompt** the included **strict** prompt, each row with a line saying what it is. It then clicks **Publish**. Publishing opens **Access details** with the agent's new API key; the same dialog is under the **⋯** menu later. Finally it opens **Preview** and asks what credit applies when an Assured Plus shipment is late, and the agent answers from the library's SLA schedule with its sources listed.*
 
 1.  Navigate to the "Agents" page.
-2.  Click the **"New Agent"** button. The **Create New Agent** dialog asks which kind of agent you want:
-    * **Classic Agent** opens the agent form. Its **Agent type** field then offers **Classic** or **Research**.
-    * **Workflow Agent** opens the workflow builder; see [Workflow Nodes](/Agents/nodes).
-3.  For a Classic agent you will be presented with the "New Agent" configuration screen:
+2.  Click the **New agent** button. The dialog asks what you want to start from. Where [Draft with DocsGPT](/Agents/draft-with-docsgpt) is available, you can also describe the agent there and choose **Build**, or start from a template.
+    * **Blank agent** (**Classic Agent** where Draft with DocsGPT is off) opens the agent form. Its **Agent type** field then offers **Classic** or **Research**.
+    * **Blank workflow** (**Workflow Agent** where Draft with DocsGPT is off) opens the workflow builder; see [Workflow Nodes](/Agents/nodes).
+3.  For a blank agent you will be presented with the "New Agent" configuration screen:
 
 <Image
   src="/new-agent.png"
@@ -189,7 +221,7 @@ You can easily access and manage your agents through the DocsGPT user interface.
 />
 
 4.  Fill in the fields as described in the "Core Components of an Agent" section. Or choose **Build** in the toolbar, and DocsGPT builds the agent with you step by step in a panel beside the form, for you to review before you save; see [Draft with DocsGPT](/Agents/draft-with-docsgpt).
-5.  Once configured, choose **Publish** to make the agent active, or **Save Draft** in the toolbar's **⋯** menu to continue editing later. The same menu holds **Preview**, to try the agent before you publish it. Workflow agents work the same way: **Save draft** keeps an unfinished workflow, and **Publish** checks its [graph rules](/Agents/nodes#graph-rules) first.
+5.  Once configured, choose **Publish** to make the agent active, or **Save draft** in the toolbar's **⋯** menu to continue editing later. The same menu holds **Preview**, to try the agent before you publish it. Workflow agents work the same way: **Save draft** keeps an unfinished workflow, and **Publish** checks its [graph rules](/Agents/nodes#graph-rules) first.
 
 While the builder has changes you haven't saved, links that leave the builder (**Go to Knowledge**, **Go to Tools**, the prompt's link, and the connector links in **Add tool** and **Upload new**) ask before they discard them. Opening one in a new tab with Cmd/Ctrl-click doesn't ask.
 
@@ -200,13 +232,13 @@ Once an agent is created, you can:
 * **Chat with it:** Select the agent to start an interaction.
 * **View Logs:** Access usage statistics, monitor token consumption per interaction, and review user message feedbacks. This is crucial for understanding how your agent is being used and performing. See [Analytics and Logs](/Using/analytics-and-logs).
 * **Edit an Agent:**
-    * Modify any of its configuration settings (name, description, starters, source, prompt, tools, type). **Improve** in the toolbar asks [Draft with DocsGPT](/Agents/draft-with-docsgpt) to make a change you describe, and the toolbar's **⋯** menu holds **Preview** (and **Save Draft** on a draft).
-    * **Open Access Details:** On a published agent, open the **⋯** menu beside the agent's name on the edit screen and choose **Access Details**. It holds the agent's **Public Link**, its API key (with **Reset key**) and its **Webhook URL**. A draft has none of these: publish the agent to create its API key. The public link and webhook URL don't exist until you click **Generate** next to each in that dialog. Once the webhook is on, **Reset URL** replaces its URL and **Turn off webhook** (in the **⋯** beside it) removes it; the old URL stops working at once.
+    * Modify any of its configuration settings (name, description, starters, source, prompt, tools, type). **Improve** in the toolbar asks [Draft with DocsGPT](/Agents/draft-with-docsgpt) to make a change you describe, and the toolbar's **⋯** menu holds **Preview** (and **Save draft** on a draft).
+    * **Open Access details:** On a published agent, open the **⋯** menu beside the agent's name on the edit screen and choose **Access details**. It holds the agent's **Public Link**, its API key (with **Reset key**) and its **Webhook URL**. A draft has none of these: publish the agent to create its API key. The public link and webhook URL don't exist until you click **Generate** next to each in that dialog. Once the webhook is on, **Reset URL** replaces its URL and **Turn off webhook** (in the **⋯** beside it) removes it; the old URL stops working at once.
     * **Public Link:** Anyone with the link can open the agent and chat with it; it then appears under **Discovered** on their Agents page. They use your agent as it is; they don't get a copy.
     * **Webhook URL:** Lets external applications or services trigger the agent and receive responses programmatically. See [Webhooks](/API/webhooks).
-    * On a team-shared agent, only the owner manages Access Details unless the owner turns on **Editors can manage access details** (off by default). In a team workspace, Admins manage a team agent's Access Details.
+    * On a team-shared agent, only the owner manages Access details unless the owner turns on **Editors can manage access details** (off by default). In a team workspace, Admins manage a team agent's Access details.
 * **Share it with a team:** Viewers chat with it; editors can also change it. The share dialog lists what the agent uses and whose access each item runs with. See [Sharing agents and what they use](/Deploying/Access-Control#sharing-agents-and-what-they-use).
-* **Use it via API:** Every published agent has an API key (in **Access Details**) that can be used with the native [Agent API](/API/agent-api) or the [OpenAI-Compatible API](/API/openai-compatible) so you can drop DocsGPT Agents into any tool that already speaks the chat completions protocol.
+* **Use it via API:** Every published agent has an API key (in **Access details**) that can be used with the native [Agent API](/API/agent-api) or the [OpenAI-Compatible API](/API/openai-compatible) so you can drop DocsGPT Agents into any tool that already speaks the chat completions protocol.
 
 ## Seeding Premade Agents from YAML
 
@@ -217,3 +249,17 @@ You can bootstrap a fresh DocsGPT deployment with a curated set of agents by see
 3. **Execute the seeder** – run `python -m docsgpt.seed.commands init`. Add `--force` when you need to reseed an existing environment.
 
 The seeded agents are owned by the `__system__` user. The web app doesn't list them; `GET /api/template_agents` returns them, and `POST /api/adopt_agent?id=<id>` copies one into the current workspace: the caller's agents in Personal, or the team's agents in a team, which takes the Editor role or higher. A team's copy keeps only the team's own sources and prompts: the template's sources and stored prompt are left off, so attach the team's own before using it. Environment variable placeholders such as `${MY_TOKEN}` inside tool configs are resolved during the seeding process.
+
+## Limits
+
+- The agent form offers the **Classic** and **Research** types, and a workflow agent is chosen when you create the agent. The Agentic type and an agent's chunk count (default 6) are set only through the [Agents API](/API/agent-api) or an imported agent YAML file.
+- A Classic or Agentic agent's turn runs at most 25 tool-call rounds (`MAX_TOOL_ITERATIONS`) and 20 `internal_search` calls (`INTERNAL_SEARCH_MAX_CALLS`) by default, with no time limit, then the model answers with what it has. An agent can set its own limits under **Advanced settings**: 1 to 200 rounds, up to 1,000 searches and up to 86,400 seconds, where 0 turns the search or time limit off. See [Limits on a turn's tool calls](#tool-call-limits).
+- A [search model](#search-model) works for Classic and Agentic agents, not for Research or workflow agents. It takes at most 15 seconds (`SEARCH_MODEL_TIMEOUT_SECONDS`), is asked at most 3 times with up to 5 searches after each of the first two, and hands over at most 14 passages. When it found what was asked, an agent that only searches its sources, and sets no **Tool rounds** of its own, gets one more round of searches.
+- A Research agent plans at most 6 research steps (`RESEARCH_MAX_STEPS`; 2 for a simple question and 4 for a moderate one at the default) and runs at most 5 rounds of tool calls in each (`RESEARCH_MAX_STEP_ROUNDS`). It stops researching after 300 seconds (`RESEARCH_TIMEOUT_SECONDS`) or 100,000 tokens (`RESEARCH_TOKEN_BUDGET`) and writes its report from what it found. These budgets are instance settings: an agent can't have its own. See [Research Agent](#3-research-agent).
+- A Research agent's steps don't run a tool action that needs approval, unless a schedule ticks the tool under **Tools that need approval**; the step is told why and carries on. See [Research Agent](#3-research-agent).
+- In the web app, a tool call that needs approval or a clarifying question waits 3 days (72 hours) for an answer. In a chat that uses a personal agent's API key, the chat widget included, it waits 30 minutes. After that the turn ends and the call never runs.
+- The **When a tool needs approval and nobody is in the chat** setting applies to Classic and Agentic agents only, not to Research or workflow agents.
+- At most 10 of an agent's tool approval requests from runs with nobody in the chat wait in Activity at once. Past that, a call that needs approval is refused, as with **Deny the action**.
+- An agent has at most four starters, each up to 200 characters. A save over either limit is refused with an error.
+- Premade agents seeded from YAML don't appear in the web app. Only `GET /api/template_agents` lists them, and `POST /api/adopt_agent` copies one into a workspace.
+- An agent's **Context limit** and **History limit** have bounds of their own; see [Context Compression](/Agents/context-compression#limits). Workflow agents have their own limits too; see [Workflow Nodes](/Agents/nodes#limits).

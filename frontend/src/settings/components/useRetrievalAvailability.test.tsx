@@ -3,13 +3,14 @@ import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 import { Provider } from 'react-redux';
 
+const getModels = vi.hoisted(() => vi.fn(async () => ({ ok: false })));
 const config = vi.hoisted(() => ({ body: {} as Record<string, unknown> }));
 vi.mock('../../api/services/userService', () => ({
   default: { getConfig: async () => ({ json: async () => config.body }) },
 }));
 vi.mock('../../api/services/modelService', () => ({
   default: {
-    getModels: async () => ({ ok: false }),
+    getModels,
     transformModels: () => [],
   },
 }));
@@ -29,8 +30,8 @@ const makeStore = () =>
     middleware: (getDefault) => getDefault({ serializableCheck: false }),
   });
 
-function Probe() {
-  seen = useRetrievalAvailability(null);
+function Probe({ screening = false }: { screening?: boolean }) {
+  seen = useRetrievalAvailability(null, true, screening);
   return null;
 }
 
@@ -49,6 +50,26 @@ afterEach(() => {
 });
 
 describe('useRetrievalAvailability', () => {
+  it('loads screening choices on demand without GraphRAG', async () => {
+    config.body = { graphrag_available: false };
+    getModels.mockClear();
+    const store = makeStore();
+    const render = (screening: boolean) =>
+      act(() =>
+        root.render(
+          <Provider store={store}>
+            <Probe screening={screening} />
+          </Provider>,
+        ),
+      );
+    render(false);
+    await flush();
+    expect(getModels).not.toHaveBeenCalled();
+    render(true);
+    await flush();
+    expect(getModels).toHaveBeenCalledOnce();
+  });
+
   it('stores the vector store its config answer names', async () => {
     // The boot request failed: the store is unknown until this one answers.
     config.body = {

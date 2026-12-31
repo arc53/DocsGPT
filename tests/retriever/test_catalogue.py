@@ -4,6 +4,7 @@ from unittest.mock import patch
 
 import pytest
 
+from docsgpt.core.run_budget import RunDeadlineExceeded
 from docsgpt.retriever import catalogue
 from docsgpt.retriever.catalogue import (
     CatalogueRow,
@@ -130,6 +131,19 @@ class TestSelection:
 
 
 class TestRender:
+    @pytest.mark.parametrize("show", [True, False])
+    def test_a_url_title_used_as_the_file_name_also_follows_the_link_setting(self, show: bool) -> None:
+        """A title-only row can put the address in both its name and a pattern group."""
+        address = "HTTPS://private.example.com/report"
+        row = CatalogueRow(id="r", source_id=SOURCE, title=address)
+        apply_pattern([row], compile_name_pattern(r"(?P<name>.+)"))
+        with patch("docsgpt.connectors.attribution.connector_labels_and_names",
+                   return_value=({SOURCE: {"show_links": show}}, {})):
+            listing = render([row], total=1)
+        assert (address in listing) is show
+        assert ("Untitled" in listing) is not show
+        assert row.name == address and row.fields == {"name": address}
+
     def test_groups_by_folder_with_counts(self):
         text = render(select_rows(["mtbf"], _rows()), total=26)
         assert text.startswith("Files whose names match the question: 3 of the 26 documents")
@@ -147,6 +161,30 @@ class TestRender:
 
 
 class TestCatalogueText:
+    @pytest.mark.parametrize("initially_on", [True, False])
+    def test_url_titles_follow_each_new_search_without_changing_cached_rows(self, initially_on: bool) -> None:
+        """A catalogue can outlive a toggle in either direction."""
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+        from docsgpt.retriever.hybrid_rag import HybridRetriever
+
+        address = "HtTpS://private.example.com/report"
+        row = CatalogueRow(id="r", source_id=SOURCE, title=address, filename="report.pdf", path="files/report.pdf")
+        plan = {"id": SOURCE, "question": "Which files have a report?"}
+        chunk = {"text": "Annual totals.", "metadata": {"title": address, "source": address, "filename": row.filename}}
+        with patch.object(catalogue, "load_rows", return_value=([row], catalogue.MIN_DOCUMENTS)):
+            for show in (initially_on, not initially_on):
+                with patch("docsgpt.connectors.attribution.connector_labels_and_names",
+                           return_value=({SOURCE: {"show_links": show}}, {})) as lookup:
+                    retriever = HybridRetriever(source={"active_docs": [SOURCE]})
+                    passage = retriever._entry(SOURCE, chunk, chunk["text"], "excerpt")
+                    [listing] = retriever._extra_entries([plan], [passage], token_room=10000)
+                lookup.assert_called_once_with([SOURCE])
+                prompt = format_docs_for_prompt([passage, listing])
+                assert prompt and "<file_list>" in prompt and "report.pdf" in listing["text"]
+                assert (f"title: {address}" in listing["text"]) is show
+                assert ("private.example.com" in prompt) is show
+                assert row.title == address
+
     def test_a_list_question_gets_the_list(self):
         with patch.object(catalogue, "load_rows", return_value=(_rows(), 26)):
             text = catalogue_text(SOURCE, "Which models have an MTBF report?")
@@ -339,6 +377,9 @@ class TestCatalogRows:
 
     def test_bad_ids_and_failures_read_nothing(self, pg_conn):
         assert catalogue.load_rows("not-a-source") is None
+        with patch("docsgpt.storage.db.session.db_readonly", side_effect=RunDeadlineExceeded()):
+            with pytest.raises(RunDeadlineExceeded):
+                catalogue.load_rows("11111111-1111-1111-1111-111111111111")
         with patch("docsgpt.storage.db.session.db_readonly", side_effect=RuntimeError("down")):
             assert catalogue.load_rows("11111111-1111-1111-1111-111111111111") is None
 
@@ -382,7 +423,11 @@ class TestEdges:
         assert found["total"] == 26
 
     def test_a_name_that_parses_to_nothing_resolves_nothing(self):
-        assert resolve_document([SOURCE], "---") == []
+        with patch.object(catalogue, "load_rows", return_value=([], 3)) as load:
+            assert resolve_document([SOURCE], "---") == []
+        assert [set(call.kwargs) & {"verbatim_name", "exact_name"} for call in load.call_args_list] == [
+            {"verbatim_name"},
+        ], "only the name as written is looked up"
 
     def test_dates_without_a_datetime(self):
         assert catalogue._date_of(None, None) == ""

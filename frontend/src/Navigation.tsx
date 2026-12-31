@@ -23,7 +23,6 @@ import {
   AGENTS_MANAGE_ROOT,
   agentChatPath,
   agentEditPathFor,
-  sharedAgentPath,
 } from './agents/paths';
 import { canOpenAgentEditor } from './agents/agentAccess';
 import { Agent } from './agents/types';
@@ -36,8 +35,8 @@ import { IconButton } from './components/ui/icon-button';
 import { LoadingState } from '@/components/ui/loading-state';
 import Twitter from './assets/TwitterX.svg?react';
 import Help from './components/Help';
+import { resolveConversationRoute } from './conversation/conversationRoute';
 import {
-  type ConversationAgentFields,
   handleAbort,
   loadConversation,
   selectConversationName,
@@ -342,35 +341,6 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
     });
   };
 
-  // Where a loaded chat lives (owned agent / shared agent / none) and the
-  // agent its page shows.
-  const resolveConversationRoute = async (
-    index: string,
-    data: ConversationAgentFields,
-  ): Promise<{ path: string; agent: Agent | null }> => {
-    const plain = { path: `/c/${index}`, agent: null };
-    if (!data.agent_id) return plain;
-
-    if (data.is_shared_usage) {
-      if (!data.shared_token) return plain;
-      const sharedResponse = await userService.getSharedAgent(
-        data.shared_token,
-        token,
-      );
-      if (!sharedResponse.ok) return plain;
-      const agent: Agent = await sharedResponse.json();
-      return { path: sharedAgentPath(agent.shared_token), agent: null };
-    }
-
-    const agentResponse = await userService.getAgent(data.agent_id, token);
-    if (!agentResponse.ok) return plain;
-    const agent: Agent = await agentResponse.json();
-    if (agent.shared_token) {
-      return { path: sharedAgentPath(agent.shared_token), agent: null };
-    }
-    return { path: agentChatPath(data.agent_id, index), agent };
-  };
-
   const handleConversationClick = async (index: string) => {
     try {
       // The agent resolves before the chat is applied, so the old chat
@@ -381,7 +351,7 @@ export default function Navigation({ navOpen, setNavOpen }: NavigationProps) {
           id: index,
           force: true,
           resolveAgent: async (data) => {
-            const route = await resolveConversationRoute(index, data);
+            const route = await resolveConversationRoute(index, data, token);
             path = route.path;
             return route.agent;
           },

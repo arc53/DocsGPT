@@ -4,26 +4,26 @@ import concurrent.futures
 import hashlib
 import json
 import logging
+import math
 import re
 import secrets
 import threading
 import time
 import weakref
-from collections.abc import Iterator, Mapping
-from contextlib import asynccontextmanager, contextmanager
+from collections.abc import AsyncIterator, Iterator, Mapping
+from contextlib import AsyncExitStack, aclosing, asynccontextmanager, contextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, replace
 from functools import partial
 from http import HTTPStatus
 from typing import Any, Callable, Dict, List, Optional
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, urljoin, urlparse
 
 from fastmcp import Client
 from fastmcp.client.auth import BearerAuth
 from fastmcp.client.transports.base import TransportOptions
 from fastmcp.client.transports import (
     SSETransport,
-    StdioTransport,
     StreamableHttpTransport,
 )
 from fastmcp.exceptions import ToolError
@@ -40,7 +40,7 @@ from mcp.client.auth.utils import (
     issuers_match,
     validate_metadata_issuer,
 )
-from mcp.shared.dispatcher import CallOptions
+from mcp.shared.dispatcher import CallOptions, DispatchContext, OnNotify, OnRequest
 from mcp.shared.jsonrpc_dispatcher import JSONRPCDispatcher
 from mcp.shared._httpx_utils import MCP_DEFAULT_SSE_READ_TIMEOUT, MCP_DEFAULT_TIMEOUT
 from mcp.shared.inbound import (
@@ -51,7 +51,7 @@ from mcp.shared.inbound import (
     x_mcp_header_map,
 )
 from mcp.shared.exceptions import MCPError
-from mcp.types import HEADER_MISMATCH, RequestId
+from mcp.types import HEADER_MISMATCH, METHOD_NOT_FOUND, JSONRPCError, RequestId
 from mcp.shared.auth import (
     AuthorizationCodeResult,
     OAuthClientInformationFull,
@@ -91,6 +91,31 @@ UI_RESOURCE_TTL = 600
 UI_RESOURCE_CACHE_SIZE = 32
 
 
+# The hint code for an Auto server that failed to connect at a legacy-looking address.
+TRY_SSE_TRANSPORT = "try_sse_transport"
+
+
+class MCPDiscoveryError(Exception):
+    """A server's tools could not be read; ``hint`` is a code the client can word, if one applies."""
+
+    def __init__(self, message: str, hint: Optional[str] = None) -> None:
+        super().__init__(message)
+        self.hint = hint
+
+
+def hint_fields(exc: BaseException) -> Dict[str, str]:
+    """The ``hint`` field an error response adds for a failed discovery.
+
+    Args:
+        exc: The error being answered.
+
+    Returns:
+        ``{"hint": code}``, or an empty dict when there is nothing to suggest.
+    """
+    hint = exc.hint if isinstance(exc, MCPDiscoveryError) else None
+    return {"hint": hint} if hint else {}
+
+
 def _is_http_401_error(error_msg: str) -> bool:
     """Return whether an error message explicitly reports HTTP 401."""
     return bool(
@@ -103,15 +128,30 @@ def _is_http_401_error(error_msg: str) -> bool:
     )
 
 
+class _ToolCallUnauthorized(Exception):
+    """The tools/call POST itself was refused with HTTP 401."""
+
+
+class _ToolHeaderMismatch(Exception):
+    """The server rejected tools/call before dispatch over its MCP headers."""
+
+
+class _LegacyEndpointCandidate(MCPError):
+    """The HTTP initialize POST was refused by a possible legacy SSE endpoint."""
+
+
 @dataclass
 class _MCPRequestStatus:
     status_code: int | None = None
+    legacy_candidate: bool = False
+    challenged: bool = False
+    server_active: bool = False
 
 
 _mcp_request_status: ContextVar[_MCPRequestStatus | None] = ContextVar("_mcp_request_status", default=None)
 
 
-async def _capture_mcp_http_status(response: httpx2.Response) -> None:
+async def _capture_mcp_http_status(response: httpx2.Response, *, detect_legacy: bool = False) -> None:
     """Record the HTTP status for the RPC that sent this POST."""
     status = _mcp_request_status.get()
     if status is None or response.request.method != "POST":
@@ -122,14 +162,74 @@ async def _capture_mcp_http_status(response: httpx2.Response) -> None:
         return
     if not isinstance(payload, dict):
         return
-    if not isinstance(payload.get("id"), (str, int)):
+    # A reply to a server's mid-call request has an id but no method; its status is not the call's.
+    if "method" not in payload or not isinstance(payload.get("id"), (str, int)):
         return
 
     # An auth retry can produce a later response for this same RPC.
     status.status_code = response.status_code
+    if not detect_legacy or payload.get("method") not in ("server/discover", "initialize"):
+        return
+    if (
+        response.status_code in (401, 403, 429)
+        or "www-authenticate" in response.headers
+        or "retry-after" in response.headers
+    ):
+        status.challenged = True
+    if status.challenged or response.status_code not in (400, 404, 405):
+        return
+
+    # Inspect the actual response before the SDK synthesizes a JSON-RPC
+    # error from the status. Some servers mislabel JSON as text/plain.
+    body = bytearray()
+    async with aclosing(_HandshakeStream.probe(response).aiter_bytes()) as chunks:
+        async for chunk in chunks:
+            if len(body) + len(chunk) > _HandshakeStream.MAX_BYTES:
+                raise ValueError("MCP handshake error too large")
+            body.extend(chunk)
+    try:
+        message = json.loads(body)
+        if isinstance(message, dict):
+            # Some servers reject the envelope before correlating an id.
+            message.setdefault("id", None)
+        JSONRPCError.model_validate(message)
+    except ValueError:
+        status.legacy_candidate = True
 
 
 class _MCPHTTPDispatcher(JSONRPCDispatcher):
+    """Associate transport evidence with the individual RPC that produced it."""
+
+    _allow_legacy = True
+    # Signs of a running call that came outside any RPC's own response, on the session's GET stream.
+    _unplaced_activity = 0
+
+    async def run(self, on_request: OnRequest, on_notify: OnNotify, *args: Any, **kwargs: Any) -> None:
+        """Note each message that shows the server took a call: a request of its own, progress or a log.
+
+        The SDK handles one in the context of the POST whose response carried
+        it, so it sees that RPC's status. The GET stream has none, and a log
+        there may be about anything. Other notifications say nothing of a call.
+        """
+
+        def note_activity() -> None:
+            if (status := _mcp_request_status.get()) is not None:
+                status.server_active = True
+            else:
+                self._unplaced_activity += 1
+
+        async def note_request(dctx: DispatchContext, method: str, params: Mapping[str, Any] | None) -> dict[str, Any]:
+            note_activity()
+            return await on_request(dctx, method, params)
+
+        async def note_notification(dctx: DispatchContext, method: str, params: Mapping[str, Any] | None) -> None:
+            placed = _mcp_request_status.get() is not None
+            if method == "notifications/progress" or (method == "notifications/message" and placed):
+                note_activity()
+            await on_notify(dctx, method, params)
+
+        await super().run(note_request, note_notification, *args, **kwargs)
+
     async def send_raw_request(
         self,
         method: str,
@@ -138,13 +238,43 @@ class _MCPHTTPDispatcher(JSONRPCDispatcher):
         *,
         _related_request_id: RequestId | None = None,
     ) -> dict[str, Any]:
+        """Identify refused HTTP handshakes and tool requests before SDK result validation."""
         status = _MCPRequestStatus()
+        unplaced_activity = self._unplaced_activity
         token = _mcp_request_status.set(status)
         try:
-            return await super().send_raw_request(method, params, opts, _related_request_id=_related_request_id)
+            result = await super().send_raw_request(method, params, opts, _related_request_id=_related_request_id)
+            if method == "server/discover":
+                self._allow_legacy = False
+            return result
         except MCPError as exc:
+            # The SDK can recover from a failed discovery probe by sending
+            # initialize over HTTP. A probe alone never justifies switching.
+            if method == "server/discover":
+                unknown_method = status.status_code == 200 and exc.code == METHOD_NOT_FOUND and not status.challenged
+                if not status.legacy_candidate and not unknown_method:
+                    self._allow_legacy = False
+            if method == "initialize" and self._allow_legacy and status.legacy_candidate:
+                raise _LegacyEndpointCandidate.from_error_data(exc.error) from exc
+            # FastMCP may call tools/list to validate the result *after* a
+            # successful write. Only a refusal of tools/call itself is safe
+            # to retry. Neither exception text nor an earlier cause proves it.
+            # A server that was active meanwhile may have run the tool. Activity
+            # on the GET stream could belong to any call in flight.
+            # A call with ``requestState`` is the SDK's next round of one the
+            # server already took.
+            server_active = status.server_active or self._unplaced_activity != unplaced_activity
+            can_retry = method == "tools/call" and not server_active and "requestState" not in (params or {})
             if status.status_code == HTTPStatus.UNAUTHORIZED:
+                if can_retry:
+                    raise _ToolCallUnauthorized("HTTP 401 Unauthorized") from exc
                 exc.docsgpt_http_status = status.status_code
+            if (
+                can_retry
+                and exc.code == HEADER_MISMATCH
+                and status.status_code in (HTTPStatus.BAD_REQUEST, HTTPStatus.OK)
+            ):
+                raise _ToolHeaderMismatch(exc.message) from exc
             raise
         finally:
             _mcp_request_status.reset(token)
@@ -172,6 +302,67 @@ class _MCPStreamableHTTPTransport(StreamableHttpTransport):
         )
         async with super().connect_session(transport_options=options, **session_kwargs) as session:
             yield session
+
+
+class _HandshakeStream(httpx2.AsyncByteStream):
+    """Replay the inspected handshake bytes for the SDK without another request."""
+
+    # Match httpx2's default limit for one SSE event. Bound comments and
+    # non-JSON HTTP error bodies too: an untrusted server can stream forever.
+    MAX_BYTES = 1024 * 1024
+
+    def __init__(self, stream: httpx2.AsyncByteStream) -> None:
+        self.stream = stream
+        self.chunks = aiter(stream)
+        self.prefix: list[bytes] = []
+
+    @classmethod
+    def probe(cls, response: httpx2.Response) -> httpx2.Response:
+        """Read an error or the first event, leaving the original stream intact."""
+        if response.is_stream_consumed:
+            return response
+        stream = cls(response.stream)
+        response.stream = stream
+        return httpx2.Response(
+            response.status_code, request=response.request, headers=response.headers, content=stream.peek()
+        )
+
+    async def peek(self) -> AsyncIterator[bytes]:
+        """Buffer only the raw prefix consumed while checking the handshake."""
+        size = 0
+        async for chunk in self.chunks:
+            size += len(chunk)
+            if size > self.MAX_BYTES:
+                raise ValueError("MCP handshake response too large")
+            self.prefix.append(chunk)
+            yield chunk
+
+    async def __aiter__(self) -> AsyncIterator[bytes]:
+        for chunk in self.prefix:
+            yield chunk
+        self.prefix.clear()
+        async for chunk in self.chunks:
+            yield chunk
+
+    async def aclose(self) -> None:
+        await self.stream.aclose()
+
+
+async def _check_sse_endpoint(response: httpx2.Response) -> None:
+    """Require an endpoint as the first SSE event without making a second GET."""
+    if response.request.method != "GET" or not response.is_success:
+        return
+    if "text/event-stream" not in response.request.headers.get("accept", ""):
+        return  # OAuth metadata request
+    probe = _HandshakeStream.probe(response)
+    async with aclosing(aiter(httpx2.EventSource(probe))) as events:
+        event = await anext(events, None)
+    if event is None or event.event != "endpoint" or not event.data.strip():
+        raise ValueError("Expected an MCP SSE endpoint event")
+    base = urlparse(str(response.request.url))
+    endpoint = urlparse(urljoin(base.geturl(), event.data))
+    if (endpoint.scheme, endpoint.netloc) != (base.scheme, base.netloc):
+        raise ValueError("MCP SSE endpoint origin must match the server")
 
 
 def _mcp_http_client(
@@ -224,6 +415,7 @@ _ANNOTATION_HINTS = ("readOnlyHint", "destructiveHint", "idempotentHint", "openW
 # How long a sign-in's owner and cancel marks are kept: past the worker's
 # 5-minute wait for the callback, plus time spent queued.
 OAUTH_TASK_KEY_TTL = 900
+_OAUTH_CALLBACK_TIMEOUT = 300
 OAUTH_CANCELLED = "1"
 _CLAIMED_ACCOUNT = "claimed"
 
@@ -291,7 +483,14 @@ def _param_header_hook(header_maps: Dict[str, Dict[tuple, str]]) -> Callable:
             body = json.loads(request.content or b"null")
         except (ValueError, TypeError, RuntimeError):
             return
-        if not isinstance(body, dict) or body.get("method") != "tools/call":
+        if not isinstance(body, dict) or "method" not in body or not isinstance(body.get("id"), (str, int)):
+            return
+        # A challenge handler can send this request again. If it then
+        # disconnects, the earlier 401 says nothing about the last attempt.
+        if (status := _mcp_request_status.get()) is not None:
+            status.status_code = None
+            status.legacy_candidate = False
+        if body.get("method") != "tools/call":
             return
         params = body.get("params") or {}
         header_map = header_maps.get(params.get("name"))
@@ -302,26 +501,6 @@ def _param_header_hook(header_maps: Dict[str, Dict[tuple, str]]) -> Callable:
         request.headers.update(mcp_param_headers(header_map, params.get("arguments") or {}))
 
     return add_param_headers
-
-
-def _is_header_mismatch(error: BaseException) -> bool:
-    """Whether a server refused a call over its ``Mcp-Param-*`` headers.
-
-    Only the protocol's ``HEADER_MISMATCH`` error counts: the request was
-    rejected before the tool ran. A tool's own failure (``ToolError``) may
-    come after a write took effect, so it is never retried, whatever its text.
-    """
-    seen: set = set()
-    pending: List[Optional[BaseException]] = [error]
-    while pending:
-        current = pending.pop()
-        if current is None or id(current) in seen:
-            continue
-        seen.add(id(current))
-        if isinstance(current, MCPError) and current.code == HEADER_MISMATCH:
-            return True
-        pending.extend([current.__cause__, current.__context__, *getattr(current, "exceptions", ())])
-    return False
 
 
 def _field(obj: Any, *names: str) -> Any:
@@ -377,6 +556,8 @@ class MCPTool(Tool):
     oauth_connected_by: Optional[str] = None
     oauth_separate_account: bool = False
     _oauth_provider: Optional["DocsGPTOAuth"] = None
+    # Whether the last session finished its handshake: a later failure is not the transport's.
+    _session_opened: bool = False
 
     def __init__(self, config: Dict[str, Any], user_id: Optional[str] = None):
         """
@@ -403,7 +584,11 @@ class MCPTool(Tool):
         self.server_url = self._validate_server_url(raw_url) if raw_url else ""
         self.transport_type = config.get("transport_type", "auto")
         self.auth_type = config.get("auth_type", "none")
-        self.timeout = config.get("timeout", 30)
+        # Older server forms accepted and stored numeric strings.
+        timeout = config.get("timeout")
+        self.timeout = 30 if timeout in (None, "") else float(timeout)
+        if not math.isfinite(self.timeout) or self.timeout <= 0:
+            raise ValueError("MCP timeout must be a positive number of seconds")
         self.custom_headers = config.get("headers", {})
 
         self.auth_credentials = {}
@@ -515,7 +700,7 @@ class MCPTool(Tool):
             auth_key = "none"
         # A cached client keeps its transport's original headers. Two tools
         # can use the same key at one address but send it in different headers.
-        account = self.connection_id if self.auth_type != "oauth" else None
+        account = (self.connection_id or self.user_id) if self.auth_type != "oauth" else None
         if account or key_header or self.custom_headers:
             scope = json.dumps((str(account or ""), key_header, self.custom_headers), sort_keys=True)
             auth_key += f":{_secret_token(scope)}"
@@ -588,6 +773,11 @@ class MCPTool(Tool):
             ) or self.auth_credentials.get("access_token", "")
             if token:
                 auth = BearerAuth(token)
+        return self._new_client(transport, auth)
+
+    @staticmethod
+    def _new_client(transport: StreamableHttpTransport | SSETransport, auth: httpx2.Auth | None) -> Client:
+        """Advertise the same capabilities and use the same account on both transports."""
         # Servers send their MCP App views only to a client that says it renders them.
         extensions = (
             {"extensions": [advertise(mcp_apps.EXTENSION_ID, {"mimeTypes": [mcp_apps.APP_MIME_TYPE]})]}
@@ -602,8 +792,23 @@ class MCPTool(Tool):
         provider = self._oauth_provider
         return provider.token_storage.connection_id if provider is not None else self.connection_id
 
-    def _create_transport(self):
-        """Create appropriate transport based on configuration."""
+    @property
+    def connection_hint(self) -> Optional[str]:
+        """What to suggest after a failed connection. Advice only: it never changes the transport tried.
+
+        Returns:
+            ``TRY_SSE_TRANSPORT`` when Auto could not open a session at an address whose path ends in
+            ``/sse``, else None. An unfinished sign-in says nothing about the transport.
+        """
+        if self._session_opened or self.transport_type != "auto":
+            return None
+        if self._oauth_provider is not None and getattr(self._oauth_provider, "awaiting_code", False):
+            return None
+        path = urlparse(self.server_url).path.rstrip("/").lower()
+        return TRY_SSE_TRANSPORT if path.endswith("/sse") else None
+
+    def _create_transport(self, transport_type: str | None = None) -> StreamableHttpTransport | SSETransport:
+        """Start Auto with Streamable HTTP regardless of the server's URL."""
         headers = {"Content-Type": "application/json", "User-Agent": "DocsGPT-MCP/1.0"}
         headers.update(self.custom_headers)
 
@@ -620,37 +825,28 @@ class MCPTool(Tool):
                     f"{username}:{password}".encode()
                 ).decode()
                 headers["Authorization"] = f"Basic {credentials}"
-        if self.transport_type == "auto":
-            if "sse" in self.server_url.lower() or self.server_url.endswith("/sse"):
-                transport_type = "sse"
-            else:
-                transport_type = "http"
-        else:
-            transport_type = self.transport_type
+        transport_type = transport_type or self.transport_type
         if transport_type == "stdio":
             raise ValueError("STDIO transport is disabled")
         if transport_type == "sse":
             headers.update({"Accept": "text/event-stream", "Cache-Control": "no-cache"})
             return SSETransport(
-                url=self.server_url, headers=headers, httpx_client_factory=self._http_client_factory(),
+                url=self.server_url,
+                headers=headers,
+                httpx_client_factory=self._http_client_factory(check_endpoint=self.transport_type == "auto"),
             )
-        elif transport_type == "http":
-            return _MCPStreamableHTTPTransport(
-                url=self.server_url, headers=headers, httpx_client_factory=self._http_client_factory(),
-            )
-        elif transport_type == "stdio":
-            command = self.config.get("command", "python")
-            args = self.config.get("args", [])
-            env = self.auth_credentials if self.auth_credentials else None
-            return StdioTransport(command=command, args=args, env=env)
-        else:
-            return _MCPStreamableHTTPTransport(
-                url=self.server_url, headers=headers, httpx_client_factory=self._http_client_factory(),
-            )
+        return _MCPStreamableHTTPTransport(
+            url=self.server_url, headers=headers, httpx_client_factory=self._http_client_factory(),
+        )
 
-    def _http_client_factory(self) -> Callable:
+    def _http_client_factory(self, *, check_endpoint: bool = False) -> Callable:
         """The MCP SDK's HTTP client, plus the hook that sends each call's ``Mcp-Param-*`` headers."""
         header_maps = self._param_headers
+        response_hook = (
+            _check_sse_endpoint
+            if check_endpoint
+            else partial(_capture_mcp_http_status, detect_legacy=self.transport_type == "auto")
+        )
 
         def factory(
             headers: Optional[Dict[str, str]] = None,
@@ -660,7 +856,7 @@ class MCPTool(Tool):
         ):
             client = _mcp_http_client(headers=headers, timeout=timeout, auth=auth)
             client.event_hooks.setdefault("request", []).append(_param_header_hook(header_maps))
-            client.event_hooks.setdefault("response", []).append(_capture_mcp_http_status)
+            client.event_hooks.setdefault("response", []).append(response_hook)
             return client
 
         return factory
@@ -715,16 +911,50 @@ class MCPTool(Tool):
             raise Exception("FastMCP client not initialized")
         return await self._execute_on(self._client, operation, *args, **kwargs)
 
+    @asynccontextmanager
+    async def _open_session(self, client: Client) -> AsyncIterator[Client]:
+        """Negotiate once, before yielding to any operation or its teardown."""
+        self._session_opened = False
+        cached = _mcp_clients_cache.get(self._cache_key)
+        if not cached or cached["client"] is not client:
+            cached = None
+        selected = cached.get("legacy_client", client) if cached else client
+        # Only an interactive task owns its provider. Its callback can pause
+        # this deadline while the user signs in, never during network I/O.
+        sign_in = self._oauth_provider if self.oauth_task_id and not self.query_mode else None
+        async with AsyncExitStack() as stack:
+            async with asyncio.timeout(self.timeout) as budget:
+                if sign_in is not None:
+                    sign_in.opening_timeout = budget
+                try:
+                    await stack.enter_async_context(selected)
+                except _LegacyEndpointCandidate:
+                    if self.transport_type != "auto" or selected is not client:
+                        raise
+                    selected = self._new_client(self._create_transport("sse"), client.transport.auth)
+                    await stack.enter_async_context(selected)
+                    # Only a complete SSE handshake earns a hint. It expires
+                    # with the account's client and never changes saved config.
+                    if cached is not None:
+                        cached["legacy_client"] = selected
+                finally:
+                    if sign_in is not None:
+                        sign_in.opening_timeout = None
+            self._session_opened = True
+            yield selected
+
     async def _execute_on(self, client: Client, operation: str, /, *args, **kwargs):
         """Run ``operation`` in a session of its own on ``client``."""
         try:
-            async with client:
+            async with self._open_session(client) as client:
                 if operation == "ping":
                     return await client.ping()
-                elif operation == "list_tools":
+                elif operation in ("list_tools", "test_connection"):
                     tools_response = await client.list_tools()
                     self.available_tools = self._format_tools(tools_response)
                     self._refresh_param_headers(self.available_tools)
+                    if operation == "test_connection" and not self.available_tools:
+                        await client.ping()
                     return self.available_tools
                 elif operation == "call_tool":
                     tool_name = args[0]
@@ -772,6 +1002,8 @@ class MCPTool(Tool):
             finally:
                 # The caller waits no longer than the timeout; a late worker finishes on its own.
                 executor.shutdown(wait=False)
+        except (_ToolCallUnauthorized, _ToolHeaderMismatch):
+            raise
         except Exception as e:
             raise self._map_error(operation, e) from e
 
@@ -782,8 +1014,7 @@ class MCPTool(Tool):
                 # One slow call on a shared client must not hold up every other user's.
                 return self._run_loop(self._execute_on(self._build_client(), operation, *args, **kwargs))
             # A wait for another call on the client counts against the timeout too.
-            timeout = self.timeout if isinstance(self.timeout, (int, float)) and self.timeout > 0 else -1
-            if not lock.acquire(timeout=timeout):
+            if not lock.acquire(timeout=self.timeout):
                 raise concurrent.futures.TimeoutError()
         try:
             return self._run_loop(self._execute_with_client(operation, *args, **kwargs))
@@ -801,16 +1032,11 @@ class MCPTool(Tool):
 
     @staticmethod
     def _run_loop(coroutine: Any) -> Any:
-        """Run ``coroutine`` to completion on an event loop of its own."""
-        loop = asyncio.new_event_loop()
-        asyncio.set_event_loop(loop)
-        try:
-            return loop.run_until_complete(coroutine)
-        finally:
-            loop.close()
+        """Run the operation on its own loop and close any unfinished HTTP response streams."""
+        return asyncio.run(coroutine)
 
     def _map_error(self, operation: str, exc: Exception) -> Exception:
-        if isinstance(exc, ToolError):
+        if isinstance(exc, (ToolError, MCPError)):
             logger.error("MCP %s failed: %s", operation, exc)
             return exc
         for exc_type, msg_fn in self._ERROR_MAP:
@@ -831,6 +1057,9 @@ class MCPTool(Tool):
 
         Returns:
             List of tool definitions from the server
+
+        Raises:
+            MCPDiscoveryError: The server could not be reached or listed.
         """
         if not self.server_url:
             return []
@@ -841,9 +1070,18 @@ class MCPTool(Tool):
             self.available_tools = tools
             return self.available_tools
         except Exception as e:
-            raise Exception(f"Failed to discover tools from MCP server: {str(e)}")
+            raise MCPDiscoveryError(f"Failed to discover tools from MCP server: {str(e)}", self.connection_hint)
 
-    def execute_action(self, action_name: str, **kwargs) -> Any:
+    def execute_action(self, action_name: str, **kwargs: Any) -> Any:
+        """Call an MCP tool, retrying once only on a proven pre-execution refusal.
+
+        Args:
+            action_name: Name of the server tool.
+            **kwargs: Arguments for this call.
+
+        Returns:
+            The formatted result, or a local error for a pinned parameter conflict.
+        """
         # Images a failed earlier call queued are not this call's.
         self._native_queue = []
         self._app_result = None
@@ -864,47 +1102,25 @@ class MCPTool(Tool):
             result = self._run_async_operation(
                 "call_tool", action_name, **cleaned_kwargs
             )
-            return self._format_result(result, action_name)
-        except Exception as e:
-            error_msg = str(e)
-            # A tool may have already performed a write before reporting an error.
-            if isinstance(e, ToolError):
+        except _ToolHeaderMismatch as exc:
+            return self._retry_with_listed_schemas(action_name, cleaned_kwargs, exc)
+        except _ToolCallUnauthorized as exc:
+            if self.auth_type == "oauth":
+                # The OAuth handler already had its chance to refresh.
                 raise Exception(
-                    f"Failed to execute action '{action_name}': {error_msg}"
-                ) from e
-            if _is_header_mismatch(e):
-                return self._retry_with_listed_schemas(action_name, cleaned_kwargs, e)
-            lower_msg = error_msg.lower()
-            is_http_401 = _is_http_401_error(error_msg)
-            is_auth_error = (
-                is_http_401
-                or "unauthorized" in lower_msg
-                or "session expired" in lower_msg
-                or "re-authorize" in lower_msg
-            )
-            if is_auth_error:
-                if self.auth_type == "oauth":
-                    raise Exception(
-                        f"Action '{action_name}' failed: OAuth session expired. "
-                        "Please re-authorize this MCP server in tool settings."
-                    ) from e
-                global _mcp_clients_cache
-                _mcp_clients_cache.pop(self._cache_key, None)
-                self._client = None
-                self._setup_client()
-                try:
-                    result = self._run_async_operation(
-                        "call_tool", action_name, **cleaned_kwargs
-                    )
-                    return self._format_result(result, action_name)
-                except Exception as retry_e:
-                    raise Exception(
-                        f"Action '{action_name}' failed after re-auth attempt: {retry_e}. "
-                        "Your credentials may have expired — please re-authorize in tool settings."
-                    ) from retry_e
-            raise Exception(
-                f"Failed to execute action '{action_name}': {error_msg}"
-            ) from e
+                    f"Action '{action_name}' failed: OAuth session expired. "
+                    "Please re-authorize this MCP server in tool settings."
+                ) from exc
+            _mcp_clients_cache.pop(self._cache_key, None)
+            self._client = None
+            self._setup_client()
+            try:
+                result = self._run_async_operation("call_tool", action_name, **cleaned_kwargs)
+            except Exception as retry_error:
+                raise Exception(f"Action '{action_name}' failed after re-auth attempt: {retry_error}") from retry_error
+        except Exception as exc:
+            raise Exception(f"Failed to execute action '{action_name}': {exc}") from exc
+        return self._format_result(result, action_name)
 
     def _retry_with_listed_schemas(self, action_name: str, arguments: Dict, error: Exception) -> Any:
         """Retry a call the server refused over its ``Mcp-Param-*`` headers, with the tool's current schema.
@@ -1092,9 +1308,7 @@ class MCPTool(Tool):
             return {"content": [{"type": "text", "text": conflict}], "isError": True}
         try:
             result = self._run_async_operation("call_tool_raw", action_name, arguments)
-        except Exception as e:
-            if not _is_header_mismatch(e):
-                raise
+        except _ToolHeaderMismatch:
             # As ``execute_action``: the stored schema predates the server's header annotations.
             self._run_async_operation("list_tools")
             conflict = self._pinned_param_conflict(action_name, arguments)
@@ -1146,28 +1360,15 @@ class MCPTool(Tool):
             }
 
     def _test_regular_connection(self) -> Dict:
-        ping_ok = False
-        ping_error = None
+        """Test discovery and, if needed, ping within one negotiated session."""
         try:
-            self._run_async_operation("ping")
-            ping_ok = True
-        except Exception as e:
-            ping_error = str(e)
-
-        try:
-            tools = self.discover_tools()
+            tools = self._run_async_operation("test_connection")
         except Exception as e:
             return {
                 "success": False,
-                "message": f"Connection failed: {ping_error or str(e)}",
+                "message": f"Connection failed: {e}",
                 "tools_count": 0,
-            }
-
-        if not tools and not ping_ok:
-            return {
-                "success": False,
-                "message": f"Connection failed: {ping_error or 'No tools found'}",
-                "tools_count": 0,
+                **({"hint": self.connection_hint} if self.connection_hint else {}),
             }
 
         return {
@@ -1391,6 +1592,10 @@ class DocsGPTOAuth(OAuthClientProvider):
     Custom OAuth handler for DocsGPT that uses frontend redirect instead of browser.
     """
 
+    opening_timeout: asyncio.Timeout | None = None
+    # True from the redirect to the provider until its code comes back.
+    awaiting_code: bool = False
+
     def __init__(
         self,
         mcp_url: str,
@@ -1580,6 +1785,7 @@ class DocsGPTOAuth(OAuthClientProvider):
 
     async def redirect_handler(self, authorization_url: str) -> None:
         """Store auth URL and state in Redis for frontend to use."""
+        self.awaiting_code = True
         # A sign-in cancelled while queued never sends the user to the provider.
         if self._cancelled():
             raise Exception("OAuth cancelled")
@@ -1608,16 +1814,32 @@ class DocsGPTOAuth(OAuthClientProvider):
                 )
 
     async def callback_handler(self) -> AuthorizationCodeResult:
-        """Wait for auth code from Redis using the state value.
+        """Allow time for the user to sign in without extending the network budget.
 
         Returns:
             The code, the state it came back with, and the RFC 9207 issuer
             when the authorization server sent one.
         """
+        budget = self.opening_timeout
+        if budget is None or (deadline := budget.when()) is None:
+            return await self._wait_for_code()
+        clock = asyncio.get_running_loop().time
+        started = clock()
+        if started >= deadline:
+            raise TimeoutError
+        budget.reschedule(deadline + _OAUTH_CALLBACK_TIMEOUT)
+        try:
+            return await self._wait_for_code()
+        finally:
+            if self.opening_timeout is budget and not budget.expired():
+                budget.reschedule(deadline + min(_OAUTH_CALLBACK_TIMEOUT, clock() - started))
+
+    async def _wait_for_code(self) -> AuthorizationCodeResult:
+        """Wait for the authorization code in Redis using the state value."""
         if not self.redis_client or not self.extracted_state:
             raise Exception("Redis client or state not configured for OAuth")
         poll_interval = 1
-        max_wait_time = 300
+        max_wait_time = _OAUTH_CALLBACK_TIMEOUT
         code_key = f"{self.redis_prefix}code:{self.extracted_state}"
 
         start_time = time.time()
@@ -1638,6 +1860,7 @@ class DocsGPTOAuth(OAuthClientProvider):
                     f"{self.redis_prefix}state:{self.extracted_state}"
                 )
                 self.token_storage.new_grant = True
+                self.awaiting_code = False
                 return AuthorizationCodeResult(
                     code=code,
                     state=returned_state,

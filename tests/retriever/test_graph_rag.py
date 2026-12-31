@@ -11,6 +11,7 @@ import pytest
 
 from docsgpt.retriever.graph_rag import GraphRAGRetriever
 from docsgpt.retriever.retriever_creator import RetrieverCreator
+from docsgpt.storage.db.source_config import RetrievalConfig
 
 
 @pytest.fixture
@@ -724,13 +725,6 @@ def _single_node_store(counts):
 _CLASSIC_DOC = {"title": "cl", "text": "classic", "source": "a", "filename": "cl"}
 
 
-class _SourceConfig:
-    """Minimal stand-in for the Dispatcher's per-source RetrievalConfig."""
-
-    def __init__(self, chunks: int):
-        self.chunks = chunks
-
-
 @pytest.mark.unit
 class TestGraphRAGBatching:
     """N attached sources cost one count query and one classic run, not N of each."""
@@ -782,7 +776,7 @@ class TestGraphRAGBatching:
         mock_store_cls.return_value = store
 
         rag = _multi_source_retriever(["a", "b", "c"], chunks=3)
-        configs = {sid: _SourceConfig(2) for sid in ("a", "b", "c")}
+        configs = {sid: RetrievalConfig(chunks=2) for sid in ("a", "b", "c")}
         rag.per_source_retrieval = dict(configs)
         captured = {}
 

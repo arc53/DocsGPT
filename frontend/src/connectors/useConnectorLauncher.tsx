@@ -14,14 +14,14 @@ import ConnectWizard, {
 } from './ConnectWizard';
 import { reloadConnectors } from './connectorsSlice';
 import { connectsInWizard } from './launchRules';
-import type { ConnectorDefinition } from './types';
+import type { ConnectorDefinition, McpTransport } from './types';
 
 export type LaunchOptions = {
   /** `connect` a new account, `reconnect` one, or `sync` more from one. */
   mode?: Exclude<WizardMode, 'done'>;
   connectionId?: string;
   /** An existing MCP tool to reconnect through the MCP server form. */
-  mcpServer?: Record<string, unknown>;
+  mcpServer?: Record<string, unknown> & { transport_type?: McpTransport };
   /**
    * Why the wizard opens. `knowledge` (Add knowledge, Knowledge's Connect a
    * service) starts a connector with tools and sync (GitHub, Linear) with
@@ -44,6 +44,7 @@ type Active =
       mode: WizardMode;
       connectionId?: string;
       mcpToolId?: string;
+      mcpTransport?: McpTransport;
       purpose?: LaunchPurpose;
       owner?: 'team';
     }
@@ -186,6 +187,7 @@ export default function useConnectorLauncher({
             typeof options.mcpServer?.id === 'string'
               ? options.mcpServer.id
               : undefined,
+          mcpTransport: options.mcpServer?.transport_type,
           purpose: options.purpose,
           owner: options.owner,
         });
@@ -296,6 +298,7 @@ export default function useConnectorLauncher({
           mode={active.mode}
           connectionId={active.connectionId}
           mcpToolId={active.mcpToolId}
+          mcpTransport={active.mcpTransport}
           purpose={active.purpose}
           owner={active.owner}
           folderId={folderId}

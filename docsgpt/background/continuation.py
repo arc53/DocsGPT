@@ -42,7 +42,9 @@ from docsgpt.background.context import BackgroundContext, auto_resume_allowed
 from docsgpt.background.events import publish_conversation_continued
 from docsgpt.background.live_turn import LiveTurn
 from docsgpt.core.settings import settings
+from docsgpt.error import user_facing_error
 from docsgpt.guardrails.config import context_window_limit_of
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.quotas.payer import published_access_payer
 from docsgpt.storage.db.base_repository import row_to_dict
 from docsgpt.storage.db.repositories.agents import agent_row_to_dict
@@ -261,14 +263,25 @@ def _history(
     model_id: Optional[str],
     user_id: str,
     context_window_limit: Optional[int] = None,
-) -> List[Dict[str, Any]]:
-    """The conversation as a chat turn would replay it, trimmed to the model's window or the agent's limit."""
-    from docsgpt.api.answer.services.compression.types import is_compression_summary_row
+) -> Tuple[List[Dict[str, Any]], Optional[str]]:
+    """The conversation as a chat turn would replay it, trimmed to the model's window or the agent's limit.
+
+    Returns:
+        ``(history, start)``: ``start`` is its ``history_start``. The last
+        answer's stored response is left to chain onto only when its own
+        history started the same way, and never once turns were trimmed.
+    """
+    from docsgpt.api.answer.services.compression.types import (
+        history_start,
+        is_compression_summary_row,
+        without_response_id,
+        without_unlike_start,
+    )
     from docsgpt.utils import limit_chat_history
 
     history: List[Dict[str, Any]] = []
     for message in messages:
-        if message.get("status") not in (None, "complete") or is_compression_summary_row(message):
+        if not _replayed(message) or is_compression_summary_row(message):
             continue
         if not message.get("prompt") and not message.get("response"):
             continue
@@ -280,7 +293,60 @@ def _history(
         if message.get("metadata"):
             entry["metadata"] = message["metadata"]
         history.append(entry)
-    return limit_chat_history(history, max_token_limit=context_window_limit, model_id=model_id, user_id=user_id)
+    kept = limit_chat_history(history, max_token_limit=context_window_limit, model_id=model_id, user_id=user_id)
+    dropped = len(history) - len(kept)
+    start = history_start(None, [], dropped)
+    if kept and dropped:
+        # The provider's transcript still holds the dropped turns: chaining onto it would undo the trim.
+        kept[-1] = without_response_id(kept[-1])
+    return without_unlike_start(kept, start), start
+
+
+def _replayed(message: Dict[str, Any]) -> bool:
+    """Whether a continuation's history replays the message: a finished one, not a failed or unanswered one."""
+    return message.get("status") in (None, "complete")
+
+
+def _without_link_snapshots(conversation: Dict[str, Any]) -> Dict[str, Any]:
+    """The conversation without saved summaries that hold a share link's snapshot, which this history doesn't.
+
+    One that doesn't say holds none: before summaries said so, every question through a link began a chat of its own.
+    """
+    from docsgpt.api.answer.services.compression.types import NO_SNAPSHOT, without_other_snapshots
+
+    return without_other_snapshots(conversation, NO_SNAPSHOT, unrecorded=True)
+
+
+def _left_out_turns(conversation: Dict[str, Any], messages: List[Dict[str, Any]]) -> List[str]:
+    """Row ids of the turns the history of :func:`_replay` lacks.
+
+    Args:
+        conversation: The conversation row (its ``compression_metadata``).
+        messages: Its messages, in order.
+
+    Returns:
+        The turns left out of the summary it replays, if any, and those after the summary that aren't replayed.
+    """
+    from docsgpt.api.answer.services.compression.types import (
+        is_compression_summary_row,
+        latest_usable_compression_point,
+        without_partial_summaries,
+    )
+
+    replayed = [message if _replayed(message) else {} for message in messages]
+    metadata = without_partial_summaries({**conversation, "queries": replayed}).get("compression_metadata") or {}
+    points = metadata.get("compression_points") if metadata.get("is_compressed") else None
+    point = latest_usable_compression_point(points) or {}
+    covered = point.get("query_index")
+    covered = covered if isinstance(covered, int) else -1
+    lacks = {str(turn) for turn in point.get("excluded_failed") or []}
+    return [
+        str(message["id"])
+        for index, message in enumerate(messages)
+        if message.get("id")
+        and not is_compression_summary_row(message)
+        and (str(message["id"]) in lacks if index <= covered else not _replayed(message))
+    ]
 
 
 def _replay(
@@ -289,7 +355,7 @@ def _replay(
     model_id: Optional[str],
     user_id: str,
     context_window_limit: Optional[int] = None,
-) -> Tuple[Optional[str], List[Dict[str, Any]]]:
+) -> Tuple[Optional[str], List[Dict[str, Any]], Optional[str]]:
     """The compressed summary and the history a chat turn would replay.
 
     A conversation with a saved compression point replays its summary (in the
@@ -306,18 +372,29 @@ def _replay(
             is trimmed to when set.
 
     Returns:
-        ``(summary, history)``: ``summary`` is None when no usable point exists.
+        ``(summary, history, start)``: ``summary`` is None when no usable
+        point exists; ``start`` is the history's ``history_start``.
     """
     from docsgpt.api.answer.services.compression.service import CompressionService
-    from docsgpt.api.answer.services.compression.types import latest_usable_compression_point
+    from docsgpt.api.answer.services.compression.types import (
+        latest_usable_compression_point,
+        without_partial_summaries,
+        without_unlike_chain,
+    )
 
+    # The last answer's stored transcript may hold a turn this history lacks, or lack one it replays.
+    left_out = _left_out_turns(conversation, messages)
+    messages = without_unlike_chain(messages, left_out)
+    # A summary may lack a failed turn, unless this history would replay the turn.
+    replayed = [message if _replayed(message) else {} for message in messages]
+    conversation = without_partial_summaries({**conversation, "queries": replayed})
     metadata = conversation.get("compression_metadata") or {}
     if not (metadata.get("is_compressed") and latest_usable_compression_point(metadata.get("compression_points"))):
-        return None, _history(messages, model_id, user_id, context_window_limit)
+        return None, *_history(messages, model_id, user_id, context_window_limit)
     summary, recent = CompressionService(llm=None, model_id=model_id or "").get_compressed_context(
         {**conversation, "queries": messages}
     )
-    return summary or None, _history(recent, model_id, user_id, context_window_limit)
+    return summary or None, *_history(recent, model_id, user_id, context_window_limit)
 
 
 def _last_model(messages: List[Dict[str, Any]]) -> Optional[str]:
@@ -390,13 +467,16 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
 
     The message is written while the turn runs (:class:`LiveTurn`), so the
     chat shows it working and can stop it; a silent or failed turn takes it
-    back out. When the row can't be reserved the message is appended at the end.
+    back out, except one refused for its model, which says so. When the row can't be reserved the message is appended at the end.
     """
     conversation_id = str(conversation["id"])
     user_id = conversation["user_id"]
     live = LiveTurn.open(conversation, message_id, prompt=wake.render_events(wakes), metadata=_wake_metadata(wakes))
     try:
         outcome = _run_turn(conversation, messages, wakes, message_id=message_id, live=live)
+    except ModelNotAvailableError as exc:
+        logger.exception("continuation turn failed in %s", conversation_id)
+        return _say_model_unavailable(conversation, wakes, exc, message_id=message_id, live=live)
     except Exception as exc:
         from docsgpt.core.run_budget import is_budget_exhausted
 
@@ -478,6 +558,50 @@ def _answer(conversation: Dict[str, Any], messages: List[Dict[str, Any]], wakes:
     return {"state": "delivered", "message_id": message_id, "events": len(wakes)}
 
 
+def _say_model_unavailable(
+    conversation: Dict[str, Any],
+    wakes: List[Dict[str, Any]],
+    exc: ModelNotAvailableError,
+    *,
+    message_id: str,
+    live: Optional[LiveTurn],
+) -> Dict[str, Any]:
+    """Leave the failed turn in the chat when its model is unavailable, worded as a refused chat turn is.
+
+    No other model answers in its place, and only the user can choose one.
+    The results stay deliverable to their next message.
+
+    Args:
+        conversation: The conversation row.
+        wakes: The claimed wakes.
+        exc: The refusal. Its text can name a custom model, so it never reaches the chat.
+        message_id: The id the turn's message is written under.
+        live: The reserved message, or None to append one.
+
+    Returns:
+        The task result: ``failed``, or ``superseded_by_user`` when the user removed the message meanwhile.
+    """
+    from docsgpt.api.answer.services.conversation_service import TERMINATED_RESPONSE_PLACEHOLDER
+
+    _settle(wakes, "failed", job_state="pending", error=str(exc)[:500])
+    public = user_facing_error(exc)
+    failure = {"error": public.message, "error_code": public.code}
+    outcome = {"answer": TERMINATED_RESPONSE_PLACEHOLDER}
+    if live is None:
+        _append(conversation, wakes, outcome, message_id=message_id, failure=failure)
+    else:
+        saved = live.finish(outcome, metadata={**_wake_metadata(wakes), **failure})
+        if saved is MessageUpdateOutcome.NOT_FOUND:
+            return {"state": "superseded_by_user"}
+        if saved is not MessageUpdateOutcome.UPDATED:
+            live.discard()
+            return {"state": "failed", "error": type(exc).__name__}
+    publish_conversation_continued(
+        conversation["user_id"], str(conversation["id"]), message_id, wakes[0].get("source") or "job"
+    )
+    return {"state": "failed", "message_id": message_id, "error": type(exc).__name__}
+
+
 def defer_round(conversation: Dict[str, Any], message_id: str) -> None:
     """Queue one durable wake and use the normal deferral path after saving."""
     with db_session() as conn:
@@ -533,8 +657,9 @@ def _run_turn(
         agent_config = _agent_config(conn, conversation, model_id)
     if agent_config is None:
         raise LookupError("the conversation's agent no longer exists")
+    conversation = _without_link_snapshots(conversation)
     query = wake.render_events(wakes)
-    summary, history = _replay(
+    summary, history, start = _replay(
         conversation, messages, model_id, user_id, context_window_limit_of(agent_config.get("config"))
     )
     agent_id = agent_config.get("id")
@@ -563,6 +688,8 @@ def _run_turn(
             endpoint="continuation",
             chat_history=history,
             compressed_summary=summary,
+            excluded_failed=_left_out_turns(conversation, messages),
+            history_start=start,
             conversation_id=str(conversation["id"]),
             request_id=str(uuid.uuid4()),
             trace_user_id=user_id,
@@ -686,7 +813,10 @@ def _job_artifacts(wakes: List[Dict[str, Any]], jobs_by_id: Dict[str, Dict[str, 
 
 
 #: Keys of a turn's agent metadata a continuation message keeps (as a chat turn stores them).
-_RESPONSES_METADATA_KEYS = ("response_id", "response_chain_key", "responses_state", "usage", "compression_epoch")
+_RESPONSES_METADATA_KEYS = (
+    "response_id", "response_chain_key", "excluded_failed", "history_start", "responses_state", "usage",
+    "compression_epoch",
+)
 
 
 def _responses_metadata(outcome: Dict[str, Any]) -> Dict[str, Any]:
@@ -707,9 +837,23 @@ def _responses_metadata(outcome: Dict[str, Any]) -> Dict[str, Any]:
 
 
 def _append(
-    conversation: Dict[str, Any], wakes: List[Dict[str, Any]], outcome: Dict[str, Any], *, message_id: str
+    conversation: Dict[str, Any], wakes: List[Dict[str, Any]], outcome: Dict[str, Any], *, message_id: str,
+    failure: Optional[Dict[str, Any]] = None,
 ) -> Dict[str, Any]:
-    """Append the continuation as an assistant turn; its prompt is the event text, marked as not the user's."""
+    """Append the continuation as an assistant turn; its prompt is the event text, marked as not the user's.
+
+    Args:
+        conversation: The conversation row.
+        wakes: The events the turn answers.
+        outcome: What the turn produced.
+        message_id: The id the message is written under.
+        failure: The ``error`` and ``error_code`` of a turn refused before it ran; saves it as failed.
+
+    Returns:
+        The message row.
+    """
+    if failure is None and outcome.get("error_type") == "TimeLimit":
+        failure = {"error": "Stopped: time limit.", "error_code": "time_limit"}
     with db_session() as conn:
         return ConversationsRepository(conn).append_message(
             str(conversation["id"]),
@@ -724,12 +868,8 @@ def _append(
                 # The turn's Responses state (response id, reasoning) beside
                 # the wake: without it the user's next turn cannot chain onto
                 # this one and resends the whole history.
-                "status": "failed" if outcome.get("error_type") == "TimeLimit" else "complete",
-                "metadata": {
-                    **_responses_metadata(outcome), **_wake_metadata(wakes),
-                    **({"error": "Stopped: time limit.", "error_code": "time_limit"}
-                       if outcome.get("error_type") == "TimeLimit" else {}),
-                },
+                "status": "failed" if failure else "complete",
+                "metadata": {**_responses_metadata(outcome), **_wake_metadata(wakes), **(failure or {})},
             },
         )
 

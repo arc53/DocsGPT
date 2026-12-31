@@ -28,9 +28,10 @@ import threading
 import time
 import uuid
 from collections import Counter, OrderedDict
-from dataclasses import dataclass, field
-from typing import Any, Dict, List, Optional, Sequence, Tuple
+from dataclasses import dataclass, field, replace
+from typing import TYPE_CHECKING, Any, Dict, List, Optional, Sequence, Tuple
 
+from docsgpt.core.run_budget import is_budget_exhausted
 from docsgpt.retriever.filters import (
     MAX_NAME_WORDS,
     NAME_SEPARATORS,
@@ -41,7 +42,11 @@ from docsgpt.retriever.filters import (
     name_clause,
     name_has_words,
 )
+from docsgpt.retriever.labels import web_link
 from docsgpt.vectorstore.lexical import query_terms, tokenize
+
+if TYPE_CHECKING:
+    from docsgpt.connectors.attribution import ConnectorLabelCache
 
 logger = logging.getLogger(__name__)
 
@@ -239,6 +244,9 @@ def load_rows(
     Returns:
         tuple | None: ``(rows, documents in the source)``; None when the
         catalog is not complete (and ``require_complete``), not a source, or unreadable.
+
+    Raises:
+        Exception: Only an error that ends the run.
     """
     from sqlalchemy import text
 
@@ -312,7 +320,9 @@ def load_rows(
                 ),
                 params,
             ).all()
-    except Exception:
+    except Exception as exc:
+        if is_budget_exhausted(exc):
+            raise
         logger.warning("document catalogue lookup failed for %s", source_id, exc_info=True)
         return None
     rows = [
@@ -424,6 +434,39 @@ def select_rows(words: Sequence[str], rows: Sequence[CatalogueRow]) -> List[Cata
     return [rows[i] for i in chosen[:MAX_SELECTED]]
 
 
+def rows_for_prompt(
+    rows: Sequence[CatalogueRow], links: Optional[ConnectorLabelCache] = None,
+) -> Sequence[CatalogueRow]:
+    """Apply each source's citation title fallback after matching, leaving cached rows intact.
+
+    Args:
+        rows: Documents about to be listed for the model.
+        links: The retriever's attribution cache, or None for a standalone listing.
+
+    Returns:
+        The rows with hidden URL titles replaced by a file name or the untitled label.
+    """
+    linked = [i for i, row in enumerate(rows) if web_link(row.title)]
+    if not linked:
+        return rows
+    if links is None:
+        from docsgpt.connectors.attribution import ConnectorLabelCache
+
+        links = ConnectorLabelCache()
+    links.prefetch([rows[i].source_id for i in linked])
+    shown = list(rows)
+    for i in linked:
+        row = rows[i]
+        title = links.for_source(row.source_id, vars(row)).get("title")
+        if title:
+            # With no file name or path, the title also supplied the name and its pattern groups.
+            if web_link(row.name):
+                shown[i] = replace(row, title=title, filename=title, fields={})
+            else:
+                shown[i] = replace(row, title=title)
+    return shown
+
+
 def _row_line(row: CatalogueRow, group_key: Optional[str]) -> str:
     """One file of the list: its name, its other fields, its date."""
     extras = [f"{key}: {value}" for key, value in row.fields.items() if key != group_key]
@@ -435,7 +478,10 @@ def _row_line(row: CatalogueRow, group_key: Optional[str]) -> str:
     return row.name + (f" ({', '.join(extras)})" if extras else "")
 
 
-def render(selected: Sequence[CatalogueRow], total: int, budget: int = TOKEN_BUDGET) -> str:
+def render(
+    selected: Sequence[CatalogueRow], total: int, budget: int = TOKEN_BUDGET, *,
+    links: Optional[ConnectorLabelCache] = None,
+) -> str:
     """The list as the model reads it: files grouped, a count per group, within ``budget`` tokens.
 
     Files are grouped by the first ``name_pattern`` group when the source has
@@ -445,12 +491,14 @@ def render(selected: Sequence[CatalogueRow], total: int, budget: int = TOKEN_BUD
         selected: The rows, best first.
         total: The source's document count.
         budget: Most tokens.
+        links: The retriever's per-search attribution cache.
 
     Returns:
         str: The list, ending with how many files it leaves out when they don't fit.
     """
     from docsgpt.utils import num_tokens_from_string
 
+    selected = rows_for_prompt(selected, links)
     group_key = next((key for row in selected for key in row.fields), None)
     groups: "OrderedDict[str, List[CatalogueRow]]" = OrderedDict()
     for row in sorted(selected, key=lambda r: ((r.fields.get(group_key) if group_key else r.folder) or "", r.name)):
@@ -491,7 +539,9 @@ def render(selected: Sequence[CatalogueRow], total: int, budget: int = TOKEN_BUD
     return "\n".join(lines)
 
 
-def catalogue_text(source_id: str, question: str, name_pattern: Optional[str] = None) -> Optional[str]:
+def catalogue_text(
+    source_id: str, question: str, name_pattern: Optional[str] = None, *, links: Optional[ConnectorLabelCache] = None,
+) -> Optional[str]:
     """The list of matching files for a list question about one source, or None when there is none to give.
 
     None when the question is no list question, the source's catalog is not
@@ -502,6 +552,7 @@ def catalogue_text(source_id: str, question: str, name_pattern: Optional[str] = 
         source_id: The source.
         question: The query the source was searched with.
         name_pattern: The source's ``retrieval.name_pattern``.
+        links: The retriever's per-search attribution cache.
 
     Returns:
         str | None: The rendered list.
@@ -528,7 +579,7 @@ def catalogue_text(source_id: str, question: str, name_pattern: Optional[str] = 
     selected = select_rows(words, rows)
     if not selected:
         return None
-    return render(selected, total)
+    return render(selected, total, links=links)
 
 
 def _matches_type(row: CatalogueRow, doc_type: str) -> bool:
@@ -621,6 +672,19 @@ def list_documents(
     }
 
 
+def lookup_failed(source_id: str, loaded: Optional[Tuple[List[CatalogueRow], int]]) -> bool:
+    """Whether a source's catalog could not be read, so nothing is known of its documents.
+
+    Args:
+        source_id: The source looked in.
+        loaded: What ``load_rows`` returned for it with ``require_complete=False``.
+
+    Returns:
+        bool: False for an id that names no source: it has no documents.
+    """
+    return loaded is None and _source_uuid(source_id) is not None
+
+
 def resolve_document(source_ids: Sequence[str], file: str, limit: int = 30) -> List[CatalogueRow]:
     """The documents a ``read_document`` call names: an exact file name, title or path first, else every name word.
 
@@ -631,6 +695,9 @@ def resolve_document(source_ids: Sequence[str], file: str, limit: int = 30) -> L
 
     Returns:
         list: The matching rows; several when the name is not unique.
+
+    Raises:
+        RuntimeError: Nothing matched, but a source's catalog could not be read.
     """
     from docsgpt.retriever.filters import normalize_name
 
@@ -641,24 +708,29 @@ def resolve_document(source_ids: Sequence[str], file: str, limit: int = 30) -> L
     # that differ only in separators (``.gitignore``, ``gitignore.md``) or extension come after one written
     # as asked; whatever their length or how many names hold them.
     target = normalize_name(posixpath.splitext(wanted)[0])
+    unread = False
     for lookup in ({"verbatim_name": wanted}, {"exact_name": target} if target else None):
         if lookup is None:
             continue
         exact: List[CatalogueRow] = []
         for source_id in source_ids:
             loaded = load_rows(source_id, limit=limit + 1, require_complete=False, **lookup)
+            unread = unread or lookup_failed(source_id, loaded)
             if loaded:
                 exact += loaded[0]
         if exact:
             return exact[:limit]
     # Else every word of the name, at most a name filter's number of them.
+    rows: List[CatalogueRow] = []
     try:
         flt = DocumentFilter.parse(name_contains=" ".join(wanted[:200].split()[:MAX_NAME_WORDS]))
     except ValueError:
-        return []
-    rows: List[CatalogueRow] = []
-    for source_id in source_ids:
+        flt = None
+    for source_id in source_ids if flt is not None else ():
         loaded = load_rows(source_id, flt, limit=limit + 1, require_complete=False)
+        unread = unread or lookup_failed(source_id, loaded)
         if loaded:
             rows += loaded[0]
+    if not rows and unread:
+        raise RuntimeError("a source's document catalogue could not be read")
     return rows[:limit]

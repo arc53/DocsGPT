@@ -1,0 +1,848 @@
+[
+  {
+    "name": "gives the text by lines, without scripts, styles and hidden parts",
+    "html": "<style>p{color:red}</style><h2>Late <b>fees</b></h2>\n<p>One<br>two</p><p hidden>secret</p><svg><text>12</text></svg>\n<div>Loose<p>Inner</p>end</div><script>alert(1)</script>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Late fees"
+      },
+      {
+        "kind": "text",
+        "text": "One two"
+      },
+      {
+        "kind": "text",
+        "text": "Loose"
+      },
+      {
+        "kind": "text",
+        "text": "Inner"
+      },
+      {
+        "kind": "text",
+        "text": "end"
+      }
+    ]
+  },
+  {
+    "name": "keeps a label apart from its number",
+    "html": "<div class=\"stat\"><span>Late fee</span><b>€420</b></div>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Late fee: €420"
+      }
+    ]
+  },
+  {
+    "name": "gives a timeline its title and a line for each step",
+    "title": "Damage claim, step by step",
+    "html": "<ol class=\"steps\"><li><b>Damage noted</b><small>Day 0</small></li><li><b>Claim filed</b> <small>By day <b>30</b></small>The form goes to the court. We keep a copy.</li><li><b>Carrier answers</b></li></ol>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Damage claim, step by step\nDamage noted (Day 0)\nClaim filed (By day 30): The form goes to the court. We keep a copy.\nCarrier answers"
+      }
+    ],
+    "markdown": "Damage claim, step by step  \nDamage noted (Day 0)  \nClaim filed (By day 30): The form goes to the court. We keep a copy.  \nCarrier answers"
+  },
+  {
+    "name": "keeps a timeline's own title, and what stands around it",
+    "title": "Damage claim",
+    "html": "<p>Fee: 4</p><h3>What to do</h3><ol class=\"steps\"><li><small>Day 0</small><b>Note it</b></li><li><b>File it</b></li></ol><p>Good luck</p><ul><li>Plain <small>small</small></ul>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Fee: 4"
+      },
+      {
+        "kind": "text",
+        "text": "What to do\nNote it (Day 0)\nFile it"
+      },
+      {
+        "kind": "text",
+        "text": "Good luck"
+      },
+      {
+        "kind": "text",
+        "text": "Plain small"
+      }
+    ],
+    "markdown": "Fee: 4\n\nWhat to do  \nNote it (Day 0)  \nFile it\n\nGood luck\n\nPlain small"
+  },
+  {
+    "name": "puts the title first when a line stands above the timeline",
+    "title": "Damage claim",
+    "html": "<p class=\"muted\">Days count from delivery.</p><ol class=\"steps\"><li><b>Claim filed</b><small>By day 30</small></li><li><b>Paid</b></li></ol><ol class=\"steps\"><li>Closed</li></ol>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Damage claim"
+      },
+      {
+        "kind": "text",
+        "text": "Days count from delivery."
+      },
+      {
+        "kind": "text",
+        "text": "Claim filed (By day 30)\nPaid\nClosed"
+      }
+    ],
+    "markdown": "Damage claim\n\nDays count from delivery.\n\nClaim filed (By day 30)  \nPaid  \nClosed"
+  },
+  {
+    "name": "gives only a timeline the title of the visual",
+    "title": "Fees",
+    "html": "<p>4</p>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "4"
+      }
+    ]
+  },
+  {
+    "name": "puts all of a step in its line",
+    "html": "<ol class=\"steps\"><li><b>They answer</b><small>(60 days)</small><div class=\"grid\"><div class=\"card\"><b>Accepted</b>We pay in 14 days</div><div class=\"card\">If not:<br>court</div></div></li><li><b>Paid</b> in <small>full</small></li><li><p>We wait.</p><p>Nobody calls</p><small>Day 9</small></li><li><small>Day 5</small></li><li></li><li><b>Sent</b><br>By post<ol class=\"steps\"><li><b>Packed</b><small>Day 6</small></li></ol></li></ol>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "They answer (60 days): Accepted: We pay in 14 days; If not: court\nPaid in (full)\nWe wait. Nobody calls; Day 9\nDay 5\nSent: By post; Packed (Day 6)"
+      }
+    ]
+  },
+  {
+    "name": "keeps a table inside a step as a table",
+    "html": "<ol class=\"steps\"><li><b>Pay</b><small>Day 1</small><table><tr><td>Fee<td>4</table>then wait</li><li><b>Done</b></li></ol>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Pay (Day 1)"
+      },
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "Fee",
+              "head": false
+            },
+            {
+              "text": "4",
+              "head": false
+            }
+          ]
+        ]
+      },
+      {
+        "kind": "text",
+        "text": "then wait\nDone"
+      }
+    ],
+    "markdown": "Pay (Day 1)\n\n| Fee | 4 |\n| --- | --- |\n\nthen wait  \nDone"
+  },
+  {
+    "name": "makes no heading, table or line of a step that is only signs",
+    "html": "<ol class=\"steps\"><li>a | b</li><li>--- | ---</li><li>c</li><li>===</li><li>-</li><li># 1</li></ol>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "a | b\n--- | ---\nc\n===\n-\n# 1"
+      }
+    ],
+    "markdown": "a | b  \n\\--- | ---  \nc  \n\\===  \n\\-  \n\\# 1"
+  },
+  {
+    "name": "gives a table with its caption",
+    "html": "<table data-chart=\"columns\">\n<caption>Late fees <small>EUR, 2026</small></caption>\n<thead><tr><th>Carrier</th><th>Fee</th></tr></thead>\n<tr><td>A | B</td><td>4,200</td></tr></table>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Late fees, EUR, 2026"
+      },
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "Carrier",
+              "head": true
+            },
+            {
+              "text": "Fee",
+              "head": true
+            }
+          ],
+          [
+            {
+              "text": "A | B",
+              "head": false
+            },
+            {
+              "text": "4,200",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ],
+    "markdown": "Late fees, EUR, 2026\n\n| Carrier | Fee |\n| --- | --- |\n| A \\| B | 4,200 |"
+  },
+  {
+    "name": "reads a table whose end tags are left out",
+    "html": "<table data-chart=\"columns\" lang=\"en\"><caption>Late fees by month <small>EUR, 2026</small></caption><thead><tr><th>Month<th>Fees</thead><tbody><tr><td>Jan<td>4,200<tr data-focus><td>Feb<td>5,100</table>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Late fees by month, EUR, 2026"
+      },
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "Month",
+              "head": true
+            },
+            {
+              "text": "Fees",
+              "head": true
+            }
+          ],
+          [
+            {
+              "text": "Jan",
+              "head": false
+            },
+            {
+              "text": "4,200",
+              "head": false
+            }
+          ],
+          [
+            {
+              "text": "Feb",
+              "head": false
+            },
+            {
+              "text": "5,100",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "puts the rows of a head first and of a foot last",
+    "html": "<table><tfoot><tr><td>Total<td>3</tfoot><tbody><tr><td>A<td>1<tr><td>B<td>2</tbody><thead><tr><th>Name<th>Fee</thead></table>",
+    "blocks": [
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "Name",
+              "head": true
+            },
+            {
+              "text": "Fee",
+              "head": true
+            }
+          ],
+          [
+            {
+              "text": "A",
+              "head": false
+            },
+            {
+              "text": "1",
+              "head": false
+            }
+          ],
+          [
+            {
+              "text": "B",
+              "head": false
+            },
+            {
+              "text": "2",
+              "head": false
+            }
+          ],
+          [
+            {
+              "text": "Total",
+              "head": false
+            },
+            {
+              "text": "3",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "leaves out a table that a script would fill",
+    "html": "<table><tr><th>A</th><th>B</th></tr></table>",
+    "blocks": []
+  },
+  {
+    "name": "leaves out hidden rows and cells",
+    "html": "<table><tr hidden><td>no<tr><td>yes<td hidden>no</table>",
+    "blocks": [
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "yes",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "keeps a table inside a cell as the text of the cell",
+    "html": "<table><tr><td>Out <table><tr><td>in</table><td>next</table>",
+    "blocks": [
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "Out in",
+              "head": false
+            },
+            {
+              "text": "next",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "ends a cell with markup left open inside it",
+    "html": "<table><tr><td><div><b>1<td>2</table><p>After",
+    "blocks": [
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "1",
+              "head": false
+            },
+            {
+              "text": "2",
+              "head": false
+            }
+          ]
+        ]
+      },
+      {
+        "kind": "text",
+        "text": "After"
+      }
+    ]
+  },
+  {
+    "name": "puts text that is loose in a table before it",
+    "html": "<div><table>Loose<tr><td>1</td></tr></table></div>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Loose"
+      },
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "1",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "keeps words apart at a line break in a cell",
+    "html": "<table><tr><td>Acme<br><small>Paris</small></table>",
+    "blocks": [
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "Acme Paris",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "ends a paragraph where the next block starts",
+    "html": "<p>One<p>Two<div>Three</div><p>Four<ul><li>a<li>b <b>c</b></ul>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "One"
+      },
+      {
+        "kind": "text",
+        "text": "Two"
+      },
+      {
+        "kind": "text",
+        "text": "Three"
+      },
+      {
+        "kind": "text",
+        "text": "Four"
+      },
+      {
+        "kind": "text",
+        "text": "a"
+      },
+      {
+        "kind": "text",
+        "text": "b c"
+      }
+    ]
+  },
+  {
+    "name": "ends a list item where the next one starts, and keeps lists inside it",
+    "html": "<ol><li>One<ul><li>in<li>ner</ul>after<li><p>Two</ol>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "One"
+      },
+      {
+        "kind": "text",
+        "text": "in"
+      },
+      {
+        "kind": "text",
+        "text": "ner"
+      },
+      {
+        "kind": "text",
+        "text": "after"
+      },
+      {
+        "kind": "text",
+        "text": "Two"
+      }
+    ]
+  },
+  {
+    "name": "reads a description list without end tags",
+    "html": "<dl><dt>Term<dd>Meaning<dt>Next<dd>Other</dl>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Term"
+      },
+      {
+        "kind": "text",
+        "text": "Meaning"
+      },
+      {
+        "kind": "text",
+        "text": "Next"
+      },
+      {
+        "kind": "text",
+        "text": "Other"
+      }
+    ]
+  },
+  {
+    "name": "ignores end tags that close nothing",
+    "html": "<div>A</span></section> B</li></div></div><p>C</p></p>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "A B"
+      },
+      {
+        "kind": "text",
+        "text": "C"
+      }
+    ]
+  },
+  {
+    "name": "reads a whole document",
+    "html": "<!doctype html><html lang=\"en\"><head><meta charset=\"utf-8\"><title>Fees</title><style>b{}</style></head><body><h1>Fees</h1></body></html>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Fees"
+      }
+    ]
+  },
+  {
+    "name": "reads a line break and an empty element in every spelling",
+    "html": "<div/>One<p>Two<br/>three</br>four</p>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "One"
+      },
+      {
+        "kind": "text",
+        "text": "Two three four"
+      }
+    ]
+  },
+  {
+    "name": "decodes entities and never gives markup",
+    "html": "<p>&lt;img src=x onerror=alert(1)&gt; &amp;&nbsp;&euro;5</p>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "<img src=x onerror=alert(1)> & €5"
+      }
+    ]
+  },
+  {
+    "name": "leaves out comments and the insides of a drawing",
+    "html": "<!-- note --><p>A<svg viewBox='0 0 1 1'><path d='M0 0'/><g><text>x</text></g></svg>B</p>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "AB"
+      }
+    ]
+  },
+  {
+    "name": "keeps a paragraph open past a tag closed too early",
+    "html": "<b><p>One</b> two</p>three</p>four",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "One two"
+      },
+      {
+        "kind": "text",
+        "text": "three"
+      },
+      {
+        "kind": "text",
+        "text": "four"
+      }
+    ]
+  },
+  {
+    "name": "reads nested bold and lists the way people write them",
+    "html": "<div><strong>Total<div>€5</strong></div>rest</div><p><em>a<p>b</em>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Total"
+      },
+      {
+        "kind": "text",
+        "text": "€5"
+      },
+      {
+        "kind": "text",
+        "text": "rest"
+      },
+      {
+        "kind": "text",
+        "text": "a"
+      },
+      {
+        "kind": "text",
+        "text": "b"
+      }
+    ]
+  },
+  {
+    "name": "ends a drawing left open where the page goes on",
+    "html": "<svg><path/><text>x<p>After",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "After"
+      }
+    ]
+  },
+  {
+    "name": "ends a heading with the end tag or the start of another one",
+    "html": "<h2>Fees</h3>May<h2>June<h3>July",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Fees"
+      },
+      {
+        "kind": "text",
+        "text": "May"
+      },
+      {
+        "kind": "text",
+        "text": "June"
+      },
+      {
+        "kind": "text",
+        "text": "July"
+      }
+    ]
+  },
+  {
+    "name": "leaves out markup the page ends inside, and keeps text that only looks like it",
+    "html": "<p>1 < 2 & 3 &amp<b>x</b><p title=\"cut",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "1 < 2 & 3 &x"
+      }
+    ]
+  },
+  {
+    "name": "keeps text that is written like Markdown, or like markup, as text",
+    "html": "<p>![x](/a.png) [y][z] `code` &lt;b>b&lt;/b> C:\\<p># 9<p>~~~<p>a|b at https://a.example/`c|d, (www.a.example), c@a.example or @team<table><tr><td colspan=2>1 &lt; 2<tr><td>a\\|b<td>&lt;img src=x><td>https://a.example/\\|</table>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "![x](/a.png) [y][z] `code` <b>b</b> C:\\"
+      },
+      {
+        "kind": "text",
+        "text": "# 9"
+      },
+      {
+        "kind": "text",
+        "text": "~~~"
+      },
+      {
+        "kind": "text",
+        "text": "a|b at https://a.example/`c|d, (www.a.example), c@a.example or @team"
+      },
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "1 < 2",
+              "head": false
+            }
+          ],
+          [
+            {
+              "text": "a\\|b",
+              "head": false
+            },
+            {
+              "text": "<img src=x>",
+              "head": false
+            },
+            {
+              "text": "https://a.example/\\|",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ],
+    "markdown": "!\\[x](/a.png) \\[y]\\[z] \\`code\\` \\<b>b\\</b> C:\\\\\n\n\\# 9\n\n\\~~~\n\na|b at `https://a.example/%60c%7Cd,` `(www.a.example),` `c@a.example` or `@team`\n\n| 1 < 2 |  |  |\n| --- | --- | --- |\n| a\\\\\\|b | \\<img src=x> | `https://a.example/\\%7C` |"
+  },
+  {
+    "name": "keeps marks and signs that Markdown would change",
+    "html": "<p>Cost = n*rate*days, not *much*</p><p>* * *</p><p>*, a.*</p><p>____</p><p>- 5%</p><p>&gt; 5 days</p><p>3. Mai</p><p>_x_ and __init__</p><p>~~5~~ or ~6~</p><p>&amp;copy; and &amp;#65;</p><table><tr><td>n*rate*days</td><td>&amp;copy;</td><td>~5~</td><td>- 5%</td></tr></table><h3>Steps</h3><ol class=\"steps\"><li>2*3</li><li>4*5</li><li>1. Mai: sent</li><li>15. Mai: paid</li><li>* paid late</li></ol>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "Cost = n*rate*days, not *much*"
+      },
+      {
+        "kind": "text",
+        "text": "* * *"
+      },
+      {
+        "kind": "text",
+        "text": "*, a.*"
+      },
+      {
+        "kind": "text",
+        "text": "____"
+      },
+      {
+        "kind": "text",
+        "text": "- 5%"
+      },
+      {
+        "kind": "text",
+        "text": "> 5 days"
+      },
+      {
+        "kind": "text",
+        "text": "3. Mai"
+      },
+      {
+        "kind": "text",
+        "text": "_x_ and __init__"
+      },
+      {
+        "kind": "text",
+        "text": "~~5~~ or ~6~"
+      },
+      {
+        "kind": "text",
+        "text": "&copy; and &#65;"
+      },
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "n*rate*days",
+              "head": false
+            },
+            {
+              "text": "&copy;",
+              "head": false
+            },
+            {
+              "text": "~5~",
+              "head": false
+            },
+            {
+              "text": "- 5%",
+              "head": false
+            }
+          ]
+        ]
+      },
+      {
+        "kind": "text",
+        "text": "Steps\n2*3\n4*5\n1. Mai: sent\n15. Mai: paid\n* paid late"
+      }
+    ],
+    "markdown": "Cost = n\\*rate\\*days, not \\*much\\*\n\n\\* * *\n\n\\*, a.\\*\n\n\\____\n\n\\- 5%\n\n\\> 5 days\n\n3\\. Mai\n\n\\_x\\_ and \\_\\_init\\_\\_\n\n\\~\\~5\\~\\~ or \\~6\\~\n\n\\&copy; and \\&#65;\n\n| n\\*rate\\*days | \\&copy; | \\~5\\~ | - 5% |\n| --- | --- | --- | --- |\n\nSteps  \n2\\*3  \n4\\*5  \n1\\. Mai: sent  \n15\\. Mai: paid  \n\\* paid late"
+  },
+  {
+    "name": "leaves alone the marks and signs that Markdown shows as they are",
+    "html": "<p>3 * 4 = 12, 2*3 = 6</p><p>a_b, snake_case and other_name</p><p>R&amp;D, AT&amp;T &amp; more</p><p>12.05.2026, 2026-05-12, 1.5 or -5%</p><p>~100 to ~200, ~5%-~10%</p><p>Fee*, VAT* (10 %) and rent*</p><p>*incl. VAT</p><p>Name: ____ Date: ____</p><p>5 &gt; 4, +12%, 14:00 - 15:00</p><table><tr><td>3 * 4 = 12, 2*3 = 6</td><td>a_b, snake_case and other_name</td><td>R&amp;D, AT&amp;T &amp; more</td><td>12.05.2026, 2026-05-12, 1.5 or -5%</td></tr></table>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "3 * 4 = 12, 2*3 = 6"
+      },
+      {
+        "kind": "text",
+        "text": "a_b, snake_case and other_name"
+      },
+      {
+        "kind": "text",
+        "text": "R&D, AT&T & more"
+      },
+      {
+        "kind": "text",
+        "text": "12.05.2026, 2026-05-12, 1.5 or -5%"
+      },
+      {
+        "kind": "text",
+        "text": "~100 to ~200, ~5%-~10%"
+      },
+      {
+        "kind": "text",
+        "text": "Fee*, VAT* (10 %) and rent*"
+      },
+      {
+        "kind": "text",
+        "text": "*incl. VAT"
+      },
+      {
+        "kind": "text",
+        "text": "Name: ____ Date: ____"
+      },
+      {
+        "kind": "text",
+        "text": "5 > 4, +12%, 14:00 - 15:00"
+      },
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "3 * 4 = 12, 2*3 = 6",
+              "head": false
+            },
+            {
+              "text": "a_b, snake_case and other_name",
+              "head": false
+            },
+            {
+              "text": "R&D, AT&T & more",
+              "head": false
+            },
+            {
+              "text": "12.05.2026, 2026-05-12, 1.5 or -5%",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ],
+    "markdown": "3 * 4 = 12, 2*3 = 6\n\na_b, snake_case and other_name\n\nR&D, AT&T & more\n\n12.05.2026, 2026-05-12, 1.5 or -5%\n\n~100 to ~200, ~5%-~10%\n\nFee*, VAT* (10 %) and rent*\n\n*incl. VAT\n\nName: ____ Date: ____\n\n5 > 4, +12%, 14:00 - 15:00\n\n| 3 * 4 = 12, 2*3 = 6 | a_b, snake_case and other_name | R&D, AT&T & more | 12.05.2026, 2026-05-12, 1.5 or -5% |\n| --- | --- | --- | --- |"
+  },
+  {
+    "name": "gives a picture's text",
+    "html": "<p>The port: <img src='https://a.example/p.png' alt='The harbour &amp; the quay'>, May<table><tr><td><img alt=Up><td>4<img></table><img hidden alt=No>",
+    "blocks": [
+      {
+        "kind": "text",
+        "text": "The port: The harbour & the quay, May"
+      },
+      {
+        "kind": "table",
+        "rows": [
+          [
+            {
+              "text": "Up",
+              "head": false
+            },
+            {
+              "text": "4",
+              "head": false
+            }
+          ]
+        ]
+      }
+    ]
+  },
+  {
+    "name": "keeps the name of a card or a step apart from its text",
+    "html": "<div class=\"card\"><b>Accepted</b>Payment in <b>14</b> days</div><div class=\"card\"><b>S</b>pecific</div><div class=\"card\"><b>Plan S</b>€9 a month</div><div class=\"card\"><b>5</b>% off</div><ol class=\"steps\"><li>\n<strong>承認</strong>支払い</li></ol><p><b>H</b>2O</p>",
+    "blocks": [
+      { "kind": "text", "text": "Accepted" },
+      { "kind": "text", "text": "Payment in 14 days" },
+      { "kind": "text", "text": "Specific" },
+      { "kind": "text", "text": "Plan S" },
+      { "kind": "text", "text": "€9 a month" },
+      { "kind": "text", "text": "5% off" },
+      { "kind": "text", "text": "承認: 支払い" },
+      { "kind": "text", "text": "H2O" }
+    ]
+  },
+  {
+    "name": "gives nothing for a page without text",
+    "html": "<canvas></canvas><script>draw(\"<p>no</p>\")</script>",
+    "blocks": []
+  }
+]

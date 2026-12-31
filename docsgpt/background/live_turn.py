@@ -205,6 +205,14 @@ class LiveTurn:
                 {"error": "Stopped by its user before any response was produced.", "error_code": "stopped"}
             )
             terminal = {"type": "error", "error": "Stopped before any response was produced.", "code": "stopped"}
+        elif metadata.get("error"):
+            # A workflow resumed from Ask a Person can fail after streaming earlier steps.
+            fields["status"] = "failed"
+            terminal = {"type": "error", "error": metadata["error"]}
+            if metadata.get("error_code"):
+                terminal["code"] = metadata["error_code"]
+                if metadata.get("error_params"):
+                    terminal["params"] = metadata["error_params"]
         else:
             artifacts = self._describer.summary()
             if artifacts:

@@ -142,6 +142,13 @@ class TestRoutes:
         actor, metadata = rows[0]
         assert actor == "admin1" and metadata["changes"] == {"floor": [None, stored]}
 
+    def test_the_floor_takes_a_pattern_check_on_attached_files(self, client, db):
+        control = {"check": "pii", "stage": "attachment", "action": "block"}
+        with _admin():
+            resp = client.put(URL, json={"floor": {"enabled": True, "mode": "scan_all", "controls": [control]}})
+        assert resp.status_code == 200
+        assert {key: resp.json["floor"]["controls"][0][key] for key in control} == control
+
     def test_put_null_clears_the_floor(self, client, db):
         with _admin():
             client.put(URL, json={"floor": FLOOR})

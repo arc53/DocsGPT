@@ -121,7 +121,6 @@ class TestInternalSearchToolSearch:
         assert mock_retriever.document_filter is None
 
     @pytest.mark.parametrize("kwargs, message", [
-        ({"doc_ids": ["nope"]}, "Error: doc_ids must be document ids from search results."),
         ({"date_from": "yesterday"}, "Error: date_from must be a date written YYYY-MM-DD."),
         ({"name_contains": "-- . --"}, "Error: name_contains needs a letter or a digit."),
         ({"path_filter": "a b c d e f g h i"}, "Error: name_contains may have at most 8 words."),
@@ -130,6 +129,164 @@ class TestInternalSearchToolSearch:
         tool = _make_tool()
         tool._retriever = Mock()
         assert tool.execute_action("search", query="code", **kwargs) == message
+        tool._retriever.search.assert_not_called()
+
+    @pytest.mark.parametrize("seconds", [0, 30])
+    def test_an_error_that_ends_the_run_is_not_a_failed_search(self, monkeypatch, seconds):
+        from docsgpt.core.run_budget import RunDeadlineExceeded
+        from docsgpt.core.settings import settings
+
+        class _Spent(Exception):
+            stops_run = True
+
+        monkeypatch.setattr(settings, "INTERNAL_SEARCH_TIMEOUT_SECONDS", seconds)
+        tool = _make_tool()
+        for error in (RunDeadlineExceeded(), _Spent()):
+            tool._retriever = Mock(search=Mock(side_effect=error))
+            with pytest.raises(type(error)):
+                tool.execute_action("search", query="q")
+
+    def test_doc_ids_read_what_a_model_sends_instead_of_an_id(self, monkeypatch):
+        doc, hit, named, second = (f"0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3{n}" for n in "abcd")
+        library = {"manual.pdf": [named, second], "gone.pdf": []}
+        asked = []
+
+        def _resolve(source_ids, name, limit):
+            asked.append((source_ids, name))
+            return [Mock(id=found) for found in library.get(name, [])]
+
+        monkeypatch.setattr("docsgpt.retriever.catalogue.resolve_document", _resolve)
+        tool = _make_tool(source={"active_docs": ["s1"]}, citation_registry=[{"title": "x"}, {"doc_id": hit}])
+        seen = []
+        tool._retriever = Mock(last_filter_after=())
+        tool._retriever.search.side_effect = lambda q: seen.append(tool._retriever.document_filter) or [
+            {"text": "A", "title": "manual.pdf", "source": "s1"},
+        ]
+
+        result = tool.execute_action("search", query="q", doc_ids=[doc.upper(), "[2]", "manual.pdf", "gone.pdf", " "])
+
+        assert seen[0].doc_ids == {doc, hit, named, second}
+        assert asked == [(["s1"], "manual.pdf"), (["s1"], "gone.pdf")]
+        assert "No document of these sources is 'gone.pdf'; the others given were searched." in result
+        # A single value, a hit's bare number, and one with no document id of its own.
+        tool.execute_action("search", query="q", doc_ids="manual.pdf")
+        tool.execute_action("search", query="q", doc_ids=2)
+        assert seen[1].doc_ids == {named, second} and seen[2].doc_ids == {hit}
+
+    def test_doc_ids_that_name_nothing_search_nothing_and_say_so(self, monkeypatch):
+        monkeypatch.setattr(
+            "docsgpt.retriever.catalogue.resolve_document", Mock(side_effect=[[], RuntimeError("database down")]),
+        )
+        tool = _make_tool(source={"active_docs": ["s1"]})
+        tool._retriever = Mock()
+        assert tool.execute_action("search", query="q", doc_ids=["nope", "1"]) == (
+            "No document of these sources is 'nope', and looking up '1' failed, so nothing was searched. "
+            "Search again without doc_ids, or with name_contains and words of the name."
+        )
+        tool._retriever.search.assert_not_called()
+
+    def test_a_failed_lookup_is_not_called_a_missing_document(self, monkeypatch):
+        monkeypatch.setattr(
+            "docsgpt.retriever.catalogue.resolve_document", Mock(side_effect=RuntimeError("database down")),
+        )
+        tool = _make_tool()
+        tool._retriever = Mock(search=Mock(return_value=[{"text": "t", "title": "a"}]), last_filter_after=())
+        only = tool.execute_action("search", query="q", doc_ids="manual.pdf")
+        assert only.startswith("Looking up 'manual.pdf' failed, so nothing was searched.")
+        beside = tool.execute_action(
+            "search", query="q", doc_ids=["0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3a", "manual.pdf"],
+        )
+        assert "Looking up 'manual.pdf' failed; the others given were searched." in beside
+
+    @pytest.mark.parametrize("given, searched", [
+        (None, True), ("", True), ([], True), (" ", False), ([""], False), ([" ", ""], False),
+    ])
+    def test_blank_doc_ids_do_not_widen_the_search(self, given, searched):
+        tool = _make_tool()
+        tool._retriever = Mock(search=Mock(return_value=[{"text": "t", "title": "a"}]), last_filter_after=())
+        result = tool.execute_action("search", query="q", doc_ids=given)
+        assert tool._retriever.search.called is searched
+        assert searched or result.startswith("No document of these sources is '(blank)', so nothing was searched.")
+
+    def test_a_number_means_the_latest_result_when_no_answer_numbers_them(self, monkeypatch):
+        """Without a citation registry each result counts from 1 again, so ``[1]`` is the last one shown."""
+        a, b, c, d = (f"0c6f7d4e-6b1e-5b8e-9a51-6a3e0f1d2c3{n}" for n in "abcd")
+        monkeypatch.setattr("docsgpt.retriever.catalogue.resolve_document", lambda *args, **kwargs: [])
+        tool = _make_tool()
+        seen, results = [], [[a, b], [c, d], [], [a], [a], [a]]
+        tool._retriever = Mock(last_filter_after=(), last_outcome=None)
+        tool._retriever.search.side_effect = lambda q: seen.append(tool._retriever.document_filter) or [
+            {"text": doc, "title": doc, "doc_id": doc} for doc in results[len(seen) - 1]
+        ]
+        for number in (None, None, "[1]", 2):
+            tool.execute_action("search", query="q", doc_ids=number)
+        assert seen[2].doc_ids == {c}
+        assert seen[3].doc_ids == {d}, "a search that found nothing shows no numbers of its own"
+        assert tool.execute_action("search", query="q", doc_ids="2").startswith("No document of these sources is '2'")
+
+    def test_doc_ids_are_counted_once_each_however_often_they_are_sent(self, monkeypatch):
+        import uuid
+
+        from docsgpt.retriever.filters import MAX_DOC_IDS
+
+        a, b = str(uuid.uuid4()), str(uuid.uuid4())
+        assert _make_tool()._document_ids([a] * (MAX_DOC_IDS + 1) + [b]).ids == [a, b]
+        lookup = Mock(return_value=[])
+        monkeypatch.setattr("docsgpt.retriever.catalogue.resolve_document", lookup)
+        named = _make_tool()._document_ids([f"file {n}" for n in range(MAX_DOC_IDS + 2)] + [b])
+        assert named.ids == [b] and lookup.call_count == MAX_DOC_IDS
+        assert named.cut == [f"file {MAX_DOC_IDS}", f"file {MAX_DOC_IDS + 1}"]
+
+    def test_a_name_never_pushes_doc_ids_past_the_cap(self, monkeypatch):
+        import uuid
+
+        from docsgpt.retriever.filters import MAX_DOC_IDS
+
+        ids = [str(uuid.uuid4()) for _ in range(MAX_DOC_IDS - 1)]
+        monkeypatch.setattr(
+            "docsgpt.retriever.catalogue.resolve_document",
+            lambda *args, **kwargs: [Mock(id=str(uuid.uuid4())) for _ in range(5)],
+        )
+        tool = _make_tool()
+        found, unknown, _, cut = tool._document_ids([*ids, "manual"])
+        assert len(found) == MAX_DOC_IDS and not unknown and cut == ["manual"]
+        tool._retriever = Mock(search=Mock(return_value=[{"text": "t", "title": "a"}]), last_filter_after=())
+        assert (
+            f"More documents than one search takes ({MAX_DOC_IDS}) are named 'manual', so some of them were not searched"
+        ) in tool.execute_action("search", query="q", doc_ids=[*ids, "manual"])
+
+    def test_every_document_a_name_means_is_searched(self, monkeypatch):
+        import uuid
+
+        named = [Mock(id=str(uuid.uuid4())) for _ in range(120)]
+        monkeypatch.setattr(
+            "docsgpt.retriever.catalogue.resolve_document", lambda sources, entry, limit=30: named[:limit],
+        )
+        found, *others = _make_tool()._document_ids("manual")
+        assert found == [row.id for row in named] and not any(others)
+
+    def test_a_repeated_id_takes_one_place_under_the_cap(self, monkeypatch):
+        import uuid
+
+        from docsgpt.retriever.filters import MAX_DOC_IDS
+
+        named = [str(uuid.uuid4()) for _ in range(2)]
+        monkeypatch.setattr(
+            "docsgpt.retriever.catalogue.resolve_document", lambda *args, **kwargs: [Mock(id=doc) for doc in named],
+        )
+        repeated = str(uuid.uuid4())
+        found, *_ = _make_tool()._document_ids([repeated] * (MAX_DOC_IDS - 1) + ["manual"])
+        assert found == [repeated, *named]
+
+    def test_too_many_doc_ids_are_still_refused(self):
+        import uuid
+
+        from docsgpt.retriever.filters import MAX_DOC_IDS
+
+        tool = _make_tool()
+        tool._retriever = Mock()
+        ids = [str(uuid.uuid4()) for _ in range(MAX_DOC_IDS + 50)]
+        assert tool.execute_action("search", query="q", doc_ids=ids).startswith("Error: ")
         tool._retriever.search.assert_not_called()
 
     def test_search_path_filter_no_match(self):

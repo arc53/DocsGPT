@@ -247,4 +247,39 @@ describe('loops', () => {
     expect(progress.steps.map((s) => s.nodeId)).toEqual(['each']);
     expect(progress.steps[0].items).toEqual({ total: 3, done: 2, failed: 1 });
   });
+
+  it('counts items the same while the answer already has their text', () => {
+    const progress: WorkflowProgress = { steps: [] };
+    const loop = { node_id: 'each', node_type: 'loop' };
+    const item = { node_id: 'each', item_count: 2 };
+    let answer = '';
+    applyWorkflowStep(progress, event(loop), 1, answer);
+    for (const [index, text] of ['First.', 'Second.'].entries()) {
+      const body = { node_id: 'body', parent_node_id: 'each' };
+      applyLoopItem(progress, {
+        ...item,
+        item_index: index,
+        status: 'running',
+      });
+      applyWorkflowStep(progress, event(body), 2, answer);
+      answer += answer ? `\n\n${text}` : text;
+      expect(progress.steps[0].items?.done ?? 0).toBe(index);
+      applyWorkflowStep(
+        progress,
+        event({ ...body, status: 'completed', output: text }),
+        3,
+        answer,
+      );
+      applyLoopItem(progress, {
+        ...item,
+        item_index: index,
+        status: 'completed',
+      });
+      expect(progress.steps[0].items?.done).toBe(index + 1);
+    }
+
+    expect(progress.steps.map((s) => s.nodeId)).toEqual(['each']);
+    expect(progress.steps[0].status).toBe('running');
+    expect(progress.steps[0].items).toEqual({ total: 2, done: 2, failed: 0 });
+  });
 });

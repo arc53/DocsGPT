@@ -67,6 +67,7 @@ const mocks = vi.hoisted(() => {
     ),
     tools: null as unknown[] | null,
     models: [] as unknown[],
+    hiddenModels: [] as unknown[],
     defaultModelId: '',
     connections: [] as unknown[],
     catalog: [] as unknown[],
@@ -223,6 +224,7 @@ vi.mock('../api/services/modelService', () => ({
     getModels: () =>
       mocks.jsonResponse({
         models: mocks.models,
+        hidden_models: mocks.hiddenModels,
         default_model_id: mocks.defaultModelId,
       }),
     transformModels: (models: unknown[]) => models,
@@ -525,6 +527,7 @@ describe('NewAgent form', () => {
     mocks.tools = null;
     mocks.models = [];
     mocks.defaultModelId = '';
+    mocks.hiddenModels = [];
     mocks.connections = [];
     mocks.catalog = [];
     media.isMobile = false;
@@ -1059,6 +1062,166 @@ describe('NewAgent form', () => {
     );
     expect(buttonByText('actions.discard')).toBeUndefined();
     expect(asked()).toBe(false);
+  });
+
+  const toggleModel = (id: string) =>
+    click(container.querySelector<HTMLButtonElement>(`[data-toggle="${id}"]`)!);
+  const defaultModel = () =>
+    container.querySelector<HTMLButtonElement>(
+      '[data-publish-blocker="defaultModel"] [role="combobox"]',
+    )!;
+  const chooseDefaultModel = async (name: string) => {
+    await act(async () => {
+      defaultModel().dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      );
+    });
+    await click(
+      Array.from(
+        document.querySelectorAll<HTMLElement>('[role="option"]'),
+      ).find((option) => option.textContent === name)!,
+    );
+  };
+
+  it.each(['', 'missing', 'docsgpt-local'])(
+    'keeps a new agent unselected when the server default is %s and accepts a deliberate choice',
+    async (defaultModelId) => {
+      mocks.models = [
+        { id: 'first', display_name: 'First model', provider: 'x' },
+        { id: 'alternate', display_name: 'Selected model', provider: 'y' },
+      ];
+      mocks.defaultModelId = defaultModelId;
+      await render();
+      const picker = container.querySelector(
+        '[data-title="agents.form.modelsPopup.title"]',
+      )!;
+      expect(picker.textContent).toContain(
+        'agents.form.placeholders.selectModels',
+      );
+      expect(container.textContent).not.toContain(
+        'agents.form.labels.defaultModel',
+      );
+      await toggleModel('alternate');
+      expect(picker.textContent).toContain('Selected model');
+      expect(picker.textContent).not.toContain('First model');
+      expect(defaultModel().textContent).toBe('Selected model');
+    },
+  );
+
+  it('lets a draft keep an alternative but requires a default before publishing it', async () => {
+    mocks.models = [
+      { id: 'docsgpt-local', display_name: 'Hosted DocsGPT' },
+      { id: 'alternate', display_name: 'Alternative' },
+    ];
+    mocks.defaultModelId = 'docsgpt-local';
+    await render();
+    await typeName('Support');
+    await type(
+      container.querySelector<HTMLTextAreaElement>(
+        'textarea[placeholder="agents.form.placeholders.describeAgent"]',
+      )!,
+      'Answers questions',
+    );
+    await toggleModel('alternate');
+    expect(defaultModel().textContent).toBe('Hosted DocsGPT');
+    await toggleModel('docsgpt-local');
+    const publish = () => buttonByText('agents.form.buttons.publish');
+    expect(publish().disabled).toBe(true);
+    expect(defaultModel().getAttribute('aria-invalid')).toBe('true');
+    await click(publish());
+    expect(mocks.createAgent).not.toHaveBeenCalled();
+
+    mocks.createAgent.mockImplementationOnce(() =>
+      jsonResponse({ id: 'agent-1' }),
+    );
+    await pickMenuItem(container, 'agents.form.buttons.saveDraft');
+    const draft = (mocks.createAgent.mock.calls[0] as unknown as [FormData])[0];
+    expect(draft.get('status')).toBe('draft');
+    expect(JSON.parse(String(draft.get('models')))).toEqual(['alternate']);
+    expect(draft.has('default_model_id')).toBe(false);
+    expect(publish().disabled).toBe(true);
+
+    await chooseDefaultModel('Alternative');
+    await click(publish());
+    const published = mocks.updateAgent.mock.calls[0][1];
+    expect(published.get('status')).toBe('published');
+    expect(JSON.parse(String(published.get('models')))).toEqual(['alternate']);
+    expect(published.get('default_model_id')).toBe('alternate');
+  });
+
+  it('requires a new default when an existing primary is removed and keeps the chosen replacement', async () => {
+    mocks.models = [
+      { id: 'docsgpt-local', display_name: 'Hosted DocsGPT' },
+      { id: 'first', display_name: 'First' },
+      { id: 'alternate', display_name: 'Alternative' },
+    ];
+    mocks.defaultModelId = 'docsgpt-local';
+    await renderEdit({
+      models: ['first', 'alternate'],
+      default_model_id: 'docsgpt-local',
+    });
+    await toggleModel('docsgpt-local');
+    const save = buttonByText('agents.form.buttons.save');
+    expect(save.disabled).toBe(true);
+    expect(defaultModel().textContent).toBe(
+      'agents.form.placeholders.selectDefaultModel',
+    );
+    await chooseDefaultModel('Alternative');
+    await toggleModel('docsgpt-local');
+    await click(save);
+    const sent = mocks.updateAgent.mock.calls[0][1];
+    expect(JSON.parse(String(sent.get('models')))).toEqual([
+      'first',
+      'alternate',
+      'docsgpt-local',
+    ]);
+    expect(sent.get('default_model_id')).toBe('alternate');
+  });
+
+  it('keeps the saved default visible when it is no longer in the catalogue', async () => {
+    mocks.models = [{ id: 'm1', display_name: 'Model one', provider: 'x' }];
+    mocks.defaultModelId = 'm1';
+    await renderEdit({
+      models: ['m1', 'docsgpt-local'],
+      default_model_id: 'docsgpt-local',
+    });
+    expect(container.textContent).toContain(
+      'agents.form.modelsPopup.unavailable',
+    );
+    expect(container.textContent).toContain(
+      'conversation.models.hostedDocsGPT',
+    );
+  });
+
+  it('names a saved hidden model with no warning, and lets it be ticked again', async () => {
+    mocks.models = [{ id: 'acme-2', display_name: 'Acme 2', provider: 'x' }];
+    mocks.hiddenModels = [
+      { id: 'acme-1', display_name: 'Acme 1', provider: 'x', hidden: true },
+      { id: 'acme-0', display_name: 'Acme 0', provider: 'x', hidden: true },
+    ];
+    await renderEdit({ models: ['acme-1'], default_model_id: 'acme-1' });
+    expect(container.textContent).not.toContain(
+      'agents.form.modelsPopup.unavailable',
+    );
+    expect(defaultModel().textContent).toBe('Acme 1');
+    const offered = (id: string) =>
+      container.querySelector(`[data-toggle="${id}"]`) !== null;
+    // Only the one this agent saved.
+    expect(offered('acme-0')).toBe(false);
+    await toggleModel('acme-1');
+    expect(offered('acme-1')).toBe(true);
+    await toggleModel('acme-1');
+    expect(defaultModel().textContent).toBe('Acme 1');
+  });
+
+  it('does not offer a hidden model to a new agent', async () => {
+    mocks.models = [{ id: 'acme-2', display_name: 'Acme 2', provider: 'x' }];
+    mocks.hiddenModels = [
+      { id: 'acme-1', display_name: 'Acme 1', provider: 'x', hidden: true },
+    ];
+    await render();
+    expect(container.querySelector('[data-toggle="acme-2"]')).not.toBeNull();
+    expect(container.querySelector('[data-toggle="acme-1"]')).toBeNull();
   });
 
   it("takes the instance's default model with no uncontrolled Select warning", async () => {
@@ -1608,6 +1771,63 @@ describe('NewAgent form', () => {
         .querySelector('[data-item="owners"]')
         ?.getAttribute('data-description'),
     ).toBe('agents.form.toolsPopup.attachedHint');
+  });
+
+  describe('visuals', () => {
+    const visuals = {
+      id: 'v',
+      name: 'show_visual',
+      display_name: 'Visuals',
+      default: true,
+      builtin: true,
+    };
+    const memory = { id: 'm', name: 'memory', display_name: 'Memory' };
+    const row = () => container.querySelector('[data-item="v"]');
+    const toggle = () =>
+      click(container.querySelector<HTMLElement>('[data-toggle="v"]')!);
+
+    it('are offered but not on, and say who gets text once ticked', async () => {
+      mocks.tools = [memory, visuals];
+      await renderEdit({});
+      expect(row()).not.toBeNull();
+      expect(container.textContent).not.toContain('agents.form.visuals');
+      await toggle();
+      expect(container.textContent).toContain('agents.form.visuals.elsewhere');
+      await click(buttonByText('agents.form.buttons.save'));
+      const form = mocks.updateAgent.mock.calls.at(-1)![1];
+      expect(form.get('tools')).toBe('["v"]');
+    });
+
+    it.each([
+      { agent_type: 'research' },
+      { json_schema: { type: 'object', properties: {} } },
+    ])('are not offered where they cannot show: %j', async (agent) => {
+      mocks.tools = [memory, visuals];
+      await renderEdit(agent);
+      expect(row()).toBeNull();
+    });
+
+    it('stay on an agent that cannot show them, which says so and can take them off', async () => {
+      mocks.tools = [memory, visuals];
+      await renderEdit({
+        agent_type: 'research',
+        tools: ['v'],
+        tool_details: [visuals],
+      });
+      expect(container.textContent).toContain('agents.form.visuals.notHere');
+      await toggle();
+      expect(container.textContent).not.toContain('agents.form.visuals');
+    });
+
+    it('stay ticked while an admin has them off, and the editor says so', async () => {
+      mocks.tools = [memory];
+      await renderEdit({ tools: ['v'], tool_details: [visuals] });
+      expect(container.textContent).toContain('conversation.visual.off');
+      expect(row()?.getAttribute('data-description')).not.toBe(
+        'agents.form.toolsPopup.attachedHint',
+      );
+      expect(buttonByText('actions.discard')).toBeUndefined();
+    });
   });
 
   // The sponsor confirmation asks before anything runs with an editor's
@@ -2228,6 +2448,168 @@ describe('NewAgent form', () => {
       'true',
     );
     expect(buttonByText('agents.form.buttons.save').disabled).toBe(false);
+  });
+
+  describe('search model', () => {
+    const POLICY = { allowed_actions: ['edit', 'view', 'edit_policy'] };
+    const row = () => {
+      const label = Array.from(container.querySelectorAll('label')).find(
+        (el) => el.textContent === 'agents.form.advanced.searchModel',
+      );
+      return label
+        ? (document.getElementById(label.htmlFor) as HTMLButtonElement)
+        : null;
+    };
+    /** Open the row's list: its options' names. */
+    const options = async () => {
+      await act(async () => {
+        row()!.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        );
+      });
+      return Array.from(
+        document.querySelectorAll<HTMLElement>('[role="option"]'),
+      );
+    };
+    const pick = async (name: string) =>
+      click((await options()).find((o) => o.textContent === name)!);
+    const save = () => buttonByText('agents.form.buttons.save');
+    const OFF = 'agents.form.advanced.searchModelOff';
+
+    beforeEach(() => {
+      mocks.models = [
+        { id: 'main', display_name: 'Main' },
+        { id: 'fast', display_name: 'Fast' },
+      ];
+      mocks.hiddenModels = [
+        { id: 'old', display_name: 'Old', hidden: true },
+        { id: 'older', display_name: 'Older', hidden: true },
+      ];
+    });
+
+    it('is off until picked, and saves beside the rest of the config', async () => {
+      await renderEdit({ ...POLICY, config: { api_write_allowlist: ['t:a'] } });
+      await openAdvanced();
+      expect(row()!.textContent).toBe(OFF);
+      expect((await options()).map((o) => o.textContent)).toEqual([
+        OFF,
+        'Main',
+        'Fast',
+      ]);
+      await click(
+        Array.from(
+          document.querySelectorAll<HTMLElement>('[role="option"]'),
+        ).find((o) => o.textContent === 'Fast')!,
+      );
+      expect(row()!.textContent).toBe('Fast');
+      await click(save());
+      expect(sentConfig()).toMatchObject({
+        api_write_allowlist: ['t:a'],
+        search_model: 'fast',
+      });
+    });
+
+    it('keeps the saved one through a save of something else', async () => {
+      await renderEdit({ ...POLICY, config: { search_model: 'fast' } });
+      await openAdvanced();
+      expect(row()!.textContent).toBe('Fast');
+      await typeName('Renamed');
+      await click(save());
+      expect(sentConfig()).toMatchObject({ search_model: 'fast' });
+    });
+
+    it('leaves nothing to save once it is off again', async () => {
+      await renderEdit({ ...POLICY, config: {} });
+      await openAdvanced();
+      const discard = () => buttonByText('actions.discard');
+      await pick('Fast');
+      expect(discard()).toBeDefined();
+      await pick(OFF);
+      expect(discard()).toBeUndefined();
+    });
+
+    it('lists a hidden model only where it is the saved one', async () => {
+      await renderEdit({ ...POLICY, config: { search_model: 'old' } });
+      await openAdvanced();
+      expect(row()!.textContent).toBe('Old');
+      await pick('Fast');
+      // Still there to go back to, until the change is saved.
+      const names = (await options()).map((o) => o.textContent);
+      expect(names).toContain('Old');
+      expect(names).not.toContain('Older');
+    });
+
+    it('shows a saved model that is gone as unavailable, and clears it', async () => {
+      await renderEdit({ ...POLICY, config: { search_model: 'gone' } });
+      await openAdvanced();
+      expect(row()!.textContent).toBe(
+        'agents.form.modelsPopup.unavailableLabel',
+      );
+      await pick(OFF);
+      expect(row()!.textContent).toBe(OFF);
+      await click(save());
+      expect(sentConfig()).toMatchObject({ search_model: null });
+    });
+
+    it("does not call the owner's custom model unavailable to an editor", async () => {
+      const id = '7b0c7f0e-7a55-4c1e-9d7f-0a4c3f1d2e3b';
+      mocks.models = [
+        ...mocks.models,
+        { id: 'own', display_name: 'My own', source: 'user' },
+      ];
+      await renderEdit({
+        ...POLICY,
+        access: 'editor',
+        ownership: 'team',
+        config: { search_model: id },
+      });
+      await openAdvanced();
+      expect(row()!.textContent).toBe('agents.form.refusedModels.unlisted');
+      // The editor's own custom models aren't the owner's to run.
+      expect((await options()).map((o) => o.textContent)).toEqual([
+        OFF,
+        'Main',
+        'Fast',
+      ]);
+    });
+
+    it('takes a refused search model off with the refused models', async () => {
+      await renderEdit({ ...POLICY, config: { search_model: 'fast' } });
+      await typeName('Renamed');
+      mocks.updateAgent.mockImplementationOnce(() =>
+        jsonResponse(
+          { error: 'custom_model_personal_only', models: ['fast'] },
+          false,
+        ),
+      );
+      await click(save());
+      await click(buttonByText('agents.form.refusedModels.remove'));
+      await openAdvanced();
+      expect(row()!.textContent).toBe(OFF);
+    });
+
+    it('is read-only without edit_policy', async () => {
+      await renderEdit({
+        allowed_actions: ['edit', 'view'],
+        config: { search_model: 'fast' },
+      });
+      await openAdvanced();
+      expect(row()!.textContent).toBe('Fast');
+      expect(row()!.disabled).toBe(true);
+    });
+
+    it('is left out for a research agent, which keeps what it stored', async () => {
+      await renderEdit({
+        ...POLICY,
+        agent_type: 'research',
+        config: { search_model: 'fast' },
+      });
+      await openAdvanced();
+      expect(row()).toBeNull();
+      await typeName('Renamed');
+      await click(save());
+      expect(sentConfig()).toMatchObject({ search_model: 'fast' });
+    });
   });
 
   it('edits the starters and saves them cleaned', async () => {

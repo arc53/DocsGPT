@@ -2,12 +2,16 @@
 
 from __future__ import annotations
 
-from typing import Annotated, Optional
+from typing import Annotated, Literal, Optional
 
 from pydantic import Field
 from pydantic_settings import NoDecode
 
 from docsgpt.core.settings._shared import EnvList, SettingsGroup
+
+# A run and each Loop item have their own fixed visit budget. Only the size
+# of a portable graph can be overridden, including for older agent files.
+WORKFLOW_MAX_VISITS = 50
 
 
 class AgentSettings(SettingsGroup):
@@ -28,7 +32,17 @@ class AgentSettings(SettingsGroup):
             "it and would fail on every call without one. check_job is never listed or toggled (an entry is ignored): "
             "every turn that can hand calls off to a background job gets it; nor is ask_user, which every "
             "interactive chat turn from a client that draws question forms gets. monitor is offered only while "
-            "MONITORS_ENABLED is on."
+            "MONITORS_ENABLED is on. show_visual follows INLINE_VISUALS and not this list, except that an empty "
+            "list turns it off too."
+        ),
+    )
+    INLINE_VISUALS: Literal["on", "no_scripts", "off"] = Field(
+        default="on",
+        description=(
+            "Whether an answer can hold visuals: small charts and calculators the model writes as HTML, shown in a "
+            "frame of their own. on shows them, no_scripts shows them without running their scripts, off takes the "
+            "show_visual tool away and shows the visuals of older answers as text and tables. An admin's choice in "
+            "the app wins over this value."
         ),
     )
     WEBHOOK_RUN_TIMEOUT: int = Field(
@@ -51,8 +65,10 @@ class AgentSettings(SettingsGroup):
     ENABLE_TOOL_PREFETCH: bool = Field(
         default=True,
         description=(
-            "Run the tool actions a prompt template names before the agent's first turn, so its tools "
-            "variables render with their results. Does not affect document retrieval."
+            "Run the read-only tool actions a prompt template names before the agent's first turn, in chats and "
+            "in scheduled, webhook and follow-up runs, so its tools variables render with their results. Actions "
+            "that write, are off or ask first, and tools on a connected account, never run this way. Does not "
+            "affect document retrieval."
         ),
     )
     TOOL_RESULT_MAX_TOKENS: int = Field(
@@ -124,6 +140,14 @@ class AgentSettings(SettingsGroup):
             "internal_search calls one agent turn may run. A search past it is not run, and the model answers "
             "without tools from the results it has. A repeated call answered from an earlier identical one does "
             "not count. 0 sets no limit. An agent's config.max_search_calls overrides this."
+        ),
+    )
+    SEARCH_MODEL_TIMEOUT_SECONDS: int = Field(
+        default=15,
+        ge=1,
+        description=(
+            "Seconds an agent's search model (config.search_model) may look for passages before the agent answers "
+            "from what was found so far."
         ),
     )
     TOOL_RESULT_REFS_ENABLED: bool = Field(
@@ -374,9 +398,12 @@ class AgentSettings(SettingsGroup):
         ),
     )
     AGENT_IMPORT_MAX_WORKFLOW_NODES: int = Field(
-        default=200,
+        default=WORKFLOW_MAX_VISITS,
         ge=1,
-        description="Most workflow nodes an agent file may hold. Export refuses a workflow agent over it.",
+        description=(
+            "Most nodes in an imported or exported workflow, counting all branches and Loop bodies. "
+            "Set to 200 to accept older files of up to 200 nodes. Does not change the visit limit per path."
+        ),
     )
     AGENT_IMPORT_MAX_WORKFLOW_EDGES: int = Field(
         default=400,

@@ -243,6 +243,8 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/user/quota", "GET"): _rule(open=True),
     ("/api/health", "GET"): _rule(open=True),
     ("/api/config", "GET"): _rule(open=True),
+    # The frame a visual runs in: a static public page.
+    ("/api/visual", "GET"): _rule(open=True),
     # Agents
     ("/api/get_agent", "GET"): _rule("agents:read", (QUERY, "id")),
     ("/api/get_agents", "GET"): _rule("agents:read", listing=True),
@@ -338,6 +340,7 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/sources/<string:source_id>/workspace", "GET"): _rule("sources:read", (VIEW, "source_id")),
     # One document's catalog row, by its tree path; scoped to its source like directory_structure.
     ("/api/sources/<string:source_id>/documents", "GET"): _rule("sources:read", (VIEW, "source_id")),
+    ("/api/sources/<string:source_id>/s3-skipped", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/pages", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/page", "GET"): _rule("sources:read", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/settings", "GET"): _rule("sources:read", (VIEW, "source_id")),
@@ -375,6 +378,7 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/manage_source_files", "POST"): _rule("sources:write", (FORM, "source_id")),
     ("/api/sources/<string:source_id>", "PATCH"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/config", "PATCH"): _rule("sources:write", (VIEW, "source_id")),
+    ("/api/sources/<string:source_id>/s3-skipped", "DELETE"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/injection_review", "POST"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/page", "PUT"): _rule("sources:write", (VIEW, "source_id")),
     ("/api/sources/<string:source_id>/wiki/revisions/<string:revision_id>/restore", "POST"): _rule(
@@ -466,6 +470,7 @@ RULES: dict[tuple[str, str], Rule] = {
     ("/api/artifacts/<artifact_id>/versions/<int:version>", "GET"): _rule(
         "artifacts:read", family=None, blocked_by=_ALL_FAMILIES
     ),
+    ("/api/visuals/<visual_id>", "GET"): _rule("artifacts:read", family=None, blocked_by=_ALL_FAMILIES),
     # Conversations and analytics span every agent and carry cited source text and tool
     # output, so they are closed to every restricted token.
     ("/api/get_conversations", "GET"): _rule("conversations:read", blocked_by=_ALL_FAMILIES),
@@ -535,6 +540,7 @@ DENIED: dict[str, tuple[str, ...]] = {
     "/api/download": ("*",),
     "/api/upload_index": ("*",),
     "/api/share": ("*",),
+    "/api/share/<string:identifier>": ("*",),
     "/api/shared_agent": ("*",),
     "/api/shared_conversation/<string:identifier>": ("*",),
     "/api/webhooks/agents/<string:webhook_token>": ("*",),

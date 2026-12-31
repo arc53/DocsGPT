@@ -57,7 +57,9 @@ vi.mock('../components/FilePicker', () => ({
   FilePicker: () => <div data-testid="file-picker" />,
 }));
 
-import notificationsReducer from '../notifications/notificationsSlice';
+import notificationsReducer, {
+  sseEventReceived,
+} from '../notifications/notificationsSlice';
 import { setRequestWorkspace } from '../workspace/requestWorkspace';
 import workspaceReducer, { PERSONAL_ROW } from '../workspace/workspaceSlice';
 import connectorsReducer from './connectorsSlice';
@@ -484,6 +486,71 @@ describe('ConnectWizard for a team', () => {
         success: true,
         tool: savedTool,
       });
+    });
+
+    it('reconnects a preset with the team account and its saved transport through OAuth', async () => {
+      const preset: ConnectorDefinition = {
+        ...customMcp,
+        key: 'mcp:rates',
+        name: 'Rates',
+        publisher: 'preset',
+        auth_kind: 'mcp_oauth',
+        mcp_url: 'https://rates.example.com/events',
+      };
+      const account = { ...teamMcp, connector_key: preset.key };
+      const open = vi.spyOn(window, 'open').mockReturnValue(null);
+      userApi.testMCPConnection.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({ requires_oauth: true, task_id: 'task-mcp' }),
+      });
+      userApi.saveMCPServer.mockResolvedValueOnce({
+        ok: true,
+        json: async () => ({
+          success: true,
+          id: savedTool.id,
+          connection_id: account.id,
+        }),
+      });
+      try {
+        const store = await render(
+          preset,
+          {
+            mode: 'reconnect',
+            connectionId: account.id,
+            mcpToolId: savedTool.id,
+            mcpTransport: 'sse',
+          },
+          { connections: [account] },
+        );
+        await click('settings.connectors.wizard.signIn(Rates)');
+        await act(async () => {
+          store.dispatch(
+            sseEventReceived({
+              id: 'evt-team',
+              type: 'mcp.oauth.completed',
+              scope: { kind: 'mcp_oauth', id: 'task-mcp' },
+              payload: { tools: [] },
+            }),
+          );
+        });
+        for (const request of [
+          userApi.testMCPConnection,
+          userApi.saveMCPServer,
+        ]) {
+          expect(request).toHaveBeenCalledTimes(1);
+          expect(request.mock.calls[0][0]).toMatchObject({
+            owner: 'team',
+            connection_id: account.id,
+            config: { server_url: preset.mcp_url, transport_type: 'sse' },
+          });
+          expect(request.mock.calls[0][0]).not.toHaveProperty('id');
+        }
+        expect(
+          userApi.saveMCPServer.mock.calls[0][0].config.oauth_task_id,
+        ).toBe('task-mcp');
+      } finally {
+        open.mockRestore();
+      }
     });
 
     it("ends on the summary of the team's account, with its tool", async () => {

@@ -519,7 +519,14 @@ def _no_cached_app_engine(monkeypatch):
     every time, and the shared one's guard names the test.
     """
     from docsgpt.storage.db import engine as engine_module
+    from docsgpt.storage.db import source_store
 
+    # Importing the app in a pg_conn test must not commit an installation
+    # baseline to the shared database or bind later tests to that store.
+    # Boot tests call the real record_baseline on their own transaction.
+    monkeypatch.setattr(source_store, "record_baseline", lambda: None)
+    monkeypatch.setattr(source_store, "_baseline", None)
+    monkeypatch.setattr(source_store, "_next_retry", 0.0)
     monkeypatch.setattr(engine_module, "_engine", None)
     yield
     if engine_module._engine is not None:
@@ -606,6 +613,16 @@ def _no_stored_floor(monkeypatch):
     """
     monkeypatch.setattr("docsgpt.guardrails.floor._floor", None)
     monkeypatch.setattr("docsgpt.guardrails.floor._expires", float("inf"))
+
+
+@pytest.fixture(autouse=True)
+def _no_stored_visuals_mode(monkeypatch):
+    """Run with ``INLINE_VISUALS`` deciding, and without reading an admin's choice from a database.
+
+    Like ``_no_stored_floor``; ``docsgpt.visuals.mode.invalidate()`` brings the read back.
+    """
+    monkeypatch.setattr("docsgpt.visuals.mode._mode", None)
+    monkeypatch.setattr("docsgpt.visuals.mode._expires", float("inf"))
 
 
 @pytest.fixture(autouse=True)

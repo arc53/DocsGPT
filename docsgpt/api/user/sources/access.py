@@ -10,10 +10,12 @@ from __future__ import annotations
 
 from typing import ContextManager, Optional
 
-from flask import jsonify, make_response
+from flask import Response, jsonify, make_response
 from sqlalchemy import Connection
 
 from docsgpt.api.user.resource_access import AccessDenied, ResourceAccess, require
+from docsgpt.api.user.utils import error_response
+from docsgpt.storage.db import source_store
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from docsgpt.vectorstore.index_lock import source_index_lock
 
@@ -70,6 +72,37 @@ def load_source(
     if doc is None:
         raise AccessDenied(404, "Source not found")
     return doc, ra
+
+
+def store_refusal(row: dict, confirmation: dict | None = None) -> Response | None:
+    """Refuse a mismatched destination before any source changes, uploads or billing."""
+    change = source_store.mismatch(row)
+    if source_store.can_write(row, confirmation):
+        return None
+    if source_store.is_unchecked(change):
+        return _unchecked_response(change)
+    message = (
+        f"This source was indexed in {change['indexed']}. The configured store is {change['configured']}. "
+        "Change a chunking setting in source settings, save and confirm reingestion to rebuild the index."
+        if change else "The vector store changed since confirmation. Reopen source settings."
+    )
+    return error_response(
+        message, 409, code="vector_store_mismatch", message=message, vector_store_mismatch=change,
+    )
+
+
+def unchecked_refusal(row: dict) -> Response | None:
+    """Refuse a chunking save while the source's store can't be checked, so no rebuild is offered on a guess."""
+    change = source_store.mismatch(row)
+    return _unchecked_response(change) if source_store.is_unchecked(change) else None
+
+
+def _unchecked_response(change: dict[str, str]) -> Response:
+    """The 409 for a source whose store can't be checked."""
+    message = source_store.UNCHECKED_MESSAGE
+    return error_response(
+        message, 409, code="vector_store_unchecked", message=message, vector_store_mismatch=change,
+    )
 
 
 def denied_response(err: AccessDenied):

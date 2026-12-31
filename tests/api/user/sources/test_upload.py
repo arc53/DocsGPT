@@ -2,6 +2,7 @@
 
 import io
 import json
+import uuid
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
@@ -478,8 +479,8 @@ class TestUploadFile:
         # Saved once (as the .docx directly, not extracted)
         assert fake_storage.save_file.call_count == 1
 
-    def _post_files(self, app, files):
-        """Upload ``files`` as job ``job``; return (response, saved files, ingest kwargs).
+    def _post_files(self, app, files, name="job"):
+        """Upload ``files`` as job ``name``; return (response, saved files, ingest kwargs).
 
         ``saved`` maps each storage path to the bytes written there.
         """
@@ -498,7 +499,7 @@ class TestUploadFile:
             return_value=MagicMock(id="folder-task"),
         ) as apply_async, app.test_request_context(
             "/api/upload", method="POST",
-            data={"user": "alice", "name": "job", "file": files},
+            data={"user": "alice", "name": name, "file": files},
             content_type="multipart/form-data",
         ):
             from flask import request
@@ -508,16 +509,103 @@ class TestUploadFile:
         kwargs = apply_async.call_args.kwargs["kwargs"] if apply_async.called else None
         return response, saved, kwargs
 
-    def test_folder_upload_keeps_relative_paths(self, app):
+    def _job_folder(self, kwargs):
+        """The folder of an upload named ``job``: the owner, the name and the source's id."""
         from docsgpt.core.settings import settings
 
+        return f"{settings.UPLOAD_FOLDER}/alice/job-{uuid.UUID(kwargs['source_id']).hex}"
+
+    def test_uploads_of_one_name_get_their_own_folders(self, app):
+        first, first_saved, first_kwargs = self._post_files(app, [(io.BytesIO(b"1"), "a.md")])
+        second, second_saved, second_kwargs = self._post_files(app, [(io.BytesIO(b"2"), "a.md")])
+
+        assert first.status_code == second.status_code == 200
+        assert first_kwargs["file_path"] != second_kwargs["file_path"]
+        for saved, kwargs in ((first_saved, first_kwargs), (second_saved, second_kwargs)):
+            assert kwargs["file_path"] == self._job_folder(kwargs)
+            assert list(saved) == [f"{kwargs['file_path']}/a.md"]
+            # What the upload is called in the app stays the plain name.
+            assert kwargs["filename"] == "job"
+
+    @pytest.mark.parametrize(
+        ("key", "fails", "kept"),
+        [
+            (None, "save", False),
+            # The broker may have taken the task before it raised.
+            (None, "queue", True),
+            ("retry-me", "save", True),
+            ("retry-me", "queue", True),
+        ],
+    )
+    def test_a_failed_upload_keeps_only_files_something_may_use(self, app, pg_conn, tmp_path, key, fails, kept):
+        from docsgpt.api.user.sources import upload
+        from docsgpt.storage.local import LocalStorage
+
+        storage = LocalStorage(base_dir=str(tmp_path))
+        save_file, saved = storage.save_file, []
+
+        def save(file, path):
+            if fails == "save" and saved:
+                raise OSError("disk full")
+            saved.append(path)
+            return save_file(file, path)
+
+        with _patch_db(pg_conn), patch.object(storage, "save_file", save), patch(
+            "docsgpt.api.user.sources.upload.StorageCreator.get_storage", return_value=storage,
+        ), patch.object(upload.ingest, "apply_async", side_effect=RuntimeError("no broker")), patch.object(
+            upload, "_claim_task_or_get_cached", return_value=("task-1", None),
+        ), patch.object(upload, "_release_claim") as release, app.test_request_context(
+            "/api/upload", method="POST",
+            data={"user": "alice", "name": "job", "file": [(io.BytesIO(b"a"), "a.md"), (io.BytesIO(b"b"), "b.md")]},
+            content_type="multipart/form-data", headers={"Idempotency-Key": key} if key else {},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": "alice"}
+            response = upload.UploadFile().post()
+
+        assert response.status_code == 400
+        assert len(saved) == (1 if fails == "save" else 2)
+        assert [(tmp_path / path).exists() for path in saved] == [kept] * len(saved)
+        assert release.called is (key is not None)
+
+    def test_a_failed_cleanup_still_answers_the_upload(self, app):
+        from docsgpt.api.user.sources import upload
+
+        storage = MagicMock()
+        storage.save_file.side_effect = OSError("store down")
+        storage.remove_directory.side_effect = OSError("store down")
+        with patch(
+            "docsgpt.api.user.sources.upload.StorageCreator.get_storage", return_value=storage,
+        ), app.test_request_context(
+            "/api/upload", method="POST", content_type="multipart/form-data",
+            data={"user": "alice", "name": "job", "file": (io.BytesIO(b"a"), "a.md")},
+        ):
+            from flask import request
+            request.decoded_token = {"sub": "alice"}
+            response = upload.UploadFile().post()
+
+        assert response.status_code == 400
+        storage.remove_directory.assert_called_once()
+
+    @pytest.mark.parametrize("name", ["n" * 255, "\u6587." + "\u6587" * 70])
+    def test_a_long_name_is_cut_only_in_the_folder(self, app, name):
+        response, saved, kwargs = self._post_files(app, [(io.BytesIO(b"1"), "a.md")], name=name)
+
+        assert response.status_code == 200
+        folder = kwargs["file_path"].rsplit("/", 1)[1]
+        assert len(folder.encode()) <= 255
+        assert folder.endswith(f"-{uuid.UUID(kwargs['source_id']).hex}")
+        # A name with no Latin letters is stored as an id and its extension.
+        assert kwargs["filename"].endswith(name if name.isascii() else name[1:])
+
+    def test_folder_upload_keeps_relative_paths(self, app):
         response, saved, kwargs = self._post_files(app, [
             (io.BytesIO(b"a"), "docs/guide/a.md"),
             (io.BytesIO(b"b"), "docs/b.md"),
         ])
 
         assert response.status_code == 200
-        base_path = f"{settings.UPLOAD_FOLDER}/alice/job"
+        base_path = self._job_folder(kwargs)
         assert sorted(saved) == [
             f"{base_path}/docs/b.md",
             f"{base_path}/docs/guide/a.md",
@@ -529,20 +617,16 @@ class TestUploadFile:
         }
 
     def test_plain_file_name_saved_at_source_root(self, app):
-        from docsgpt.core.settings import settings
-
         response, saved, kwargs = self._post_files(
             app, [(io.BytesIO(b"x"), "my notes.txt")]
         )
 
         assert response.status_code == 200
-        assert list(saved) == [f"{settings.UPLOAD_FOLDER}/alice/job/my_notes.txt"]
+        assert list(saved) == [f"{self._job_folder(kwargs)}/my_notes.txt"]
         assert kwargs["file_name_map"] == {"my_notes.txt": "my notes.txt"}
 
     def test_folder_upload_cannot_escape_source_dir(self, app):
-        from docsgpt.core.settings import settings
-
-        response, saved, _ = self._post_files(app, [
+        response, saved, kwargs = self._post_files(app, [
             (io.BytesIO(b"1"), "../../x.md"),
             (io.BytesIO(b"2"), "/etc/y.md"),
             (io.BytesIO(b"3"), "docs/./../z.md"),
@@ -550,7 +634,7 @@ class TestUploadFile:
         ])
 
         assert response.status_code == 200
-        base_path = f"{settings.UPLOAD_FOLDER}/alice/job"
+        base_path = self._job_folder(kwargs)
         assert sorted(saved) == [
             f"{base_path}/docs/z.md",
             f"{base_path}/etc/y.md",
@@ -563,30 +647,26 @@ class TestUploadFile:
     def test_zip_inside_folder_extracts_into_that_folder(self, app):
         import zipfile
 
-        from docsgpt.core.settings import settings
-
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as zf:
             zf.writestr("inside.txt", "inside")
         archive.seek(0)
 
-        response, saved, _ = self._post_files(
+        response, saved, kwargs = self._post_files(
             app, [(archive, "docs/bundle.zip")]
         )
 
         assert response.status_code == 200
-        assert list(saved) == [f"{settings.UPLOAD_FOLDER}/alice/job/docs/inside.txt"]
+        assert list(saved) == [f"{self._job_folder(kwargs)}/docs/inside.txt"]
 
     def test_folders_that_clean_up_the_same_keep_both_files(self, app):
-        from docsgpt.core.settings import settings
-
         response, saved, kwargs = self._post_files(app, [
             (io.BytesIO(b"spaced"), "docs/my docs/README.md"),
             (io.BytesIO(b"underscored"), "docs/my_docs/README.md"),
         ])
 
         assert response.status_code == 200
-        base_path = f"{settings.UPLOAD_FOLDER}/alice/job"
+        base_path = self._job_folder(kwargs)
         assert saved == {
             f"{base_path}/docs/my_docs/README.md": b"spaced",
             f"{base_path}/docs/my_docs_2/README.md": b"underscored",
@@ -599,8 +679,6 @@ class TestUploadFile:
     def test_loose_file_and_zip_member_with_same_path_both_kept(self, app):
         import zipfile
 
-        from docsgpt.core.settings import settings
-
         archive = io.BytesIO()
         with zipfile.ZipFile(archive, "w") as zf:
             zf.writestr("inside.txt", "zipped")
@@ -612,7 +690,7 @@ class TestUploadFile:
         ])
 
         assert response.status_code == 200
-        base_path = f"{settings.UPLOAD_FOLDER}/alice/job"
+        base_path = self._job_folder(kwargs)
         assert saved == {
             f"{base_path}/docs/inside.txt": b"loose",
             f"{base_path}/docs/inside_2.txt": b"zipped",
@@ -627,7 +705,6 @@ class TestUploadFile:
         folder and was dropped or overwritten shows up as missing.
         """
         from docsgpt.api.user.sources.upload import UploadFile
-        from docsgpt.core.settings import settings
         from docsgpt.storage.local import LocalStorage
 
         with patch(
@@ -636,7 +713,7 @@ class TestUploadFile:
         ), patch(
             "docsgpt.api.user.sources.upload.ingest.apply_async",
             return_value=MagicMock(id="folder-task"),
-        ), app.test_request_context(
+        ) as apply_async, app.test_request_context(
             "/api/upload", method="POST",
             data={"user": "alice", "name": "job", "file": files},
             content_type="multipart/form-data",
@@ -645,7 +722,7 @@ class TestUploadFile:
             request.decoded_token = {"sub": "alice"}
             response = UploadFile().post()
 
-        source_dir = tmp_path / settings.UPLOAD_FOLDER / "alice" / "job"
+        source_dir = tmp_path / apply_async.call_args.kwargs["kwargs"]["file_path"]
         stored = {
             path.relative_to(source_dir).as_posix(): path.read_bytes()
             for path in source_dir.rglob("*")
@@ -1007,6 +1084,7 @@ class TestUploadRemote:
         config = {
             "entries": [{"url": "https://docs.example.com/", "mode": "site", "max_pages": 50}],
             "keep_links": True,
+            "respect_robots": True,
         }
         response, apply_async = self._post_website(
             app, {"data": json.dumps(config), "sync_frequency": "weekly"},
@@ -1019,6 +1097,7 @@ class TestUploadRemote:
         # The validated config is what gets stored and synced.
         assert kwargs["source_data"]["entries"][0]["discovery"] == "auto"
         assert kwargs["source_data"]["keep_links"] is True
+        assert kwargs["source_data"]["respect_robots"] is True
 
     def test_a_page_given_twice_is_stored_once(self, app):
         config = {"entries": [
@@ -1122,6 +1201,154 @@ class TestUploadRemote:
             request.decoded_token = {"sub": "u"}
             response = UploadRemote().post()
         assert response.status_code == 400
+
+
+class TestPickStoredNames:
+    """Files that clean up to the same name must not overwrite each other."""
+
+    REPORT = "تقرير 2024.pdf"
+    INVOICE = "فاتورة 2024.pdf"
+
+    @staticmethod
+    def _pick(files, file_name_map=None, parent_dir="", stored=()):
+        from docsgpt.api.user.sources.upload import _pick_stored_names
+
+        return [
+            stored_name.name
+            for stored_name in _pick_stored_names(
+                files, file_name_map or {}, parent_dir, lambda name: name in stored
+            )
+        ]
+
+    def test_arabic_names_with_the_same_remainder_are_numbered(self):
+        names = self._pick([("2024.pdf", self.REPORT), ("2024.pdf", self.INVOICE)])
+        assert names == ["2024.pdf", "2024_2.pdf"]
+
+    def test_adding_the_same_files_again_reuses_their_paths(self):
+        file_name_map = {"2024.pdf": self.REPORT, "2024_2.pdf": self.INVOICE}
+        names = self._pick(
+            [("2024.pdf", self.REPORT), ("2024.pdf", self.INVOICE)], file_name_map
+        )
+        assert names == ["2024.pdf", "2024_2.pdf"]
+
+    def test_adding_only_the_second_file_keeps_its_path(self):
+        # It used to take "2024.pdf" and overwrite the report.
+        file_name_map = {"2024.pdf": self.REPORT, "2024_2.pdf": self.INVOICE}
+        assert self._pick([("2024.pdf", self.INVOICE)], file_name_map) == [
+            "2024_2.pdf"
+        ]
+
+    def test_a_new_file_does_not_take_the_name_of_another_original(self):
+        file_name_map = {"2024.pdf": self.REPORT}
+        assert self._pick([("2024.pdf", self.INVOICE)], file_name_map) == [
+            "2024_2.pdf"
+        ]
+
+    def test_a_suffix_skips_names_that_are_stored(self):
+        names = self._pick(
+            [("2024.pdf", self.REPORT), ("2024.pdf", self.INVOICE)],
+            stored={"2024_2.pdf"},
+        )
+        assert names == ["2024.pdf", "2024_3.pdf"]
+
+    def test_names_are_looked_up_in_the_folder_they_are_added_to(self):
+        file_name_map = {"docs/2024.pdf": self.REPORT, "2024.pdf": self.INVOICE}
+        names = self._pick(
+            [("2024.pdf", self.INVOICE)], file_name_map, parent_dir="docs"
+        )
+        assert names == ["2024_2.pdf"]
+
+    @pytest.mark.parametrize("spelling", ["docs", "docs/", "./docs"])
+    def test_a_folder_is_the_same_folder_under_any_spelling(self, spelling):
+        # The route takes parent_dir as the client typed it.
+        file_name_map = {"docs/2024.pdf": self.REPORT}
+        names = self._pick(
+            [("2024.pdf", self.INVOICE)], file_name_map, parent_dir=spelling
+        )
+        assert names == ["2024_2.pdf"]
+
+    def test_a_first_file_still_replaces_a_stored_file_of_its_name(self):
+        assert self._pick([("a.txt", "a.txt")], {"a.txt": "a.txt"}) == ["a.txt"]
+        assert self._pick([("a.txt", "a.txt")], stored={"a.txt"}) == ["a.txt"]
+
+    def test_a_numbered_long_name_is_no_longer_than_the_cleaned_name(self):
+        # 241 bytes is as long as a cleaned name can be and still be saved by
+        # LocalStorage, whose temporary name adds 14 bytes; "_2" must not
+        # push the second file past that.
+        cleaned = "a" * 237 + ".txt"
+        names = self._pick([(cleaned, cleaned), (cleaned, " " + cleaned)])
+        assert names[0] == cleaned
+        assert names[1].endswith("_2.txt")
+        assert len(names[1].encode()) == len(cleaned.encode())
+        # Added again, each file is found at the name it was given.
+        file_name_map = {names[0]: cleaned, names[1]: " " + cleaned}
+        assert self._pick([(cleaned, " " + cleaned)], file_name_map) == [names[1]]
+
+    def test_a_short_name_is_numbered_without_being_cut(self):
+        assert self._pick([("ab.txt", "x"), ("ab.txt", "y")]) == [
+            "ab.txt",
+            "ab_2.txt",
+        ]
+
+    def test_each_name_is_looked_up_in_storage_once(self):
+        from docsgpt.api.user.sources.upload import _pick_stored_names
+
+        looked_up = []
+
+        def exists(name):
+            looked_up.append(name)
+            return name in {"2024_2.pdf", "2024_3.pdf"}
+
+        files = [("2024.pdf", f"{index} 2024.pdf") for index in range(4)]
+        assert [stored.name for stored in _pick_stored_names(files, {}, "", exists)] == [
+            "2024.pdf",
+            "2024_4.pdf",
+            "2024_5.pdf",
+            "2024_6.pdf",
+        ]
+        assert sorted(looked_up) == sorted(set(looked_up))
+
+    def test_a_failed_storage_lookup_is_not_taken_as_a_free_name(self):
+        from docsgpt.api.user.sources.upload import _pick_stored_names
+
+        def exists(name):
+            raise RuntimeError("storage unreachable")
+
+        with pytest.raises(RuntimeError):
+            _pick_stored_names([("2024.pdf", "a"), ("2024.pdf", "b")], {}, "", exists)
+
+    def test_a_numbered_path_with_the_whole_stem_is_reused(self):
+        # Numbered before long stems were cut, or by the upload of a new
+        # source: "_2" made it longer than the cleaned name.
+        cleaned = "a" * 197 + ".txt"
+        held = "a" * 197 + "_2.txt"
+        file_name_map = {cleaned: "first.txt", held: "second.txt"}
+        assert self._pick([(cleaned, "second.txt")], file_name_map) == [held]
+
+    def test_only_a_name_chosen_for_its_suffix_is_marked_numbered(self):
+        from docsgpt.api.user.sources.upload import _pick_stored_names
+
+        file_name_map = {"2024.pdf": self.REPORT, "2024_2.pdf": self.INVOICE}
+        files = [
+            ("2024.pdf", self.REPORT),
+            ("2024.pdf", self.INVOICE),
+            ("2024.pdf", "ملخص 2024.pdf"),
+        ]
+        assert [
+            tuple(stored) for stored in _pick_stored_names(files, file_name_map, "", lambda name: False)
+        ] == [("2024.pdf", False), ("2024_2.pdf", False), ("2024_3.pdf", True)]
+
+    def test_names_taken_by_the_request_are_skipped(self):
+        from docsgpt.api.user.sources.upload import _pick_stored_names
+
+        stored = _pick_stored_names(
+            [("2024.pdf", self.INVOICE)],
+            {"2024.pdf": self.REPORT},
+            "",
+            lambda name: False,
+            taken={"2024_2.pdf"},
+        )
+        assert [tuple(name) for name in stored] == [("2024_3.pdf", True)]
 
 
 class TestManageSourceFiles:
@@ -1281,6 +1508,160 @@ class TestManageSourceFiles:
         assert response.status_code == 200
         assert response.json["success"] is True
         assert "new.txt" in response.json["added_files"]
+
+    def test_add_numbers_files_whose_cleaned_names_match_and_reuses_them(
+        self, app, pg_conn
+    ):
+        """"report 2024.pdf" and "report_2024.pdf" both clean up to the second
+        name. They are numbered, recorded in file_name_map, and adding one of
+        them again lands on its own path instead of overwriting the other."""
+        from flask import request
+
+        from docsgpt.api.user.sources.upload import ManageSourceFiles
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-add-names"
+        src = _seed_source(pg_conn, user=user, file_path="/data/src")
+
+        def add(*uploads):
+            fake_storage = MagicMock()
+            fake_storage.file_exists.return_value = False
+            with _patch_db(pg_conn), patch(
+                "docsgpt.api.user.sources.upload.StorageCreator.get_storage",
+                return_value=fake_storage,
+            ), patch(
+                "docsgpt.api.user.tasks.reingest_source_task.apply_async",
+                return_value=MagicMock(id="reingest-1"),
+            ), app.test_request_context(
+                "/api/manage_source_files", method="POST",
+                data={
+                    "source_id": str(src["id"]),
+                    "operation": "add",
+                    "file": [(io.BytesIO(b"x"), name) for name in uploads],
+                },
+                content_type="multipart/form-data",
+            ):
+                request.decoded_token = {"sub": user}
+                response = ManageSourceFiles().post()
+            assert response.status_code == 200
+            return [call.args[1] for call in fake_storage.save_file.call_args_list]
+
+        assert add("report 2024.pdf", "report_2024.pdf") == [
+            "/data/src/report_2024.pdf",
+            "/data/src/report_2024_2.pdf",
+        ]
+        name_map = SourcesRepository(pg_conn).get(str(src["id"]), user)["file_name_map"]
+        assert name_map == {
+            "report_2024.pdf": "report 2024.pdf",
+            "report_2024_2.pdf": "report_2024.pdf",
+        }
+        # The same two files again, and the second one alone, keep their paths.
+        assert add("report 2024.pdf", "report_2024.pdf") == [
+            "/data/src/report_2024.pdf",
+            "/data/src/report_2024_2.pdf",
+        ]
+        assert add("report_2024.pdf") == ["/data/src/report_2024_2.pdf"]
+
+    def test_add_moves_a_numbered_file_past_a_name_found_stored_on_write(
+        self, app, pg_conn
+    ):
+        """S3 answers 403 to a lookup the app may not make, also for a key
+        that holds an object. A numbered name is written only where nothing
+        is stored, and the file moves on to the next name when one is."""
+        from flask import request
+
+        from docsgpt.api.user.sources.upload import ManageSourceFiles
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-add-taken"
+        src = _seed_source(pg_conn, user=user, file_path="/data/src")
+        fake_storage = MagicMock()
+        fake_storage.file_exists.return_value = False
+
+        def save_file(file_data, path, if_absent=False):
+            if if_absent and path == "/data/src/report_2024_2.pdf":
+                raise FileExistsError(path)
+            return {}
+
+        fake_storage.save_file.side_effect = save_file
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.upload.StorageCreator.get_storage",
+            return_value=fake_storage,
+        ), patch(
+            "docsgpt.api.user.tasks.reingest_source_task.apply_async",
+            return_value=MagicMock(id="reingest-1"),
+        ), app.test_request_context(
+            "/api/manage_source_files", method="POST",
+            data={
+                "source_id": str(src["id"]),
+                "operation": "add",
+                "file": [
+                    (io.BytesIO(b"x"), name)
+                    for name in ("report 2024.pdf", "report_2024.pdf")
+                ],
+            },
+            content_type="multipart/form-data",
+        ):
+            request.decoded_token = {"sub": user}
+            response = ManageSourceFiles().post()
+
+        assert response.status_code == 200
+        assert [
+            (call.args[1], call.kwargs["if_absent"])
+            for call in fake_storage.save_file.call_args_list
+        ] == [
+            ("/data/src/report_2024.pdf", False),
+            ("/data/src/report_2024_2.pdf", True),
+            ("/data/src/report_2024_3.pdf", True),
+        ]
+        assert response.json["added_files"] == ["report_2024.pdf", "report_2024_3.pdf"]
+        name_map = SourcesRepository(pg_conn).get(str(src["id"]), user)["file_name_map"]
+        assert name_map == {
+            "report_2024.pdf": "report 2024.pdf",
+            "report_2024_3.pdf": "report_2024.pdf",
+        }
+
+    @pytest.mark.parametrize("parent_dir", ["docs\\sub", "docs/sub/", "./docs/sub"])
+    def test_add_stores_files_where_file_name_map_records_them(
+        self, app, pg_conn, parent_dir
+    ):
+        """A backslash in parent_dir is a folder separator, as the map key
+        reads it: the file is stored under docs/sub, not under one folder
+        named "docs\\sub", so removing it by its key finds it."""
+        from flask import request
+
+        from docsgpt.api.user.sources.upload import ManageSourceFiles
+        from docsgpt.storage.db.repositories.sources import SourcesRepository
+
+        user = "u-add-folder"
+        src = _seed_source(pg_conn, user=user, file_path="/data/src")
+        fake_storage = MagicMock()
+        fake_storage.file_exists.return_value = False
+        with _patch_db(pg_conn), patch(
+            "docsgpt.api.user.sources.upload.StorageCreator.get_storage",
+            return_value=fake_storage,
+        ), patch(
+            "docsgpt.api.user.tasks.reingest_source_task.apply_async",
+            return_value=MagicMock(id="reingest-1"),
+        ), app.test_request_context(
+            "/api/manage_source_files", method="POST",
+            data={
+                "source_id": str(src["id"]),
+                "operation": "add",
+                "parent_dir": parent_dir,
+                "file": [(io.BytesIO(b"x"), "report 2024.pdf")],
+            },
+            content_type="multipart/form-data",
+        ):
+            request.decoded_token = {"sub": user}
+            response = ManageSourceFiles().post()
+
+        assert response.status_code == 200
+        assert [call.args[1] for call in fake_storage.save_file.call_args_list] == [
+            "/data/src/docs/sub/report_2024.pdf"
+        ]
+        name_map = SourcesRepository(pg_conn).get(str(src["id"]), user)["file_name_map"]
+        assert name_map == {"docs/sub/report_2024.pdf": "report 2024.pdf"}
 
     def test_each_keyless_change_dispatches_its_own_reingest_key(self, app, pg_conn):
         """Without an Idempotency-Key, two file changes must not share a key:

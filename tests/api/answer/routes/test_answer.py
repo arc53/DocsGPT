@@ -24,7 +24,6 @@ def mock_stream_processor():
         processor.agent_config = {}
         processor.agent_id = _AGENT_ID
         processor.is_shared_usage = False
-        processor.shared_token = None
         processor.model_id = "gpt-4"
         processor.build_agent.return_value = MagicMock()
         MockProcessor.return_value = processor
@@ -184,6 +183,31 @@ class TestAnswerResourcePost:
         # The generic handler's opaque text would tell the caller nothing
         # about retryability.
         assert body["error"] != "An error occurred processing your request"
+
+    def test_an_unavailable_agent_returns_403_with_its_code(self, answer_client, mock_stream_processor):
+        from docsgpt.api.answer.services.stream_processor import (
+            AGENT_UNAVAILABLE_CODE,
+            AGENT_UNAVAILABLE_MESSAGE,
+            AgentUnavailableError,
+        )
+
+        mock_stream_processor.build_agent.side_effect = AgentUnavailableError()
+        with patch("docsgpt.api.answer.routes.answer.AnswerResource.validate_request", return_value=None):
+            response = answer_client.post("/api/answer", json={"question": "Hello", "agent_id": "a1"})
+        assert response.status_code == 403
+        assert response.get_json() == {"error": AGENT_UNAVAILABLE_MESSAGE, "code": AGENT_UNAVAILABLE_CODE}
+
+    def test_missing_chat_model_offers_a_remedy(self, answer_client, mock_stream_processor):
+        from docsgpt.llm.llm_creator import ModelNotAvailableError
+
+        mock_stream_processor.build_agent.side_effect = ModelNotAvailableError("private-model-id")
+        with patch("docsgpt.api.answer.routes.answer.AnswerResource.validate_request", return_value=None):
+            response = answer_client.post("/api/answer", json={"question": "Hello"})
+        assert response.status_code == 400
+        payload = response.get_json()
+        assert payload["code"] == "model_unavailable"
+        assert "Choose" in payload["error"] and "administrator" in payload["error"]
+        assert "private-model-id" not in payload["error"]
 
     @pytest.mark.parametrize("code", ["invalid_tool_actions", "resume_model_unavailable"])
     def test_resume_refusal_returns_the_problem(

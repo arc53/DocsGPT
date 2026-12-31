@@ -25,6 +25,8 @@ from typing import Any, Callable, Dict, List, Optional
 
 from docsgpt.core.settings import settings
 from docsgpt.decisions import record
+from docsgpt.llm.credential_scope import CredentialScopeError
+from docsgpt.llm.llm_creator import ModelNotAvailableError
 from docsgpt.retriever.base import BaseRetriever, SearchOutcome, budget_text, search_outcome_of
 from docsgpt.retriever.retriever_creator import RetrieverCreator
 from docsgpt.retriever.stages import build_group_stages
@@ -47,10 +49,10 @@ logger = logging.getLogger(__name__)
 # for the all-classic case.
 _CLASSIC_KEYS = frozenset({"classic", "default"})
 
-# Retriever keys that subclass ClassicRAG and accept ``defer_rephrase``, so the
-# eager ctor rephrase can be skipped and computed lazily per-source. Unknown
-# keys are excluded: a future non-ClassicRAG retriever may not accept the kwarg.
-_DEFERRABLE_KEYS = _CLASSIC_KEYS | {"hybrid"}
+# Retriever keys that accept ``defer_rephrase`` (a ClassicRAG, or one inside), so
+# the eager ctor rephrase can be skipped and computed lazily per-source. Unknown
+# keys are excluded: a future retriever may not accept the kwarg.
+_DEFERRABLE_KEYS = _CLASSIC_KEYS | {"hybrid", "graphrag"}
 
 # Kinds of entries a retriever adds after its chunks (``HybridRetriever``), which stages pass through.
 _EXTRA_KINDS = frozenset({"excerpt", "catalogue"})
@@ -77,11 +79,11 @@ class Dispatcher(BaseRetriever):
         prompt="",
         chunks=6,
         doc_token_limit=50000,
-        model_id="docsgpt-local",
+        model_id=None,
         user_api_key=None,
         agent_id=None,
-        llm_name=settings.LLM_PROVIDER,
-        api_key=settings.API_KEY,
+        llm_name=None,
+        api_key=None,
         decoded_token=None,
         model_user_id=None,
         request_id=None,
@@ -93,6 +95,7 @@ class Dispatcher(BaseRetriever):
         relevance_feature: Optional[str] = None,
         apply_rollout: bool = True,
         record_candidates: bool = False,
+        require_prescreen_model: bool = False,
     ):
         """Build the dispatcher.
 
@@ -126,12 +129,15 @@ class Dispatcher(BaseRetriever):
             record_candidates: Keep every group's candidates as its stages
                 received them in ``last_candidates``, for the retrieval test's
                 comparison with retriever order.
+            require_prescreen_model: Report an unavailable model to the retrieval
+                tester instead of silently returning unscreened candidates.
         """
         self._usage_source = usage_source
         self._relevance_feature = relevance_feature
         self._rollout_key = conversation_id or request_id
         self._apply_rollout = apply_rollout
         self._record_candidates = record_candidates
+        self._require_prescreen_model = require_prescreen_model
         # After ``search()``: the best relevance any stage scored (None when
         # none did), how many candidates the groups handed their stages and,
         # with ``record_candidates``, those candidates: ``{"doc", "base",
@@ -173,9 +179,11 @@ class Dispatcher(BaseRetriever):
         operator has the model enabled) get a group apart from those it does
         not, and each LLM prescreen policy (the settings that change what it
         keeps) groups only the sources that set it, so neither policy ever
-        judges or cuts another source's chunks. Without either the grouping is
-        what it has always been. With no per-source list, a single classic
-        group over ``self.source`` is produced, which no stage judges.
+        judges or cuts another source's chunks. Both judge a chunk against the
+        query it was searched with, so sources they apply to are also kept apart
+        by their follow-up setting. Without either the grouping is what it has
+        always been. With no per-source list, a single classic group over
+        ``self.source`` is produced, which no stage judges.
 
         Each group's ``relevance`` holds its resolved policy: ``mode`` (``off``
         or ``on``), the rollout ``arm``, the pool size ``candidate_k`` and
@@ -249,7 +257,9 @@ class Dispatcher(BaseRetriever):
             if key in _CLASSIC_KEYS:
                 key = "classic"
             mode, arm, reranker = relevance(retrieval)
-            group = grouped.setdefault((key, mode, screened(retrieval)), new_group(key, mode))
+            screen = screened(retrieval)
+            judged_query = retrieval.follow_up if screen is not None or mode != "off" else None
+            group = grouped.setdefault((key, mode, screen, judged_query), new_group(key, mode))
             if doc_id not in group["doc_ids"]:
                 group["doc_ids"].append(doc_id)
                 add(group, doc_id, arm, reranker)
@@ -272,7 +282,7 @@ class Dispatcher(BaseRetriever):
         }
         missing = [doc_id for doc_id in active_docs if doc_id not in grouped_ids]
         if missing:
-            classic_group = grouped.setdefault(("classic", "off", None), new_group("classic", "off"))
+            classic_group = grouped.setdefault(("classic", "off", None, None), new_group("classic", "off"))
             for doc_id in missing:
                 if doc_id not in classic_group["doc_ids"]:
                     classic_group["doc_ids"].append(doc_id)
@@ -283,9 +293,9 @@ class Dispatcher(BaseRetriever):
         """True if the source opted into any read-path retrieval override.
 
         Compares the read-path knobs ClassicRAG acts on (chunks /
-        score_threshold / rephrase_query) plus an opted-in prescreen config; a
-        source left at defaults takes the global path so all-classic retrieval
-        stays byte-identical with zero extra LLM calls.
+        score_threshold / rephrase_query / rephrase_with) plus an opted-in
+        prescreen config; a source left at defaults takes the global path so
+        all-classic retrieval stays byte-identical with zero extra LLM calls.
 
         A graph source's ``graph`` options count too: they are read from the
         per-source config this records, so a source that changes only those
@@ -298,6 +308,7 @@ class Dispatcher(BaseRetriever):
             retrieval.chunks != _DEFAULT_RETRIEVAL.chunks
             or retrieval.score_threshold != _DEFAULT_RETRIEVAL.score_threshold
             or retrieval.rephrase_query != _DEFAULT_RETRIEVAL.rephrase_query
+            or retrieval.rephrase_with != _DEFAULT_RETRIEVAL.rephrase_with
             or retrieval.prescreen is not None
             or (
                 (retrieval.retriever or "").lower() == "graphrag"
@@ -412,6 +423,8 @@ class Dispatcher(BaseRetriever):
             try:
                 docs = stage(docs, context)
             except Exception as exc:
+                if self._require_prescreen_model and isinstance(exc, (ModelNotAvailableError, CredentialScopeError)):
+                    raise
                 logger.warning("Retrieval stage failed, skipping: %s", exc)
         docs = docs + extras
         if any("_base" in doc and not doc["_base"] and "relevance" not in doc for doc in docs):

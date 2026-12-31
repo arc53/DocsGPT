@@ -37,8 +37,10 @@ import {
   expireToolPause as expirePause,
   pauseExpired,
 } from '../conversation/toolPause';
+import { noteVisualStart } from '../conversation/visualCall';
 import { NOT_PENDING_CODE } from '../conversation/conversationSlice';
 import { readChatRequest } from '../personRequests/chatRequest';
+import { selectChatModelId } from '../preferences/preferenceSlice';
 import store from '../store';
 import {
   clearAttachments,
@@ -77,10 +79,13 @@ export const fetchPreviewAnswer = createAsyncThunk<
       dispatch(clearAttachments());
     }
 
+    const targetIndex = indx ?? state.agentPreview.queries.length - 1;
+    const { sliderValues } = state.agentPreview.queries[targetIndex] ?? {};
+
     if (state.preference) {
       const modelId =
         state.preference.selectedAgent?.default_model_id ||
-        state.preference.selectedModel?.id;
+        selectChatModelId(state);
 
       if (API_STREAMING) {
         await handleFetchAnswerSteaming(
@@ -90,15 +95,16 @@ export const fetchPreviewAnswer = createAsyncThunk<
           state.preference.selectedDocs,
           null, // No conversation ID for previews
           state.preference.prompt.id,
-          previewEventHandler(
-            dispatch,
-            indx ?? state.agentPreview.queries.length - 1,
-          ),
+          previewEventHandler(dispatch, getState, targetIndex),
           indx,
           state.preference.selectedAgent?.id,
           attachmentIds,
           false,
           modelId,
+          undefined,
+          undefined,
+          undefined,
+          sliderValues,
         );
       } else {
         const answer = await handleFetchAnswer(
@@ -112,6 +118,10 @@ export const fetchPreviewAnswer = createAsyncThunk<
           attachmentIds,
           false,
           modelId,
+          undefined,
+          undefined,
+          undefined,
+          sliderValues,
         );
 
         if (answer) {
@@ -127,8 +137,6 @@ export const fetchPreviewAnswer = createAsyncThunk<
               return source;
             },
           );
-
-          const targetIndex = indx ?? state.agentPreview.queries.length - 1;
 
           dispatch(
             updateQuery({
@@ -165,11 +173,17 @@ export const fetchPreviewAnswer = createAsyncThunk<
  */
 function previewEventHandler(
   dispatch: Dispatch,
+  getState: () => unknown,
   targetIndex: number,
 ): (event: MessageEvent) => void {
   return (event) => {
     const data = JSON.parse(event.data);
 
+    noteVisualStart(
+      data,
+      (getState() as RootState).agentPreview.queries[targetIndex],
+      (query) => dispatch(updateQuery({ index: targetIndex, query })),
+    );
     if (data.type === 'end') {
       dispatch(agentPreviewSlice.actions.setStatus('idle'));
     } else if (data.type === 'id') {
@@ -286,7 +300,7 @@ export const resumePreviewQuestion = createAsyncThunk<
         dispatch(agentPreviewSlice.actions.setStatus('loading'));
         // The first frame tells whether the server took the answers.
         let taken: boolean | null = null;
-        const onEvent = previewEventHandler(dispatch, index);
+        const onEvent = previewEventHandler(dispatch, getState, index);
         try {
           await handleSubmitToolActions(
             conversationId,
@@ -337,6 +351,7 @@ export const agentPreviewSlice = createSlice({
       delete state.queries[index].sources;
       delete state.queries[index].tool_calls;
       delete state.queries[index].segments;
+      delete state.queries[index].drawingVisual;
       delete state.queries[index].error;
       delete state.queries[index].errorCode;
       delete state.queries[index].errorParams;

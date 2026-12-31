@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import pytest
 from sqlalchemy import text
 
 from docsgpt.storage.db.repositories.ingest_chunk_progress import (
@@ -113,8 +114,8 @@ class TestMarkFailed:
         repo.mark_failed(sid)
         row = repo.init_progress(sid, 10, "att-1")
         assert row["status"] == "active"
-        # Same attempt: the checkpoint survives the failure.
-        assert row["embedded_chunks"] == 4
+        # This legacy row cannot vouch for the destination.
+        assert row["embedded_chunks"] == 0
 
     def test_a_chunk_from_a_live_ingest_reopens_it(self, pg_conn):
         # Another ingest of the same source failed and closed the row while
@@ -130,10 +131,28 @@ class TestMarkFailed:
 class TestResumeByFingerprint:
     """A new task for the same source and chunk set keeps the checkpoint."""
 
-    def _seed(self, conn, sid: str, *, done: int, total: int = 10, attempt: str = "att-1", fp: str = "fp-a") -> None:
+    def _seed(
+        self, conn, sid: str, *, done: int, total: int = 10, attempt: str | None = "att-1", fp: str | None = "fp-a",
+    ) -> None:
         repo = IngestChunkProgressRepository(conn)
         repo.init_progress(sid, total, attempt, fingerprint=fp, dispatch={"task": "t", "kwargs": {}})
-        repo.record_chunk(sid, last_index=done - 1, embedded_chunks=done)
+        repo.record_chunk(sid, last_index=done - 1, embedded_chunks=done, fingerprint=fp)
+
+    @pytest.mark.parametrize(("before", "after"), [(None, None), (None, "bound"), ("bound", None)])
+    def test_an_unbound_checkpoint_starts_again_on_the_same_attempt(self, pg_conn, before, after):
+        sid = "3c000000-0000-0000-0000-0000000000eb"
+        self._seed(pg_conn, sid, done=4, fp=before)
+        row = IngestChunkProgressRepository(pg_conn).init_progress(sid, 10, "att-1", fingerprint=after)
+        assert (row["last_index"], row["embedded_chunks"]) == (-1, 0)
+
+    def test_a_late_write_does_not_advance_another_destinations_checkpoint(self, pg_conn):
+        sid = "3c000000-0000-0000-0000-0000000000ec"
+        self._seed(pg_conn, sid, done=4)
+        repo = IngestChunkProgressRepository(pg_conn)
+        repo.init_progress(sid, 10, "att-1", fingerprint="fp-b", dispatch={"task": "t"})
+        repo.record_chunk(sid, last_index=9, embedded_chunks=10, fingerprint="fp-a")
+        row = repo.get_progress(sid)
+        assert (row["last_index"], row["embedded_chunks"], row["dispatch"]) == (-1, 0, {"task": "t"})
 
     def test_same_chunk_set_new_attempt_keeps_the_checkpoint(self, pg_conn):
         sid = "3c000000-0000-0000-0000-0000000000e1"
@@ -162,6 +181,12 @@ class TestResumeByFingerprint:
         row = IngestChunkProgressRepository(pg_conn).init_progress(sid, 10, "att-2", fingerprint="fp-a")
         assert row["last_index"] == -1
 
+    def test_a_finished_checkpoint_with_no_attempt_id_is_not_a_redelivery(self, pg_conn):
+        sid = "3c000000-0000-0000-0000-0000000000ed"
+        self._seed(pg_conn, sid, done=10, attempt=None)
+        row = IngestChunkProgressRepository(pg_conn).init_progress(sid, 10, None, fingerprint="fp-a")
+        assert row["last_index"] == -1
+
     def test_a_finished_checkpoint_stays_for_its_own_attempt(self, pg_conn):
         sid = "3c000000-0000-0000-0000-0000000000e5"
         self._seed(pg_conn, sid, done=10)
@@ -184,7 +209,7 @@ class TestResumeByFingerprint:
         self._seed(pg_conn, sid, done=4)
         repo = IngestChunkProgressRepository(pg_conn)
         assert repo.get_progress(sid)["dispatch"] == {"task": "t", "kwargs": {}}
-        repo.record_chunk(sid, last_index=9, embedded_chunks=10)
+        repo.record_chunk(sid, last_index=9, embedded_chunks=10, fingerprint="fp-a")
         assert repo.get_progress(sid)["dispatch"] is None
 
     def test_a_failed_ingest_drops_the_dispatch(self, pg_conn):

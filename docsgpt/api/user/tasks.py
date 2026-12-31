@@ -12,6 +12,7 @@ from docsgpt.parser.connectors.base import ConnectorAuthError
 from docsgpt.parser.file.base_parser import DocumentParseError
 from docsgpt.parser.ingest_limits import IngestTooLarge
 from docsgpt.parser.remote.github_loader import GitHubRateLimited
+from docsgpt.parser.remote.s3_loader import S3EndpointRefused
 from docsgpt.worker import (
     AttachmentRejectedError,
     agent_webhook_worker,
@@ -201,7 +202,8 @@ def ingest(
 
 # A GitHub rate limit lasts up to an hour: retrying after 60/120/240 s
 # cannot help, so the failed event tells the user when to try again instead.
-@celery.task(**durable_task(dont_autoretry_for=(*NO_RETRY, GitHubRateLimited)))
+# Nor can it help an S3 endpoint at an address that isn't allowed.
+@celery.task(**durable_task(dont_autoretry_for=(*NO_RETRY, GitHubRateLimited, S3EndpointRefused)))
 @with_ingest_slot
 @with_idempotency(task_name="ingest_remote", on_poison=_emit_ingest_poison_event)
 def ingest_remote(
@@ -228,11 +230,13 @@ def ingest_remote(
 @with_idempotency(
     task_name="reingest_source_task", on_poison=_emit_ingest_poison_event,
 )
-def reingest_source_task(self, source_id, user, idempotency_key=None, actor_id=None):
+def reingest_source_task(self, source_id, user, idempotency_key=None, actor_id=None, store_rebuild=None):
     """Re-ingest a source's stored files; ``actor_id`` (a team editor who asked) hears its events too."""
     from docsgpt.worker import reingest_source_worker
 
-    return reingest_source_worker(self, source_id, user, actor_id=actor_id)
+    return reingest_source_worker(
+        self, source_id, user, actor_id=actor_id, **({"store_rebuild": store_rebuild} if store_rebuild else {}),
+    )
 
 
 @celery.task(**DURABLE_TASK)
@@ -388,6 +392,7 @@ def sync_source(
     idempotency_key=None,
     lock_wait_seconds=None,
     notify_skip=True,
+    store_rebuild=None,
 ):
     """Sync one source; ``actor_id`` (a team editor who asked) hears its events too.
 
@@ -406,6 +411,7 @@ def sync_source(
         connection_id=connection_id,
         actor_id=actor_id,
         notify_skip=notify_skip,
+        **({"store_rebuild": store_rebuild} if store_rebuild else {}),
         **({"lock_wait_seconds": lock_wait_seconds} if lock_wait_seconds is not None else {}),
     )
     return resp
@@ -629,6 +635,7 @@ def ingest_connector_task(
     actor_id=None,
     folder_id=None,
     retry_failed=None,
+    store_rebuild=None,
 ):
     """Ingest or sync a connector source; a new source keeps ``sync_frequency`` (``None`` is "never").
 
@@ -658,6 +665,7 @@ def ingest_connector_task(
         idempotency_key=idempotency_key,
         source_id=source_id,
         actor_id=actor_id,
+        **({"store_rebuild": store_rebuild} if store_rebuild else {}),
         **(
             {"retry_failed": True if retry_failed is None else bool(retry_failed)}
             if operation_mode == "sync" else {}

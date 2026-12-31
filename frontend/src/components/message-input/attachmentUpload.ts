@@ -1,5 +1,10 @@
+import { reportAccountRefusalText } from '../../api/accountRefusal';
 import userService from '../../api/services/userService';
 import { parseUploadErrorMessage } from '../../constants/fileUpload';
+import {
+  readOcrLanguageWarning,
+  type OcrLanguageWarning,
+} from '../../utils/ocrLanguageWarning';
 import { guardUploadStall } from './uploadStallGuard';
 
 /**
@@ -149,6 +154,7 @@ export function uploadAttachmentFile(
         return;
       }
       console.error('Upload failed', xhr.status, xhr.responseText);
+      reportAccountRefusalText(xhr.status, xhr.responseText);
       resolve({
         kind: 'rejected',
         message: parseUploadErrorMessage(xhr.responseText),
@@ -192,6 +198,7 @@ export type AttachmentTaskState =
       extractionStatus?: string;
       /** Why OCR was not run for its scanned pages, when it was refused. */
       ocrRefused?: string;
+      ocrLanguageWarning?: OcrLanguageWarning;
     }
   | { state: 'failed'; message?: string }
   | { state: 'unavailable' }
@@ -226,6 +233,10 @@ function completedAttachment(
     ?.extraction;
   const ocrRefused = (metadata as { ocr_refused?: unknown } | null)
     ?.ocr_refused;
+  const ocrLanguageWarning = readOcrLanguageWarning(
+    (metadata as { ocr_language_warning?: unknown } | null)
+      ?.ocr_language_warning,
+  );
   return {
     state: 'completed',
     tokenCount: token_count,
@@ -234,6 +245,7 @@ function completedAttachment(
       ? { extractionStatus: extraction.status }
       : {}),
     ...(typeof ocrRefused === 'string' && ocrRefused ? { ocrRefused } : {}),
+    ...(ocrLanguageWarning ? { ocrLanguageWarning } : {}),
   };
 }
 

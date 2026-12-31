@@ -77,6 +77,7 @@ class TestComposition:
         fresh = Settings(_env_file=None)
         assert fresh.LLM_PROVIDER == "docsgpt"
         assert fresh.VECTOR_STORE == "faiss"
+        assert fresh.OCEANBASE_TABLE_NAME == "docsgpt_oceanbase_chunks"
 
 
 @pytest.mark.unit
@@ -109,6 +110,12 @@ class TestValidators:
 
     def test_plain_strings_keep_empty_values(self):
         assert Settings.model_validate({"MILVUS_TOKEN": "", "JWT_SECRET_KEY": ""}).MILVUS_TOKEN == ""
+
+    def test_pgvector_accepts_empty_oceanbase_table_name(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """An unused OceanBase placeholder must not block startup with another store."""
+        monkeypatch.setenv("VECTOR_STORE", "pgvector")
+        monkeypatch.setenv("OCEANBASE_TABLE_NAME", "")
+        assert Settings(_env_file=None).VECTOR_STORE == "pgvector"
 
     @pytest.mark.parametrize("name", SECRET_FIELDS)
     @pytest.mark.parametrize("raw", ["None", "none", "", "   "])
@@ -393,7 +400,7 @@ class TestCrossFieldRules:
 @pytest.mark.unit
 class TestLinearSyncCaps:
     def test_linear_sync_caps_keep_their_defaults(self, monkeypatch):
-        caps = {"LINEAR_MAX_ISSUES", "LINEAR_MAX_DOCUMENTS", "LINEAR_MAX_COMMENTS"}
+        caps = {"LINEAR_MAX_ISSUES", "LINEAR_MAX_DOCUMENTS", "LINEAR_MAX_COMMENTS", "LINEAR_MAX_PAGES"}
         # Settings match environment names case-insensitively, so clear every spelling.
         for key in [key for key in os.environ if key.upper() in caps]:
             monkeypatch.delenv(key)
@@ -401,8 +408,11 @@ class TestLinearSyncCaps:
         assert (defaults.LINEAR_MAX_ISSUES, defaults.LINEAR_MAX_DOCUMENTS, defaults.LINEAR_MAX_COMMENTS) == (
             500, 100, 100,
         )
+        assert defaults.LINEAR_MAX_PAGES == 250
 
-    @pytest.mark.parametrize("name", ["LINEAR_MAX_ISSUES", "LINEAR_MAX_DOCUMENTS", "LINEAR_MAX_COMMENTS"])
+    @pytest.mark.parametrize(
+        "name", ["LINEAR_MAX_ISSUES", "LINEAR_MAX_DOCUMENTS", "LINEAR_MAX_COMMENTS", "LINEAR_MAX_PAGES"],
+    )
     def test_linear_sync_caps_stay_bounded(self, name):
         """A sync is a full read, so a Linear cap cannot be switched off with 0."""
         with pytest.raises(ValidationError, match=name):

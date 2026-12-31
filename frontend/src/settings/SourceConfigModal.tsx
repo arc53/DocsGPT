@@ -30,6 +30,7 @@ import SourceDetailsFields, {
   sourceDetailsChanges,
 } from './SourceDetailsFields';
 import { canSyncSource } from './sourceKinds';
+import SourceStoreWarning from './SourceStoreWarning';
 import { useCanChangeSyncSchedule } from './sourceSyncPause';
 import WebsiteSettingsFields, {
   ScheduleRow,
@@ -91,13 +92,18 @@ function removeManualHint(
   return `${keep} ${loose}`;
 }
 
+export type ReingestOptions = {
+  removeManual?: boolean;
+  storeRebuild?: string;
+};
+
 interface SourceConfigModalProps {
   modalState: ActiveState;
   setModalState: (state: ActiveState) => void;
   document: Doc | null;
   // Fired after a save that flips requires_reingest, when the user confirms
   // the re-ingest. Reuses the existing Sources.tsx reingest action.
-  onReingest: (document: Doc, options?: { removeManual?: boolean }) => void;
+  onReingest: (document: Doc, options?: ReingestOptions) => void;
   hybridAvailable?: boolean;
   graphRAGAvailable?: boolean;
   // The vector store's capabilities (see RetrievalOptions).
@@ -157,7 +163,7 @@ export default function SourceConfigModal({
   const open = modalState === 'ACTIVE';
   // The first section, by kind (editors only).
   const section: 'website' | 'schedule' | null =
-    !document || isReadOnly
+    !document || isReadOnly || document.vector_store_mismatch
       ? null
       : document.website && document.id
         ? 'website'
@@ -201,6 +207,13 @@ export default function SourceConfigModal({
   >(false);
   // The re-ingest also deletes the chunks added by hand (D23); off by default.
   const [removeManual, setRemoveManual] = useState(false);
+  // Only the response to this save can confirm a change of store. Closing
+  // the dialog never leaves permission for an ordinary sync or reingest.
+  const [rebuild, setRebuild] = useState<{
+    token: string;
+    change: NonNullable<Doc['vector_store_mismatch']>;
+    hasManual: boolean;
+  } | null>(null);
   // How many chunks were added by hand, from the save's answer (D23): the
   // option shows only for a source that holds some. Null: not counted (an
   // older server, a store that couldn't be read), so the option shows
@@ -234,6 +247,7 @@ export default function SourceConfigModal({
       setSaving(false);
       setError(null);
       setReingestPrompt(false);
+      setRebuild(null);
       setRemoveManual(false);
       setManualChunks(null);
     }
@@ -305,6 +319,7 @@ export default function SourceConfigModal({
           entries: settings.entries,
           skip: settings.skip,
           keep_links: settings.keepLinks,
+          respect_robots: settings.respectRobots,
           ...(website.scheduleChanged && {
             sync_frequency: settings.syncFrequency,
           }),
@@ -420,6 +435,10 @@ export default function SourceConfigModal({
         if (!stillOpen()) return;
         if (response.status === 403) {
           setError(t('settings.sources.configModal.errors.forbidden'));
+        } else if (data?.code === 'vector_store_unchecked') {
+          setError(
+            t('settings.connectors.detail.syncRefusedVectorStoreUnchecked'),
+          );
         } else {
           setError(
             data?.message ||
@@ -438,8 +457,15 @@ export default function SourceConfigModal({
       setInitial(options);
       setManualChunks(manualChunkCounts(data.manual_chunks));
       if (data.requires_reingest) {
+        if (data.store_rebuild && data.vector_store_mismatch) {
+          setRebuild({
+            token: data.store_rebuild,
+            change: data.vector_store_mismatch,
+            hasManual: data.has_manual_chunks === true,
+          });
+        }
         setReingestPrompt('chunking');
-      } else if (data.reingest_for_ocr) {
+      } else if (data.reingest_for_ocr && !source.vector_store_mismatch) {
         setReingestPrompt('ocr');
       } else {
         closeModal();
@@ -456,7 +482,10 @@ export default function SourceConfigModal({
 
   const handleConfirmReingest = () => {
     if (document) {
-      onReingest(document, { removeManual });
+      onReingest(document, {
+        removeManual,
+        ...(rebuild ? { storeRebuild: rebuild.token } : {}),
+      });
     }
     closeModal();
   };
@@ -477,6 +506,7 @@ export default function SourceConfigModal({
       onCancel={closeModal}
       submitLabel={t('settings.sources.reingest')}
       onSubmit={handleConfirmReingest}
+      disabled={!!rebuild?.hasManual && !removeManual}
     />
   ) : isReadOnly ? (
     <ModalActions cancelLabel={t('common.close')} onCancel={closeModal} />
@@ -535,16 +565,20 @@ export default function SourceConfigModal({
       <div>
         {reingestPrompt ? (
           <div className="flex flex-col gap-4">
-            <Alert variant="warning">
-              <AlertDescription>
-                {t(
-                  reingestPrompt === 'ocr'
-                    ? 'settings.sources.configModal.reingestForOcr'
-                    : 'settings.sources.configModal.reingestRequired',
-                )}
-              </AlertDescription>
-            </Alert>
-            {manualChunks === null ? (
+            {rebuild ? (
+              <SourceStoreWarning change={rebuild.change} confirming />
+            ) : (
+              <Alert variant="warning">
+                <AlertDescription>
+                  {t(
+                    reingestPrompt === 'ocr'
+                      ? 'settings.sources.configModal.reingestForOcr'
+                      : 'settings.sources.configModal.reingestRequired',
+                  )}
+                </AlertDescription>
+              </Alert>
+            )}
+            {(rebuild ? rebuild.hasManual : manualChunks === null) ? (
               <div className="flex items-center gap-3">
                 <Checkbox
                   id="reingest-remove-manual"
@@ -554,10 +588,14 @@ export default function SourceConfigModal({
                   }
                 />
                 <Label htmlFor="reingest-remove-manual">
-                  {t('settings.sources.configModal.removeManualChunks')}
+                  {t(
+                    rebuild
+                      ? 'settings.sources.storeChange.omitManual'
+                      : 'settings.sources.configModal.removeManualChunks',
+                  )}
                 </Label>
               </div>
-            ) : manualChunks.total > 0 ? (
+            ) : !rebuild && manualChunks && manualChunks.total > 0 ? (
               <div className="flex items-start gap-3">
                 <Checkbox
                   id="reingest-remove-manual"
@@ -588,6 +626,9 @@ export default function SourceConfigModal({
         ) : (
           <div className="flex flex-col gap-4">
             {isReadOnly && <ViewOnlyNotice />}
+            {document?.vector_store_mismatch && (
+              <SourceStoreWarning change={document.vector_store_mismatch} />
+            )}
             <SourceDetailsFields
               value={details}
               onChange={setDetails}

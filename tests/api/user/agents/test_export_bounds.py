@@ -9,21 +9,26 @@ JSON body, whose escaping and ``resolution`` make the body larger than the docum
 from __future__ import annotations
 
 import json
-from contextlib import contextmanager
+from contextlib import contextmanager, nullcontext
 from unittest.mock import Mock, patch
 
 import pytest
 from flask import Flask
+from sqlalchemy import Connection
 
+from docsgpt.agents.workflows.workflow_engine import WorkflowEngine
 from docsgpt.api.user.agents.portability import (
     AgentExportError,
     AgentImportError,
     ExportAgent,
     ImportAgent,
+    ImportAgentPlan,
     _read_import_payload,
     agent_to_yaml,
+    apply_import,
     ensure_agent_slug,
     parse_agent_yaml,
+    plan_import,
     serialize_agent,
 )
 from docsgpt.core.settings import settings
@@ -117,11 +122,12 @@ def _agent_of_size(conn, target: int, line: str = 'Say "hello" to the customer.'
 
 @pytest.mark.unit
 class TestDefaults:
-    def test_bounds_default_to_the_values_import_had(self):
+    def test_file_bounds(self) -> None:
+        """Execution and portability start at 50. The other import limits are unchanged."""
         assert settings.AGENT_IMPORT_MAX_BYTES == DOC_BOUND
         assert settings.AGENT_IMPORT_MAX_REFERENCES == 100
         assert settings.AGENT_IMPORT_MAX_API_ACTIONS == 100
-        assert settings.AGENT_IMPORT_MAX_WORKFLOW_NODES == 200
+        assert settings.AGENT_IMPORT_MAX_WORKFLOW_NODES == WorkflowEngine.MAX_EXECUTION_STEPS == 50
         assert settings.AGENT_IMPORT_MAX_WORKFLOW_EDGES == 400
 
     def test_the_request_body_bound_leaves_room_for_the_apps_json(self):
@@ -281,6 +287,160 @@ CASES = [
 
 @pytest.mark.integration
 class TestExportCountBounds:
+    def test_export_preflight_counts_only_the_current_graph_and_requires_access(
+        self, app: Flask, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A count reads the same version as export without sending the graph."""
+        from flask import request
+
+        from docsgpt.api.user.workflows.routes import WorkflowDetail
+
+        monkeypatch.setattr(settings, "AGENT_IMPORT_MAX_WORKFLOW_NODES", 200)
+        wf_id = str(_workflow(pg_conn, n_agent_nodes=49)["workflow_id"])
+        WorkflowNodesRepository(pg_conn).create(wf_id, 2, "other-version", "note")
+        with (
+            patch("docsgpt.api.user.workflows.routes.db_readonly", return_value=nullcontext(pg_conn)),
+            app.test_request_context(f"/api/workflows/{wf_id}?node_count_only=true"),
+        ):
+            request.decoded_token = {"sub": OWNER}
+            response = WorkflowDetail().get(wf_id)
+            assert response.status_code == 200
+            assert response.get_json()["data"] == {"node_count": 51, "file_node_limit": 200}
+            request.decoded_token = {"sub": "other_user"}
+            denied = WorkflowDetail().get(wf_id)
+            assert denied.status_code in (403, 404)
+            assert "node_count" not in denied.get_json().get("data", {})
+
+    def test_raising_the_file_bound_cannot_install_a_longer_path_on_a_published_agent(
+        self, app: Flask, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """A direct YAML update must leave the published graph intact on refusal."""
+        monkeypatch.setattr(settings, "AGENT_IMPORT_MAX_WORKFLOW_NODES", 200)
+        target = _workflow(pg_conn)
+        agent_id = str(target["id"])
+        AgentsRepository(pg_conn).update(agent_id, OWNER, {"status": "published"})
+        doc = serialize_agent(pg_conn, _workflow(pg_conn, n_agent_nodes=49), OWNER)
+        doc["metadata"] = {"id": agent_id}
+        update = plan_import(pg_conn, OWNER, doc)["workflow"]
+        assert update["file_node_limit"] == 200
+        assert update["overlong_path"] == {"visits": 51, "limit": 50}
+        assert "overlong_path" not in plan_import(pg_conn, "recipient", doc)["workflow"]
+        refused = _import(app, pg_conn, OWNER, json={"yaml": agent_to_yaml(doc)})
+        assert refused.status_code == 400, refused.get_json()
+        assert "50 node visits" in refused.get_json()["message"]
+        assert WorkflowsRepository(pg_conn).get(str(target["workflow_id"]), OWNER)["current_graph_version"] == 1
+        assert AgentsRepository(pg_conn).get(agent_id, OWNER)["status"] == "published"
+
+    def test_a_large_branched_file_can_update_a_published_agent(
+        self, app: Flask, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """The 96-node file fits the old limit and each possible path takes exactly 50 visits."""
+        monkeypatch.setattr(settings, "AGENT_IMPORT_MAX_WORKFLOW_NODES", 200)
+        target = _workflow(pg_conn)
+        agent_id = str(target["id"])
+        AgentsRepository(pg_conn).update(agent_id, OWNER, {"status": "published"})
+        doc = serialize_agent(pg_conn, target, OWNER)
+        graph = doc["spec"]["workflow"]
+        graph["nodes"].append({
+            "id": "split", "type": "condition",
+            "config": {"cases": [{"sourceHandle": "yes", "expression": "true"}]},
+        })
+        graph["edges"] = [
+            {"id": "first", "source": "start-1", "target": "agent-0"},
+            {"id": "second", "source": "agent-0", "target": "split"},
+        ]
+        for handle in ("yes", "else"):
+            ids = [f"{handle}-{i}" for i in range(46)]
+            graph["nodes"].extend({"id": key, "type": "state"} for key in ids)
+            graph["edges"].append({"id": handle, "source": "split", "target": ids[0], "sourceHandle": handle})
+            graph["edges"].extend(
+                {"id": a, "source": a, "target": b} for a, b in zip(ids, [*ids[1:], "end-1"])
+            )
+        plan = plan_import(pg_conn, OWNER, doc)["workflow"]
+        assert plan["nodes"] == 96 and "overlong_path" not in plan
+        response = _import(app, pg_conn, OWNER, json={"yaml": agent_to_yaml(doc)})
+        assert response.status_code == 200, response.get_json()
+        assert response.get_json()["agent_id"] == agent_id
+        assert AgentsRepository(pg_conn).get(agent_id, OWNER)["status"] == "published"
+        exported = _export(app, pg_conn, agent_id)
+        assert exported.status_code == 200
+        assert len(parse_agent_yaml(exported.get_data(as_text=True))["spec"]["workflow"]["nodes"]) == 96
+        monkeypatch.setattr(settings, "AGENT_IMPORT_MAX_WORKFLOW_NODES", 50)
+        assert _export(app, pg_conn, agent_id).get_json()["nodes"] == 96
+
+    def test_a_loop_limit_applies_if_another_agent_runs_the_target_graph(
+        self, app: Flask, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Review and apply both protect a runnable graph shared by legacy agents."""
+        monkeypatch.setattr(settings, "AGENT_IMPORT_MAX_WORKFLOW_NODES", 200)
+        target = _workflow(pg_conn)
+        doc = serialize_agent(pg_conn, target, OWNER)
+        graph = doc["spec"]["workflow"]
+        loop = next(node for node in graph["nodes"] if node["id"] == "agent-0")
+        loop.update(type="loop", title="Invoices", config={"items": "invoices"})
+        body = [f"b{i}" for i in range(51)]
+        graph["nodes"].extend(
+            {"id": key, "type": "state", "config": {"parent_id": loop["id"]}} for key in body
+        )
+        graph["edges"].extend(
+            {"id": a, "source": a, "target": b} for a, b in zip(body, body[1:])
+        )
+        assert "overlong_path" not in plan_import(pg_conn, OWNER, doc)["workflow"]
+        AgentsRepository(pg_conn).create(
+            OWNER, "Other", "published", agent_type="workflow", workflow_id=str(target["workflow_id"])
+        )
+        hint = plan_import(pg_conn, OWNER, doc)["workflow"]["overlong_path"]
+        assert hint == {"visits": 51, "limit": 50, "loop": "Invoices"}
+        refused = _import(app, pg_conn, OWNER, json={"yaml": agent_to_yaml(doc)})
+        assert refused.status_code == 400
+        assert "Invoices" in refused.get_json()["message"] and "50 node visits" in refused.get_json()["message"]
+
+    @pytest.mark.parametrize("count", [50, 51, 125, 200])
+    def test_workflow_files_from_the_previous_release(
+        self, app: Flask, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch, count: int
+    ) -> None:
+        """The old file limit restores round trips without rewriting the graph or its YAML."""
+        agent = _workflow(pg_conn, n_agent_nodes=count - 2)
+        agent_id = str(agent["id"])
+        with monkeypatch.context() as previous:
+            previous.setattr(settings, "AGENT_IMPORT_MAX_WORKFLOW_NODES", 200)
+            old_export = _export(app, pg_conn, agent_id)
+            assert old_export.status_code == 200
+            document = old_export.get_data(as_text=True)
+            parsed = parse_agent_yaml(document)
+            assert len(parsed["spec"]["workflow"]["nodes"]) == count
+
+        if count > 50:
+            refused = _export(app, pg_conn, agent_id)
+            assert refused.status_code == 400
+            assert f"{count} workflow nodes" in refused.get_json()["message"]
+            incoming = _import(app, pg_conn, "recipient", json={"yaml": document})
+            assert incoming.status_code == 400
+            message = incoming.get_json()["message"]
+            assert "workflow nodes" in message and str(count) in message and "50" in message
+            with app.test_request_context("/api/import_agent/plan", method="POST", json={"yaml": document}):
+                from flask import request
+
+                request.decoded_token = {"sub": "recipient"}
+                plan = ImportAgentPlan().post()
+            assert plan.status_code == 400 and plan.get_json()["message"] == message
+            for response in (refused, incoming, plan):
+                details = response.get_json()
+                assert details["code"] == "workflow_file_node_limit"
+                assert details["nodes"] == count and details["limit"] == 50
+            with pytest.raises(AgentImportError, match="workflow nodes"):
+                apply_import(pg_conn, "recipient", parsed)
+            assert AgentsRepository(pg_conn).list_for_user("recipient") == []
+            monkeypatch.setattr(settings, "AGENT_IMPORT_MAX_WORKFLOW_NODES", 200)
+
+        assert _export(app, pg_conn, agent_id).status_code == 200
+        imported = _import(app, pg_conn, "recipient", json={"yaml": document})
+        assert imported.status_code == 200, imported.get_json()
+        row = AgentsRepository(pg_conn).get(imported.get_json()["agent_id"], "recipient")
+        assert row["status"] == "draft"
+        saved = serialize_agent(pg_conn, row, "recipient")["spec"]["workflow"]
+        assert len(saved["nodes"]) == count and len(saved["edges"]) == count - 1
+
     @pytest.mark.parametrize(("setting", "count", "what", "build"), CASES, ids=[c[2] for c in CASES])
     def test_refused_just_over_the_bound(self, pg_conn, monkeypatch, setting, count, what, build):
         monkeypatch.setattr(f"{PORT}.validate_url", lambda url: url)
@@ -310,8 +470,6 @@ class TestExportCountBounds:
 @pytest.mark.integration
 def test_import_refuses_an_api_tool_over_the_action_bound(pg_conn, monkeypatch):
     """The action bound the export check mirrors is the one import enforces when it creates the tool."""
-    from docsgpt.api.user.agents.portability import apply_import
-
     fake = Mock()
     fake.get_config_requirements.return_value = {}
     fake.get_actions_metadata.return_value = []

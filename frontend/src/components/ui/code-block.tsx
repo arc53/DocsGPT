@@ -192,24 +192,21 @@ function CodePanel({ title, copyText, children }: CodePanelProps) {
 }
 
 type CodeFrameProps = {
-  /** The language, or `mermaid`. */
+  /** The language. */
   label: React.ReactNode;
   copyText: string;
-  /** More header controls, after the copy button. */
-  actions?: React.ReactNode;
   /** `answer` in a chat answer (the answer-surface token), `muted` elsewhere. */
   surface?: 'answer' | 'muted';
   children: React.ReactNode;
 };
 
 /**
- * The bordered frame of a markdown fence (and a Mermaid diagram): a header
- * with the label, the copy button and any actions, the body below.
+ * The bordered frame of a markdown fence: a header with the label and the
+ * copy button, the body below.
  */
 function CodeFrame({
   label,
   copyText,
-  actions,
   surface = 'answer',
   children,
 }: CodeFrameProps) {
@@ -222,10 +219,7 @@ function CodeFrame({
         )}
       >
         <span className="text-foreground text-xs font-medium">{label}</span>
-        <div className="flex items-center gap-2">
-          <CopyButton textToCopy={copyText} side="bottom" />
-          {actions}
-        </div>
+        <CopyButton textToCopy={copyText} side="bottom" />
       </div>
       {children}
     </div>

@@ -178,7 +178,7 @@ class TestYAMLCompatibleProvider:
         assert reg.get_model("mistral-large-latest") is not None
         assert reg.get_model("meta-llama/Llama-3.3-70B-Instruct-Turbo") is None
 
-    def test_missing_base_url_raises(self, tmp_path, monkeypatch):
+    def test_missing_base_url_is_ignored_without_blocking_other_providers(self, tmp_path, monkeypatch, caplog):
         bad = tmp_path / "broken.yaml"
         bad.write_text(dedent("""
             provider: openai_compatible
@@ -189,14 +189,15 @@ class TestYAMLCompatibleProvider:
         """))
         monkeypatch.setenv("SOME_KEY", "k")
 
-        s = _make_settings(MODELS_CONFIG_DIR=str(tmp_path))
+        s = _make_settings(MODELS_CONFIG_DIR=str(tmp_path), LLM_PROVIDER="openai_compatible", ANTHROPIC_API_KEY="k")
         with patch("docsgpt.core.settings.settings", s):
-            with pytest.raises(ValueError, match="must set 'base_url'"):
-                ModelRegistry()
+            reg = ModelRegistry()
+        assert "base_url" in caplog.text
+        assert "x" not in reg.models and "claude-opus-4-7" in reg.models
+        assert reg.default_model_id is None
 
-    def test_blank_base_url_raises_like_a_missing_one(self, tmp_path):
-        # Keyless, so no missing key skips it first: a blank endpoint would
-        # publish a model OpenAILLM sends to the default endpoint instead.
+    def test_blank_base_url_is_not_registered(self, tmp_path):
+        # A blank endpoint would otherwise send the model to the SDK's default endpoint.
         (tmp_path / "blank.yaml").write_text(dedent("""
             provider: openai_compatible
             base_url: "   "
@@ -207,8 +208,7 @@ class TestYAMLCompatibleProvider:
 
         s = _make_settings(MODELS_CONFIG_DIR=str(tmp_path))
         with patch("docsgpt.core.settings.settings", s):
-            with pytest.raises(ValueError, match="must set 'base_url'"):
-                ModelRegistry()
+            assert "x" not in ModelRegistry().models
 
     def test_blank_model_base_url_keeps_the_catalog_endpoint(self, tmp_path):
         (tmp_path / "ollama.yaml").write_text(dedent("""

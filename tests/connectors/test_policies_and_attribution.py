@@ -676,6 +676,10 @@ class TestAttribution:
         ({"source": "https://docs.example.com/install", "title": "Install guide"}, "Install guide"),
         # Nor a title: the last part of its address, as the title already shows it.
         ({"source": "https://docs.example.com/install/"}, "install"),
+        ({"source": "HTTPS://docs.example.com/install", "title": "Install guide"}, "Install guide"),
+        ({"source": "ht\x00tps://docs.example.com/install", "title": "Install guide"}, "Install guide"),
+        ({"source": "https://docs.example.com/install", "title": "hTTps://docs.example.com/install"}, "install"),
+        ({"source": "http://docs.example.com/install", "post_title": " HTTP://docs.example.com/install "}, "install"),
         ({"source": "https://docs.example.com/a", "path": "docs.example.com/a.md", "title": "A"},
          "docs.example.com/a.md"),
         # Not an address: nothing to hide.
@@ -693,18 +697,59 @@ class TestAttribution:
         assert labels.get("source") == expected
         assert "url" not in labels
 
-    def test_a_source_that_cannot_be_looked_up_shows_no_link(self):
+    @pytest.mark.parametrize("metadata", [
+        {"source": "HTTPS://docs.example.com/Install", "link": "https://legacy.example.com", "title": "Install"},
+        {"source": "https://docs.example.com/Install", "title": "HTTPS://docs.example.com/Install"},
+        {"source": "docs/Install", "url": "hTtPs://files.example.com/Install", "post_title": "https://example.com"},
+        {"link": "https://legacy.example.com", "title": "https://legacy.example.com", "filename": "Install"},
+        # JavaScript would coerce a one-element array to a URL when testing it as a link.
+        {"source": ["https://docs.example.com/Install"], "title": "Install"},
+    ])
+    def test_hidden_links_cannot_reappear_through_legacy_labels(self, metadata: dict) -> None:
+        """The search tools and chat share labels. An address must not slip in through a fallback."""
+        from docsgpt.agents.tools.graph_search import citation_doc
+        from docsgpt.api.answer.services.prompt_renderer import format_docs_for_prompt
+        from docsgpt.connectors.attribution import client_sources
+
+        chunk = {"text": "First step.", "metadata": metadata.copy()}
+        with patch("docsgpt.connectors.attribution.connector_labels_and_names",
+                   return_value=({"s1": {"show_links": False}}, {})):
+            doc = citation_doc("s1", chunk)
+        [sent] = client_sources([doc])
+        assert sent["title"] == "Install"
+        assert sent["text"] == chunk["text"]
+        assert "url" not in sent and "link" not in sent
+        assert "://" not in json.dumps(sent)
+        assert "://" not in format_docs_for_prompt([doc])
+        assert chunk["metadata"] == metadata
+
+    def test_a_url_title_without_a_file_name_cannot_supply_a_link(self) -> None:
+        """A legacy address is neither a name nor permission to show a link."""
+        from docsgpt.agents.tools.graph_search import citation_doc
+
+        metadata = {"link": "https://example.com", "title": "https://example.com"}
+        with patch("docsgpt.connectors.attribution.connector_labels_and_names", return_value=({}, {})):
+            doc = citation_doc("s1", {"text": "Read https://elsewhere.example.", "metadata": metadata})
+        assert doc["title"] == doc["filename"] == "Untitled"
+        assert doc["source"] == "s1"
+        assert doc["text"] == "Read https://elsewhere.example."
+        assert "url" not in doc and "link" not in doc
+
+    @pytest.mark.parametrize("source_id", ["s1", None])
+    def test_a_source_that_cannot_be_looked_up_shows_no_link(self, source_id: str | None) -> None:
         # As for ``url``: no answer about the switch is read as off.
         from docsgpt.connectors.attribution import ConnectorLabelCache
 
         metadata = {"source": "https://docs.example.com/a", "path": "a.md", "url": "https://docs.example.com/a"}
         with patch("docsgpt.connectors.attribution.connector_labels_and_names", return_value=({}, {})):
-            assert ConnectorLabelCache().for_source("s1", metadata) == {"source": "a.md"}
+            assert ConnectorLabelCache().for_source(source_id, metadata) == {"source": "a.md"}
 
     @pytest.mark.parametrize("metadata, expected", [
         ({"url": "https://docs.example.com/a"}, "https://docs.example.com/a"),
+        ({"url": "HtTpS://docs.example.com/Aa"}, "HtTpS://docs.example.com/Aa"),
         # A page crawled before chunks carried ``url``: its address is its ``source``.
         ({"source": "https://docs.example.com/b"}, "https://docs.example.com/b"),
+        ({"source": "HTTP://docs.example.com/Bb"}, "HTTP://docs.example.com/Bb"),
         ({"source": "docs/b.md"}, None),
         ({"source": "s3://bucket/key.txt"}, None),
     ])

@@ -3,7 +3,9 @@ import uuid
 from datetime import datetime, timezone
 from typing import Any, Dict, Generator, Iterable, List, Optional, Tuple
 
+from docsgpt.agents.attachment_budget import _attachment_id
 from docsgpt.agents.base import BaseAgent
+from docsgpt.agents.workflows.limits import overlong_path
 from docsgpt.guardrails.config import (
     DEFAULT_BLOCK_MESSAGE as GUARDRAIL_DEFAULT_MESSAGE,
 )
@@ -103,6 +105,8 @@ class WorkflowAgent(BaseAgent):
         self._bridge_error: Optional[str] = None
         # Set by the engine when an agent node of a scheduled run reports it cannot do its step.
         self.cannot_complete: Optional[str] = None
+        # Whose rights to a wiki the steps have, set by the headless runner; None: the person chatting's.
+        self.wiki_user_id: Optional[str] = None
         # Why the run ended, kept on its result (``failed_reason``, ``error``): set when its agent moved
         # workspace before an Ask a Person step could ask anyone, as a move ends a waiting run.
         self._ended_reason: Optional[Dict[str, str]] = None
@@ -141,6 +145,15 @@ class WorkflowAgent(BaseAgent):
         if not graph:
             yield {"type": "error", "error": "Failed to load workflow configuration."}
             return
+        # Refuse a known overrun before even the first preview step has side
+        # effects. Existing saved runs and resumes count the path actually taken.
+        if self._workflow_data:
+            path = overlong_path(
+                self._workflow_data.get("nodes", []), self._workflow_data.get("edges", []), embedded=True
+            )
+            if path:
+                yield {"type": "error", "error": path.message(), "user_facing": True}
+                return
         self._engine = WorkflowEngine(graph, self)
         self._engine.show_prompt_detail = self.show_prompt_detail
 
@@ -462,6 +475,8 @@ class WorkflowAgent(BaseAgent):
             "query": engine.state.get("query"),
             "passthrough": self.passthrough,
             "model_id": getattr(self, "model_id", None),
+            # Preview can use an editor's run model while pinned steps use the graph owner's.
+            "model_user_id": getattr(self, "model_user_id", None),
             # The zone the run's steps read ``system.local_*`` in, so the rest reads the same one.
             "timezone": self.local_timezone,
             "caller": {
@@ -856,7 +871,8 @@ class WorkflowAgent(BaseAgent):
         the *runner* (the uploader), not the workflow owner.
 
         Returns the bridged references and a list of user-facing notices for
-        attachments that were dropped (oversize / unreadable / unstorable).
+        attachments that were dropped (withheld by an attachment control /
+        oversize / unreadable / unstorable).
         ``QuotaExceeded`` is NOT swallowed: it propagates to the caller so the run
         fails cleanly instead of running with silently-missing documents.
         """
@@ -884,12 +900,18 @@ class WorkflowAgent(BaseAgent):
                 f"Only the first {_MAX_INPUT_DOCUMENTS} input document(s) were used; "
                 f"{over} additional attachment(s) were dropped."
             )
+        # Before any step has a file: a step may send its bytes, which no control reads.
+        blocked = self._withheld_attachment_ids(self.attachments) or ()
+        withheld = self._withheld_family(blocked, self.attachments, [])
         refs: List[Dict[str, Any]] = []
         for attachment in self.attachments[:_MAX_INPUT_DOCUMENTS]:
             upload_path = attachment.get("upload_path") or attachment.get("path")
             if not upload_path:
                 continue
             filename = attachment.get("filename") or "attachment"
+            if _attachment_id(attachment) in withheld:
+                dropped.append(f'Document "{filename}" was withheld by a content policy.')
+                continue
             mime_type = attachment.get("mime_type") or "application/octet-stream"
             # Reject oversize attachments via the authoritative ``size`` column
             # BEFORE buffering the bytes into worker memory (a memory-DoS guard);

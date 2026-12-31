@@ -1089,6 +1089,7 @@ class ConnectionToolParameters(Resource):
 class ConnectionRefreshTools(Resource):
     @api.doc(description="MCP: re-scan the server's actions and return what was added and removed")
     def post(self, connection_id: str):
+        from docsgpt.agents.tools.mcp_tool import hint_fields
         from docsgpt.connectors.mcp import refresh_mcp_tools
 
         user_id = _user_id()
@@ -1104,7 +1105,7 @@ class ConnectionRefreshTools(Resource):
             return unavailable_response(err)
         except Exception as err:
             current_app.logger.error(f"Error refreshing MCP tools: {err}", exc_info=True)
-            return _error("Failed to refresh tools", 502)
+            return _error("Failed to refresh tools", 502, **hint_fields(err))
         return make_response(jsonify({"success": True, **diff}), 200)
 
 

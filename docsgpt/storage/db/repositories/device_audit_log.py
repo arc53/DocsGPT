@@ -109,13 +109,25 @@ class DeviceAuditLogRepository:
         finished_at: Optional[datetime] = None,
         exit_code: Optional[int] = None,
         duration_ms: Optional[int] = None,
-        stdout_sha256: Optional[str] = None,
-        stderr_sha256: Optional[str] = None,
         stdout_bytes: Optional[int] = None,
         stderr_bytes: Optional[int] = None,
         error: Optional[str] = None,
     ) -> bool:
-        """Update the dispatched row with execution outcome."""
+        """Record the reported outcome, leaving earlier fields intact on partial updates.
+
+        Args:
+            invocation_id: Command invocation to update.
+            started_at: When execution started.
+            finished_at: When execution ended.
+            exit_code: Process exit status.
+            duration_ms: Elapsed time in milliseconds.
+            stdout_bytes: Number of bytes of standard output.
+            stderr_bytes: Number of bytes of standard error.
+            error: Dispatch or execution error.
+
+        Returns:
+            Whether an audit row matched the invocation.
+        """
         result = self._conn.execute(
             text(
                 """
@@ -124,8 +136,6 @@ class DeviceAuditLogRepository:
                     finished_at   = COALESCE(:finished_at, finished_at),
                     exit_code     = COALESCE(:exit_code, exit_code),
                     duration_ms   = COALESCE(:duration_ms, duration_ms),
-                    stdout_sha256 = COALESCE(:stdout_sha256, stdout_sha256),
-                    stderr_sha256 = COALESCE(:stderr_sha256, stderr_sha256),
                     stdout_bytes  = COALESCE(:stdout_bytes, stdout_bytes),
                     stderr_bytes  = COALESCE(:stderr_bytes, stderr_bytes),
                     error         = COALESCE(:error, error)
@@ -138,8 +148,6 @@ class DeviceAuditLogRepository:
                 "finished_at": finished_at,
                 "exit_code": exit_code,
                 "duration_ms": duration_ms,
-                "stdout_sha256": stdout_sha256,
-                "stderr_sha256": stderr_sha256,
                 "stdout_bytes": stdout_bytes,
                 "stderr_bytes": stderr_bytes,
                 "error": error,

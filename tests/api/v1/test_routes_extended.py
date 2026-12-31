@@ -585,6 +585,20 @@ class TestChatCompletionsHappyPath:
         assert error["code"] == "tool_call_not_pending"
         assert error["message"] == NOT_PENDING_MESSAGE
 
+    def test_missing_model_is_an_actionable_invalid_request(self, pg_conn):
+        from docsgpt.llm.llm_creator import ModelNotAvailableError
+        from tests.api.v1.test_v1_file_attachments_route import BODY, _helper, _post, _processor
+
+        processor = _processor()
+        processor.build_agent.side_effect = ModelNotAvailableError("private-model-id")
+        response, _, _, _ = _post(pg_conn, BODY, processor, _helper([]))
+
+        assert response.status_code == 400
+        error = response.get_json()["error"]
+        assert error["code"] == "model_unavailable"
+        assert error["type"] == "invalid_request_error"
+        assert "administrator" in error["message"] and "private-model-id" not in error["message"]
+
     @pytest.mark.parametrize("code", ["invalid_tool_actions", "resume_model_unavailable"])
     def test_resume_refusal_returns_the_problem(
         self, pg_conn: Connection, caplog: pytest.LogCaptureFixture, code: str,

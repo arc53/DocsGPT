@@ -56,6 +56,7 @@ def _agent(**overrides):
         "endpoint": "stream",
         "llm_name": "openai",
         "model_id": "gpt-4",
+        "llm": SimpleNamespace(model_id="gpt-4"),
         "api_key": "test_key",
         "user_api_key": None,
         "prompt": "",

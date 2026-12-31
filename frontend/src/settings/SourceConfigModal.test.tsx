@@ -326,6 +326,113 @@ describe('SourceConfigModal: read scanned pages and images', () => {
     expect(onReingest).toHaveBeenCalledWith(upload, { removeManual: false });
   });
 
+  it('offers no rebuild while the store could not be checked, and words the refused save', async () => {
+    const change = { indexed: 'unknown', configured: 'faiss' };
+    updateSourceConfig.mockResolvedValue({
+      ok: false,
+      status: 409,
+      json: async () => ({
+        success: false,
+        code: 'vector_store_unchecked',
+        message: 'English',
+        vector_store_mismatch: change,
+      }),
+    });
+    await render(doc({ type: 'local', vector_store_mismatch: change }));
+    expect(document.body.textContent).toContain(
+      'settings.sources.storeChange.uncheckedHelp',
+    );
+    expect(document.body.textContent).not.toContain(
+      'settings.sources.storeChange.instructions',
+    );
+    await act(async () =>
+      document.body
+        .querySelector<HTMLButtonElement>('#chunking-dup-headers')!
+        .click(),
+    );
+    await act(async () => button('settings.sources.configModal.save')!.click());
+    expect(document.body.textContent).toContain(
+      'settings.connectors.detail.syncRefusedVectorStoreUnchecked',
+    );
+    expect(document.body.textContent).not.toContain('English');
+    expect(button('settings.sources.reingest')).toBeFalsy();
+    expect(onReingest).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { hasManual: true, later: false },
+    { hasManual: false, later: false },
+    { hasManual: false, later: true },
+  ])(
+    'a change of vector store waits for confirmation (manual chunks $hasManual, Later $later)',
+    async ({ hasManual, later }) => {
+      const change = { indexed: 'qdrant', configured: 'faiss' };
+      const source = doc({ type: 'local', vector_store_mismatch: change });
+      updateSourceConfig.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          success: true,
+          requires_reingest: true,
+          vector_store_mismatch: change,
+          store_rebuild: 'from-this-save',
+          has_manual_chunks: hasManual,
+          manual_chunks: hasManual ? undefined : { total: 0, unattached: 0 },
+        }),
+      });
+      await render(source);
+      expect(document.body.textContent).toContain(
+        'settings.sources.storeChange.instructions',
+      );
+      const guide = () =>
+        document.body.querySelector<HTMLAnchorElement>(
+          'a[href="https://docs.docsgpt.cloud/Deploying/Vector-Stores#rebuild-a-source-after-changing-stores"]',
+        );
+      expect(guide()?.textContent).toBe('settings.sources.storeChange.guide');
+      await act(async () =>
+        document.body
+          .querySelector<HTMLButtonElement>('#chunking-dup-headers')!
+          .click(),
+      );
+      await act(async () =>
+        button('settings.sources.configModal.save')!.click(),
+      );
+      expect(onReingest).not.toHaveBeenCalled();
+      expect(guide()).not.toBeNull();
+      expect(document.body.textContent).toContain(
+        'settings.sources.storeChange.risks',
+      );
+      expect(document.body.textContent).toContain(
+        'settings.sources.storeChange.confirm',
+      );
+      if (later) {
+        await act(async () =>
+          button('settings.sources.configModal.reingestLater')!.click(),
+        );
+        expect(setModalState).toHaveBeenCalledWith('INACTIVE');
+        expect(onReingest).not.toHaveBeenCalled();
+        return;
+      }
+      const submit = button('settings.sources.reingest')!;
+      expect(submit.disabled).toBe(hasManual);
+      if (hasManual) {
+        expect(document.body.textContent).toContain(
+          'settings.sources.storeChange.omitManual',
+        );
+        await act(async () =>
+          document.body
+            .querySelector<HTMLButtonElement>('#reingest-remove-manual')!
+            .click(),
+        );
+      }
+      expect(submit.disabled).toBe(false);
+      await act(async () => submit.click());
+      expect(onReingest).toHaveBeenCalledWith(source, {
+        removeManual: hasManual,
+        storeRebuild: 'from-this-save',
+      });
+    },
+  );
+
   it('the re-ingest can also remove the chunks added by hand', async () => {
     updateSourceConfig.mockResolvedValue({
       ok: true,
@@ -533,6 +640,23 @@ describe('SourceConfigModal: a save that lands after another source opened', () 
     act(async () =>
       document.body.querySelector<HTMLButtonElement>(id)!.click(),
     );
+  const FOLLOW_UPS = 'settings.sources.retrievalOptions.retrieval.followUps';
+  const pickFollowUp = async (search: string) => {
+    await act(async () => {
+      document.body.querySelector('#retrieval-rephrase')!.dispatchEvent(
+        new PointerEvent('pointerdown', {
+          bubbles: true,
+          button: 0,
+          pointerType: 'mouse',
+        }),
+      );
+    });
+    const option = Array.from(
+      document.body.querySelectorAll<HTMLElement>('[role="option"]'),
+    ).find((o) => o.textContent === `${FOLLOW_UPS}.${search}`)!;
+    await act(async () => option.click());
+  };
+  const searchAsTyped = () => pickFollowUp('as_typed');
   const save = () =>
     act(async () => button('settings.sources.configModal.save')!.click());
   const setValue = (field: HTMLInputElement, value: string) => {
@@ -551,10 +675,11 @@ describe('SourceConfigModal: a save that lands after another source opened', () 
     await draw('ACTIVE', a);
     await toggle('#parsing-ocr');
     await save();
-    // Closed and opened again, A is saved with rephrasing turned on instead.
+    // Closed and opened again, A is saved with its follow-up questions searched
+    // as typed instead.
     await draw('INACTIVE', null);
     await draw('ACTIVE', a);
-    await toggle('#retrieval-rephrase');
+    await searchAsTyped();
     await save();
     expect(writes).toHaveLength(1);
     expect(
@@ -570,6 +695,19 @@ describe('SourceConfigModal: a save that lands after another source opened', () 
     expect(writes[1].body).not.toEqual(writes[0].body);
   });
 
+  it('saves follow-up questions searched with the previous one', async () => {
+    const writes = configWrites();
+    await draw('ACTIVE', a);
+    await pickFollowUp('previous_question');
+    await save();
+    expect(writes).toHaveLength(1);
+    expect(writes[0].body).toMatchObject({
+      retrieval: { rephrase_query: true, rephrase_with: 'previous_question' },
+    });
+    await act(async () => writes[0].answer(ok));
+    expect(savedConfigs()).toEqual([writes[0].body]);
+  });
+
   it("sends a later save's config after an earlier one that failed", async () => {
     const writes = configWrites();
     await draw('ACTIVE', a);
@@ -577,7 +715,7 @@ describe('SourceConfigModal: a save that lands after another source opened', () 
     await save();
     await draw('INACTIVE', null);
     await draw('ACTIVE', a);
-    await toggle('#retrieval-rephrase');
+    await searchAsTyped();
     await save();
     await act(async () =>
       writes[0].answer({
@@ -608,7 +746,7 @@ describe('SourceConfigModal: a save that lands after another source opened', () 
         }),
       );
   };
-  /** Renames A and turns OCR off, then saves A again with rephrasing on. */
+  /** Renames A and turns OCR off, then saves A again, searching as typed. */
   const renameAndSaveTwice = async () => {
     await draw('ACTIVE', a);
     await act(async () =>
@@ -618,7 +756,7 @@ describe('SourceConfigModal: a save that lands after another source opened', () 
     await save();
     await draw('INACTIVE', null);
     await draw('ACTIVE', a);
-    await toggle('#retrieval-rephrase');
+    await searchAsTyped();
     await save();
   };
 
@@ -1110,6 +1248,121 @@ describe('SourceConfigModal first section, by kind', () => {
     expect(button('settings.sources.syncNow')).toBeDefined();
   });
 
+  const respectRobots = () =>
+    document.body.querySelector<HTMLButtonElement>(
+      'button[id$="-respect-robots"]',
+    )!;
+  const website = () =>
+    doc({
+      website: { hosts: ['docs.x.io'], pages: 9 },
+      syncFrequency: 'weekly',
+    });
+
+  it('a website saved before the robots.txt setting shows it off, and saves it on', async () => {
+    await render(website());
+    expect(respectRobots().getAttribute('aria-checked')).toBe('false');
+    expect(document.body.textContent).toContain(
+      'settings.sources.website.respectRobotsHint',
+    );
+    expect(saveButton().disabled).toBe(true);
+    await act(async () => respectRobots().click());
+    await act(async () => saveButton().click());
+    expect(service.saveWebsite).toHaveBeenCalledWith(
+      { source_id: 'src-1', ...WEBSITE, respect_robots: true },
+      null,
+    );
+  });
+
+  const loadWebsite = (
+    config: Record<string, unknown>,
+    site: Record<string, unknown>,
+  ) =>
+    service.getWebsite.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        config: { ...WEBSITE, ...config },
+        sync_frequency: 'weekly',
+        report: { sites: [{ url: 'https://docs.x.io/', ...site }] },
+      }),
+    });
+
+  it('shows a stored robots.txt setting as on', async () => {
+    loadWebsite({ respect_robots: true }, {});
+    await render(website());
+    expect(respectRobots().getAttribute('aria-checked')).toBe('true');
+  });
+
+  const SKIPPED = 'settings.sources.website.robotsSkipped';
+
+  it('says on the site how many addresses robots.txt skipped, beside the page limit', async () => {
+    loadWebsite({}, { robots_skipped: 14, limit_reached: true });
+    await render(website());
+    expect(document.body.textContent).toContain(
+      `settings.sources.website.limitReached · ${SKIPPED}(14)`,
+    );
+  });
+
+  const loadSites = (entries: object[], sites: object[]) =>
+    service.getWebsite.mockResolvedValue({
+      ok: true,
+      json: async () => ({
+        config: { ...WEBSITE, entries },
+        sync_frequency: 'weekly',
+        report: { sites },
+      }),
+    });
+  const siteRows = () =>
+    [...document.body.querySelectorAll('[data-slot="list-row"]')]
+      .map((row) => row.textContent ?? '')
+      .filter((text) => text.includes('siteSummary'));
+
+  it.each([
+    ['path_prefix', '/private/', '/public/'],
+    ['max_pages', 5, 100],
+    ['discovery', 'links', 'auto'],
+    ['include_subdomains', true, false],
+    ['sitemap_url', 'https://docs.x.io/a.xml', null],
+  ])(
+    'tells two crawls of one address apart by their %s',
+    async (field, first, second) => {
+      const site = {
+        url: 'https://docs.x.io/',
+        path_prefix: '',
+        include_subdomains: false,
+        discovery: 'auto',
+        sitemap_url: null,
+        max_pages: 100,
+      };
+      const crawls = [
+        { ...site, [field]: first },
+        { ...site, [field]: second },
+      ];
+      loadSites(
+        crawls.map((crawl) => ({ ...crawl, mode: 'site' })),
+        [
+          { ...crawls[0], robots_skipped: 1, limit_reached: false },
+          { ...crawls[1], robots_skipped: 0, limit_reached: true },
+        ],
+      );
+      await render(website());
+      const [one, two] = siteRows();
+      expect(one).toContain(`${SKIPPED}(1)`);
+      expect(one).not.toContain('limitReached');
+      expect(two).not.toContain(SKIPPED);
+      expect(two).toContain('limitReached');
+    },
+  );
+
+  it.each([{ robots_skipped: 0 }, {}])(
+    'says nothing of robots.txt when it skipped none (%o)',
+    async (site) => {
+      loadWebsite({}, site);
+      await render(website());
+      expect(document.body.textContent).toContain('docs.x.io');
+      expect(document.body.textContent).not.toContain(SKIPPED);
+    },
+  );
+
   it('a website edit leaves a schedule set to Never in another tab alone', async () => {
     await render(
       doc({
@@ -1145,6 +1398,7 @@ describe('SourceConfigModal first section, by kind', () => {
         entries: [WEBSITE.entries[0]],
         skip: ['https://docs.x.io/Deploying/*'],
         keep_links: false,
+        respect_robots: false,
       },
       null,
     );
@@ -1165,7 +1419,12 @@ describe('SourceConfigModal first section, by kind', () => {
     await pickSchedule('never');
     await act(async () => saveButton().click());
     expect(service.saveWebsite).toHaveBeenCalledWith(
-      { source_id: 'src-1', ...WEBSITE, sync_frequency: 'never' },
+      {
+        source_id: 'src-1',
+        ...WEBSITE,
+        respect_robots: false,
+        sync_frequency: 'never',
+      },
       null,
     );
     expect(service.manageSync).not.toHaveBeenCalled();

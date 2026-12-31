@@ -759,6 +759,11 @@ class ConversationsRepository:
         # (NULL comparisons are false), so it is always appended.
         dup_index = point.get("query_index")
         dup_summary = point.get("compressed_summary")
+        # The same words over a history that left out other failed turns, or
+        # opened with another snapshot, are another point: the saved one may
+        # be ignored where this one is used.
+        excluded_failed = point.get("excluded_failed")
+        history_snapshot = point.get("history_snapshot")
         # A mid-turn point is stored only while its turn is still being
         # answered: once an edit or retry deleted or rewrote the row, the
         # summary holds a turn that was replaced.
@@ -782,6 +787,10 @@ class ConversationsRepository:
                               ->> 'query_index') = CAST(:dup_index AS text)
                          AND (compression_metadata -> 'compression_points' -> -1
                               ->> 'compressed_summary') = CAST(:dup_summary AS text)
+                         AND (compression_metadata -> 'compression_points' -> -1
+                              -> 'excluded_failed') IS NOT DISTINCT FROM CAST(:dup_excluded AS jsonb)
+                         AND (compression_metadata -> 'compression_points' -> -1
+                              ->> 'history_snapshot') IS NOT DISTINCT FROM CAST(:dup_snapshot AS text)
                         THEN compression_metadata
                         ELSE jsonb_set(
                             COALESCE(compression_metadata, '{}'::jsonb),
@@ -827,6 +836,8 @@ class ConversationsRepository:
                 "max_points": int(max_points),
                 "dup_index": None if dup_index is None else str(dup_index),
                 "dup_summary": None if dup_summary is None else str(dup_summary),
+                "dup_excluded": None if excluded_failed is None else json.dumps(excluded_failed),
+                "dup_snapshot": None if history_snapshot is None else str(history_snapshot),
                 "turn_message_id": turn_message_id,
             },
         )
@@ -889,6 +900,14 @@ class ConversationsRepository:
 
         team_id = str(team_id) if team_id else None
         params = {"user_id": user_id, "team_id": team_id}
+        # An answer that is still running can't add a visual between the two deletes below.
+        self._conn.execute(
+            text(
+                "SELECT 1 FROM conversations WHERE user_id = :user_id AND visibility = 'listed' "
+                "AND team_id IS NOT DISTINCT FROM CAST(:team_id AS uuid) FOR UPDATE"
+            ),
+            params,
+        )
         # Reap artifacts BEFORE the conversations: delete_for_user_conversations
         # resolves them via a subquery over the still-present conversation rows.
         artifacts = ArtifactsRepository(self._conn)
@@ -1097,6 +1116,13 @@ class ConversationsRepository:
         )
         return _message_row_to_dict(result.fetchone())
 
+    def _lock_chat(self, conversation_id: str) -> None:
+        """Lock a chat before its messages, the order in which an answer that saves a visual locks them."""
+        self._conn.execute(
+            text("SELECT 1 FROM conversations WHERE id = CAST(:id AS uuid) FOR UPDATE"),
+            {"id": conversation_id},
+        )
+
     def update_message_at(
         self, conversation_id: str, position: int, fields: dict,
     ) -> bool:
@@ -1149,6 +1175,7 @@ class ConversationsRepository:
             f"UPDATE conversation_messages SET {', '.join(set_parts)} "
             "WHERE conversation_id = CAST(:conv_id AS uuid) AND position = :pos"
         )
+        self._lock_chat(conversation_id)
         result = self._conn.execute(text(sql), params)
         return result.rowcount > 0
 
@@ -1235,6 +1262,14 @@ class ConversationsRepository:
         """
         if not looks_like_uuid(message_id):
             return False
+        # The chat first, then its message, as in ``truncate_after``.
+        self._conn.execute(
+            text(
+                "SELECT 1 FROM conversations WHERE id = "
+                "(SELECT conversation_id FROM conversation_messages WHERE id = CAST(:id AS uuid)) FOR UPDATE"
+            ),
+            {"id": message_id},
+        )
         deleted = self._conn.execute(
             text(
                 "DELETE FROM conversation_messages WHERE id = CAST(:id AS uuid) "
@@ -1642,6 +1677,7 @@ class ConversationsRepository:
         # a non-UUID id reaches this code path.
         if not looks_like_uuid(conversation_id):
             return 0
+        self._lock_chat(conversation_id)
         superseded = self._conn.execute(
             text(
                 """
@@ -1699,6 +1735,10 @@ class ConversationsRepository:
             ),
             {"conv_id": conversation_id, "pos": keep_up_to},
         )
+        if self.retired_message_ids:
+            from docsgpt.storage.db.repositories.artifacts import ArtifactsRepository
+
+            ArtifactsRepository(self._conn).delete_visuals_of_messages(conversation_id, self.retired_message_ids)
         self.prune_compression_points(conversation_id, keep_up_to, self.retired_message_ids)
         return result.rowcount
 

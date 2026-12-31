@@ -9,7 +9,9 @@
     "e2e:down": "../../scripts/e2e/down.sh",
     "e2e:ui": "playwright test --ui",
     "e2e:install": "playwright install chromium",
-    "e2e:report": "playwright show-report"
+    "e2e:report": "playwright show-report",
+    "e2e:visuals": "playwright test -c playwright.visuals.config.ts",
+    "e2e:visuals:install": "playwright install chromium firefox webkit"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",

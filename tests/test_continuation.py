@@ -1090,7 +1090,10 @@ class TestResumeMarkResuming:
 
         @contextmanager
         def _fake_db_readonly():
-            yield MagicMock()
+            conn = MagicMock()
+            # A personal conversation has no team principal for model lookup.
+            conn.execute.return_value.scalar.return_value = None
+            yield conn
 
         monkeypatch.setattr(sp_mod, "db_readonly", _fake_db_readonly)
         monkeypatch.setattr(sp_mod, "AgentsRepository", lambda conn: fake_repo)
@@ -1099,6 +1102,8 @@ class TestResumeMarkResuming:
         sp = sp_mod.StreamProcessor.__new__(sp_mod.StreamProcessor)
         sp.data = {"api_key": "agent-key-1"}
         sp.decoded_token = None
+        # The key's own hidden conversation, as the owner reads it.
+        sp._conversation_reads = {"owner-1": {"api_key": "agent-key-1", "visibility": "hidden"}}
         sp.initial_user_id = None
         sp.conversation_id = conv_id
         sp.agent_config = {}

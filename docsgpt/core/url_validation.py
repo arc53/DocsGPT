@@ -19,6 +19,10 @@ class SSRFError(Exception):
     pass
 
 
+class HostLookupError(SSRFError):
+    """Raised when the hostname could not be resolved, which may pass, unlike an address that is refused."""
+
+
 # Blocked hostnames that should never be accessed
 BLOCKED_HOSTNAMES: Set[str] = {
     "localhost",
@@ -193,7 +197,7 @@ def validate_url(url: str, allow_localhost: bool = False) -> str:
     # Resolve hostname and check the IP
     resolved_ip = resolve_hostname(hostname)
     if resolved_ip is None:
-        raise SSRFError(f"Unable to resolve hostname: {hostname}")
+        raise HostLookupError(f"Unable to resolve hostname: {hostname}")
 
     if is_metadata_ip(resolved_ip):
         raise SSRFError("Access to cloud metadata services is not allowed.")

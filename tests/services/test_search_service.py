@@ -974,6 +974,25 @@ class TestSearchHonoursTheLinkSwitch:
             [hit] = _run_search_sources("q", ["a"], 5, stores)
         assert hit["source"] == "Install guide"
 
+    @pytest.mark.parametrize("source", [
+        "HTTPS://docs.example.com/Install", "https://docs.example.com/Install", "Install",
+    ])
+    def test_hidden_web_address_is_not_restored_from_a_url_title(self, source: str) -> None:
+        """A title or legacy link must never become a clickable search result while links are off."""
+        page = {"source": source, "title": "hTtPs://docs.example.com/Install", "link": "https://legacy.example.com"}
+        stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": page}])}
+        with _links({"a": {"show_links": False}}):
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        assert hit == {"text": "The passage.", "title": "Install", "source": "Install"}
+
+    def test_non_string_source_cannot_be_coerced_to_a_url(self) -> None:
+        """The widget must never receive an array that stringifies to a URL."""
+        page = {"source": ["https://docs.example.com/Install"], "title": "Install"}
+        stores = {"a": _make_store(_make_embedder(), [{"text": "The passage.", "metadata": page}])}
+        with _links({"a": {"show_links": False}}):
+            [hit] = _run_search_sources("q", ["a"], 5, stores)
+        assert hit == {"text": "The passage.", "title": "Install", "source": "a"}
+
     def test_each_source_keeps_its_own_switch(self):
         page = {"source": "https://docs.example.com/install", "path": "install.md", "title": "Install"}
         stores = {

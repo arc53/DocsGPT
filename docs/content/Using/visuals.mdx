@@ -1,0 +1,140 @@
+---
+title: Visuals in Answers
+sidebarTitle: 📊 Visuals in Answers
+description: Charts, small calculators, timelines and diagrams that appear inside an answer - when you get one, what you can do with it, how to turn visuals on for an agent, and the setting that turns them off for everyone.
+lastUpdated: 2026-12-26
+---
+
+import Image from 'next/image';
+
+# Visuals in Answers
+
+A visual is a small page the model makes for one answer: a chart, a calculator with sliders, a timeline or a side-by-side comparison. It stands in the answer, between the paragraphs, in the app's own colors.
+
+<Image
+  src="/visual-in-answer.webp"
+  alt="An answer about late fees with a calculator in it: a Days late slider set to 16, the fee of €520 and a line chart of the fee by days late. Above the message box a chip reads Late fee calculator: Days late 16 → Fee €520"
+  width={1600}
+  height={2256}
+  style={{ width: '100%', maxWidth: '520px', height: 'auto', margin: '1em auto', display: 'block', borderRadius: '8px' }}
+/>
+
+## When you get one
+
+You don't have to ask. The model is told to draw a chart when the answer is data with a trend or a comparison, a calculator when trying other numbers helps, and a timeline or a side-by-side view when that says more than text. A single fact stays a sentence, and terms, lists and exact values to look up stay a table. You can also ask for one: "show this as a chart".
+
+To change a visual, ask for the change. The new version appears in the new answer, and the old one stays where it was.
+
+The model decides, so two models can answer the same question differently. A small local model may draw less often, and a calculator it makes may not work.
+
+In your own chats without an agent, visuals are on. To stop them there, open **Settings → Tools** and turn off **Visuals**, under **Included**. If the card isn't there, your admin has turned visuals off for everyone or the instance has no default tools.
+
+## What you can do with a visual
+
+Point at a chart, tap it or use the arrow keys to read its values. Select a name in the legend to hide or show that series.
+
+Two buttons appear in the top right corner of a visual when you point at it or reach them with the keyboard. On a touch screen they are always there. They make way when you click in a visual or move its slider, so that nothing covers what you read. To get them back, point at the corner, or on a touch screen tap outside the visual.
+
+- **Expand** makes the visual larger without starting it again. The X, Escape or a click outside closes the large view. On a phone or a tablet it comes up from the bottom of the screen: pull it down by its top edge, or tap outside, to close it.
+- **More actions for the visual** opens a menu:
+
+| Action | What it does |
+| --- | --- |
+| **Show as table** / **Show as chart** | Switches between a chart and its numbers. |
+| **Download as CSV** | Saves the chart's numbers for a spreadsheet, written as 4500 and not 4,500. A currency or percent sign goes into the column's heading. |
+| **Download as PNG** | Saves the chart as a picture, light also when the app is dark. |
+| **Reload** | Starts the visual again from its first values. |
+
+A visual with several charts downloads one file for each. A visual without a chart has only **Reload** in the menu.
+
+**Copy** under the answer copies the whole answer, with each visual as text and Markdown tables in its place. A team's [Export chats](/Using/team-workspaces#export-the-teams-chats) writes visuals the same way. Both hold what the visual says at the start, not what a calculator shows after you move a slider.
+
+On a [shared page](/Using/sharing) visuals work without signing in, sliders included, until the link is revoked.
+
+## Ask about the values you set
+
+Move a slider and its value appears above the message box, with the results the calculator now shows, for example "Late fee calculator: Days late 16 → Fee €520". They go with your next question, so you can ask "Can I get this lowered?" without repeating the numbers, and the answer starts from the same result that you see. When you then change something else in the visual, such as a list or a checkbox, the results follow. Select the cross to leave all of them out.
+
+The values and results become part of your question: they are saved with it, and later answers can use them.
+
+## Questions about a file
+
+Attach a spreadsheet or a CSV file and ask about it. If the chat or agent has the [Code Executor](/Tools/artifacts-and-code-execution) tool, the model calculates the numbers with code and draws the chart from them. The step reads "Analyzed fees.csv" and opens to the code and its result. To get the chart as an image file, ask for one.
+
+The Code Executor needs a [code execution sandbox](/Deploying/Sandbox), which an operator sets up.
+
+## Mermaid diagrams
+
+Flows with branches and other diagrams are written in Mermaid. They have the same two buttons, and the menu offers **Show as code** and downloads as SVG, PNG and MMD, the diagram's source. Mermaid diagrams don't depend on the visuals setting: they are drawn also when visuals are off.
+
+## Agents
+
+An agent makes visuals only when you turn them on for it, and the agents you already have start without them. Open the agent to edit it, select **Visuals** in the **Tools** field and save.
+
+They then appear when someone chats with the agent in the web app, and in the builder's preview. People who reach the agent through the widget, a chat bot or the API get text and tables.
+
+## For admins
+
+**Admin → Defaults → Visuals** has three choices for the whole instance:
+
+| Choice | What readers get |
+| --- | --- |
+| **On** | Charts, sliders and buttons work. |
+| **Without scripts** | Charts are drawn. The sliders and buttons in a visual are switched off, and a line under it says so. |
+| **Off** | Text and tables. No new visuals are made. |
+
+The choice applies to every chat, older answers included: a visual made last month follows it too.
+
+Until an admin saves a choice, the `INLINE_VISUALS` setting decides: `on` (the default), `no_scripts` or `off`. A saved choice wins over the setting. The page needs an [admin](/Deploying/Access-Control#admin-dashboard), which an install without a login or with `AUTH_TYPE=simple_jwt` normally doesn't have: there, set `INLINE_VISUALS` and restart DocsGPT. Every server process follows a change within 30 seconds, and a visual that is already on someone's screen stays until they open the chat again.
+
+A visual runs in a closed frame of its own, apart from the app: it can't read the chat or your sign-in, and it loads nothing from the internet.
+
+### What the network must allow
+
+The frame is a page of the API, at `/api/visual` on the address the browser uses for the API. DocsGPT sends that page with the headers it needs, so a stock install has nothing to set up. A proxy or CDN in front of DocsGPT has to leave these alone:
+
+- **`/api/visual`**: pass the page on unchanged. Don't add an `X-Frame-Options` or `Content-Security-Policy` header to it or replace the one it has, and don't minify its HTML.
+- **The web app's page**: a `Content-Security-Policy` you add must allow the API's address in `frame-src`. Don't send `Cross-Origin-Embedder-Policy`, neither `require-corp` nor `credentialless`.
+
+When one of these is wrong, visuals read "Couldn't draw this visual." with their text and tables below, while Mermaid diagrams still draw. A `Content-Security-Policy` added to `/api/visual` can also leave the charts drawn while sliders and buttons do nothing; the line under such a visual reads "Part of this visual didn't work."
+
+## Limits
+
+**Where visuals work**
+
+- The admin's choice between visuals **On**, **Without scripts** and **Off** applies to the whole instance; a team can't have its own.
+- Visuals appear in the web app: in chats without an agent, with Classic and Agentic agents, in the agent builder's preview and on shared pages. The [chat widget](/Extensions/chat-widget), chat bots and API clients get text and tables, unless an API client asks for visuals (see [`capabilities`](/API/agent-api)).
+- Research agents, workflow agents, agents with a JSON response schema, and scheduled and webhook runs never make visuals.
+- Visuals need a model that can call tools.
+- New questions on a [promptable shared page](/Using/sharing#what-a-promptable-link-runs-on) are answered with text and tables, and slider values aren't sent from a shared page.
+- In Firefox and Safari a visual that is stuck can, in rare cases, freeze the browser tab. The next time that visual waits for **Show again** before it starts.
+
+**What a visual can hold**
+
+- A visual loads nothing from the internet and opens no links. Fields for a password, a card or a file are removed from it. Any other text field can look like one of them, so don't type a password into a visual.
+- A visual's page may have at most 256 KB, 10,000 elements and 100 levels of elements inside each other. A larger page is refused, and the model tries again or answers with text and a table.
+- A visual is at most 8,000 pixels high; a taller one scrolls inside that height. At most 100 of its tables are drawn as charts.
+- A chart shows at most 5,000 numbers; a larger table stays a table. When a chart has more than eight series, those after the eight largest are usually added up as "Other".
+- A visual's CSV download is at most 1,000,000 characters; a larger one fails.
+- The text version of a visual, used for copying, for the export and when a visual isn't drawn, holds at most 200 paragraphs and tables, 200 lines a timeline, 200 rows a table and 20 cells a row. Text that only a script writes is not in it.
+- A visual has no versions: a changed one is a new visual in a new answer.
+
+**Slider values**
+
+- At most 10 slider values go with one question. A slider without a label isn't sent, and a label is cut to 40 characters. The value is always the slider's number: one that shows "July" sends 7.
+- The results go along only after you moved a slider: up to 6 of one visual and 10 with one question. A result is a number with a name in front of it. One in words, such as "Plan M", isn't sent, and neither is one in a chart, a table or a sentence, nor two results with the same name.
+- A result that the visual shows more than about a second after your change isn't noticed: the line keeps the one before. If the results still change after you left the visual, they are taken out of the line.
+- No results are sent when a visual's code failed; the line under it then reads "Part of this visual didn't work."
+- Slider values and results are forgotten when the visual is reloaded, and they aren't available in **Without scripts**.
+
+**Storage and later questions**
+
+- Visuals count toward each user's file storage, `ARTIFACT_MAX_COUNT_PER_USER` (5,000 items) and `ARTIFACT_MAX_TOTAL_BYTES_PER_USER` (5 GiB). When it is full, answers use text and tables.
+- A visual is deleted with its chat, and when its question is edited or asked again. Visuals aren't listed among a chat's artifacts.
+- For a later question the model is told what the visuals above it say, not how they look: up to 4,000 tokens of the newest one and 200 tokens of each older one.
+
+## Related
+
+- [Tools Basics](/Tools/basics): default chat tools and the Tools page.
+- [Guardrails](/Agents/guardrails#limits): what they read of a visual.
+- [Troubleshooting](/Deploying/Troubleshooting): when no visual is drawn.

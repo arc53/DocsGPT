@@ -159,6 +159,10 @@ class MongoDBVectorStore(BaseVectorStore):
     def delete_index(self, *args, **kwargs):
         self._collection.delete_many({"source_id": self._source_id})
 
+    def count_chunks(self) -> int:
+        """Count the source's documents without reading their embeddings."""
+        return self._collection.count_documents({"source_id": self._source_id})
+
     def _scan_chunks(self):
         """Every chunk of this source, one with no text included; a store error raises.
 

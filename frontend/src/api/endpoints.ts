@@ -145,6 +145,8 @@ const endpoints = {
     SOURCE_DEFAULTS: '/api/sources/defaults',
     SOURCE_WORKSPACE: (id: string) =>
       `/api/sources/${encodeURIComponent(id)}/workspace`,
+    S3_SKIPPED: (id: string) =>
+      `/api/sources/${encodeURIComponent(id)}/s3-skipped`,
     SOURCE_DOCUMENT: (id: string, path: string, docId?: string) =>
       `/api/sources/${encodeURIComponent(id)}/documents?${new URLSearchParams(
         docId ? { path, doc_id: docId } : { path },
@@ -410,6 +412,7 @@ const endpoints = {
     SOURCE_DEFAULTS: '/api/admin/defaults/sources',
     AGENT_DEFAULTS: '/api/admin/defaults/agents',
     MODEL_DEFAULTS: '/api/admin/defaults/models',
+    VISUALS_MODE: '/api/admin/defaults/visuals',
     GUARDRAILS: '/api/admin/guardrails',
   },
   CONVERSATION: {
@@ -423,11 +426,21 @@ const endpoints = {
     MESSAGE_TAIL: (messageId: string) => `/api/messages/${messageId}/tail`,
     SHARE_CONVERSATION: (isPromptable: boolean) =>
       `/api/share?isPromptable=${isPromptable}`,
+    SHARE_LINKS: (conversationId: string) =>
+      `/api/share?conversation_id=${encodeURIComponent(conversationId)}`,
+    SHARE_LINK: (identifier: string) =>
+      `/api/share/${encodeURIComponent(identifier)}`,
     SHARED_CONVERSATION: (identifier: string) =>
       `/api/shared_conversation/${identifier}`,
     DELETE: (id: string) => `/api/delete_conversation?id=${id}`,
     DELETE_ALL: '/api/delete_all_conversations',
     UPDATE: '/api/update_conversation_name',
+    VISUAL: (id: string, shareToken?: string) =>
+      shareToken
+        ? `/api/visuals/${id}?share_token=${encodeURIComponent(shareToken)}`
+        : `/api/visuals/${id}`,
+    VISUAL_FRAME: (scripts: boolean) =>
+      scripts ? '/api/visual' : '/api/visual?scripts=off',
   },
 };
 

@@ -1,7 +1,7 @@
 import { envVar } from '@/env';
 import './locale/i18n';
 
-import { lazy, Suspense, useState } from 'react';
+import { lazy, Suspense, useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 import { Outlet, Route, Routes, useLocation } from 'react-router-dom';
@@ -12,11 +12,13 @@ import Admin from './admin';
 import Agents from './agents';
 import SharedAgentGate from './agents/SharedAgentGate';
 import { selectWorkflowPreviewOpen } from './agents/workflow/workflowPreviewSlice';
+import { onAccountDeactivated } from './api/accountRefusal';
 import DocsGPTMark from './assets/logo-b.svg';
 import DocsGPTMarkWhite from './assets/logo-w.svg';
 import ActionButtons from './components/ActionButtons';
 import AdminRoute from './components/AdminRoute';
 import ErrorBoundary from './components/ErrorBoundary';
+import { EmptyState } from '@/components/ui/empty-state';
 import { LoadingState } from '@/components/ui/loading-state';
 import { Button } from './components/ui/button';
 import { ToastViewport } from './components/ui/toast';
@@ -61,22 +63,56 @@ function AuthWrapper({ children }: { children: React.ReactNode }) {
   const { t } = useTranslation();
   const {
     authType,
+    authConfigFailed,
     isAuthLoading,
     oidcFailed,
     oidcErrorCode,
     oidcProviderName,
     retryOidcLogin,
   } = useTokenAuth();
-  useDataInitializer(isAuthLoading, authType);
+  useDataInitializer(isAuthLoading || oidcFailed, authType);
   const [isDarkTheme] = useDarkTheme();
+  // Every request is refused from then on, so the app gives way to the reason.
+  const [accountDeactivated, setAccountDeactivated] = useState(false);
+  useEffect(() => onAccountDeactivated(() => setAccountDeactivated(true)), []);
 
-  if (oidcFailed) {
+  if (authConfigFailed) {
+    // Retry both startup config reads on this page without assuming SSO.
+    return (
+      <main className="bg-background flex min-h-dvh flex-col justify-center p-4">
+        <EmptyState
+          illustration="none"
+          tone="destructive"
+          titleAs="h1"
+          title={t('auth.configLoadError')}
+          onRetry={() => window.location.reload()}
+        />
+      </main>
+    );
+  }
+  if (accountDeactivated && authType !== 'oidc') {
+    return (
+      <main className="bg-background flex min-h-dvh flex-col justify-center p-4">
+        <EmptyState
+          illustration="none"
+          tone="destructive"
+          titleAs="h1"
+          title={t('auth.accountDisabled')}
+          onRetry={() => window.location.reload()}
+        />
+      </main>
+    );
+  }
+  // With SSO the same screen also offers to sign in with another account.
+  if (oidcFailed || accountDeactivated) {
     const message =
       oidcErrorCode === 'not_authorized'
         ? t('auth.notAuthorized')
-        : oidcErrorCode === 'account_disabled'
+        : accountDeactivated || oidcErrorCode === 'account_disabled'
           ? t('auth.accountDisabled')
-          : t('auth.signInToContinue');
+          : oidcErrorCode === 'auth_unavailable'
+            ? t('auth.unavailable')
+            : t('auth.signInToContinue');
     return (
       <div className="flex h-dvh flex-col items-center justify-center gap-6">
         <img
@@ -93,7 +129,9 @@ function AuthWrapper({ children }: { children: React.ReactNode }) {
           onClick={retryOidcLogin}
           data-testid="oidc-signin"
         >
-          {t('auth.signInWith', { provider: oidcProviderName || 'SSO' })}
+          {oidcProviderName
+            ? t('auth.signInWith', { provider: oidcProviderName })
+            : t('auth.signInWithSSO')}
         </Button>
       </div>
     );

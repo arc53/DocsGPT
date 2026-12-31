@@ -61,6 +61,13 @@ const conversationService = {
     apiClient.get(endpoints.CONVERSATION.CONVERSATION(id), token, {}),
   tailMessage: (messageId: string, token: string | null): Promise<any> =>
     apiClient.get(endpoints.CONVERSATION.MESSAGE_TAIL(messageId), token, {}),
+  /** A visual's page, or its text when visuals are off. */
+  getVisual: (
+    id: string,
+    token: string | null,
+    shareToken?: string,
+  ): Promise<Response> =>
+    apiClient.get(endpoints.CONVERSATION.VISUAL(id, shareToken), token, {}),
   getConversations: (
     token: string | null,
     before?: { date: string; id: string },
@@ -96,6 +103,14 @@ const conversationService = {
       token,
       {},
     ),
+  getShareLinks: (conversationId: string, token: string | null): Promise<any> =>
+    apiClient.get(
+      endpoints.CONVERSATION.SHARE_LINKS(conversationId),
+      token,
+      {},
+    ),
+  revokeShareLink: (identifier: string, token: string | null): Promise<any> =>
+    apiClient.delete(endpoints.CONVERSATION.SHARE_LINK(identifier), token),
   getSharedConversation: (
     identifier: string,
     token: string | null,

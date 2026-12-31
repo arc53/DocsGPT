@@ -162,6 +162,7 @@ class TestSaveWebsite:
             "entries": [{"url": "https://docs.x.io/", "mode": "site", "max_pages": 40}],
             "skip": [],
             "keep_links": True,
+            "respect_robots": True,
             "sync_frequency": "monthly",
         })
 
@@ -169,6 +170,8 @@ class TestSaveWebsite:
         saved = SourcesRepository(pg_conn).get(str(src["id"]), USER)
         assert saved["remote_data"]["entries"][0]["max_pages"] == 40
         assert saved["remote_data"]["keep_links"] is True
+        assert saved["remote_data"]["respect_robots"] is True
+        assert response.json["config"]["respect_robots"] is True
         assert saved["sync_frequency"] == "monthly"
 
     def test_a_page_given_twice_is_stored_once(self, app, pg_conn):
@@ -256,6 +259,33 @@ class TestSaveWebsite:
         assert saved["skip"] == ["https://docs.x.io/old/*"]
         assert saved["keep_links"] is True
         assert response.json["config"]["skip"] == ["https://docs.x.io/old/*"]
+
+    def test_a_save_without_respect_robots_keeps_it_and_false_clears_it(self, app, pg_conn):
+        src = _seed(pg_conn, remote_data={**CONFIG, "respect_robots": True})
+
+        kept, _, _ = _post(app, pg_conn, "WebsiteSettings", src, entries=CONFIG["entries"])
+        assert kept.json["config"]["respect_robots"] is True
+        cleared, _, _ = _post(app, pg_conn, "WebsiteSettings", src, entries=CONFIG["entries"], respect_robots=False)
+        assert cleared.json["config"]["respect_robots"] is False
+        assert SourcesRepository(pg_conn).get(str(src["id"]), USER)["remote_data"]["respect_robots"] is False
+
+    def test_a_source_saved_before_the_robots_setting_reads_as_off(self, app, pg_conn):
+        from docsgpt.api.user.sources.website import WebsiteSettings
+
+        src = _seed(pg_conn)
+        assert "respect_robots" not in CONFIG
+        response = _call(app, pg_conn, WebsiteSettings, "GET", query=f"?id={src['id']}")
+
+        assert response.json["config"]["respect_robots"] is False
+
+    def test_added_pages_keep_the_robots_setting(self, app, pg_conn):
+        src = _seed(pg_conn, remote_data={**CONFIG, "respect_robots": True})
+        response, _, _ = _post(
+            app, pg_conn, "AddWebsitePages", src, entries=[{"url": "https://docs.x.io/new", "mode": "page"}],
+        )
+
+        assert response.status_code == 200
+        assert SourcesRepository(pg_conn).get(str(src["id"]), USER)["remote_data"]["respect_robots"] is True
 
     def test_an_empty_skip_and_keep_links_false_clear_them(self, app, pg_conn):
         from docsgpt.api.user.sources.website import WebsiteSettings
@@ -1424,6 +1454,8 @@ class TestBodyTypes:
             ("WebsiteSettings", {"entries": CONFIG["entries"], "skip": "https://docs.x.io/a"}, "skip"),
             ("WebsiteSettings", {"entries": CONFIG["entries"], "skip": [1]}, "skip"),
             ("WebsiteSettings", {"entries": CONFIG["entries"], "keep_links": "yes"}, "keep_links"),
+            ("WebsiteSettings", {"entries": CONFIG["entries"], "respect_robots": "yes"}, "respect_robots"),
+            ("WebsiteSettings", {"entries": CONFIG["entries"], "respect_robots": 1}, "respect_robots"),
             ("WebsiteSettings", {"entries": CONFIG["entries"], "sync_frequency": ["daily"]}, "sync_frequency"),
             ("WebsiteSettings", {"entries": {"url": "https://docs.x.io/"}}, "entries"),
             ("AddWebsitePages", {"entries": "https://docs.x.io/new"}, "entries"),
