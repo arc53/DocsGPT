@@ -638,3 +638,10 @@ def test_parse_file_preamble_before_first_header_has_no_none_label():
     assert not any("None" in chunk for chunk in result)
     assert result[0] == "Intro text here."
     assert result[1] == "\n\nTitle - Chunk 1\nBody text."
+
+
+def test_rst_to_tups_without_headers_keeps_line_breaks():
+    """A file with no section title keeps its newlines, so words on adjacent lines stay apart."""
+    content = "First line\nsecond line.\n\nNext paragraph.\n"
+    tups = RstParser().rst_to_tups(content)
+    assert tups == [(None, content + "\n")]
