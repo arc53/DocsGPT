@@ -4,6 +4,7 @@ import {
   requestWorkspace,
   WORKSPACE_HEADER,
 } from '../workspace/requestWorkspace';
+import { reportAccountRefusal } from './accountRefusal';
 import { withThrottle, type FetchLike } from './throttle';
 
 export const baseURL = envVar('VITE_API_HOST') || 'https://docsapi.arc53.com';
@@ -38,22 +39,23 @@ const sentWorkspace = (init?: RequestInit): string => {
  * Reads a refusal's code from a copy of the body, without holding up the
  * caller, which still reads the response itself.
  */
-const watchWorkspaceRefusal = (response: Response, workspace: string) => {
+const watchRefusal = (response: Response, workspace: string) => {
   if (response?.status !== 404 && response?.status !== 403) return;
   if (typeof response.clone !== 'function') return;
   response
     .clone()
     .json()
-    .then((body) =>
-      reportWorkspaceRefusal(response.status, body?.error, workspace),
-    )
+    .then((body) => {
+      reportWorkspaceRefusal(response.status, body?.error, workspace);
+      reportAccountRefusal(response.status, body?.error);
+    })
     .catch(() => undefined);
 };
 
 const createClient = (transport: FetchLike) => {
   const request = async (url: string, init: RequestInit): Promise<Response> => {
     const response = await transport(`${baseURL}${url}`, init);
-    watchWorkspaceRefusal(response, sentWorkspace(init));
+    watchRefusal(response, sentWorkspace(init));
     return response;
   };
 

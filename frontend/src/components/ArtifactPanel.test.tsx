@@ -315,4 +315,90 @@ describe('ArtifactPanel', () => {
     expect(card.getAttribute('data-variant')).toBe('filled');
     expect(card.getAttribute('data-padding')).toBe('sm');
   });
+
+  it('scrolls to the prompt only for a version the user picks', async () => {
+    const doc = {
+      success: true,
+      artifact: {
+        id: 'a1',
+        kind: 'document',
+        title: 'QBR',
+        current_version: 3,
+        versions: [
+          { version: 1, filename: 'qbr.pdf', mime_type: 'application/pdf' },
+          { version: 2, filename: 'qbr.pdf', mime_type: 'application/pdf' },
+          { version: 3, filename: 'qbr.pdf', mime_type: 'application/pdf' },
+        ],
+      },
+    };
+    documentMock.mockResolvedValue({ ok: true, json: async () => doc });
+    restoreMock.mockResolvedValue({ ok: true });
+    const onScrollToPrompt = vi.fn();
+    const pick = async (version: number) => {
+      await act(async () =>
+        container
+          .querySelector('[role="combobox"]')!
+          .dispatchEvent(
+            new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+          ),
+      );
+      const option = document.querySelectorAll('[role="option"]')[3 - version];
+      await act(async () =>
+        option.dispatchEvent(
+          new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        ),
+      );
+    };
+
+    await act(async () => {
+      root.render(
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
+          <ArtifactPanel
+            artifactId="a1"
+            version={3}
+            conversationId="c1"
+            promptIndexForVersion={(_, version) =>
+              version === 1 ? null : version + 10
+            }
+            onScrollToPrompt={onScrollToPrompt}
+          />
+        </SidePanel>,
+      );
+    });
+    // Opening the artifact leaves the chat where it is.
+    expect(onScrollToPrompt).not.toHaveBeenCalled();
+
+    await pick(2);
+    expect(onScrollToPrompt).toHaveBeenCalledTimes(1);
+    expect(onScrollToPrompt).toHaveBeenCalledWith(12);
+
+    // No turn in this chat made version 1.
+    await pick(1);
+    expect(onScrollToPrompt).toHaveBeenCalledTimes(1);
+
+    // A restore reloads the panel on another version by itself.
+    const loads = documentMock.mock.calls.length;
+    const restore = Array.from(container.querySelectorAll('button')).find(
+      (b) => b.getAttribute('aria-label') === 'components.artifact.restore',
+    );
+    await act(async () =>
+      restore!.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+      ),
+    );
+    await act(async () =>
+      document.querySelector<HTMLElement>('[role=menuitem]')!.click(),
+    );
+    const confirm = Array.from(
+      document.querySelectorAll<HTMLButtonElement>('[role=dialog] button'),
+    ).find((button) => button.textContent === 'components.artifact.restore');
+    await act(async () => confirm!.click());
+    expect(documentMock.mock.calls.length).toBeGreaterThan(loads);
+    expect(onScrollToPrompt).toHaveBeenCalledTimes(1);
+  });
 });
