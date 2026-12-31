@@ -213,6 +213,8 @@ class ElasticsearchStore(BaseVectorStore):
 
     def delete_index(self):
         """Delete every chunk of this source; a search or scan right after no longer finds them."""
+        if not self._es_connection.indices.exists(index=self.index_name):
+            return
         self._es_connection.delete_by_query(
             index=self.index_name,
             query={"match": {"metadata.source_id.keyword": self.source_id}},
