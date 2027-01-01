@@ -27,6 +27,8 @@ export type ArtifactCardItem = {
   kind: ArtifactKind;
   /** The version the card points at; unset for a note or todo. */
   version?: number;
+  /** Last write time in milliseconds, used to resolve a workflow's repeated filenames. */
+  writtenAt?: number;
   /** The download name. */
   filename?: string;
   /** The tool that made it ('' for a workflow run's file); the panel loads a note or todo by it. */
@@ -50,6 +52,8 @@ export type RunArtifactSummary = {
   kind: string | null;
   title: string | null;
   current_version: number | null;
+  created_at?: string | null;
+  updated_at?: string | null;
   filename?: string | null;
   mime_type?: string | null;
 };
@@ -214,6 +218,10 @@ export function cardsFromRunArtifacts(
       mimeType: artifact.mime_type,
     }),
     version: artifact.current_version ?? undefined,
+    writtenAt:
+      Date.parse(artifact.updated_at ?? '') ||
+      Date.parse(artifact.created_at ?? '') ||
+      undefined,
     filename: artifact.filename ?? undefined,
     toolName: '',
     // No filename means the current version's row is missing: nothing to save.

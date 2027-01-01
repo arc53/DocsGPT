@@ -47,7 +47,7 @@ vi.mock('copy-to-clipboard', () => ({ default: copied }));
 
 import { useState } from 'react';
 
-import type { ArtifactCardItem } from './artifactCards';
+import { cardsFromRunArtifacts, type ArtifactCardItem } from './artifactCards';
 import { ChatCompanionContext } from './chatCompanion';
 import ConversationBubble from './ConversationBubble';
 import ConversationMessages from './ConversationMessages';
@@ -480,6 +480,61 @@ describe('ConversationBubble', () => {
     };
     expect(onOpenArtifact.mock.calls).toEqual([[request], [request]]);
   });
+
+  const earlier = '2026-05-01T11:00:00Z';
+  const later = '2026-05-01T12:00:00Z';
+  it.each([
+    ['a later edit', later, earlier, earlier, 'first'],
+    ['tied writes', earlier, earlier, earlier, 'second'],
+    ['a missing update time', earlier, later, null, 'second'],
+    ['missing dates', undefined, undefined, undefined, 'second'],
+  ])(
+    'matches workflow filenames by last write with %s and keeps card order',
+    async (_, firstUpdated, secondCreated, secondUpdated, target) => {
+      const file = { kind: 'document', filename: 'sales.xlsx', title: null };
+      const items = cardsFromRunArtifacts([
+        { ...file, id: 'first', current_version: 2, updated_at: firstUpdated },
+        {
+          ...file,
+          id: 'second',
+          current_version: 1,
+          created_at: secondCreated,
+          updated_at: secondUpdated,
+        },
+      ]);
+      runArtifactsMock.mockReturnValueOnce({
+        items,
+        failed: false,
+        retry: () => {},
+      });
+      const onOpenArtifact = vi.fn();
+      await render(
+        <ConversationBubble
+          type="ANSWER"
+          message="[Latest](sandbox:/mnt/data/sales.xlsx) [Explicit](sandbox:/artifacts/second)"
+          workflowRunId="run-1"
+          onOpenArtifact={onOpenArtifact}
+        />,
+      );
+      const cards = container.querySelectorAll<HTMLButtonElement>(
+        '[data-artifact-open]',
+      );
+      await act(async () => {
+        buttonByText('Latest').click();
+        buttonByText('Explicit').click();
+        cards[0].click();
+        cards[1].click();
+      });
+      expect(
+        onOpenArtifact.mock.calls.map(([file]) => [file.id, file.version]),
+      ).toEqual([
+        [target, target === 'first' ? 2 : 1],
+        ['second', 1],
+        ['first', 2],
+        ['second', 1],
+      ]);
+    },
+  );
 
   const save = (id: string, ref: string, version: number): ToolCallsType => ({
     tool_name: 'code_executor',

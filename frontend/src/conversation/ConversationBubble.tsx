@@ -287,10 +287,12 @@ const ConversationBubble = forwardRef<
     const files = deriveArtifactChips(toolCalls, jobArtifacts, 'last');
     if (!runArtifacts.items.length) return files;
     const ids = new Set(files.map((file) => file.id));
-    return [
-      ...files,
-      ...runArtifacts.items.filter((item) => !ids.has(item.id)),
-    ];
+    // The run's cards stay in creation order. Only the link targets follow
+    // later edits, keeping the original order for ties and undated files.
+    const runFiles = runArtifacts.items
+      .filter((item) => !ids.has(item.id))
+      .sort((a, b) => (a.writtenAt ?? 0) - (b.writtenAt ?? 0));
+    return [...files, ...runFiles];
   }, [toolCalls, jobArtifacts, runArtifacts.items]);
   // Names this answer's artifact list in the side panel.
   const artifactListKey = useId();
