@@ -20,6 +20,7 @@ test('an HTML report keeps its own layout, table, pictures and page links', asyn
     body: `<!doctype html><html><head><style>h1{color:maroon}</style></head><body>
       <h1>Report</h1><table data-chart="columns"><tr><th>Year</th><th>Sales</th></tr><tr><td>2025</td><td>15</td></tr></table>
       <img src="data:image/svg+xml,${image}" alt="Sample">
+      <picture><source type="image/svg+xml" srcset="data:image/svg+xml,${image} 1x"><img alt="Chart"></picture>
       <a href="#notes">Footnotes</a><div style="height:160vh"></div>
       <p id="notes">End of report</p><a href="https://example.com/report">More</a></body></html>`,
   });
@@ -33,10 +34,17 @@ test('an HTML report keeps its own layout, table, pictures and page links', asyn
   await expect
     .poll(() =>
       doc
-        .locator('img')
+        .getByAltText('Sample')
         .evaluate((image: HTMLImageElement) => image.naturalWidth),
     )
     .toBeGreaterThan(0);
+  await expect
+    .poll(() =>
+      doc
+        .getByAltText('Chart')
+        .evaluate((image: HTMLImageElement) => image.naturalWidth),
+    )
+    .toBe(80);
   // Chromium can report a newly opened panel as visible before accepting a press.
   await expect(async () => {
     await doc.getByText('Footnotes').click({ timeout: 2000 });
