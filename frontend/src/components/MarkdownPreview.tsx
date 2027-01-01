@@ -31,16 +31,20 @@ function jumpToHeading(box: HTMLElement | null, fragment: string) {
     box.scrollTop = 0;
     return;
   }
-  const counts = new Map<string, number>();
+  // Reserve generated names too. A later heading can itself be named "Notes-1".
+  const nextSuffix = new Map<string, number>();
   for (const heading of box.querySelectorAll('h1,h2,h3,h4,h5,h6')) {
     const slug = (heading.textContent ?? '')
       .trim()
       .toLowerCase()
       .replace(/[^\p{L}\p{N}\p{M} _-]/gu, '')
       .replaceAll(' ', '-');
-    const index = counts.get(slug) ?? 0;
-    counts.set(slug, index + 1);
-    if (name === (index ? `${slug}-${index}` : slug)) {
+    let id = slug;
+    let suffix = nextSuffix.get(slug) ?? 1;
+    while (nextSuffix.has(id)) id = `${slug}-${suffix++}`;
+    nextSuffix.set(slug, suffix);
+    if (id !== slug) nextSuffix.set(id, 1);
+    if (name === id) {
       heading.scrollIntoView({ block: 'start' });
       return;
     }

@@ -128,6 +128,23 @@ test('Markdown links ask the reader and preserve local navigation', async ({
   await expect(question(page)).toHaveCount(0);
 });
 
+test('Markdown headings stay reachable when a name matches a generated suffix', async ({
+  page,
+}) => {
+  await openArtifact(page, {
+    filename: 'Notes.md',
+    mime: 'text/markdown',
+    body:
+      '[Last section](#notes-1-1)\n\n## Notes\n\n## Notes\n\n' +
+      'Details of the report.\n\n'.repeat(60) +
+      '## Notes-1',
+  });
+  const last = page.getByRole('heading', { name: 'Notes-1', exact: true });
+  await expect(last).not.toBeInViewport();
+  await page.getByRole('button', { name: 'Last section' }).click();
+  await expect(last).toBeInViewport();
+});
+
 test('a reader can open a linked picture after checking its address', async ({
   page,
   context,
