@@ -313,6 +313,46 @@ describe('links and keys', () => {
     expect(events).toEqual([{ type: 'link', url: 'https://example.com/' }]);
   });
 
+  it.each([
+    'aria-hidden',
+    'hidden frame',
+    'inert',
+    'pointer events',
+    'another visual',
+  ])(
+    'ignores interactions while the file is behind %s, even during a focus change',
+    async (cover) => {
+      await opened();
+      const original = frame()!;
+      const link = () => tell('link', { url: 'https://example.com' });
+      link(); // still waiting for focus when a dialog opens
+      const dialog = document.createElement('dialog');
+      if (cover === 'another visual') {
+        dialog.setAttribute('open', '');
+        document.body.append(dialog);
+      } else if (cover === 'pointer events') box.style.pointerEvents = 'none';
+      else if (cover === 'hidden frame')
+        original.setAttribute('aria-hidden', 'true');
+      else box.setAttribute(cover, 'true');
+      focusFrame();
+      tell('key', { key: 'Search' });
+      tell('key', { key: 'Escape' });
+      tell('pressed');
+      await wait(100);
+      link(); // the dialog closes before the next focus check
+      dialog.remove();
+      box.style.pointerEvents = '';
+      original.removeAttribute('aria-hidden');
+      box.removeAttribute('inert');
+      box.removeAttribute('aria-hidden');
+      await wait(100);
+      expect(events).toEqual([]);
+      expect(frame()).toBe(original);
+      link();
+      expect(events).toEqual([{ type: 'link', url: 'https://example.com/' }]);
+    },
+  );
+
   it('lets a reader follow links and search again without reopening the file', async () => {
     await opened();
     const original = frame();

@@ -4,7 +4,11 @@
 
 import { baseURL } from '../api/client';
 import endpoints from '../api/endpoints';
-import { frameActionLimit } from '../utils/frameInteraction';
+import {
+  frameActionLimit,
+  isBehindWindow,
+  returnToWindow,
+} from '../utils/frameInteraction';
 import {
   frozeLastTime,
   rememberedHeight,
@@ -116,8 +120,7 @@ type Run = {
   pressed: boolean;
   answeredAt: number;
   pingedAt: number;
-  /** When it got the keyboard without the pointer on it, lately. */
-  focusTaken: number[];
+  allowFocusRecovery: () => boolean;
   allowSearch: () => boolean;
   reportedHeight?: number;
   errors: number;
@@ -188,16 +191,16 @@ function startWatching() {
   // Firefox tells who has the keyboard now only after the event.
   addEventListener('blur', () => {
     const byTab = now() - tabbedAt < SAME_MOMENT_MS;
-    const field = left?.field;
-    const lostByMouse =
-      byMouse &&
-      now() - (left?.at ?? 0) < SAME_MOMENT_MS &&
-      (field instanceof HTMLTextAreaElement ||
-        field instanceof HTMLInputElement);
+    const field =
+      left &&
+      now() - left.at < SAME_MOMENT_MS &&
+      left.field instanceof HTMLElement
+        ? left.field
+        : undefined;
+    left = undefined;
+    const mouse = byMouse;
     setTimeout(() =>
-      running().forEach((visual) =>
-        visual.checkFocus(byTab, lostByMouse ? field : undefined),
-      ),
+      running().forEach((visual) => visual.checkFocus(byTab, mouse, field)),
     );
   });
 
@@ -358,18 +361,20 @@ export class Visual {
    * prevent. So `field`, which lost it, gets it back, and a visual that takes it
    * again and again is stopped: nobody could write a message.
    */
-  checkFocus(byTab: boolean, field?: HTMLElement) {
+  checkFocus(byTab: boolean, byMouse: boolean, field?: HTMLElement) {
     const { run } = this;
     if (!run || document.activeElement !== run.frame) return;
-    const isBehind = this.isBehindWindow();
+    const isBehind = isBehindWindow(run.frame);
     // The reader went there: nothing took the focus.
     if (!isBehind && (byTab || run.frame.matches(':hover'))) return;
-    run.focusTaken = [
-      ...run.focusTaken.filter((at) => now() - at < FOCUS_WINDOW_MS),
-      now(),
-    ];
-    if (isBehind || run.focusTaken.length > MAX_FOCUS_TAKEN) this.stop('loop');
-    field?.focus({ preventScroll: true });
+    if (isBehind) returnToWindow(run.frame, field);
+    else if (
+      byMouse &&
+      (field instanceof HTMLTextAreaElement ||
+        field instanceof HTMLInputElement)
+    )
+      field.focus({ preventScroll: true });
+    if (!run.allowFocusRecovery()) this.stop('loop');
   }
 
   letPointerPast(past: boolean) {
@@ -406,7 +411,7 @@ export class Visual {
       ready: false,
       good: false,
       pressed: false,
-      focusTaken: [],
+      allowFocusRecovery: frameActionLimit(MAX_FOCUS_TAKEN, FOCUS_WINDOW_MS),
       allowSearch: frameActionLimit(MAX_SEARCHES, SEARCH_WINDOW_MS),
       answeredAt: now(),
       pingedAt: now(),
@@ -564,7 +569,7 @@ export class Visual {
         });
         break;
       case 'sliding':
-        onEvent({ type: 'sliding' });
+        if (!isBehindWindow(run.frame)) onEvent({ type: 'sliding' });
         break;
       case 'slider': {
         const slider = checkedSlider(message);
@@ -588,23 +593,15 @@ export class Visual {
     }
   }
 
-  /** Whether a window of the app is open above it: no reader can get to it. */
-  private isBehindWindow() {
-    const large = document.querySelector('dialog[open]'); // of another visual
-    return (
-      (!!large && !large.contains(this.box)) ||
-      getComputedStyle(this.box).pointerEvents === 'none'
-    );
-  }
-
   /** The visual can say that a key was pressed; the browser knows better. */
   private hasFocus(run: Run) {
-    return document.activeElement === run.frame && !this.isBehindWindow();
+    return document.activeElement === run.frame && !isBehindWindow(run.frame);
   }
 
   /** The focus moves into the frame a moment after the reader's press. */
   private whenFocused(run: Run, act: () => void, otherwise = () => {}) {
-    if (this.hasFocus(run)) act();
+    if (isBehindWindow(run.frame)) return;
+    if (document.activeElement === run.frame) act();
     else
       setTimeout(() => {
         if (this.run !== run) return;

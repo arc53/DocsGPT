@@ -4,7 +4,11 @@
 
 import { baseURL } from '../api/client';
 import endpoints from '../api/endpoints';
-import { frameActionLimit } from '../utils/frameInteraction';
+import {
+  frameActionLimit,
+  isBehindWindow,
+  returnToWindow,
+} from '../utils/frameInteraction';
 import {
   checkedLink,
   checkedName,
@@ -69,11 +73,6 @@ export type FileHostOptions = {
 type FrameMessage = Record<string, unknown>;
 
 const now = () => performance.now();
-/** `times` of the last ten seconds, and now. */
-const lately = (times: number[]) => [
-  ...times.filter((at) => now() - at < COUNTED_MS),
-  now(),
-];
 
 /**
  * Chrome keeps the process of a frame that hangs for 10 seconds after the frame
@@ -96,8 +95,10 @@ export class FileHost {
   private needs = 0;
   private messages = 0;
   private countSince = now();
-  /** When the viewer took the keyboard, lately. */
-  private focusTaken: number[] = [];
+  private readonly allowFocusRecovery = frameActionLimit(
+    MAX_FOCUS_TAKEN,
+    COUNTED_MS,
+  );
   /** A link's question and the search share the same limit. */
   private readonly allowWindow = frameActionLimit(
     MAX_WINDOWS_OPENED,
@@ -260,7 +261,7 @@ export class FileHost {
       }
       case 'key':
         if (message.key !== 'Escape' && message.key !== 'Search') break;
-        if (!this.hasFocus) break;
+        if (!this.hasFocus || isBehindWindow(this.frame)) break;
         if (message.key === 'Search')
           this.openWindow({ type: 'key', key: 'Search' });
         else onEvent({ type: 'key', key: 'Escape' });
@@ -338,10 +339,11 @@ export class FileHost {
 
   /** The focus moves into the frame a moment after the reader's press. */
   private whenFocused(act: () => void) {
+    if (isBehindWindow(this.frame)) return;
     if (this.hasFocus) act();
     else
       setTimeout(() => {
-        if (!this.isGone && this.hasFocus) act();
+        if (!this.isGone && this.hasFocus && !isBehindWindow(this.frame)) act();
       }, FOCUS_WAIT_MS);
   }
 
@@ -392,27 +394,30 @@ export class FileHost {
       return pointer !== 'mouse' || this.frame.matches(':hover');
     };
     this.listen('blur', () => {
-      const field = left?.field;
-      if (now() - (left?.at ?? 0) > SAME_MOMENT_MS) return;
-      // What is behind a window is hidden from screen readers.
-      if (
-        field instanceof HTMLElement &&
-        this.frame.closest('[aria-hidden="true"]')
-      ) {
-        setTimeout(() => this.giveBack(field));
-        return;
-      }
-      if (
-        now() - tabbedAt < SAME_MOMENT_MS ||
-        !(
-          field instanceof HTMLTextAreaElement ||
-          field instanceof HTMLInputElement
-        )
-      )
-        return;
+      const field =
+        left &&
+        now() - left.at < SAME_MOMENT_MS &&
+        left.field instanceof HTMLElement
+          ? left.field
+          : undefined;
+      left = undefined;
+      const byTab = now() - tabbedAt < SAME_MOMENT_MS;
       const isTyping = now() - typedAt < TYPING_MS && movedAt < typedAt;
       // Firefox tells who has the keyboard now only after the event.
       setTimeout(() => {
+        if (!this.isGone && !this.hasFocus) return;
+        if (isBehindWindow(this.frame)) {
+          this.giveBack(field);
+          return;
+        }
+        if (
+          byTab ||
+          !(
+            field instanceof HTMLTextAreaElement ||
+            field instanceof HTMLInputElement
+          )
+        )
+          return;
         if (isTyping) this.giveBack(field);
         else if (pointer && !mayBePressed())
           setTimeout(() => {
@@ -423,13 +428,13 @@ export class FileHost {
   }
 
   /** Gives a field or a button the keyboard back that the viewer took. */
-  private giveBack(field: HTMLElement) {
+  private giveBack(field?: HTMLElement) {
     // With the frame the focus is gone, too.
     if (this.isGone ? document.activeElement !== document.body : !this.hasFocus)
       return;
-    field.focus({ preventScroll: true });
-    this.focusTaken = lately(this.focusTaken);
-    if (this.focusTaken.length > MAX_FOCUS_TAKEN) this.fail('crashed');
+    if (isBehindWindow(this.frame)) returnToWindow(this.frame, field);
+    else field?.focus({ preventScroll: true });
+    if (!this.allowFocusRecovery()) this.fail('crashed');
   }
 
   /**

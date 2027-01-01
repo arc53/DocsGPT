@@ -301,42 +301,63 @@ it.each([
   expect(!frame()).toBe(stops);
 });
 
-it.each([
-  ['a window', '', false],
-  ['a window, after Tab', 'Tab', false],
-  ['another visual in the large view', '', true],
-])(
-  'removes a visual that takes the keyboard from %s',
-  async (_, key, isLarge) => {
+it.each(['pointer events', 'aria-hidden', 'another visual'])(
+  'returns focus to the dialog control without restarting a visual behind %s',
+  async (cover) => {
     await started();
-    const take = async () => {
-      const focused = vi
-        .spyOn(document, 'activeElement', 'get')
-        .mockReturnValue(frame());
-      for (const type of ['key', 'pressed']) tell(type, { key: 'Escape' });
-      window.dispatchEvent(new KeyboardEvent('keydown', { key }));
-      window.dispatchEvent(new Event('blur'));
-      await vi.advanceTimersByTimeAsync(1);
-      focused.mockRestore();
-    };
-    const heard = () =>
-      events.filter(({ type }) => type === 'key' || type === 'pressed').length;
-    await take();
-    expect(frame()).not.toBeNull();
-    expect(heard()).toBe(2);
-    // Radix does this to the body, and every browser but this simulated one to
-    // what is in it.
-    const large = document.createElement('dialog');
-    large.setAttribute('open', '');
-    if (isLarge) document.body.append(large);
+    const original = frame()!;
+    const dialog = document.body.appendChild(document.createElement('dialog'));
+    const button = dialog.appendChild(document.createElement('button'));
+    if (cover === 'another visual') dialog.setAttribute('open', '');
+    else if (cover === 'aria-hidden') box.setAttribute('aria-hidden', 'true');
     else box.style.pointerEvents = 'none';
-    await take();
-    large.remove();
-    expect(heard()).toBe(2);
-    expect(frame()).toBeNull();
-    expect(events.at(-1)).toEqual({ type: 'stopped', reason: 'loop' });
+    try {
+      button.focus();
+      original.focus();
+      window.dispatchEvent(new Event('blur'));
+      tell('key', { key: 'Escape' });
+      tell('key', { key: 'Search' });
+      tell('pressed');
+      tell('sliding');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(document.activeElement).toBe(button);
+      expect(frame()).toBe(original);
+    } finally {
+      dialog.remove();
+    }
+    box.style.pointerEvents = '';
+    box.removeAttribute('aria-hidden');
+    original.focus();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(events).toEqual([{ type: 'loading' }]);
+    tell('key', { key: 'Search' });
+    expect(events.at(-1)).toEqual({ type: 'key', key: 'Search' });
   },
 );
+
+it('returns focus to the large view if its button left, and stops repeated interruptions', async () => {
+  await started();
+  const dialog = document.body.appendChild(document.createElement('dialog'));
+  dialog.setAttribute('open', '');
+  dialog.tabIndex = -1;
+  try {
+    const button = dialog.appendChild(document.createElement('button'));
+    button.focus();
+    const original = frame()!;
+    for (let turn = 0; turn < 4; turn++) {
+      expect(frame()).toBe(original);
+      original.focus();
+      window.dispatchEvent(new Event('blur'));
+      button.remove();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(document.activeElement).toBe(dialog);
+    }
+    expect(frame()).toBeNull();
+    expect(events.at(-1)).toEqual({ type: 'stopped', reason: 'loop' });
+  } finally {
+    dialog.remove();
+  }
+});
 
 it('takes an export only as the answer to its question', async () => {
   await started();
