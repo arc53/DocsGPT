@@ -35,7 +35,7 @@ from docsgpt.utils import safe_filename
 logger = logging.getLogger(__name__)
 
 # Bumped when extraction semantics change.
-FORMAT_VERSION = 6
+FORMAT_VERSION = 7
 
 CELL_SEPARATOR = " | "
 
