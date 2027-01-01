@@ -1895,6 +1895,7 @@ def update_mcp_secrets(
     connection_id: Optional[str] = None,
     status: Optional[str] = None,
     connected_by: Optional[str] = None,
+    audit_reconnect: bool = False,
 ) -> dict:
     """Merge ``patch`` into an MCP connection's secrets (``None`` drops a key).
 
@@ -1917,6 +1918,7 @@ def update_mcp_secrets(
         status: A status to set.
         connected_by: For a team's connection only, the person whose
             sign-in this is.
+        audit_reconnect: Record a team reconnect with its first successful credential write.
 
     Returns:
         The connection row after the update.
@@ -1949,7 +1951,8 @@ def update_mcp_secrets(
             row = repo.merge_session_data(
                 user_id, mcp_provider(base_url), base_url, {}, connected_by=connected_by,
             )
-        taking_over = connected_by is not None and row.get("connected_by") != connected_by
+        previous_actor = (row or {}).get("connected_by")
+        taking_over = connected_by is not None and previous_actor != connected_by
         if taking_over:
             # The account becomes this person's: the pause check is theirs.
             row = {**row, "connected_by": connected_by}
@@ -1980,6 +1983,22 @@ def update_mcp_secrets(
             fields["auth_kind"] = "mcp_oauth"
             fields["display_name"] = preset.name if preset else base_url.split("://")[-1]
         write_secrets(conn, row, secrets, **fields)
+        if audit_reconnect and connected_by and connection_id:
+            # The worker commits the replacement before discovery and the later tool save.
+            from docsgpt.storage.db.repositories.auth_events import AuthEventsRepository
+            from docsgpt.workspaces.principal import team_of_principal
+
+            # The worker has no Flask request. A failed insert must roll back this
+            # credential replacement rather than reporting an unaudited success.
+            detail = {
+                "team_id": team_of_principal(user_id), "connection_id": str(row["id"]), "replaced": taking_over,
+            }
+            if previous_actor is not None:
+                detail["previous_connected_by"] = previous_actor
+            AuthEventsRepository(conn).insert(
+                user_id=connected_by, actor_id=connected_by, target_id=None,
+                event="team.connection_reconnected", metadata=detail,
+            )
         if fields.get("status") == STATUS_CONNECTED:
             resume_sources(conn, str(row["id"]))
         return repo.get(str(row["id"]))

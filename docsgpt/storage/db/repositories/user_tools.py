@@ -266,6 +266,28 @@ class UserToolsRepository:
         )
         return [row_to_dict(r) for r in result.fetchall()]
 
+    def mcp_by_connection(self, user_id: str, connection_id: str, *, for_update: bool = False) -> Optional[dict]:
+        """Read the team's MCP tool and its PostgreSQL row version for the duration of a sign-in.
+
+        Args:
+            user_id: Team principal that owns the tool.
+            connection_id: Verified team connection.
+            for_update: Lock the row through the subsequent save and audit.
+
+        Returns:
+            The first matching tool in creation order, or None for a new sign-in.
+        """
+        sql = (
+            "SELECT *, id::text || '/' || xmin::text AS tool_revision FROM user_tools "
+            "WHERE user_id = :user_id AND name = 'mcp_tool' AND connection_id = CAST(:connection_id AS uuid) "
+            "ORDER BY created_at, id LIMIT 1"
+        )
+        if for_update:
+            sql += " FOR UPDATE"
+        result = self._conn.execute(text(sql), {"user_id": user_id, "connection_id": connection_id})
+        row = result.fetchone()
+        return row_to_dict(row) if row is not None else None
+
     def lock_server_save(self, user_id: str, server_url: Optional[str]) -> None:
         """Hold one owner's saves of one MCP server address one after the other until the transaction ends.
 

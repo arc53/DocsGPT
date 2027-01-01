@@ -15,7 +15,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 from flask import Flask
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
 from docsgpt.storage.db.repositories.team_members import TeamMembersRepository
 from docsgpt.storage.db.repositories.team_resource_grants import TeamResourceGrantsRepository
@@ -189,7 +189,83 @@ class TestConnectionPermissions:
 
 
 class TestMCPSave:
-    def test_a_resave_that_resets_a_permission_is_recorded(self, app, pg_conn):
+    def test_completed_sign_in_with_concurrent_edit_resets_writes_only(self, pg_conn: Connection) -> None:
+        """A conflict must keep both the concurrent edit and the replacement account's approval barrier."""
+        from docsgpt.api.user.tools.mcp import _lock_mcp_for_save
+        from docsgpt.storage.db.repositories.connector_sessions import ConnectorSessionsRepository
+
+        server = "https://mcp.example.com/mcp"
+        cid = str(ConnectorSessionsRepository(pg_conn).create(
+            OWNER, f"mcp:{server}", connector_key="custom_mcp", auth_kind="mcp_oauth", server_url=server,
+            status="connected", encrypted_credentials=None,
+        )["id"])
+        config = {"server_url": "https://mcp.example.com/mcp", "auth_type": "oauth"}
+        tool = _tool(pg_conn, name="mcp_tool", config=config, connection_id=cid, actions=[
+            {"name": "submit", "active": True, "access": "write", "require_approval": False},
+            {"name": "search", "active": False, "access": "read"},
+        ])
+        repo = UserToolsRepository(pg_conn)
+        tool_id = str(tool["id"])
+        previous = repo.get(tool_id, OWNER)
+        edited = {**config, "headers": {"X-Workspace": "new"}}
+        repo.update(tool_id, OWNER, {"config": edited})
+        assert _lock_mcp_for_save(repo, previous, OWNER, conn=pg_conn, actor=OWNER, signed_in=cid) is None
+        current = repo.get(tool_id, OWNER)
+        assert current["config"] == edited
+        assert current["actions"][0]["require_approval"] is True
+        assert current["actions"][1]["active"] is False
+        assert [(actor, meta["action"]) for actor, meta in _events(pg_conn)] == [(OWNER, "submit")]
+
+    @pytest.mark.parametrize("duplicate_update", [True, False])
+    def test_resave_uses_the_permission_set_during_discovery(
+        self, app: Flask, pg_conn: Connection, duplicate_update: bool,
+    ) -> None:
+        """A permission edit while discovery runs must survive both update paths without a spurious audit event."""
+        from docsgpt.api.user.tools.mcp import MCPServerSave
+
+        config = {"server_url": "https://mcp.example.com/mcp", "auth_type": "none", "transport_type": "http"}
+        action = {"name": "submit", "active": True, "access": "write", "require_approval": False}
+        tool = _tool(pg_conn, name="mcp_tool", config=config, actions=[action])
+        tool_id = str(tool["id"])
+        repo = UserToolsRepository(pg_conn)
+        fake = MagicMock()
+        fake.discover_tools.side_effect = lambda: repo.update(
+            tool_id, OWNER, {"actions": [{**action, "require_approval": True}]},
+        )
+        fake.get_actions_metadata.return_value = [{"name": "submit"}]
+        body = {"displayName": "Tracker", "config": config}
+        body["id"] = tool_id
+        if duplicate_update:
+            body["on_duplicate"] = "update"
+        with patch("docsgpt.api.user.tools.mcp.MCPTool", return_value=fake):
+            resp = _call(app, pg_conn, MCPServerSave, OWNER, json=body)
+        assert resp.status_code == 200, resp.json
+        assert resp.json["id"] == tool_id
+        assert repo.get(tool_id, OWNER)["actions"][0]["require_approval"] is True
+        assert not _events(pg_conn)
+
+    def test_duplicate_update_rechecks_selected_configuration(self, app: Flask, pg_conn: Connection) -> None:
+        """A concurrent configuration edit must survive an explicit duplicate update."""
+        from docsgpt.api.user.tools.mcp import MCPServerSave
+
+        config = {"server_url": "https://mcp.example.com/mcp", "auth_type": "none", "transport_type": "http"}
+        _tool(pg_conn, name="mcp_tool", config={**config, "server_url": "https://other.example.com/mcp"})
+        tool = _tool(pg_conn, name="mcp_tool", config=config)
+        repo = UserToolsRepository(pg_conn)
+        edited = {**config, "timeout": 90}
+        fake = MagicMock()
+        fake.discover_tools.side_effect = lambda: repo.update(str(tool["id"]), OWNER, {"config": edited})
+        fake.get_actions_metadata.return_value = [{"name": "search"}]
+        with patch("docsgpt.api.user.tools.mcp.MCPTool", return_value=fake):
+            resp = _call(app, pg_conn, MCPServerSave, OWNER, json={
+                "id": str(tool["id"]), "on_duplicate": "update", "displayName": "Tracker", "config": config,
+            })
+        assert resp.status_code == 409
+        assert repo.get(str(tool["id"]), OWNER)["config"] == edited
+        assert len([t for t in repo.list_for_user(OWNER) if t["name"] == "mcp_tool"]) == 2
+
+    def test_resave_only_records_actual_changes(self, app: Flask, pg_conn: Connection) -> None:
+        """A retained prompt is silent while an action becoming a write gets an audit event."""
         from docsgpt.api.user.tools.mcp import MCPServerSave
         from docsgpt.security.encryption import encrypt_credentials
 
@@ -197,9 +273,14 @@ class TestMCPSave:
                   "encrypted_credentials": encrypt_credentials({"bearer_token": "tok"}, OWNER)}
         # A read the owner chose to approve; discovery's default for it is "Always allow".
         tool = _tool(pg_conn, name="mcp_tool", config=config,
-                     actions=[{"name": "get_issue", "active": True, "require_approval": True}])
+                     actions=[
+                         {"name": "get_issue", "active": True, "require_approval": True},
+                         {"name": "list_items", "active": True, "access": "read"},
+                     ])
         fake = MagicMock()
-        fake.get_actions_metadata.return_value = [{"name": "get_issue"}]
+        fake.get_actions_metadata.return_value = [
+            {"name": "get_issue"}, {"name": "list_items", "annotations": {"readOnlyHint": False}},
+        ]
         body = {"id": str(tool["id"]), "displayName": "Tracker",
                 "config": {"server_url": "https://mcp.example.com/mcp", "auth_type": "bearer",
                            "transport_type": "http"}}
@@ -208,7 +289,7 @@ class TestMCPSave:
         assert resp.status_code == 200, resp.json
         [(actor, detail)] = _events(pg_conn)
         assert actor == OWNER
-        assert (detail["action"], detail["from"], detail["to"]) == ("get_issue", "ask", "always")
+        assert (detail["action"], detail["from"], detail["to"]) == ("list_items", "always", "ask")
 
 
 def test_the_event_is_filed_under_safety():

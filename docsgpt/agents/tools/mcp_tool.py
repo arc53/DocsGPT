@@ -793,6 +793,12 @@ class MCPTool(Tool):
         return provider.token_storage.connection_id if provider is not None else self.connection_id
 
     @property
+    def oauth_reconnect_audited(self) -> bool:
+        """Whether the token storage committed an audit event with the replacement."""
+        provider = self._oauth_provider
+        return bool(provider and provider.token_storage.reconnect_audited)
+
+    @property
     def connection_hint(self) -> Optional[str]:
         """What to suggest after a failed connection. Advice only: it never changes the transport tried.
 
@@ -1970,6 +1976,8 @@ class DBTokenStorage(TokenStorage):
         self.connected_by = connected_by
         self._stage_account = stage_account
         self._unsaved: Optional[dict] = {} if connected_by or stage_account else None
+        self._audit_reconnect = bool(connected_by and connection_id)
+        self.reconnect_audited = False
         # When the stored access token expires (epoch seconds), once read.
         self.expires_at: Optional[float] = None
         # Set once a sign-in returns a code: the tokens it is exchanged for start a new grant.
@@ -2047,7 +2055,11 @@ class DBTokenStorage(TokenStorage):
             connection_id=self.connection_id,
             status=service.STATUS_CONNECTED,
             connected_by=self.connected_by,
+            audit_reconnect=self._audit_reconnect,
         )
+        if self._audit_reconnect:
+            self.reconnect_audited = True
+            self._audit_reconnect = False
         self.connection_id = str(row["id"])
 
     def _delete(self) -> None:

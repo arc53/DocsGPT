@@ -623,8 +623,8 @@ class TestMCPSaveEvents:
         assert load_tool_credentials(tool["config"]["encrypted_credentials"], OWNER)["api_key"] == "fresh"
         assert sessions.list_for_user(OWNER) == before
 
-    def test_a_resave_records_the_permission_change_it_wrote(self, app: Flask, pg_conn: Connection) -> None:
-        """Discovery resets an existing action to its default and records the change once."""
+    def test_a_resave_keeps_a_disabled_action_without_a_permission_event(self, app: Flask, pg_conn: Connection) -> None:
+        """Discovery must keep a disabled action off and leave the permission audit unchanged."""
         tool_id = self._saved_server(app, pg_conn)
         repo = UserToolsRepository(pg_conn)
         tool = repo.get(tool_id, OWNER)
@@ -633,11 +633,8 @@ class TestMCPSaveEvents:
         body = {"id": tool_id, "displayName": "Tracker", "config": self._api_key_config("")}
         resp = self._save(app, pg_conn, body)
         assert resp.status_code == 200, resp.json
-        assert repo.get(tool_id, OWNER)["actions"][0]["active"] is True
-        [(event, actor, detail)] = _events(pg_conn, "tool.")
-        assert event == "tool.action_permission_changed"
-        assert (actor, detail["tool_id"], detail["action"]) == (OWNER, tool_id, "get_issue")
-        assert (detail["from"], detail["to"]) == ("off", "always")
+        assert repo.get(tool_id, OWNER)["actions"][0]["active"] is False
+        assert _events(pg_conn, "tool.") == []
 
     def test_a_resave_ignores_a_stale_permission_read(self, app: Flask, pg_conn: Connection) -> None:
         """Another save already enabled the action before this transaction obtained the lock."""
@@ -692,7 +689,7 @@ class TestMCPSaveEvents:
         if by_address:
             body["on_duplicate"] = "update"
         with patch.object(UserToolsRepository, "update", return_value=False):
-            assert self._save(app, pg_conn, body).status_code == 200
+            assert self._save(app, pg_conn, body).status_code == 409
         assert _events(pg_conn, "tool.") == []
 
     @pytest.mark.parametrize("by_address", [False, True])
@@ -711,7 +708,7 @@ class TestMCPSaveEvents:
 
         with patch.object(UserToolsRepository, "get", get), patch.object(UserToolsRepository, "update") as update:
             response = self._save(app, pg_conn, body)
-            assert response.status_code == (400 if by_address else 200)
+            assert response.status_code == (400 if by_address else 409)
         update.assert_not_called()
         assert _events(pg_conn, "tool.") == []
 
