@@ -98,23 +98,27 @@ const childrenOf = (el, name) => el?.c.filter((c) => c.n === name) ?? [];
 const childOf = (el, name) => childrenOf(el, name)[0];
 
 /**
- * The width of a digit in the columns of a workbook.
+ * Select the same font for column layout and for measuring a zero in the
+ * grid and in print. Normal needn't use the first font in the workbook.
  *
  * @param {object | undefined} styles The root of its styles.xml, parsed.
- * @returns {number} Whole px, 7 or more.
+ * @returns {{index: number, digit: number}} Font index and digit width in px.
  */
-export function digitOfStyles(styles) {
+export function normalFont(styles) {
   const fonts = childrenOf(childOf(styles, 'fonts'), 'font');
   const normal = childrenOf(childOf(styles, 'cellStyles'), 'cellStyle').find(
     (style) => style.a.builtinId === '0',
   );
   const formats = childrenOf(childOf(styles, 'cellStyleXfs'), 'xf');
   const format = formats[Number(normal?.a.xfId)];
-  const font = fonts[Number(format?.a.fontId)] ?? fonts[0];
-  return digitWidth(
+  const id = Number(format?.a.fontId);
+  const index = fonts[id] ? id : 0;
+  const font = fonts[index];
+  const digit = digitWidth(
     childOf(font, 'name')?.a.val ?? 'Calibri',
     pxOf(Number(childOf(font, 'sz')?.a.val)),
   );
+  return { index, digit };
 }
 
 /**

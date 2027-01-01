@@ -124,12 +124,17 @@ const COLUMN_WIDTHS = [
   {
     name: 'digit of the default font: measure',
     find: pattern`(for \(let ${NAME} of ${NAME}\(${NAME}\((${NAME}), ${QUOTE}numFmts${QUOTE}\), ${QUOTE}numFmt${QUOTE}\)\) ${NAME}\.set\(Number\()`,
-    put: 'const columnDigit = columnWidths.digitOfStyles($2);$1',
+    put: 'const normalFont = columnWidths.normalFont($2);$1',
+  },
+  {
+    name: 'default font for the grid and print',
+    find: pattern`\[0\]( \?\? \{\}, ${NAME} = \{ fontFamily:)`,
+    put: '[normalFont.index]$1',
   },
   {
     name: 'digit of the default font: keep',
     find: pattern`(xfs: ${NAME}, baseFont: ${NAME}) \}`,
-    put: '$1,digit:columnDigit}',
+    put: '$1,digit:normalFont.digit}',
   },
   {
     name: 'a new sheet',

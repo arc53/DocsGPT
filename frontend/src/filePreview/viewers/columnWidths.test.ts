@@ -2,8 +2,8 @@ import { describe, expect, it } from 'vitest';
 
 import {
   defaultColumn,
-  digitOfStyles,
   digitWidth,
+  normalFont,
   numberDigit,
   sheetWidths,
   type XmlElement,
@@ -68,11 +68,10 @@ describe('digitWidth', () => {
   });
 });
 
-describe('digitOfStyles', () => {
-  it('takes the first font', () => {
-    expect(digitOfStyles(styles([font('Arial', '12'), font('Calibri')]))).toBe(
-      9,
-    );
+describe('normalFont', () => {
+  it('takes the first font when Normal is missing', () => {
+    const root = styles([font('Arial', '12'), font('Calibri')]);
+    expect(normalFont(root)).toEqual({ index: 0, digit: 9 });
   });
 
   it('takes the font of the Normal style, wherever it is in the list', () => {
@@ -87,7 +86,7 @@ describe('digitOfStyles', () => {
         el('cellStyle', { name: 'Normal', builtinId: '0', xfId: '1' }),
       ]),
     );
-    expect(digitOfStyles(root)).toBe(9);
+    expect(normalFont(root)).toEqual({ index: 1, digit: 9 });
   });
 
   it('falls back to the first font when Normal points nowhere', () => {
@@ -96,7 +95,7 @@ describe('digitOfStyles', () => {
       el('cellStyleXfs', {}, [el('xf', { fontId: '7' })]),
       el('cellStyles', {}, [el('cellStyle', { builtinId: '0', xfId: '0' })]),
     );
-    expect(digitOfStyles(root)).toBe(9);
+    expect(normalFont(root)).toEqual({ index: 0, digit: 9 });
   });
 
   it('reads nothing but a place in the list from a file', () => {
@@ -105,17 +104,17 @@ describe('digitOfStyles', () => {
       el('cellStyleXfs', {}, [el('xf', { fontId: 'length' })]),
       el('cellStyles', {}, [el('cellStyle', { builtinId: '0', xfId: 'at' })]),
     );
-    expect(digitOfStyles(root)).toBe(9);
+    expect(normalFont(root)).toEqual({ index: 0, digit: 9 });
     root.c[2].c[0].a.xfId = '0';
-    expect(digitOfStyles(root)).toBe(9);
+    expect(normalFont(root)).toEqual({ index: 0, digit: 9 });
   });
 
   it('takes Calibri 11 for what a file leaves out', () => {
-    expect(digitOfStyles(undefined)).toBe(7);
-    expect(digitOfStyles(styles([]))).toBe(7);
-    expect(digitOfStyles(styles([font()]))).toBe(7);
-    expect(digitOfStyles(styles([font('Arial')]))).toBe(8);
-    expect(digitOfStyles(styles([font('Arial', 'big')]))).toBe(8);
+    expect(normalFont(undefined).digit).toBe(7);
+    expect(normalFont(styles([])).digit).toBe(7);
+    expect(normalFont(styles([font()])).digit).toBe(7);
+    expect(normalFont(styles([font('Arial')])).digit).toBe(8);
+    expect(normalFont(styles([font('Arial', 'big')])).digit).toBe(8);
   });
 });
 

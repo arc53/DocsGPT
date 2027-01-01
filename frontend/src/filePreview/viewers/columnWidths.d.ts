@@ -10,7 +10,10 @@ export interface XmlElement {
   t: string;
 }
 export declare function digitWidth(font: string, px: number): number;
-export declare function digitOfStyles(styles: XmlElement | undefined): number;
+export declare function normalFont(styles: XmlElement | undefined): {
+  index: number;
+  digit: number;
+};
 export declare function defaultColumn(chars: number, digit: number): number;
 export declare function sheetWidths<
   T extends { defaultColW: number; digit?: number },

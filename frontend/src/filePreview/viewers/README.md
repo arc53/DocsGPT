@@ -24,9 +24,9 @@ node scripts/build-viewers.mjs --check  # are they the published ones with our p
 
 ## What we change
 
-- **Column widths** ([`columnWidths.js`](columnWidths.js)). A workbook gives them in digits of its default font.
-  office-engine takes 7 px for a digit, which is right for Calibri 11 but not for Arial 12 with 9 px. Columns came out
-  up to 22% too narrow, and a number that was cut read as another number. Calibri 11 stays as it was.
+- **Column widths** ([`columnWidths.js`](columnWidths.js)). A workbook gives them in digits of the font used by
+  the Normal style. That font can appear anywhere in the workbook's font list. Column layout and number fitting use
+  the same digit width in the grid and in print. For example, Calibri 11 uses 7 px and Arial 12 uses 9 px.
 - **The worker inside `office-engine.js`** is taken out: 1.1 MB packed that we'd load twice. The `worker` option is
   needed.
 - **PDF.js is a plain script**, not a module: Chromium starts no module worker in a frame without an origin. The API
