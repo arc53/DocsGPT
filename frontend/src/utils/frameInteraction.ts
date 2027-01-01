@@ -42,3 +42,103 @@ export function returnToWindow(
   front?.focus({ preventScroll: true });
   if (document.activeElement === frame) frame.blur();
 }
+
+const SAME_MOMENT_MS = 100;
+
+export type FrameFocus = {
+  field?: HTMLElement;
+  byTab: boolean;
+  touched?: HTMLIFrameElement;
+  pointer: string;
+  movedAt: number;
+  pressedAt: number;
+};
+
+/**
+ * The app sees Tab and, in some browsers, the pointer crossing the frame's
+ * edge. Ignore the events the app dispatches itself to close menus or search.
+ * A frame's own 'pressed' message says nothing about who moved the focus.
+ */
+export function watchFrameFocus(
+  check: (focus: FrameFocus) => void,
+  signal?: AbortSignal,
+) {
+  const capture = { capture: true, signal };
+  const now = () => performance.now();
+  let pointer = '';
+  let movedAt = -Infinity;
+  let pressedAt = -Infinity;
+  let tabbedAt = -Infinity;
+  let touch: { frame: HTMLIFrameElement; at: number } | undefined;
+  let left: { field: HTMLElement; at: number } | undefined;
+  const onPointer = (event: PointerEvent) => {
+    if (!event.isTrusted) return;
+    if (event.type === 'pointerover' || event.type === 'pointerdown')
+      touch =
+        event.target instanceof HTMLIFrameElement &&
+        (event.pointerType === 'touch' || event.pointerType === 'pen')
+          ? { frame: event.target, at: now() }
+          : undefined;
+    if (event.type === 'pointerover') return;
+    pointer = event.pointerType;
+    if (event.type !== 'pointermove') pressedAt = now();
+    else if (pointer === 'mouse') movedAt = now();
+  };
+  for (const type of [
+    'pointermove',
+    'pointerover',
+    'pointerdown',
+    'pointerup',
+  ] as const)
+    addEventListener(type, onPointer, capture);
+  addEventListener(
+    'keydown',
+    (event) => {
+      if (!event.isTrusted) return;
+      pressedAt = now();
+      touch = undefined;
+      tabbedAt = event.key === 'Tab' ? pressedAt : -Infinity;
+      if (event.key === 'Tab') pointer = '';
+    },
+    capture,
+  );
+  addEventListener(
+    'input',
+    () => {
+      touch = undefined;
+      tabbedAt = -Infinity;
+    },
+    capture,
+  );
+  addEventListener(
+    'focusout',
+    ({ target }) => {
+      left =
+        target instanceof HTMLElement
+          ? { field: target, at: now() }
+          : undefined;
+    },
+    { signal },
+  );
+  addEventListener(
+    'blur',
+    () => {
+      const at = now();
+      const focus = {
+        field: left && at - left.at < SAME_MOMENT_MS ? left.field : undefined,
+        byTab: at - tabbedAt < SAME_MOMENT_MS,
+        touched:
+          touch && at - touch.at < SAME_MOMENT_MS ? touch.frame : undefined,
+        pointer,
+        movedAt,
+        pressedAt,
+      };
+      left = undefined;
+      touch = undefined;
+      tabbedAt = -Infinity;
+      // Firefox tells who has the keyboard only after the event.
+      setTimeout(() => check(focus));
+    },
+    { signal },
+  );
+}

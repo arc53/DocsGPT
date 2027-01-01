@@ -427,10 +427,21 @@ describe('keyboard', () => {
     Reflect.deleteProperty(navigator, 'userActivation');
   });
 
-  const point = (type: string, pointerType: string) =>
-    window.dispatchEvent(Object.assign(new MouseEvent(type), { pointerType }));
+  // Browser input, as distinct from the app's own events for closing menus.
+  const point = (
+    type: string,
+    pointerType: string,
+    target: EventTarget = window,
+  ) =>
+    target.dispatchEvent(
+      Object.assign(new PointerEvent(type, { pointerType }), {
+        isTrusted: true,
+      }),
+    );
   const press = (key: string) =>
-    window.dispatchEvent(new KeyboardEvent('keydown', { key }));
+    window.dispatchEvent(
+      Object.assign(new KeyboardEvent('keydown', { key }), { isTrusted: true }),
+    );
   const type = () => {
     press('a');
     field.dispatchEvent(new Event('input', { bubbles: true }));
@@ -465,6 +476,47 @@ describe('keyboard', () => {
       type();
       expect(await goesToFile()).toBe(true);
     }
+  });
+
+  it.each([
+    ['touch', 'pointerover'],
+    ['pen', 'pointerover'],
+    ['touch', 'pointerdown'],
+  ])(
+    'lets a %s enter the file immediately after typing on %s',
+    async (pointer, event) => {
+      browserSays(true);
+      type();
+      point(event, pointer, frame()!);
+      expect(await goesToFile()).toBe(false);
+      type();
+      expect(await goesToFile()).toBe(true);
+    },
+  );
+
+  it('accepts a tap when the browser starts hovering the file only after typing', async () => {
+    browserSays(true);
+    point('pointerdown', 'touch');
+    type();
+    pointerIsOnFile();
+    expect(await goesToFile()).toBe(false);
+  });
+
+  it('keeps the field when an app event follows typing', async () => {
+    browserSays(true);
+    type();
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab' }));
+    frame()!.dispatchEvent(
+      new PointerEvent('pointerover', { pointerType: 'touch' }),
+    );
+    expect(await goesToFile()).toBe(true);
+  });
+
+  it('keeps the field when a touch passed the file before typing', async () => {
+    browserSays(true);
+    point('pointerover', 'touch', frame()!);
+    type();
+    expect(await goesToFile()).toBe(true);
   });
 
   it('gives it back when nothing was pressed', async () => {

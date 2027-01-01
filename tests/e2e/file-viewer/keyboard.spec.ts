@@ -12,7 +12,8 @@ test.describe('by finger', () => {
     await app.show('pdf', pdf([{ text: ['Hello'] }]));
     await app.page.touchscreen.tap(50, 10);
     await app.page.keyboard.type('x');
-    await app.page.waitForTimeout(1200); // nobody types and taps in the same second
+    // Try immediately. A browser that gives the app no sign of the tap may
+    // still keep the keyboard with the message until the next tap.
     await expect(async () => {
       await app.page.touchscreen.tap(500, 380);
       await app.page.waitForTimeout(300);

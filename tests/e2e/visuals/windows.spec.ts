@@ -103,18 +103,26 @@ test('the shortcut opens the search from a visual, and the reader goes on', asyn
   page,
 }) => {
   await page.setViewportSize({ width: 1400, height: 800 }); // the search is no sheet
-  await open(page, '<p style="height: 200px">Late fees</p>');
-  // No more often: a Chromium without a window says that the pointer isn't on the
-  // visual, and then the app takes the press for the visual's own doing.
-  for (let turn = 0; turn < 2; turn += 1) {
-    await press(page);
+  await open(
+    page,
+    '<p style="height: 200px">Late fees</p><input type="number" aria-label="Days late">',
+  );
+  const place = page.getByRole('group', { name: 'Late fees' });
+  for (let turn = 0; turn < 4; turn += 1) {
+    if (turn < 2) await press(page);
+    else {
+      // Back through More and Expand. Some browsers skip buttons on Tab.
+      for (let step = 0; step < 3; step += 1) {
+        await page.keyboard.press('Tab');
+        if (await keyboardIsInVisual(page)) break;
+      }
+      expect(await keyboardIsInVisual(page)).toBe(true);
+    }
     await page.keyboard.press('ControlOrMeta+k');
     await expect(search(page)).toBeFocused();
     expect(await escape(page)).toBe(true);
-    expect(await keyboardIsInVisual(page)).toBe(false);
+    await expect(place).toBeFocused();
   }
-  const place = page.getByRole('group', { name: 'Late fees' });
-  await expect(place).toBeFocused();
   await press(page);
   expect(await keyboardIsInVisual(page)).toBe(true);
 });

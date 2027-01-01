@@ -6,8 +6,10 @@ import { baseURL } from '../api/client';
 import endpoints from '../api/endpoints';
 import {
   frameActionLimit,
+  type FrameFocus,
   isBehindWindow,
   returnToWindow,
+  watchFrameFocus,
 } from '../utils/frameInteraction';
 import {
   frozeLastTime,
@@ -43,7 +45,6 @@ const MAX_FOCUS_TAKEN = 3;
 const FOCUS_WINDOW_MS = 10_000;
 const MAX_SEARCHES = 3;
 const SEARCH_WINDOW_MS = 3000;
-const SAME_MOMENT_MS = 100;
 
 /**
  * What happens in a visual. `message` and `host` come from its own code: show
@@ -164,45 +165,9 @@ function startWatching() {
     document.hidden ? rest() : running().forEach((visual) => visual.resume()),
   );
 
-  // The field that a frame took the keyboard from. Only for a reader with a
-  // mouse: a finger on the frame, the Tab key and a screen reader can also move
-  // the focus there, and the app can't tell them from the visual.
-  let byMouse = false;
-  let tabbedAt = -Infinity;
-  let left: { field: EventTarget | null; at: number } | undefined;
-  for (const type of ['pointermove', 'pointerdown'] as const)
-    addEventListener(
-      type,
-      (event) => (byMouse = event.pointerType === 'mouse'),
-      true,
-    );
-  addEventListener(
-    'keydown',
-    (event) => {
-      if (event.key !== 'Tab') return;
-      byMouse = false;
-      tabbedAt = now();
-    },
-    true,
+  watchFrameFocus((focus) =>
+    running().forEach((visual) => visual.checkFocus(focus)),
   );
-  addEventListener('focusout', ({ target }) => {
-    left = { field: target, at: now() };
-  });
-  // Firefox tells who has the keyboard now only after the event.
-  addEventListener('blur', () => {
-    const byTab = now() - tabbedAt < SAME_MOMENT_MS;
-    const field =
-      left &&
-      now() - left.at < SAME_MOMENT_MS &&
-      left.field instanceof HTMLElement
-        ? left.field
-        : undefined;
-    left = undefined;
-    const mouse = byMouse;
-    setTimeout(() =>
-      running().forEach((visual) => visual.checkFocus(byTab, mouse, field)),
-    );
-  });
 
   // No frame may take a file dragged over the window: the browser would open
   // it in a new tab.
@@ -361,15 +326,19 @@ export class Visual {
    * prevent. So `field`, which lost it, gets it back, and a visual that takes it
    * again and again is stopped: nobody could write a message.
    */
-  checkFocus(byTab: boolean, byMouse: boolean, field?: HTMLElement) {
+  checkFocus({ byTab, pointer, touched, field }: FrameFocus) {
     const { run } = this;
     if (!run || document.activeElement !== run.frame) return;
     const isBehind = isBehindWindow(run.frame);
     // The reader went there: nothing took the focus.
-    if (!isBehind && (byTab || run.frame.matches(':hover'))) return;
+    if (
+      !isBehind &&
+      (byTab || touched === run.frame || run.frame.matches(':hover'))
+    )
+      return;
     if (isBehind) returnToWindow(run.frame, field);
     else if (
-      byMouse &&
+      pointer === 'mouse' &&
       (field instanceof HTMLTextAreaElement ||
         field instanceof HTMLInputElement)
     )

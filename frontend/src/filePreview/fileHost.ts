@@ -8,6 +8,7 @@ import {
   frameActionLimit,
   isBehindWindow,
   returnToWindow,
+  watchFrameFocus,
 } from '../utils/frameInteraction';
 import {
   checkedLink,
@@ -34,9 +35,8 @@ const MAX_NEEDS = 300; // a PDF can use many character maps, but not more
 const MAX_FOCUS_TAKEN = 3;
 const MAX_WINDOWS_OPENED = 5;
 const COUNTED_MS = 10_000;
-const SAME_MOMENT_MS = 100;
 const FOCUS_WAIT_MS = 60;
-const TYPING_MS = 1000; // nobody who typed in this time means to leave the field
+const TYPING_MS = 1000; // protect a field while typing unless the reader moved on
 const PRESS_COUNTS_MS = 5000; // how long browsers keep in mind that the reader pressed something
 
 export type FileEvent =
@@ -355,56 +355,19 @@ export class FileHost {
    * window is open in front of it, so then it is given back to whatever had it.
    */
   private watchFocus() {
-    let pointer = '';
-    let tabbedAt = -Infinity;
     let typedAt = -Infinity;
-    let movedAt = -Infinity;
-    let pressedAt = -Infinity; // in the app, not in the frame
-    let left: { field: EventTarget | null; at: number } | undefined;
-    for (const type of ['pointermove', 'pointerdown', 'pointerup'] as const)
-      this.listen(
-        type,
-        (event) => {
-          pointer = event.pointerType;
-          if (type !== 'pointermove') pressedAt = now();
-          else if (pointer === 'mouse') movedAt = now();
-        },
-        true,
-      );
+    let hoveredWhileTyping = false;
     this.listen(
-      'keydown',
-      (event) => {
-        pressedAt = now();
-        if (event.key !== 'Tab') return;
-        pointer = '';
-        tabbedAt = now();
+      'input',
+      () => {
+        typedAt = now();
+        hoveredWhileTyping = this.frame.matches(':hover');
       },
       true,
     );
-    this.listen('input', () => (typedAt = now()), true);
-    this.listen('focusout', ({ target }) => {
-      left = { field: target, at: now() };
-    });
 
-    const mayBePressed = () => {
-      const { userActivation } = navigator;
-      if (userActivation?.isActive === false) return false;
-      // The browser says that something was pressed, and the app saw nothing.
-      if (userActivation && now() - pressedAt > PRESS_COUNTS_MS) return true;
-      return pointer !== 'mouse' || this.frame.matches(':hover');
-    };
-    this.listen('blur', () => {
-      const field =
-        left &&
-        now() - left.at < SAME_MOMENT_MS &&
-        left.field instanceof HTMLElement
-          ? left.field
-          : undefined;
-      left = undefined;
-      const byTab = now() - tabbedAt < SAME_MOMENT_MS;
-      const isTyping = now() - typedAt < TYPING_MS && movedAt < typedAt;
-      // Firefox tells who has the keyboard now only after the event.
-      setTimeout(() => {
+    watchFrameFocus(
+      ({ field, pointer, byTab, touched, pressedAt, movedAt }) => {
         if (!this.isGone && !this.hasFocus) return;
         if (isBehindWindow(this.frame)) {
           this.giveBack(field);
@@ -418,13 +381,38 @@ export class FileHost {
           )
         )
           return;
-        if (isTyping) this.giveBack(field);
-        else if (pointer && !mayBePressed())
+
+        const { userActivation } = navigator;
+        if (touched === this.frame && userActivation?.isActive !== false)
+          return;
+        if (now() - typedAt < TYPING_MS && movedAt < typedAt) {
+          // Some touch browsers update :hover on a tap without passing the
+          // pointer event through the frame. An old hover or activation alone
+          // can still belong to the field the reader just typed in.
+          if (
+            pointer === 'touch' &&
+            userActivation?.isActive &&
+            !hoveredWhileTyping &&
+            this.frame.matches(':hover')
+          )
+            return;
+          this.giveBack(field);
+          return;
+        }
+        const mayBePressed = () => {
+          if (userActivation?.isActive === false) return false;
+          // The browser saw a press and the app saw nothing.
+          if (userActivation && now() - pressedAt > PRESS_COUNTS_MS)
+            return true;
+          return pointer !== 'mouse' || this.frame.matches(':hover');
+        };
+        if (pointer && !mayBePressed())
           setTimeout(() => {
             if (!mayBePressed()) this.giveBack(field);
           }, FOCUS_WAIT_MS);
-      });
-    });
+      },
+      this.gone.signal,
+    );
   }
 
   /** Gives a field or a button the keyboard back that the viewer took. */

@@ -263,18 +263,29 @@ it('waits for a click when the visual froze its tab last time', async () => {
   expect(frame()).not.toBeNull();
 });
 
+const pressKey = (key: string) =>
+  window.dispatchEvent(
+    Object.assign(new KeyboardEvent('keydown', { key }), { isTrusted: true }),
+  );
+
 it.each([
   ['gives the keyboard back to the field', 'mouse', '', true],
   ['leaves it where a finger may have put it', 'touch', '', false],
   ['leaves it where the Tab key may have put it', 'mouse', 'Tab', false],
-])('a frame takes the keyboard: %s', async (_, pointerType, key, back) => {
+])('right after typing: %s', async (_, pointerType, key, back) => {
   const field = document.body.appendChild(document.createElement('textarea'));
   await started();
-  const moved = new MouseEvent('pointermove');
-  Object.defineProperty(moved, 'pointerType', { value: pointerType });
-  window.dispatchEvent(moved);
-  window.dispatchEvent(new KeyboardEvent('keydown', { key: key || 'a' }));
+  window.dispatchEvent(
+    Object.assign(new PointerEvent('pointermove', { pointerType }), {
+      isTrusted: true,
+    }),
+  );
   field.focus();
+  pressKey('a');
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  if (key) pressKey(key);
+  // VisualView dispatches these itself to dismiss open menus.
+  box.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
   field.blur(); // the simulated browser doesn't do it by itself
   const focused = vi.spyOn(document, 'activeElement', 'get');
   focused.mockReturnValue(frame());
@@ -293,12 +304,37 @@ it.each([
   const focused = vi.spyOn(document, 'activeElement', 'get');
   focused.mockReturnValue(frame());
   for (let i = 0; i < 6; i++) {
-    if (key) window.dispatchEvent(new KeyboardEvent('keydown', { key }));
+    if (key) pressKey(key);
     window.dispatchEvent(new Event('blur'));
     await vi.advanceTimersByTimeAsync(300);
   }
   focused.mockRestore();
   expect(!frame()).toBe(stops);
+});
+
+it('lets a finger go back to the visual after typing without losing its state', async () => {
+  await started();
+  const original = frame()!;
+  const field = document.body.appendChild(document.createElement('textarea'));
+  try {
+    for (let turn = 0; turn < 5; turn++) {
+      field.focus();
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      original.dispatchEvent(
+        Object.assign(
+          new PointerEvent('pointerover', { pointerType: 'touch' }),
+          { isTrusted: true },
+        ),
+      );
+      original.focus();
+      window.dispatchEvent(new Event('blur'));
+      await vi.advanceTimersByTimeAsync(150);
+      expect(document.activeElement).toBe(original);
+      expect(frame()).toBe(original);
+    }
+  } finally {
+    field.remove();
+  }
 });
 
 it.each(['pointer events', 'aria-hidden', 'another visual'])(
@@ -313,6 +349,7 @@ it.each(['pointer events', 'aria-hidden', 'another visual'])(
     else box.style.pointerEvents = 'none';
     try {
       button.focus();
+      pressKey('Tab');
       original.focus();
       window.dispatchEvent(new Event('blur'));
       tell('key', { key: 'Escape' });
