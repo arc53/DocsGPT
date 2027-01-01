@@ -10,11 +10,13 @@ import logging
 import re
 from itertools import islice
 from typing import Any, Dict, List, Optional, Set, Tuple
+from urllib.parse import urlsplit
 
 import yaml
 
 from docsgpt.agents.tools.action_contracts import RETURNS, bounded_schema, resolve_pointer
 from docsgpt.agents.tools.api_url import iter_url_placeholders
+from docsgpt.security.safe_url import reject_ambiguous_url
 
 logger = logging.getLogger(__name__)
 
@@ -50,7 +52,9 @@ def parse_spec(spec_content: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]
         Tuple of (metadata dict, list of action dicts). The metadata's ``warnings`` lists
         the action, zero-based action index and parameter for each required authentication conflict. The reason
         ``duplicate_credential`` distinguishes two credentials sharing one destination
-        from a query API key sharing a path parameter or URL placeholder.
+        from a query API key sharing a path parameter or URL placeholder. The metadata's
+        ``own_server_action_indexes`` lists the zero-based indexes of the actions whose URL
+        comes from a path's or operation's own server, not from ``base_url``.
 
     Raises:
         ValueError: If the spec is invalid or uses an unsupported format
@@ -61,8 +65,10 @@ def parse_spec(spec_content: str) -> Tuple[Dict[str, Any], List[Dict[str, Any]]]
     is_swagger = "swagger" in spec
     metadata = _extract_metadata(spec, is_swagger)
     warnings: List[Dict[str, Any]] = []
-    actions = _extract_actions(spec, is_swagger, warnings)
+    own_server_indexes: List[int] = []
+    actions = _extract_actions(spec, is_swagger, warnings, own_server_indexes)
     metadata["warnings"] = warnings
+    metadata["own_server_action_indexes"] = own_server_indexes
 
     return metadata, actions
 
@@ -159,8 +165,62 @@ def _fill_server_variables(url: str, variables: Any) -> str:
     return placeholder.sub(lambda match: defaults.get(match[1], match[0]), url)
 
 
+def _operation_base_url(path_item: Dict[str, Any], operation: Dict[str, Any], base_url: str) -> str:
+    """The base URL an OpenAPI 3 operation is sent to.
+
+    An operation's ``servers`` replace its path item's, and a path item's replace the spec's.
+    An override is used only when, once its variables are filled and surrounding whitespace is
+    stripped, it is an ``http(s)`` URL with a host, a valid port if any, and no ``{name}`` left.
+    A relative server URL resolves against the document's location, which the parser does not
+    know; a URL without a host or with a bad port, or with a variable that has no default or
+    would grow past ``MAX_BASE_URL_LENGTH``, cannot be called. A URL that
+    :func:`~docsgpt.security.safe_url.reject_ambiguous_url` refuses is not used either, nor one
+    with a query or fragment, which would sit between the server URL and the endpoint path,
+    nor an ``http`` override when ``base_url`` is ``https``: the action keeps the spec's
+    authentication entries, which then stay on HTTPS. Such an override falls through to the
+    next level. Without a top-level server there is no scheme to keep, so an ``http`` override
+    is used.
+
+    Args:
+        path_item: The path item the operation belongs to.
+        operation: The operation object.
+        base_url: The spec's base URL, from :func:`_get_base_url`.
+
+    Returns:
+        The first usable server URL of the operation, else of the path item, without a trailing
+        slash; otherwise ``base_url``.
+    """
+    for servers in (operation.get("servers"), path_item.get("servers")):
+        if not (servers and isinstance(servers, list) and isinstance(servers[0], dict)):
+            continue
+        url = servers[0].get("url")
+        if not isinstance(url, str) or not url:
+            continue
+        filled = _fill_server_variables(url, servers[0].get("variables")).strip().rstrip("/")
+        if re.search(r"\{[^{}]+\}", filled):
+            continue
+        try:
+            reject_ambiguous_url(filled)  # UnsafeUserUrlError is a ValueError
+            parts = urlsplit(filled)
+            parts.port  # raises ValueError for a port that is not a number or is out of range
+            scheme = parts.scheme.lower()
+            usable = scheme in ("http", "https") and bool(parts.hostname)
+            if scheme == "http" and base_url.strip().lower().startswith("https://"):
+                usable = False
+            if "?" in filled or "#" in filled:  # the endpoint path is appended after the server URL
+                usable = False
+        except ValueError:
+            usable = False
+        if usable:
+            return filled
+    return base_url
+
+
 def _extract_actions(
-    spec: Dict[str, Any], is_swagger: bool, warnings: Optional[List[Dict[str, Any]]] = None
+    spec: Dict[str, Any],
+    is_swagger: bool,
+    warnings: Optional[List[Dict[str, Any]]] = None,
+    own_server_indexes: Optional[List[int]] = None,
 ) -> List[Dict[str, Any]]:
     """Extract all API operations as action definitions.
 
@@ -168,6 +228,8 @@ def _extract_actions(
         spec: The whole specification.
         is_swagger: Whether the spec is Swagger 2.0.
         warnings: Receives the import warnings of the actions kept, if given.
+        own_server_indexes: Receives the index of each kept action whose URL comes from its
+            path's or operation's own server rather than the spec's, if given.
 
     Returns:
         The action definitions.
@@ -188,12 +250,13 @@ def _extract_actions(
             if not isinstance(operation, dict):
                 continue
             try:
+                action_base_url = base_url if is_swagger else _operation_base_url(path_item, operation, base_url)
                 action, collision = _build_action(
                     path=path,
                     method=method,
                     operation=operation,
                     path_params=path_params,
-                    base_url=base_url,
+                    base_url=action_base_url,
                     spec=spec,
                     is_swagger=is_swagger,
                     anonymous_by_list=anonymous_by_list,
@@ -206,6 +269,8 @@ def _extract_actions(
                 # the same name. Only index operations that actually survived parsing.
                 if collision is not None and warnings is not None:
                     warnings.append({"action": action["name"], "action_index": len(actions), **collision})
+                if action_base_url != base_url and own_server_indexes is not None:
+                    own_server_indexes.append(len(actions))
                 actions.append(action)
             except Exception as e:
                 logger.warning(
@@ -267,7 +332,7 @@ def _build_action(
         method: The HTTP method, lower-case.
         operation: The operation object.
         path_params: The parameters declared on the path item.
-        base_url: The spec's server URL, without a trailing slash.
+        base_url: The operation's server URL, without a trailing slash.
         spec: The whole specification.
         is_swagger: Whether the spec is Swagger 2.0.
         anonymous_by_list: Anonymous access by security list identity for this parse.
