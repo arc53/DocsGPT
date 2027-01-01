@@ -569,7 +569,7 @@ export class Visual {
 
   /** The focus moves into the frame a moment after the reader's press. */
   private whenFocused(run: Run, act: () => void, otherwise = () => {}) {
-    if (isBehindWindow(run.frame)) return;
+    if (isBehindWindow(run.frame)) return otherwise();
     if (document.activeElement === run.frame) act();
     else
       setTimeout(() => {

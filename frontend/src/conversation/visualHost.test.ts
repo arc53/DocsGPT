@@ -452,6 +452,19 @@ it('passes on a moved slider while the frame has the focus, also a moment later'
   ]);
 });
 
+it('clears the previous results if they change behind a dialog', async () => {
+  await started();
+  frame()!.focus();
+  const results = [{ label: 'Fee', value: '420' }];
+  tell('results', { results });
+  box.setAttribute('aria-hidden', 'true');
+  tell('results', { results: [{ label: 'Fee', value: '480' }] });
+  expect(events.slice(1)).toEqual([
+    { type: 'results', results },
+    { type: 'results', results: [] },
+  ]);
+});
+
 it('passes on the results while the frame has the focus, and later only that they changed', async () => {
   const results = [{ label: 'Fee', value: '420' }];
   await started();
