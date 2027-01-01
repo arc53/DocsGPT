@@ -211,8 +211,11 @@ const openOffice = async (box, { kind, name, fit, theme, bytes, script, worker }
 
   // From its hidden tabs: what office-engine says about the sheets leaves out a chart that fills its sheet.
   const tabs = () => [...box.querySelectorAll('.de-tabs [role="tab"]')];
+  // The engine publishes its zoom after rendering. Several presses can arrive before that snapshot catches up.
+  let pendingZoom = null;
   const report = () => {
     const { zoom, page } = controller.snapshot();
+    if (zoom?.value === pendingZoom) pendingZoom = null;
     if (!zoom && !isBook) return; // such a chart has no zoom
     const sheets = isBook ? tabs() : null;
     tell.state({
@@ -254,16 +257,18 @@ const openOffice = async (box, { kind, name, fit, theme, bytes, script, worker }
   return {
     zoom(to) {
       if (to === 'in' || to === 'out') {
-        const { effective } = controller.snapshot().zoom ?? { effective: 1 };
-        const next = Math.min(MAX_OFFICE_ZOOM, steppedZoom(effective * (word?.ownScale() ?? 1), to));
-        if (word) word.zoom(next);
-        else controller.setZoom(next);
-      } else if (word) word.zoom(to);
-      else controller.setZoom('fit'); // a sheet goes back to 100%, a slide fits the width
+        const current = pendingZoom ?? (controller.snapshot().zoom?.effective ?? 1) * (word?.ownScale() ?? 1);
+        pendingZoom = Math.min(MAX_OFFICE_ZOOM, steppedZoom(current, to));
+      } else pendingZoom = null;
+      if (word) word.zoom(pendingZoom ?? to);
+      else controller.setZoom(pendingZoom ?? 'fit'); // a sheet goes back to 100%, a slide fits the width
     },
     openSheet(id) {
       const tab = tabs()[id];
-      if (tab) clickOn(tab);
+      if (tab) {
+        pendingZoom = null; // each sheet has its own zoom
+        clickOn(tab);
+      }
     },
     setTheme(next) {
       options.theme = officeTheme(next);
