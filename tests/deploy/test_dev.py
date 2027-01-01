@@ -134,6 +134,11 @@ class TestPlan:
         assert str(tmp_path / "docsgpt") in worker.command, "it watches the package, not the whole checkout"
         assert "docsgpt worker" in " ".join(worker.command)
 
+    def test_windows_api_reload_uses_watchfiles_instead_of_uvicorn_reload(self, tmp_path):
+        api = dev.plan(_args(), tmp_path, watching=True, platform="win32")[0]
+        assert "watchfiles" in api.command
+        assert "--reload" not in api.command
+
     def test_without_watchfiles_the_worker_still_runs(self, tmp_path):
         worker = dev.plan(_args(), tmp_path, watching=False)[1]
         assert "watchfiles" not in " ".join(worker.command)

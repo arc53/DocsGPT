@@ -250,10 +250,14 @@ def plan(
             "openai-compatible", model="mock", base_url=f"http://127.0.0.1:{MOCK_LLM_PORT}/v1"
         )
         environment.update({key: value for key, value in chosen.items() if value is not None})
-
+    active_platform = platform or sys.platform
     api = [*launcher, "api", "--host", args.host, "--port", str(args.port)]
     if getattr(args, "reload", True):
-        api.append("--reload")
+        # On Windows, uvicorn's --reload sends CTRL_C_EVENT to the shared console group, stopping this supervisor.
+        if active_platform == "win32" and watching:
+            api = _reloading_command(api, package)
+        else:
+            api.append("--reload")
     children.append(Child(name="api", command=api, cwd=checkout, env=dict(environment)))
 
     if getattr(args, "worker", True):
