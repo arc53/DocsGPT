@@ -186,12 +186,14 @@ function NoteView({ data }: { data: NoteArtifactData }) {
   const { t } = useTranslation();
   if (data.content) return <MarkdownPreview content={data.content} />;
   return (
-    <EmptyState
-      size="sm"
-      illustration="none"
-      title={t('components.artifact.note.empty')}
-      className="h-full p-4"
-    />
+    <div className="h-full overflow-y-auto p-4">
+      <EmptyState
+        size="sm"
+        illustration="none"
+        title={t('components.artifact.note.empty')}
+        className="h-full"
+      />
+    </div>
   );
 }
 
