@@ -797,11 +797,16 @@ class SimpleDirectoryReader(BaseReader):
                 if problems:
                     raise OcrLanguageError(problems, ", ".join(problems["files"][:5]))
             names = ", ".join(p.name for p, _ in self.failed_files[:5])
-            raise DocumentParseError(
+            message = (
                 f"None of the {len(self.failed_files)} files could be parsed: "
                 f"{names}{'…' if len(self.failed_files) > 5 else ''} "
                 f"({self.failed_files[0][1]})"
             )
+            if all(p in self.transient_failures for p, _ in self.failed_files):
+                # Every miss was transient (a rate limit, a 5xx, a timeout): let
+                # the task retry the batch instead of failing it as permanent.
+                raise TransientParseError(message)
+            raise DocumentParseError(message)
         if first_refusal is not None and not data_list and not self.over_budget:
             # Nothing to ingest, and not for any file's fault: OCR may not
             # run for this run, and no file has text without it. The refusal

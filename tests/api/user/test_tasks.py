@@ -596,6 +596,416 @@ class TestDurableTaskRetryPolicy:
         task = getattr(tasks_module, task_name)
         assert not getattr(task, "autoretry_for", None)
 
+    @pytest.mark.unit
+    @pytest.mark.parametrize(
+        "error_kind, retried",
+        [("transient", True), ("permanent", False)],
+    )
+    def test_transient_parse_error_is_retried_but_permanent_is_not(self, error_kind, retried):
+        """A transient parse failure retries; a deterministic one fails once."""
+        from celery.exceptions import Retry
+
+        from docsgpt.api.user.tasks import finish_wiki_agent_move
+        from docsgpt.parser.file.base_parser import DocumentParseError, TransientParseError
+
+        error = (
+            TransientParseError("503 from the OCR endpoint")
+            if error_kind == "transient"
+            else DocumentParseError("the file has no parseable text")
+        )
+
+        # Eager ``apply`` drives the retry synchronously to ``max_retries`` and then
+        # re-raises the original error, so stub ``retry`` to observe whether the
+        # transient path asks for a retry while the permanent path never does.
+        with patch("docsgpt.worker.finish_wiki_agent_move_worker", side_effect=error), patch.object(
+            finish_wiki_agent_move, "retry", side_effect=Retry()
+        ) as mock_retry:
+            if retried:
+                with pytest.raises(Retry):
+                    finish_wiki_agent_move.apply(args=("copy-1", "user-1"), throw=True)
+                mock_retry.assert_called_once()
+                assert mock_retry.call_args.kwargs["exc"] is error
+            else:
+                with pytest.raises(DocumentParseError):
+                    finish_wiki_agent_move.apply(args=("copy-1", "user-1"), throw=True)
+                mock_retry.assert_not_called()
+
+
+class TestFinalAttemptForTransientRetry:
+    """``_is_final_attempt`` agrees with the ``_DurableTask`` transient retry."""
+
+    @staticmethod
+    def _task(retries, max_retries=3, durable=True):
+        from types import SimpleNamespace
+
+        from docsgpt.parser.file.base_parser import DocumentParseError
+
+        return SimpleNamespace(
+            _retries_transient_parse_error=durable,
+            dont_autoretry_for=(DocumentParseError,),
+            max_retries=max_retries,
+            request=SimpleNamespace(retries=retries),
+        )
+
+    @pytest.mark.unit
+    def test_transient_before_the_last_retry_is_not_final(self):
+        from docsgpt.parser.file.base_parser import TransientParseError
+        from docsgpt.worker import _is_final_attempt
+
+        assert _is_final_attempt(self._task(0), TransientParseError("503")) is False
+        assert _is_final_attempt(self._task(2), TransientParseError("503")) is False
+
+    @pytest.mark.unit
+    def test_transient_with_retries_spent_is_final(self):
+        from docsgpt.parser.file.base_parser import TransientParseError
+        from docsgpt.worker import _is_final_attempt
+
+        assert _is_final_attempt(self._task(3), TransientParseError("503")) is True
+
+    @pytest.mark.unit
+    def test_permanent_error_is_final(self):
+        from docsgpt.parser.file.base_parser import DocumentParseError
+        from docsgpt.worker import _is_final_attempt
+
+        assert _is_final_attempt(self._task(0), DocumentParseError("no text")) is True
+
+    @pytest.mark.unit
+    def test_transient_without_the_durable_base_is_final(self):
+        from docsgpt.parser.file.base_parser import TransientParseError
+        from docsgpt.worker import _is_final_attempt
+
+        # Falls back to dont_autoretry_for (the DocumentParseError base): not retried.
+        assert _is_final_attempt(self._task(0, durable=False), TransientParseError("503")) is True
+
+    @pytest.mark.unit
+    def test_archive_member_reraises_a_transient_error_before_recording(self):
+        from docsgpt.parser.file.base_parser import TransientParseError
+        from docsgpt.worker import archive_member_worker
+
+        member = {"filename": "x.pdf", "attachment_id": "a1", "path": "/tmp/x.pdf", "metadata": {}}
+        with patch(
+            "docsgpt.worker._single_attachment_worker", side_effect=TransientParseError("503")
+        ), patch("docsgpt.worker._record_archive_member_outcome") as record:
+            with pytest.raises(TransientParseError):
+                archive_member_worker(self._task(0), member, "u1")
+            record.assert_not_called()
+
+    @pytest.mark.unit
+    def test_connector_failure_is_not_counted_while_retries_remain(self):
+        from docsgpt.parser.file.base_parser import TransientParseError
+        from docsgpt.worker import _record_sync_failure
+
+        with patch("docsgpt.worker.db_session") as db:
+            _record_sync_failure(
+                self._task(0), {"id": "s1"}, "u1", TransientParseError("503"), None, final=False,
+            )
+            db.assert_not_called()
+
+    @pytest.mark.unit
+    def test_archive_member_records_one_failure_only_when_retries_are_spent(self):
+        from docsgpt.parser.file.base_parser import TransientParseError
+        from docsgpt.worker import archive_member_worker
+
+        member = {"filename": "x.pdf", "attachment_id": "a1", "path": "/tmp/x.pdf", "metadata": {}}
+        recorded = []
+        with patch(
+            "docsgpt.worker._single_attachment_worker", side_effect=TransientParseError("503")
+        ), patch(
+            "docsgpt.worker._record_archive_member_outcome",
+            side_effect=lambda user, info, outcome: recorded.append((user, info, outcome)),
+        ):
+            for retries in range(3):
+                with pytest.raises(TransientParseError):
+                    archive_member_worker(self._task(retries), member, "u1")
+                assert recorded == []
+            outcome = archive_member_worker(self._task(3), member, "u1")
+
+        assert len(recorded) == 1
+        user, info, recorded_outcome = recorded[0]
+        assert user == "u1"
+        assert info is member
+        assert recorded_outcome["status"] == "failed"
+        assert isinstance(recorded_outcome["reason"], str) and recorded_outcome["reason"]
+        assert outcome == {"attachment_id": "a1", **recorded_outcome}
+
+    @pytest.mark.unit
+    def test_connector_sync_records_one_failure_only_when_retries_are_spent(self, monkeypatch):
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from docsgpt import worker
+        from docsgpt.parser.file.base_parser import TransientParseError
+
+        state = {"metadata": {}, "writes": [], "notices": []}
+
+        def _row(user):
+            return {
+                "id": "s1",
+                "user_id": user,
+                "name": "Docs",
+                "config": None,
+                "metadata": dict(state["metadata"]),
+                "remote_data": {},
+            }
+
+        class _SourcesRepository:
+            def __init__(self, conn):
+                pass
+
+            def get_any(self, source_id, user):
+                return _row(user)
+
+            def get_for_update(self, source_id, user):
+                return _row(user)
+
+            def set_metadata_key(self, source_id, owner, key, value):
+                state["metadata"][key] = value
+                state["writes"].append((source_id, owner, key, value))
+
+        @contextmanager
+        def _yield_conn():
+            yield MagicMock(name="conn")
+
+        @contextmanager
+        def _no_lock(*args, **kwargs):
+            yield
+
+        def _run(row):
+            raise TransientParseError("503 from the connector")
+
+        monkeypatch.setattr(worker, "source_index_lock", _no_lock)
+        monkeypatch.setattr(worker, "db_readonly", _yield_conn)
+        monkeypatch.setattr(worker, "db_session", _yield_conn)
+        monkeypatch.setattr(worker, "SourcesRepository", _SourcesRepository)
+        monkeypatch.setattr(worker, "begin_catalog_write", lambda doc_id: None)
+        monkeypatch.setattr(worker, "end_catalog_write", lambda doc_id: None)
+        monkeypatch.setattr(worker.source_store, "can_write", lambda row, rebuild=None: True)
+        monkeypatch.setattr(worker.sync_health, "send_notice", lambda notice: state["notices"].append(notice))
+
+        for retries in range(3):
+            task = SimpleNamespace(
+                _retries_transient_parse_error=True,
+                autoretry_for=(Exception,),
+                dont_autoretry_for=(worker.DocumentParseError,),
+                max_retries=3,
+                request=SimpleNamespace(retries=retries),
+            )
+            with pytest.raises(TransientParseError):
+                worker._run_locked_sync(task, "u1", "s1", "Docs", "connector", _run)
+            assert state["writes"] == []
+
+        task = SimpleNamespace(
+            _retries_transient_parse_error=True,
+            autoretry_for=(Exception,),
+            dont_autoretry_for=(worker.DocumentParseError,),
+            max_retries=3,
+            request=SimpleNamespace(retries=3),
+        )
+        with pytest.raises(TransientParseError):
+            worker._run_locked_sync(task, "u1", "s1", "Docs", "connector", _run)
+
+        assert len(state["writes"]) == 1
+        source_id, owner, key, failures = state["writes"][0]
+        assert (source_id, owner, key) == ("s1", "u1", "sync_failures")
+        assert failures["count"] == 1
+        assert state["notices"] == []
+
+
+class TestTransientRetryGatesInWorkers:
+    """Worker failure paths leave a transient retry open instead of closing it as final."""
+
+    @staticmethod
+    def _task(retries, max_retries=3, durable=True):
+        from types import SimpleNamespace
+
+        from docsgpt.parser.file.base_parser import DocumentParseError
+
+        return SimpleNamespace(
+            _retries_transient_parse_error=durable,
+            autoretry_for=(Exception,),
+            dont_autoretry_for=(DocumentParseError,),
+            max_retries=max_retries,
+            request=SimpleNamespace(retries=retries),
+            update_state=lambda **kwargs: None,
+        )
+
+    @pytest.mark.unit
+    def test_celery_will_retry_for_a_transient_parse_error_with_attempts_left(self):
+        from docsgpt.parser.file.base_parser import TransientParseError
+        from docsgpt.worker import _celery_will_retry
+
+        assert _celery_will_retry(self._task(0), TransientParseError("503")) is True
+        assert _celery_will_retry(self._task(2), TransientParseError("503")) is True
+
+    @pytest.mark.unit
+    def test_celery_will_retry_is_false_for_spent_or_permanent_errors(self):
+        from docsgpt.parser.file.base_parser import DocumentParseError, TransientParseError
+        from docsgpt.worker import _celery_will_retry
+
+        assert _celery_will_retry(self._task(3), TransientParseError("503")) is False
+        assert _celery_will_retry(self._task(0), DocumentParseError("no text")) is False
+
+    @staticmethod
+    def _run_reingest(monkeypatch, retries):
+        import os
+        import sys
+        import types
+        from contextlib import contextmanager
+        from types import SimpleNamespace
+        from unittest.mock import MagicMock
+
+        from docsgpt import worker
+        from docsgpt.parser.file.base_parser import DocumentParseError, TransientParseError
+
+        published = []
+        progress_failed = []
+        chunk_ids_by_path = MagicMock(name="chunk_ids_by_path")
+        delete_chunk_ids = MagicMock(name="delete_chunk_ids")
+
+        source = {
+            "id": "src-1",
+            "name": "doc-set",
+            "file_path": "inputs/alice/doc-set",
+            "directory_structure": {
+                "notes.md": {
+                    "type": "text/markdown",
+                    "size_bytes": 8,
+                    "sha256": "old-hash",
+                    "token_count": 2,
+                }
+            },
+            "config": None,
+            "metadata": {},
+        }
+
+        class _SourcesRepository:
+            def __init__(self, conn):
+                pass
+
+            def get_any(self, source_id, user):
+                return dict(source)
+
+            def get_for_update(self, source_id, user):
+                return dict(source)
+
+            def update(self, *args, **kwargs):
+                pass
+
+            def set_metadata_key(self, *args, **kwargs):
+                pass
+
+            def clear_sync_indexed(self, *args, **kwargs):
+                pass
+
+        class _IngestChunkProgressRepository:
+            def __init__(self, conn):
+                pass
+
+            def mark_failed(self, source_id):
+                progress_failed.append(source_id)
+
+        @contextmanager
+        def _yield_conn():
+            yield MagicMock(name="conn")
+
+        class _TransientReader:
+            directory_structure = {
+                "notes.md": {
+                    "type": "text/markdown",
+                    "size_bytes": 8,
+                    "sha256": "new-hash",
+                    "token_count": 2,
+                }
+            }
+            file_token_counts = {"notes.md": 2}
+            failed_files = []
+
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def scan_directory(self):
+                return None
+
+            def load_data(self):
+                raise TransientParseError("503 from the parse endpoint")
+
+        def _write_notes(storage, source_file_path, temp_dir):
+            with open(os.path.join(temp_dir, "notes.md"), "w", encoding="utf-8") as fh:
+                fh.write("new body")
+            return True
+
+        @contextmanager
+        def _no_lock(source_id):
+            yield
+
+        @contextmanager
+        def _ocr_none(*args, **kwargs):
+            yield None
+
+        reembed_stub = types.ModuleType("docsgpt.scripts.reembed")
+        reembed_stub.ReembedError = type("ReembedError", (Exception,), {})
+        monkeypatch.setitem(sys.modules, "docsgpt.scripts.reembed", reembed_stub)
+
+        task = SimpleNamespace(
+            _retries_transient_parse_error=True,
+            autoretry_for=(Exception,),
+            dont_autoretry_for=(DocumentParseError,),
+            max_retries=3,
+            request=SimpleNamespace(retries=retries),
+            update_state=lambda **kwargs: None,
+        )
+
+        monkeypatch.setattr(worker, "db_readonly", _yield_conn)
+        monkeypatch.setattr(worker, "db_session", _yield_conn)
+        monkeypatch.setattr(worker, "SourcesRepository", _SourcesRepository)
+        monkeypatch.setattr(worker, "source_index_lock", _no_lock)
+        monkeypatch.setattr(worker, "_reembed_for_current_model", lambda source, user: 0)
+        monkeypatch.setattr(worker, "_mark_ingest_running", lambda user, actor_id, queued: None)
+        monkeypatch.setattr(worker, "StorageCreator", SimpleNamespace(get_storage=lambda: MagicMock()))
+        monkeypatch.setattr(worker, "_download_source_files_to_dir", _write_notes)
+        monkeypatch.setattr(worker, "SimpleDirectoryReader", _TransientReader)
+        monkeypatch.setattr(worker, "begin_catalog_write", lambda source_id: None)
+        monkeypatch.setattr(
+            "docsgpt.vectorstore.vector_creator.VectorCreator",
+            SimpleNamespace(create_vectorstore=lambda *args, **kwargs: MagicMock()),
+        )
+        monkeypatch.setattr(worker, "upload_original_paths", lambda *args, **kwargs: {})
+        monkeypatch.setattr(worker, "_previous_upload_paths", lambda *args, **kwargs: {})
+        monkeypatch.setattr(worker, "note_original_paths", lambda *args, **kwargs: None)
+        monkeypatch.setattr(worker, "_ocr_billed", _ocr_none)
+        monkeypatch.setattr(worker, "IngestChunkProgressRepository", _IngestChunkProgressRepository)
+        monkeypatch.setattr(
+            worker,
+            "_publish_source_event",
+            lambda user, actor_id, event_type, payload, **kwargs: published.append((event_type, payload)),
+        )
+        monkeypatch.setattr(worker.incremental, "chunk_ids_by_path", chunk_ids_by_path)
+        monkeypatch.setattr(worker.incremental, "delete_chunk_ids", delete_chunk_ids)
+
+        with pytest.raises(TransientParseError):
+            worker.reingest_source_worker(task, "src-1", "alice")
+
+        return published, progress_failed, chunk_ids_by_path, delete_chunk_ids
+
+    @pytest.mark.unit
+    def test_reingest_reraises_transient_and_keeps_the_old_chunks(self, monkeypatch):
+        published, progress_failed, chunk_ids_by_path, delete_chunk_ids = self._run_reingest(monkeypatch, retries=0)
+
+        assert "source.ingest.failed" not in [kind for kind, _ in published]
+        assert progress_failed == []
+        chunk_ids_by_path.assert_not_called()
+        delete_chunk_ids.assert_not_called()
+
+    @pytest.mark.unit
+    def test_reingest_publishes_the_failure_once_retries_are_spent(self, monkeypatch):
+        published, progress_failed, _, _ = self._run_reingest(monkeypatch, retries=3)
+
+        failed = [payload for kind, payload in published if kind == "source.ingest.failed"]
+        assert len(failed) == 1
+        assert failed[0]["source_id"] == "src-1"
+        assert progress_failed == ["src-1"]
+
 
 class TestProcessAgentWebhookIdempotency:
     """Wrapper short-circuits a second call with the same key on the durable webhook task."""
