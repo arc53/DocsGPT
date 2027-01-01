@@ -13,8 +13,11 @@ test('a file loads nothing from the internet', async ({ app }) => {
       'docx',
       docx('Hello', { pictures: [url('picture')], links: [url('link')] }),
     ],
-    ['xlsx', xlsx({ Costs: [[`=WEBSERVICE("${url('service')}")`]] })],
-    ['pptx', pptx([url('slide')])],
+    [
+      'xlsx',
+      xlsx({ Costs: [[{ formula: `WEBSERVICE("${url('service')}")` }]] }),
+    ],
+    ['pptx', pptx(['Quarterly review'], { linkedImage: url('slide') })],
     ['pdf', pdf([{}], act(`/S/URI/URI(${url('uri')})`))],
     ['pdf', pdf([{}], act(`/S/SubmitForm/F<</FS/URL/F(${url('submit')})>>`))],
     [
@@ -26,12 +29,15 @@ test('a file loads nothing from the internet', async ({ app }) => {
       pdf([{ links: [url('link'), '/S/Launch/F(/bin/sh)/NewWindow true'] }]),
     ],
   ] as const;
-  for (const [kind, file] of files) {
-    expect(await app.show(kind, file)).toBe('drawn');
-    await app.page.waitForTimeout(500);
-    expect(await app.said()).toEqual([{ type: 'drawn' }]);
+  try {
+    for (const [kind, file] of files) {
+      expect(await app.show(kind, file)).toBe('drawn');
+      await app.page.waitForTimeout(500);
+      expect(await app.said()).toEqual([{ type: 'drawn' }]);
+    }
+    expect(app.page.context().pages()).toHaveLength(1);
+    expect(listener.heard).toEqual([]);
+  } finally {
+    listener.stop();
   }
-  expect(app.page.context().pages()).toHaveLength(1);
-  expect(listener.heard).toEqual([]);
-  listener.stop();
 });

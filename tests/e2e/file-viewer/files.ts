@@ -205,7 +205,7 @@ export function docx(
   );
 }
 
-type Cell = string | number;
+type Cell = string | number | { formula: string };
 
 /** A workbook: rows of cells by the name of the sheet. Null is a chart that fills its sheet, here without the chart. */
 export function xlsx(sheets: Record<string, Cell[][] | null>): Buffer {
@@ -213,10 +213,11 @@ export function xlsx(sheets: Record<string, Cell[][] | null>): Buffer {
   const type = (index: number) =>
     sheets[names[index]] ? 'worksheet' : 'chartsheet';
   const file = (index: number) => `${type(index)}s/sheet${index + 1}.xml`;
-  const cell = (value: Cell) =>
-    typeof value === 'number'
-      ? `<c><v>${value}</v></c>`
-      : `<c t="inlineStr"><is><t>${xml(value)}</t></is></c>`;
+  const cell = (value: Cell) => {
+    if (typeof value === 'number') return `<c><v>${value}</v></c>`;
+    if (typeof value === 'object') return `<c><f>${xml(value.formula)}</f></c>`;
+    return `<c t="inlineStr"><is><t>${xml(value)}</t></is></c>`;
+  };
   return office(
     'xl/workbook.xml',
     {
@@ -254,12 +255,20 @@ export function xlsx(sheets: Record<string, Cell[][] | null>): Buffer {
   );
 }
 
-/** A presentation with one line of text on each slide. */
-export function pptx(slides: string[]): Buffer {
+/** One line per slide and an optional linked picture on the first slide. */
+export function pptx(
+  slides: string[],
+  { linkedImage }: { linkedImage?: string } = {},
+): Buffer {
   const names = `xmlns:p="http://schemas.openxmlformats.org/presentationml/2006/main" xmlns:a="${DRAWING}" xmlns:r="${OFFICE}/relationships"`;
   const group =
     '<p:nvGrpSpPr><p:cNvPr id="1" name=""/><p:cNvGrpSpPr/><p:nvPr/></p:nvGrpSpPr><p:grpSpPr/>';
   const file = (index: number) => `slides/slide${index + 1}.xml`;
+  const picture =
+    '<p:pic><p:nvPicPr><p:cNvPr id="3" name="Picture"/><p:cNvPicPr/><p:nvPr/></p:nvPicPr>' +
+    '<p:blipFill><a:blip r:link="r1"/><a:stretch><a:fillRect/></a:stretch></p:blipFill>' +
+    '<p:spPr><a:xfrm><a:off x="1000000" y="3000000"/><a:ext cx="1200000" cy="1200000"/></a:xfrm>' +
+    '<a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr></p:pic>';
   return office(
     'ppt/presentation.xml',
     {
@@ -282,10 +291,13 @@ export function pptx(slides: string[]): Buffer {
       'ppt/_rels/presentation.xml.rels': relations(
         slides.map((_, index) => ['slide', file(index)]),
       ),
+      ...(linkedImage && {
+        'ppt/slides/_rels/slide1.xml.rels': relations([['image', linkedImage]]),
+      }),
       ...Object.fromEntries(
         slides.map((text, index) => [
           `ppt/${file(index)}`,
-          `<p:sld ${names}><p:cSld><p:spTree>${group}<p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="1000000" y="1000000"/><a:ext cx="9000000" cy="1500000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en" sz="4000"><a:latin typeface="Calibri"/></a:rPr><a:t>${xml(text)}</a:t></a:r></a:p></p:txBody></p:sp></p:spTree></p:cSld></p:sld>`,
+          `<p:sld ${names}><p:cSld><p:spTree>${group}<p:sp><p:nvSpPr><p:cNvPr id="2" name="Text"/><p:cNvSpPr/><p:nvPr/></p:nvSpPr><p:spPr><a:xfrm><a:off x="1000000" y="1000000"/><a:ext cx="9000000" cy="1500000"/></a:xfrm><a:prstGeom prst="rect"><a:avLst/></a:prstGeom></p:spPr><p:txBody><a:bodyPr/><a:p><a:r><a:rPr lang="en" sz="4000"><a:latin typeface="Calibri"/></a:rPr><a:t>${xml(text)}</a:t></a:r></a:p></p:txBody></p:sp>${linkedImage && index === 0 ? picture : ''}</p:spTree></p:cSld></p:sld>`,
         ]),
       ),
     },
