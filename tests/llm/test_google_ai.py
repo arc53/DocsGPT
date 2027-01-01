@@ -553,6 +553,40 @@ class TestRawGen:
         monkeypatch.setattr(llm.client.models, "generate_content", lambda **kw: empty)
         assert llm._raw_gen(llm, model="gemini", messages=[{"role": "user", "content": "hi"}]) is None
 
+    def test_with_tools_blocked_response_raises_content_blocked_error(self, llm, monkeypatch):
+        from docsgpt.llm.google_ai import ContentBlockedError
+        from docsgpt.monitors.judge import is_content_refusal
+
+        tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": "t",
+                    "description": "d",
+                    "parameters": {"type": "object", "properties": {}},
+                },
+            }
+        ]
+        blocked = types.SimpleNamespace(
+            text=None,
+            prompt_feedback=types.SimpleNamespace(block_reason=types.SimpleNamespace(name="SAFETY")),
+            candidates=[],
+        )
+        monkeypatch.setattr(llm.client.models, "generate_content", lambda **kw: blocked)
+        with pytest.raises(ContentBlockedError) as caught:
+            llm._raw_gen(llm, model="gemini", messages=[{"role": "user", "content": "hi"}], tools=tools)
+        assert caught.value.reason == "SAFETY" and is_content_refusal(caught.value)
+
+        stopped = types.SimpleNamespace(
+            text=None,
+            prompt_feedback=None,
+            candidates=[types.SimpleNamespace(finish_reason=types.SimpleNamespace(name="PROHIBITED_CONTENT"))],
+        )
+        monkeypatch.setattr(llm.client.models, "generate_content", lambda **kw: stopped)
+        with pytest.raises(ContentBlockedError) as caught:
+            llm._raw_gen(llm, model="gemini", messages=[{"role": "user", "content": "hi"}], tools=tools)
+        assert caught.value.reason == "PROHIBITED_CONTENT"
+
     def test_with_response_schema(self, llm):
         msgs = [{"role": "user", "content": "hi"}]
         llm._raw_gen(
@@ -590,6 +624,41 @@ class TestRawGenStream:
         msgs = [{"role": "user", "content": "hi"}]
         result = list(llm._raw_gen_stream(llm, model="gemini", messages=msgs))
         assert "chunk1" in result
+
+    def test_stream_blocked_chunk_raises_content_blocked_error(self, llm, monkeypatch):
+        from docsgpt.llm.google_ai import ContentBlockedError
+        from docsgpt.monitors.judge import is_content_refusal
+
+        blocked_chunk = types.SimpleNamespace(
+            prompt_feedback=types.SimpleNamespace(block_reason=types.SimpleNamespace(name="SAFETY")),
+            candidates=[],
+        )
+        monkeypatch.setattr(
+            FakeModels,
+            "generate_content_stream",
+            lambda self, *a, **kw: [blocked_chunk],
+        )
+        with pytest.raises(ContentBlockedError) as caught:
+            list(llm._raw_gen_stream(llm, model="gemini", messages=[{"role": "user", "content": "hi"}]))
+        assert caught.value.reason == "SAFETY" and is_content_refusal(caught.value)
+
+        stopped_chunk = types.SimpleNamespace(
+            prompt_feedback=None,
+            candidates=[
+                types.SimpleNamespace(
+                    content=None,
+                    finish_reason=types.SimpleNamespace(name="PROHIBITED_CONTENT"),
+                )
+            ],
+        )
+        monkeypatch.setattr(
+            FakeModels,
+            "generate_content_stream",
+            lambda self, *a, **kw: [stopped_chunk],
+        )
+        with pytest.raises(ContentBlockedError) as caught:
+            list(llm._raw_gen_stream(llm, model="gemini", messages=[{"role": "user", "content": "hi"}]))
+        assert caught.value.reason == "PROHIBITED_CONTENT"
 
     def test_yields_function_call_part(self, llm, monkeypatch):
         fc = types.SimpleNamespace(name="search")
