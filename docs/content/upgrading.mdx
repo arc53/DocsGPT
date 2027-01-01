@@ -690,7 +690,8 @@ tools, so your existing agents answer as before.
 
 After the upgrade, a file the assistant made opens in the side panel instead of offering only the download. There is
 nothing to set up. If a proxy or CDN in front of DocsGPT adds security headers or rewrites HTML, check that it leaves
-`/api/file-viewer` alone, as it does `/api/visual`. See [Previews](/Tools/artifacts-and-code-execution#previews).
+`/api/file-viewer` alone, as it does `/api/visual`. Forward the query string and include it in the cache key so the
+document and Office readers each get the right page. See [Previews](/Tools/artifacts-and-code-execution#previews).
 
 ### Upgrading to 1.3.0
 

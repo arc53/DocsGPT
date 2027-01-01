@@ -30,7 +30,8 @@ sandbox runner, so on a deployment without one they would fail on every call.
 
 An **artifact** is a file the assistant produces that you can open, download, and edit later. Artifacts are versioned: every edit appends a new version at the same artifact, so you can review or restore an earlier one. Bytes are stored on the server and are never passed through the model, so large files stay fast and cheap to work with.
 
-In a normal chat, a produced artifact appears as a chip under the assistant's reply (for example, "Artifact"). A chip opens the artifact's current version, so a chip under an earlier reply shows the latest edit. Open it to:
+In a chat, a file appears as a chip under the assistant's reply. The chip and links to that file in the reply open
+the version saved with the reply. Older replies without a version number open the latest version. In the panel you can:
 
 - preview it in a side panel (see [Previews](#previews)),
 - download the file,
@@ -44,16 +45,22 @@ In a normal chat, a produced artifact appears as a chip under the assistant's re
 
 ### Previews
 
-The side panel shows Word (.docx), Excel (.xlsx), PowerPoint (.pptx) and PDF files next to the chat. HTML pages, images, Markdown and text open there too. For any other file the panel offers the download.
+The side panel shows Word (.docx), Excel (.xlsx), PowerPoint (.pptx) and PDF files next to the chat. HTML pages,
+images, SVG drawings, Mermaid diagrams, Markdown and plain text open there too. For other files the panel offers a download.
 
 - A file opens at half the width of the chat. Drag the panel's edge to change that; the browser remembers the width for files.
 - The bar under the file shows the page or slide you are on, switches between the sheets of a workbook and zooms. On a phone, Word and PDF files open without the margins of the page, so the text is larger, and a button shows the whole page.
-- A link in a file asks before it opens.
+- Links to a section of an HTML or Markdown file take you there in the panel. For a web or email link, check the
+  address and choose whether to open it. Cancel keeps your place in the file.
 - An info mark next to the kind of a Word, Excel or PowerPoint file says that the preview can differ from the file. Files the Artifact tool made don't have it.
 
-A file is drawn in your browser, in a closed frame apart from the app: it can't read the chat or your sign-in, and it loads nothing from the internet. Macros and scripts in a file never run.
+The browser draws Office files, PDFs, HTML, SVG and diagrams in a separate frame. Macros and document scripts don't
+run. Include pictures in the file if you want them to appear in the preview. Markdown shows a link for a picture
+hosted on the web so you can choose whether to open it.
 
-The frame is a page of the API, at `/api/file-viewer`. If a proxy or CDN in front of DocsGPT adds security headers or rewrites HTML, it has to leave that page alone, as it does `/api/visual`. See [What the network must allow](/Using/visuals#what-the-network-must-allow).
+If a proxy or CDN in front of DocsGPT adds headers or rewrites HTML, leave `/api/file-viewer` alone as you do
+`/api/visual`. Forward the query string and keep `/api/file-viewer?mode=document` separate in the cache.
+See [What the network must allow](/Using/visuals#what-the-network-must-allow).
 
 ### Downloading artifacts through the API
 
@@ -285,9 +292,12 @@ A snapshot can't change once it's built, so a new version of the contents comes 
   (.docm, .xlsm, .pptm) and files with a password can only be downloaded.
 - Previews appear in the web app, on the page of a shared agent too. The [chat widget](/Extensions/chat-widget#limits)
   doesn't show files.
-- A file over 25 MB, or an Office file that unpacks to more than 100 MB, is not previewed. The panel says that it is
+- An Office file or PDF over 25 MiB, or an Office file that unpacks to more than 100 MiB, is not previewed. The panel says that it is
   too large and offers the download. No setting changes this.
-- The preview of a PDF shows its first 5,000 pages, and Office files zoom to at most 300%.
+- A PDF preview shows up to 5,000 pages. A workbook shows up to 1,000 sheet tabs. If there are more, the bar shows
+  the original total. Download the file to see the rest. Office files zoom to at most 300%.
+- Each preview download has 60 seconds to finish. If a file takes too long to load or a PDF page fails to display,
+  you can still download the original.
 - A preview is for reading: you can't edit the file, change a cell or fill in a form in it.
 - Text and cells copied from a preview come as plain text, without their formatting. Nothing can be pasted into a
   preview.
@@ -296,7 +306,8 @@ A snapshot can't change once it's built, so a new version of the contents comes 
   as `TODAY` and `RAND` are always calculated.
 - The preview of a Word, Excel or PowerPoint file can differ from what Office shows, and text or numbers may be cut
   off. It doesn't use the fonts embedded in a Word file: a font your computer doesn't have is replaced by a similar one.
-- Text files, CSV files included, are previewed as plain text, up to 512 KB.
+- The panel reads up to 512 KiB of stored text per file, including HTML, SVG and Markdown. Larger files are available
+  to download. CSV files open as plain text.
 - With `URL_STRATEGY=s3`, the browser reads a file from the bucket, so previews need a CORS rule on the bucket that
   allows the web app's address. Without one the panel offers the download.
 

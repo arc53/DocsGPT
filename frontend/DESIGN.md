@@ -877,7 +877,9 @@ that panel keeps the body's padding.
   top border. At its left is the place in the file ("Page 1 of 2", "Slide 1 of
   8", muted `text-xs`) or a workbook's sheets, at its right the graph canvas's
   zoom: out, the percentage, in, then Fit to width. A workbook has nothing to
-  fit. Nothing floats over the file, and the toasts keep off the bar.
+  fit. When the preview shows only part of a file, the bar grows to fit a
+  warning (`InlineMessage`) above the controls with the counts and how to
+  read the rest. Nothing floats over the file, and the toasts keep off the bar.
 - **Sheets are tabs** in the look of `ui/tabs`, without the baseline: the bar's
   border is above them. Many sheets scroll sideways, as in every spreadsheet
   program, and don't become a picker. The current one scrolls into view with a
@@ -889,8 +891,9 @@ that panel keeps the body's padding.
 - **While it loads**: the ring. **Without a preview**: the download card with
   the reason in one muted line and Download with its label, and Retry before it
   only when trying again can help.
-- **A link in a file** asks first: "Open this link?" with the whole address as
-  the browser will open it, and Cancel has the focus.
+- **A web or email link in a file** brings up "Open this link?" with the whole
+  address as the browser will open it, and Cancel has the focus. The same
+  dialog serves Markdown, HTML and SVG. Section links stay in the document.
 - **What a file opens gives the focus back beside it**: after that question, or
   the search opened from the file, the focus is on the box around the file, one
   Tab away from it.

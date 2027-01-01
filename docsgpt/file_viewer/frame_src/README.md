@@ -3,7 +3,14 @@
 A Word, Excel, PowerPoint or PDF file is shown by a viewer of other people: office-engine or PDF.js. It runs in a closed
 frame, apart from the app.
 
-## How it is built
+## HTML, SVG and diagrams
+
+`DocumentPreview.tsx` opens `/api/file-viewer?mode=document`. This page uses the visual's outer frame and picture
+renderer with `document.js` and `document.css` in the inner frame. It has its own scrolling layout and takes one
+document as text. Local links scroll within the file. Web and email links use the same app dialog as Office and PDF.
+When the reader doesn't start, the panel offers the file or, for a Mermaid diagram, its source.
+
+## Office and PDF
 
 ```
 the app ──messages──> /api/file-viewer (outer frame) ──messages──> inner frame ──> worker
@@ -48,7 +55,7 @@ of a viewer.
 | From the frame | What the app does with it |
 | --- | --- |
 | `drawn` | Shows the frame. After 20 seconds without it the frame goes |
-| `state` | Page, sheets and zoom, each value checked |
+| `state` | Page, sheets and zoom, plus the original count for a partial preview |
 | `failed` | `password`, `damaged`, `crashed` or `slow`. The frame goes |
 | `need` | Sends one of our own fonts or data files, at most 300 |
 | `link` | Asks the reader before it opens an http, https or mailto address. Only while the frame has the focus |
@@ -88,7 +95,8 @@ before the viewer starts. A change to the policy in `frame.py` or to `guards.js`
 - **SVG is shown only where it is a picture:** charts, small charts in cells, an SVG in a file. A shape filled with a
   pattern has a plain colour here, and one with a gradient from all four sides a round one, or nothing if it is
   see-through. An SVG that holds HTML (`<foreignObject>`) is missing in Chrome, Edge and Safari.
-- Office files can't be larger than 300%, and a PDF has at most 5,000 pages here.
+- Office files zoom to 300%. The reader shows the first 5,000 PDF pages or 1,000 sheet tabs and reports the total
+  in the bar. Download always returns the original file.
 - A PDF page is one picture of at most 16 million pixels. A very large page gets less sharp when it is zoomed in.
 - office-engine shows nothing of a Word file with extremely deep tables, and gives up on a few others. We say that such
   a file is damaged.
