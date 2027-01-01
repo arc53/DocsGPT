@@ -170,3 +170,23 @@ class TestFormatUsd:
 
         assert token_usage_table.c.cost.type.scale == pricing.COST_DECIMALS
         assert quota_policies_table.c.cost_limit_usd.type.scale == pricing.COST_DECIMALS
+
+
+@pytest.mark.unit
+class TestBuiltinCacheRates:
+    @pytest.mark.parametrize(
+        "model,expected",
+        [
+            ("gemini-3.1-pro-preview", ModelRates(prompt=4.0, generated=18.0, cached_input=0.4)),
+            ("gemini-3.5-flash", ModelRates(prompt=1.5, generated=9.0, cached_input=0.15)),
+            ("gemini-3.1-flash-lite", ModelRates(prompt=0.25, generated=1.5, cached_input=0.025)),
+            ("deepseek-v4-flash", ModelRates(prompt=0.3, generated=1.2, cached_input=0.006)),
+            ("deepseek-v4-pro", ModelRates(prompt=1.32, generated=3.96, cached_input=0.044)),
+        ],
+    )
+    def test_catalog_prices_cache_reads(self, model, expected):
+        catalogs = load_model_yamls([BUILTIN_MODELS_DIR])
+        models = {m.id: m for catalog in catalogs for m in catalog.models}
+        registry = _registry(**{model: models[model].capabilities})
+        with patch("docsgpt.core.model_registry.ModelRegistry.get_instance", return_value=registry):
+            assert pricing.resolve_model_rates(model) == expected
