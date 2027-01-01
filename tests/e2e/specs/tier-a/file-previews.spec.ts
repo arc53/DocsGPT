@@ -1,5 +1,5 @@
 /**
- * A Word file in an answer, from the storage to the page in the side panel.
+ * Files in an answer, from storage to the page in the side panel.
  *
  * `file-viewer/` tries the frame with bytes of its own. Here the backend stored
  * the file, and it comes to the frame the whole way: its card, the versions,
@@ -8,7 +8,7 @@
 
 import { expect, test, type Page } from '@playwright/test';
 
-import { docx } from '../../file-viewer/files.js';
+import { docx, pdf, pptx, xlsx } from '../../file-viewer/files.js';
 import { newUserContext } from '../../helpers/auth.js';
 import { removeFiles, storeFiles } from '../../helpers/files.js';
 import { resetDb } from '../../helpers/reset.js';
@@ -58,3 +58,48 @@ test('a stored file opens beside the chat, in every version, and again after a r
     removeFiles(sub);
   }
 });
+
+for (const { name, data, text } of [
+  {
+    name: 'Budget.xlsx',
+    data: xlsx({ Costs: [['Rent', 1200]], Income: [['Salary', 4500]] }),
+    text: 'Rent',
+  },
+  {
+    name: 'Deck.pptx',
+    data: pptx(['Quarterly review', 'Summary']),
+    text: 'Quarterly review',
+  },
+  {
+    name: 'Report.pdf',
+    data: pdf([{ text: ['Annual report'] }]),
+    text: 'Annual report',
+  },
+  {
+    name: 'Page.html',
+    data: Buffer.from('<h1>Progress report</h1>'),
+    text: 'Progress report',
+  },
+]) {
+  test(`opens the stored ${name} in the answer`, async ({ browser }) => {
+    await resetDb();
+    const { context, sub } = await newUserContext(browser);
+    try {
+      const chat = storeFiles(sub, [{ name, data }]);
+      const page = await context.newPage();
+      await page.goto(`/c/${chat}`);
+      await page.getByRole('button', { name, exact: true }).click();
+      const content = page
+        .frameLocator('iframe[src*="/api/file-viewer"]')
+        .frameLocator('iframe');
+      await expect(content.locator('body')).toContainText(text);
+      if (name.endsWith('.xlsx')) {
+        await page.getByRole('tab', { name: 'Income' }).click();
+        await expect(content.locator('body')).toContainText('Salary');
+      }
+    } finally {
+      await context.close();
+      removeFiles(sub);
+    }
+  });
+}

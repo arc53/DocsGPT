@@ -78,6 +78,9 @@ jobs:
               "docsgpt/visuals/frame_src/visual.css",
               "docsgpt/file_viewer/frame_src/inner-frame.js",
               "docsgpt/file_viewer/frame_src/viewer.css",
+              "docsgpt/file_viewer/frame_src/document.js",
+              "docsgpt/file_viewer/frame_src/document.css",
+              "docsgpt/visuals/frame_src/pictures.js",
           ):
               assert required in names, f"missing from the wheel: {required}"
           for banned in (

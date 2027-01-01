@@ -10,11 +10,18 @@ on:
       - 'docsgpt/api/file_viewer.py'
       # What the page and its headers are built with.
       - 'docsgpt/visuals/frame.py'
+      - 'docsgpt/visuals/frame_src/outer-frame.js'
+      - 'docsgpt/visuals/frame_src/pictures.js'
       - 'docsgpt/api/visual.py'
       - 'docsgpt/app.py'
       - 'docsgpt/asgi.py'
       # The viewers are in there too.
       - 'frontend/src/filePreview/**'
+      - 'frontend/src/components/DocumentArtifactView.tsx'
+      - 'frontend/src/components/MarkdownPreview.tsx'
+      - 'frontend/src/components/mermaidSecurity.ts'
+      - 'frontend/src/components/artifactViewUtils.ts'
+      - 'frontend/src/components/useArtifactBytes.ts'
       # Where the frame is loaded from, and its colours.
       - 'frontend/src/api/client.ts'
       - 'frontend/src/api/endpoints.ts'
@@ -34,11 +41,18 @@ on:
       - 'docsgpt/api/file_viewer.py'
       # What the page and its headers are built with.
       - 'docsgpt/visuals/frame.py'
+      - 'docsgpt/visuals/frame_src/outer-frame.js'
+      - 'docsgpt/visuals/frame_src/pictures.js'
       - 'docsgpt/api/visual.py'
       - 'docsgpt/app.py'
       - 'docsgpt/asgi.py'
       # The viewers are in there too.
       - 'frontend/src/filePreview/**'
+      - 'frontend/src/components/DocumentArtifactView.tsx'
+      - 'frontend/src/components/MarkdownPreview.tsx'
+      - 'frontend/src/components/mermaidSecurity.ts'
+      - 'frontend/src/components/artifactViewUtils.ts'
+      - 'frontend/src/components/useArtifactBytes.ts'
       # Where the frame is loaded from, and its colours.
       - 'frontend/src/api/client.ts'
       - 'frontend/src/api/endpoints.ts'
