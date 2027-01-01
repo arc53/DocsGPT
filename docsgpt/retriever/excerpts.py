@@ -602,15 +602,15 @@ def excerpt_of(text: str, question: str, focus: Optional[str] = None, size: int 
         middle = start + len(focus) // 2
         begin, end = _snap(text, max(0, middle - size // 2), min(len(text), middle + size // 2))
     else:
+        raw_lines = text.splitlines(keepends=True)
         lines = [(line, 0) for line in text.splitlines()]
         spans = windows(lines, size=size, step=size // 2)
         terms = query_terms(question)
         scores = _bm25(terms, [tokenize(" ".join(line for line, _ in lines[a:b])) for a, b in spans])
         best = max(range(len(spans)), key=lambda i: (scores[i], -i)) if spans else 0
         a, b = spans[best] if spans else (0, len(lines))
-        begin = sum(len(line) + 1 for line, _ in lines[:a])
-        end = min(len(text), begin + sum(len(line) + 1 for line, _ in lines[a:b]))
-        begin, end = _snap(text, begin, max(begin, end - 1))
+        begin = sum(len(line) for line in raw_lines[:a])
+        end = begin + sum(len(line) for line in raw_lines[a:b])
         lowered = text[begin:end].casefold()
         found = [lowered.find(term) for term in terms if term in lowered]
         anchor = begin + min(found) if found else -1

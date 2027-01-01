@@ -16,6 +16,7 @@ from docsgpt.core.logging_config import setup_logging
 setup_logging()
 
 from docsgpt.api import api  # noqa: E402
+from docsgpt.api.account_state import ACCOUNT_DEACTIVATED, read_account  # noqa: E402
 from docsgpt.api.admin import admin_ns  # noqa: E402
 from docsgpt.api.agent_origins import enforce_agent_origin  # noqa: E402
 from docsgpt.api.answer import answer  # noqa: E402
@@ -494,11 +495,15 @@ def authenticate_request():
             401,
         )
     else:
+        # One read per request: whether the account is active, and its grants.
+        account = read_account(decoded_token)
+        if account.deactivated:
+            return jsonify(ACCOUNT_DEACTIVATED), 403
         # Resolve roles once here, the single authenticated chokepoint. Roles
         # are computed (never read from the JWT) and overwrite any inbound
         # 'roles' claim. /v1, device, oidc, and scim paths set decoded_token
         # above and never reach here, so they stay role-less by design.
-        decoded_token["roles"] = resolve_roles(decoded_token)
+        decoded_token["roles"] = resolve_roles(decoded_token, account.granted_roles)
         request.decoded_token = decoded_token
 
 

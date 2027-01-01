@@ -604,6 +604,7 @@ After changing these settings, restart the API and Celery worker.
 - On the `native` backend, a page rendered for OCR is capped at 40 million pixels and is rendered smaller when it would be larger. A TIFF or BMP chat attachment larger than 40 million pixels is refused.
 - A chat attachment that is a multi-page TIFF is stored as an image of its first page only, so a model that reads the image sees no other page.
 - HTML and XHTML files larger than `MARKUP_MAX_BYTES` (8 MB) are cut to their first 8 MB before they are parsed; under the `docling` engine the cap is `DOCLING_MARKUP_MAX_BYTES` (also 8 MB).
+- The standard CSV parser, which reads a CSV when neither anydoc nor Docling does, keeps every cell as the text in the file: `00123` stays `00123`. Numbers are converted only when its `pandas_config` sets a `dtype`.
 - Once the payer's usage quota is used up, no further page is sent to an OCR endpoint, unless its OCR is free: a file is indexed from the text it already holds, and a scan with no text of its own is left out. See [How OCR is priced](#how-ocr-is-priced).
 - Without Redis, the OCR rate limit (`OCR_MAX_IN_FLIGHT`) applies within each worker process. A file still rate limited after the cool-down is reported as not read; see [Rate limits](#rate-limits).
 - Upload and archive size caps are in [Document Upload Limits](/Deploying/DocsGPT-Settings#document-upload-limits).

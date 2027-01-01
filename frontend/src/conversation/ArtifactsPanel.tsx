@@ -56,6 +56,8 @@ export default function ArtifactsPanel({
   onOpenChange,
   onBack,
   conversationId,
+  promptIndexForVersion,
+  onScrollToPrompt,
 }: {
   items: ArtifactCardItem[];
   open: OpenArtifactRequest | null;
@@ -63,6 +65,11 @@ export default function ArtifactsPanel({
   /** Back from the list itself (the builder preview's run); none in chat. */
   onBack?: () => void;
   conversationId: string | null;
+  promptIndexForVersion?: (
+    artifactId: string,
+    version: number,
+  ) => number | null;
+  onScrollToPrompt?: (index: number) => void;
 }) {
   const { t } = useTranslation();
   const meta = useArtifactMeta();
@@ -76,6 +83,8 @@ export default function ArtifactsPanel({
         toolName={open.toolName}
         version={open.version}
         conversationId={conversationId}
+        promptIndexForVersion={promptIndexForVersion}
+        onScrollToPrompt={onScrollToPrompt}
         onBack={() => onOpenChange(null)}
       />
     );
