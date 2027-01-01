@@ -11,8 +11,8 @@ marks it working, a reload resumes it and Stop reaches it, all through the
 paths a chat turn uses.
 
 A silent turn (``NO_REPLY``) must still say nothing. Answer text is held back
-while it could still turn out to be ``NO_REPLY``, and a turn that ends silent
-or fails takes its row back out (:meth:`LiveTurn.discard`).
+while it could still turn out to be ``NO_REPLY``. A silent turn takes its row
+back out (:meth:`LiveTurn.discard`). An interrupted answer stays visible as failed.
 """
 
 from __future__ import annotations
@@ -20,9 +20,10 @@ from __future__ import annotations
 import logging
 import threading
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
 
 from celery.exceptions import SoftTimeLimitExceeded
+from sqlalchemy import Connection
 
 from docsgpt.activity.flags import clear_stop, stop_requested
 from docsgpt.storage.db.repositories.conversations import ConversationsRepository, MessageUpdateOutcome
@@ -41,6 +42,23 @@ STOP_POLL_SECONDS = 1.0
 #: A workflow run's own events, journaled as the chat stream sends them: its run, its steps, its loop items,
 #: and the request it stops at (``person_request``). They mean the turn is doing something, as a tool call does.
 WORKFLOW_EVENT_TYPES = frozenset({"workflow_run", "workflow_step", "workflow_loop_item", "person_request"})
+
+
+def turn_failure(outcome: Dict[str, Any], *, stopped: bool) -> Dict[str, str]:
+    """Return public error metadata for an interrupted turn whose progress is saved.
+
+    Args:
+        outcome: The headless runner's result.
+        stopped: Whether the user explicitly ended the turn.
+
+    Returns:
+        A safe message and code for a failed turn, or an empty mapping.
+    """
+    if outcome.get("error_type") == "TimeLimit":
+        return {"error": "Stopped: time limit.", "error_code": "time_limit"}
+    if not stopped and outcome.get("error_type") == "stream_error":
+        return {"error": "The response was interrupted.", "error_code": "stream_error"}
+    return {}
 
 
 def _could_be_silent(text: str) -> bool:
@@ -165,6 +183,7 @@ class LiveTurn:
         *,
         metadata: Dict[str, Any],
         stopped: bool = False,
+        on_saved: Optional[Callable[[Connection], None]] = None,
     ) -> MessageUpdateOutcome:
         """Write the turn's result to its row and end its journal.
 
@@ -173,6 +192,7 @@ class LiveTurn:
             metadata: Keys merged into the row's ``message_metadata``.
             stopped: The user stopped the turn. With no text it is saved as
                 failed with the ``stopped`` code, as a stopped chat turn is.
+            on_saved: Update the turn's inputs in the same transaction as the terminal row.
 
         Returns:
             The row update's outcome; ``NOT_FOUND`` when the row was deleted
@@ -194,10 +214,11 @@ class LiveTurn:
         if outcome.get("model_id"):
             fields["model_id"] = outcome["model_id"]
         terminal: Dict[str, Any] = {"type": "end"}
-        if outcome.get("error_type") == "TimeLimit":
+        failure = turn_failure(outcome, stopped=stopped)
+        if failure:
             fields["status"] = "failed"
-            fields["metadata"].update({"error": "Stopped: time limit.", "error_code": "time_limit"})
-            terminal = {"type": "error", "error": "Stopped: time limit.", "code": "time_limit"}
+            fields["metadata"].update(failure)
+            terminal = {"type": "error", "error": failure["error"], "code": failure["error_code"]}
         elif stopped and not answer.strip():
             fields["status"] = "failed"
             fields["response"] = TERMINATED_RESPONSE_PLACEHOLDER
@@ -225,6 +246,8 @@ class LiveTurn:
                 )
                 if result is MessageUpdateOutcome.UPDATED:
                     repo.confirm_executed_tool_calls(self.message_id)
+                    if on_saved is not None:
+                        on_saved(conn)
         except Exception:
             logger.exception("continuation %s: saving its message failed", self.message_id)
             result = MessageUpdateOutcome.INVALID

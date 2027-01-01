@@ -11,9 +11,15 @@ A failed stream therefore returned normally with an empty answer and
 
 from __future__ import annotations
 
+from collections.abc import Iterator
 from unittest.mock import MagicMock, patch
 
+import anthropic
+import httpx2
 import pytest
+from openai import APIError
+
+from docsgpt.llm.openai import ResponsesAPIError
 
 
 def _run(events, monkeypatch, endpoint="headless", denied=None, executor_attrs=None, **agent_attrs):
@@ -87,6 +93,68 @@ class TestHeadlessRunnerStreamError:
 
         assert outcome["answer"] == "here is half an ans"
         assert outcome["error_type"] == "stream_error"
+
+    @pytest.mark.parametrize("error", [httpx2.RemoteProtocolError, ResponsesAPIError])
+    def test_continuation_keeps_the_answer_on_a_disconnect(
+        self, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
+    ) -> None:
+        """Transport errors and provider failure frames both report a failed partial turn."""
+        def events() -> Iterator[dict]:
+            yield {"answer": "Partial"}
+            raise error("private details")
+
+        outcome = _run(events(), monkeypatch, endpoint="continuation")
+        assert outcome["answer"] == "Partial"
+        assert outcome["error_type"] == "stream_error"
+        assert "private details" not in outcome["error"]
+
+    def test_anthropic_failure_keeps_partial_text(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        """A provider error frame follows the same path as a disconnected stream."""
+        def events() -> Iterator[dict]:
+            yield {"answer": "Partial"}
+            raise anthropic.APIError("failed", httpx2.Request("POST", "https://example.test"), body=None)
+
+        result = _run(events(), monkeypatch, endpoint="continuation")
+        assert result["answer"] == "Partial" and result["error_type"] == "stream_error"
+
+    @pytest.mark.parametrize("text", ["", "Partial"])
+    @pytest.mark.parametrize("reported", [True, False])
+    def test_continuation_recovers_the_tool_log_on_a_stream_error(
+        self, monkeypatch: pytest.MonkeyPatch, reported: bool, text: str
+    ) -> None:
+        """A final answer can fail before the executor's completed calls are streamed."""
+        calls = [{"call_id": "c1", "tool_name": "run_code", "result": "done"}]
+
+        def events() -> Iterator[dict]:
+            yield {"answer": text}
+            if reported:
+                yield {"type": "error", "error": "stream failed"}
+            else:
+                raise APIError("stream failed", httpx2.Request("POST", "https://example.test"), body=None)
+
+        outcome = _run(events(), monkeypatch, endpoint="continuation",
+                       executor_attrs={"get_truncated_tool_calls.return_value": calls})
+        assert outcome["error_type"] == "stream_error"
+        assert outcome["tool_calls"] == calls
+
+    @pytest.mark.parametrize(
+        "endpoint,answer,error",
+        [
+            ("schedule", "Partial", httpx2.RemoteProtocolError),
+            ("continuation", "", httpx2.RemoteProtocolError),
+            ("continuation", "Partial", RuntimeError),
+        ],
+    )
+    def test_other_errors_still_propagate(
+        self, monkeypatch: pytest.MonkeyPatch, endpoint: str, answer: str, error: type[Exception]
+    ) -> None:
+        """Preserve the handlers for setup failures, unexpected errors and other callers."""
+        def events() -> Iterator[dict]:
+            yield {"answer": answer}
+            raise error("failed")
+
+        with pytest.raises(error, match="failed"):
+            _run(events(), monkeypatch, endpoint=endpoint)
 
     def test_clean_run_reports_no_error(self, monkeypatch):
         outcome = _run(
