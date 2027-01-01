@@ -6,6 +6,8 @@ website: /product/artifacts
 lastUpdated: 2026-10-22
 ---
 
+import Image from 'next/image';
+
 # Artifacts and Code Execution
 
 DocsGPT can generate documents, run code, and read files for you during a chat or inside an agent workflow. Three built-in tools work together for this:
@@ -47,6 +49,14 @@ the version saved with the reply. Older replies without a version number open th
 
 The side panel shows Word (.docx), Excel (.xlsx), PowerPoint (.pptx) and PDF files next to the chat. HTML pages,
 images, SVG drawings, Mermaid diagrams, Markdown and plain text open there too. For other files the panel offers a download.
+
+<Image
+  src="/file-preview-example.png"
+  alt="A PDF report open beside the chat that created it, with version and download controls above the page and zoom controls below."
+  width={1360}
+  height={902}
+  style={{ width: '100%', height: 'auto', margin: '1em auto', display: 'block', borderRadius: '8px' }}
+/>
 
 - A file opens at half the width of the chat. Drag the panel's edge to change that; the browser remembers the width for files.
 - The bar under the file shows the page or slide you are on, switches between the sheets of a workbook and zooms. On a phone, Word and PDF files open without the margins of the page, so the text is larger, and a button shows the whole page.
