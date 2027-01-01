@@ -17,8 +17,8 @@ const html = source.textContent;
 source.remove();
 document.currentScript.remove();
 window.trustedTypes?.createPolicy('default', { createHTML: (value) => (value === html ? value : null) });
-const page = document.implementation.createHTMLDocument();
-page.documentElement.innerHTML = html;
+// A fragment would discard the document's own language, direction and root styles.
+const page = new DOMParser().parseFromString(html, 'text/html');
 
 const links = new WeakMap();
 const ignored = [

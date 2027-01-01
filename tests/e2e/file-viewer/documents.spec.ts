@@ -68,6 +68,23 @@ test('a saved SVG drawing keeps its shapes and keyboard links', async ({
   await expect(question(page)).toContainText('https://example.com/prices');
 });
 
+test('a report keeps its language, reading direction and page styles', async ({
+  page,
+}) => {
+  await openArtifact(page, {
+    filename: 'Summary.html',
+    mime: 'text/html',
+    kind: 'html',
+    body: `<!doctype html><html lang="ar" dir="rtl">
+      <head><style>.summary h1 { font-size: 27px }</style></head>
+      <body class="summary"><h1>التقرير</h1></body></html>`,
+  });
+  const doc = content(page);
+  await expect(doc.getByRole('heading')).toHaveCSS('font-size', '27px');
+  await expect(doc.locator('html')).toHaveAttribute('lang', 'ar');
+  await expect(doc.getByRole('heading')).toHaveCSS('direction', 'rtl');
+});
+
 test('a saved Mermaid diagram is drawn in the document', async ({ page }) => {
   await openArtifact(page, {
     filename: 'Flow.mmd',
