@@ -12,7 +12,7 @@ from pathlib import Path
 from typing import Any, Dict, List, Mapping, Optional, Sequence, Tuple, Union
 
 from docsgpt.parser.chunk_locators import LAYOUT_KEY
-from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError
+from docsgpt.parser.file.base_parser import BaseParser, DocumentParseError, file_text_encoding
 
 logger = logging.getLogger(__name__)
 
@@ -413,8 +413,9 @@ class CSVParser(BaseParser):
         except ImportError:
             raise ValueError("csv module is required to read CSV files.")
         text_list = []
-        separator = detect_file_separator(file)
-        with open(file, "r", encoding="utf-8", errors=errors) as fp:
+        encoding = file_text_encoding(file)
+        separator = detect_file_separator(file, encoding)
+        with open(file, "r", encoding=encoding, errors=errors) as fp:
             csv_reader = csv.reader(fp, delimiter=separator)
             for row in csv_reader:
                 text_list.append(", ".join(row))
@@ -497,7 +498,7 @@ class PandasCSVParser(BaseParser):
         except ImportError:
             raise ValueError("pandas module is required to read CSV files.")
 
-        pandas_config = {**_CSV_DEFAULTS, **self._pandas_config}
+        pandas_config = {**_CSV_DEFAULTS, "encoding": file_text_encoding(file), **self._pandas_config}
         if "sep" not in pandas_config and "delimiter" not in pandas_config:
             dialect = {key: pandas_config[key] for key in _DIALECT_OPTIONS if key in pandas_config}
             pandas_config["sep"] = detect_file_separator(file, pandas_config.get("encoding"), dialect)

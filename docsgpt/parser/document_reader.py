@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any, Dict, Iterator, List, Optional, Union
 
 from docsgpt.core.settings import settings
-from docsgpt.parser.file.base_parser import OcrRefusedError
+from docsgpt.parser.file.base_parser import OcrRefusedError, file_text_encoding
 from docsgpt.parser.file.bulk import get_default_file_extractor
 from docsgpt.parser.file.constants import SUPPORTED_SOURCE_EXTENSIONS
 from docsgpt.parser.file.ocr_parser import IMAGE_SUFFIXES, OcrLanguageError
@@ -623,7 +623,7 @@ def _shape(
                 "error": f"No parser is available for {suffix} files: firecrawl-anydoc "
                 "is not installed (pip install firecrawl-anydoc)"
             }
-        text = path.read_text(errors="ignore")
+        text = path.read_text(encoding=file_text_encoding(path), errors="ignore")
     else:
         text = _parse_to_text(parser, path)
     text = _apply_pages(text, pages)

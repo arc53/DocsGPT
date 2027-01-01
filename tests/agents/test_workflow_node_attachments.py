@@ -197,6 +197,24 @@ def test_auto_text_only_model_extracts_to_content(monkeypatch):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("encoding", ["utf-8", "utf-16-le"])
+def test_inlined_text_is_read_in_the_encoding_of_its_byte_order_mark(monkeypatch, encoding):
+    """A text file saved with a byte order mark reaches the model as its text."""
+    aid, rec = _artifact(RUN_ID, "text/plain", filename="notes.txt")
+    _patch_repo(monkeypatch, {aid: rec})
+    eng = _engine(monkeypatch)
+    monkeypatch.setattr(
+        "docsgpt.storage.storage_creator.StorageCreator.get_storage",
+        staticmethod(lambda: _FakeStorage("\ufeffCaf\u00e9".encode(encoding))),
+    )
+    cfg = _node_config(input_documents=[aid], file_passing="extract")
+
+    out = eng._materialize_node_attachments(cfg, "Node", TEXT_TYPES)
+
+    assert out == [{"id": aid, "mime_type": "text/plain", "content": "Caf\u00e9"}]
+
+
+@pytest.mark.unit
 def test_extract_always_inlines_text_even_for_vision_model(monkeypatch):
     """file_passing=extract inlines text even when the model could take it natively."""
     aid, rec = _artifact(RUN_ID, "text/markdown", filename="r.md")

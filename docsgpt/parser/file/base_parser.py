@@ -1,5 +1,6 @@
 """Base parser and config class."""
 
+import codecs
 import importlib.util
 import logging
 import re
@@ -118,6 +119,42 @@ class BaseParser:
         """Return parser-specific metadata for the most recently parsed file."""
         _ = file
         return {}
+
+
+def text_encoding(data: bytes) -> str:
+    """The encoding a text file's byte order mark names: UTF-32, UTF-16 or, for any other start, UTF-8.
+
+    Args:
+        data: The file's bytes, or at least its first four.
+
+    Returns:
+        A codec name that also drops the mark, so it never reaches the text.
+    """
+    # UTF-32 first: its little-endian mark starts with the UTF-16 one.
+    if data.startswith((codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE)):
+        return "utf-32"
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return "utf-16"
+    return "utf-8-sig"
+
+
+def file_text_encoding(file: Path) -> str:
+    """The encoding to open a text file with, by its byte order mark (see ``text_encoding``).
+
+    A file that cannot be read here is left to the caller's own reader, which
+    reports the error.
+
+    Args:
+        file: Path to the text file.
+
+    Returns:
+        The codec name.
+    """
+    try:
+        with Path(file).open("rb") as handle:
+            return text_encoding(handle.read(4))
+    except OSError:
+        return "utf-8-sig"
 
 
 def module_available(name: str) -> bool:
