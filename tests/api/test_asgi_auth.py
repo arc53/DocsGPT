@@ -14,7 +14,14 @@ import jwt
 from starlette.requests import Request
 
 from docsgpt.api import asgi_auth
+from docsgpt.api.account_state import AccountState
 from docsgpt.core import log_context
+
+
+@pytest.fixture(autouse=True)
+def _active_account(monkeypatch):
+    """Every account is active, without a database; tests/api/test_account_state.py covers the read."""
+    monkeypatch.setattr(asgi_auth, "read_account", lambda token: AccountState())
 
 
 def _request(headers: dict | None = None) -> Request:

@@ -4681,7 +4681,8 @@ def _remote_fingerprint(
     """A remote load's source fingerprint: the loader's, bound to its input and the release (M06b).
 
     ``None`` when the loader gives none or fails to (logged): the sync loads.
-    Errors a load would stop on too (a rate limit, a rejected token) are raised.
+    Errors a load would stop on too (a rate limit, a rejected token, an S3
+    endpoint that may not be connected to) are raised.
 
     Args:
         remote_loader: The loader.
@@ -4691,10 +4692,11 @@ def _remote_fingerprint(
             once they change, the source is loaded even with the same listing.
     """
     from docsgpt.parser.remote.github_loader import GitHubRateLimited
+    from docsgpt.parser.remote.s3_loader import S3EndpointRefused
 
     try:
         found = remote_loader.sync_fingerprint(loader_input)
-    except (GitHubRateLimited, GitHubTokenRejected):
+    except (GitHubRateLimited, GitHubTokenRejected, S3EndpointRefused):
         raise
     except Exception as err:  # noqa: BLE001 - the sync loads everything instead
         logging.warning(f"Could not fingerprint a {type(remote_loader).__name__} load: {err}")

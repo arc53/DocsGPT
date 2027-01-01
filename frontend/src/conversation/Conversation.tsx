@@ -71,6 +71,7 @@ import {
   toSendableAttachments,
 } from '../upload/uploadSlice';
 import type { ArtifactCardItem, OpenArtifactRequest } from './artifactCards';
+import { promptIndexForArtifactVersion } from './artifactPrompts';
 import ArtifactsPanel from './ArtifactsPanel';
 import { cn } from '@/lib/utils';
 
@@ -601,6 +602,18 @@ export default function Conversation() {
     setCompanion({ kind: 'artifact', ...artifact });
   }, []);
 
+  const promptJumpRef = useRef<((index: number) => void) | null>(null);
+  const registerPromptJump = useCallback(
+    (jump: ((index: number) => void) | null) => {
+      promptJumpRef.current = jump;
+    },
+    [],
+  );
+
+  const handleScrollToPrompt = useCallback((index: number) => {
+    promptJumpRef.current?.(index);
+  }, []);
+
   // The artifact showing, whether opened from its card or from a list.
   const shownArtifact =
     companion?.kind === 'artifact'
@@ -656,6 +669,10 @@ export default function Conversation() {
         toolName={shownCompanion.toolName}
         version={shownCompanion.version}
         conversationId={conversationId}
+        promptIndexForVersion={(artifactId, version) =>
+          promptIndexForArtifactVersion(queries, artifactId, version)
+        }
+        onScrollToPrompt={handleScrollToPrompt}
       />
     ) : shownCompanion?.kind === 'artifacts' ? (
       <ArtifactsPanel
@@ -667,6 +684,10 @@ export default function Conversation() {
           )
         }
         conversationId={conversationId}
+        promptIndexForVersion={(artifactId, version) =>
+          promptIndexForArtifactVersion(queries, artifactId, version)
+        }
+        onScrollToPrompt={handleScrollToPrompt}
       />
     ) : shownCompanion?.kind === 'sources' ? (
       <SourcesPanel
@@ -719,6 +740,7 @@ export default function Conversation() {
                   // sources are its own.
                   canAddToKnowledge={!selectedAgent}
                   onKnowledgeAdded={handleKnowledgeAdded}
+                  registerPromptJump={registerPromptJump}
                   headerContent={
                     selectedAgent ? (
                       <div className="flex w-full items-center justify-center py-4">

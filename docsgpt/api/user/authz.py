@@ -15,41 +15,38 @@ Policy (see ``rbac-spec.md``):
 
 from __future__ import annotations
 
-import logging
 from functools import wraps
+from typing import Iterable
 
 from flask import jsonify, make_response, request
 
+from docsgpt.api.account_state import read_account
 from docsgpt.core.settings import settings
-from docsgpt.storage.db.repositories.user_roles import UserRolesRepository
-from docsgpt.storage.db.session import db_readonly
-
-logger = logging.getLogger(__name__)
 
 ROLE_USER = "user"
 ROLE_ADMIN = "admin"
 
 
-def resolve_roles(token: dict | None) -> list[str]:
+def resolve_roles(token: dict | None, granted: Iterable[str] | None = None) -> list[str]:
     """Compute the sorted role set for a request principal.
 
     Fails open to less privilege: a DB error while reading grants demotes
     DB-backed admins to ``user`` rather than raising (which would turn a roles
     outage into a total-auth outage on the universal before-request path).
+
+    Args:
+        token: The verified claims.
+        granted: The account's persisted grants when the caller already read
+            them with :func:`~docsgpt.api.account_state.read_account`; left out, they are read here.
+
+    Returns:
+        The sorted role names, ``user`` always among them.
     """
     if not token:
         return [ROLE_USER]
     roles = {ROLE_USER}
-    sub = token.get("sub")
     if settings.AUTH_TYPE == "oidc":
-        if sub:
-            try:
-                with db_readonly() as conn:
-                    roles.update(UserRolesRepository(conn).role_names_for(sub))
-            except Exception:
-                logger.error(
-                    "resolve_roles: user_roles read failed for sub=%s", sub, exc_info=True
-                )
+        roles.update(read_account(token).granted_roles if granted is None else granted)
     elif settings.AUTH_TYPE is None and settings.LOCAL_MODE_ADMIN:
         roles.add(ROLE_ADMIN)
     # simple_jwt / session_jwt: never admin.

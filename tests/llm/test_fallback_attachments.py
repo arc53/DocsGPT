@@ -60,8 +60,65 @@ class TestContextLengthErrors:
         assert is_context_length_error(error)
 
     @pytest.mark.parametrize(
+        "message",
+        [
+            pytest.param(
+                "The input token count (1200000) exceeds the maximum number of tokens allowed (1048576).", id="google"
+            ),
+            pytest.param(
+                "input length and `max_tokens` exceed context limit: 196042 + 21333 > 200000, decrease input length "
+                "or `max_tokens` and try again",
+                id="anthropic",
+            ),
+            pytest.param(
+                "request (16605 tokens) exceeds the available context size (4096 tokens), try increasing it",
+                id="llama.cpp",
+            ),
+            pytest.param("prompt too long; exceeded max context length by 668997 tokens", id="ollama"),
+            pytest.param(
+                "The decoder prompt (length 40000) is longer than the maximum model length of 32768.", id="vllm"
+            ),
+            pytest.param(
+                "You passed 202753 input tokens and requested 0 output tokens. However, the model's context length "
+                "is only 202752 tokens, resulting in a maximum input length of 202752 tokens.",
+                id="vllm-counts",
+            ),
+            pytest.param(
+                "Input length (6001 tokens) exceeds the maximum allowed length (4089 tokens).", id="sglang"
+            ),
+            pytest.param(
+                "Input validation error: `inputs` tokens + `max_new_tokens` must be <= 32768. Given: 40000 `inputs` "
+                "tokens and 1000 `max_new_tokens`",
+                id="tgi",
+            ),
+            pytest.param(
+                "Input validation error: `inputs` must have less than 32000 tokens. Given: 40000", id="tgi-inputs"
+            ),
+            pytest.param(
+                "The number of tokens to keep from the initial prompt is greater than the context length.",
+                id="lm-studio",
+            ),
+            pytest.param(
+                "Trying to keep the first 15857 tokens when context the overflows. However, the model is loaded with "
+                "context length of only 4096 tokens, which is not enough.",
+                id="lm-studio-keep",
+            ),
+        ],
+    )
+    def test_recognised_in_the_words_of_each_server(self, message):
+        assert is_context_length_error(RuntimeError(f"Error code: 400 - {{'error': {{'message': {message!r}}}}}"))
+
+    @pytest.mark.parametrize(
         "error",
-        [RuntimeError("rate limit"), ValueError("bad request"), RuntimeError("Unknown parameter: context")],
+        [
+            RuntimeError("rate limit"),
+            ValueError("bad request"),
+            RuntimeError("Unknown parameter: context"),
+            RuntimeError("Too many tokens, please wait before trying again."),
+            RuntimeError("Rate limit reached on tokens per min (TPM): Limit 30000, Requested 32245."),
+            RuntimeError("max_tokens is too large: 131072. This model supports at most 128000 completion tokens."),
+            RuntimeError("Input validation error: `max_new_tokens` must be <= 1024. Given: 1321"),
+        ],
     )
     def test_other_errors_are_not(self, error):
         assert not is_context_length_error(error)

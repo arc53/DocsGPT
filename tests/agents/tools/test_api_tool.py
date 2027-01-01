@@ -906,3 +906,63 @@ class TestAPIToolMetadata:
         tool.execute_action("create")
         call_headers = mock_pinned.call_args.kwargs["headers"]
         assert "Content-Type" in call_headers
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    @pytest.mark.parametrize("method", ["get", "head", "delete"])
+    def test_lowercase_bodyless_methods_omit_default_content_type(self, mock_pinned, method):
+        tool = APITool(config={
+            "url": "https://example.com",
+            "method": method,
+            "headers": {},
+        })
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.headers = {"Content-Type": "application/json"}
+        mock_resp.json.return_value = {}
+        mock_resp.content = b'{}'
+        mock_pinned.return_value = mock_resp
+
+        tool.execute_action("fetch")
+        call_headers = mock_pinned.call_args.kwargs["headers"]
+        assert not any(k.lower() == "content-type" for k in call_headers)
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_case_insensitive_content_type_header_not_duplicated(self, mock_pinned):
+        tool = APITool(config={
+            "url": "https://example.com",
+            "method": "POST",
+            "headers": {"content-type": "application/xml"},
+        })
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.headers = {"Content-Type": "application/json"}
+        mock_resp.json.return_value = {}
+        mock_resp.content = b'{}'
+        mock_pinned.return_value = mock_resp
+
+        tool.execute_action("create")
+        call_headers = mock_pinned.call_args.kwargs["headers"]
+        content_type_keys = [k for k in call_headers if k.lower() == "content-type"]
+        assert content_type_keys == ["content-type"]
+        assert call_headers["content-type"] == "application/xml"
+
+    @patch("docsgpt.agents.tools.api_tool.pinned_request")
+    def test_body_serialization_replaces_case_variant_content_type(self, mock_pinned):
+        tool = APITool(config={
+            "url": "https://example.com",
+            "method": "POST",
+            "headers": {"content-type": "text/plain"},
+            "body_content_type": "application/json",
+        })
+        mock_resp = MagicMock()
+        mock_resp.status_code = 200
+        mock_resp.headers = {"Content-Type": "application/json"}
+        mock_resp.json.return_value = {}
+        mock_resp.content = b'{}'
+        mock_pinned.return_value = mock_resp
+
+        tool.execute_action("create", key="value")
+        call_headers = mock_pinned.call_args.kwargs["headers"]
+        content_type_keys = [k for k in call_headers if k.lower() == "content-type"]
+        assert content_type_keys == ["Content-Type"]
+        assert call_headers["Content-Type"] == "application/json"
