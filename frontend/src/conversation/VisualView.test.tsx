@@ -570,6 +570,26 @@ describe('VisualView', () => {
     expect(document.activeElement).toBe(frame);
   });
 
+  it('leaves focus with a search that already took it', async () => {
+    await draw();
+    const frame = hosts[0].box.appendChild(document.createElement('button'));
+    const search = document.body.appendChild(document.createElement('input'));
+    frame.focus();
+    const open = (event: Event) => {
+      event.preventDefault();
+      search.focus();
+    };
+    window.addEventListener('keydown', open);
+    try {
+      await tell({ type: 'key', key: 'Search' });
+      expect(document.activeElement).toBe(search);
+      expect(hosts).toHaveLength(1);
+    } finally {
+      window.removeEventListener('keydown', open);
+      search.remove();
+    }
+  });
+
   it('passes the app its keys and presses', async () => {
     await draw();
     const keys = vi.fn();
