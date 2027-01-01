@@ -1,3 +1,4 @@
+import { reportAccountRefusalText } from '../../api/accountRefusal';
 import userService from '../../api/services/userService';
 import { parseUploadErrorMessage } from '../../constants/fileUpload';
 import {
@@ -153,6 +154,7 @@ export function uploadAttachmentFile(
         return;
       }
       console.error('Upload failed', xhr.status, xhr.responseText);
+      reportAccountRefusalText(xhr.status, xhr.responseText);
       resolve({
         kind: 'rejected',
         message: parseUploadErrorMessage(xhr.responseText),

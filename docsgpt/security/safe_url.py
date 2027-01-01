@@ -7,7 +7,7 @@ user's behalf, so we must reject anything that could be used to reach
 internal-network resources (cloud metadata services, RFC 1918 ranges,
 loopback, link-local, etc.).
 
-Four entry points:
+Five entry points:
 
 * :func:`validate_user_base_url` — called at create/update time on REST
   routes that persist the URL, to give the user immediate feedback.
@@ -22,6 +22,9 @@ Four entry points:
 * :func:`guarded_async_client` — an ``httpx2.AsyncClient`` for async SDKs
   (MCP) that may send requests to hosts beyond the validated URL: every
   host is checked and pinned on first use.
+* :func:`check_connections` — makes a ``urllib3.PoolManager`` that a
+  third-party SDK owns (boto3) check the host again for each connection it
+  opens, and dial the address that passed.
 
 Why all of them: the OpenAI / httpx ecosystem performs its own DNS lookup
 inside ``socket.getaddrinfo`` when a connection opens, so a hostile DNS
@@ -553,6 +556,69 @@ def _watch_pools(manager: urllib3.PoolManager, watchdog: _Watchdog) -> None:
         )
         watched[scheme] = type(f"_Watched{pool_cls.__name__}", (pool_cls,), {"ConnectionCls": conn_cls})
     manager.pool_classes_by_scheme = watched
+
+
+class _CheckedConnection:
+    """Connection mixin that resolves and checks its host each time it opens a socket, and dials what passed.
+
+    Only the address dialled changes: ``host`` stays the name, so the ``Host``
+    header, SNI and the certificate check are the ones urllib3 would use.
+    """
+
+    def _new_conn(self) -> socket.socket:
+        """Open the socket to the first checked address that answers, in resolver order.
+
+        Raises:
+            UnsafeUserUrlError: The host, or an address it resolves to, is not allowed.
+            urllib3.exceptions.HTTPError: The lookup or the connection failed, as urllib3 reports it.
+        """
+        try:
+            addresses = resolve_outbound_addresses(self._dns_host)
+        except UnresolvableHostError as exc:
+            # A failed lookup is a network error like any other: the SDK may retry it.
+            reason = exc.__cause__ if isinstance(exc.__cause__, socket.gaierror) else socket.gaierror(str(exc))
+            raise urllib3.exceptions.NameResolutionError(self.host, self, reason) from exc
+        failure: OSError | None = None
+        for address in addresses:
+            try:
+                return urllib3.util.connection.create_connection(
+                    (str(address), self.port),
+                    self.timeout,
+                    source_address=self.source_address,
+                    socket_options=self.socket_options,
+                )
+            except OSError as exc:
+                failure = exc
+        if isinstance(failure, TimeoutError):
+            raise urllib3.exceptions.ConnectTimeoutError(
+                self, f"Connection to {self.host} timed out. (connect timeout={self.timeout})"
+            ) from failure
+        raise urllib3.exceptions.NewConnectionError(
+            self, f"Failed to establish a new connection: {failure}"
+        ) from failure
+
+
+def check_connections(manager: urllib3.PoolManager) -> None:
+    """Make every connection ``manager`` opens from now on go to an address checked at that moment.
+
+    For an SDK that brings its own urllib3 pools. The host is resolved and
+    checked by :func:`resolve_outbound_addresses` for each new connection
+    (first request, retry, redirect, another host), so nothing the name
+    resolved to earlier is relied on; streaming, timeouts and pooling are
+    untouched. The manager must not go through a proxy, which would resolve
+    the name itself.
+
+    Args:
+        manager: The pool manager, before it has opened a connection. Its
+            pool classes are subclassed, so the SDK's own behaviour is kept.
+    """
+    checked: dict[str, type] = {}
+    for scheme, pool_cls in manager.pool_classes_by_scheme.items():
+        conn_cls = type(
+            f"_Checked{pool_cls.ConnectionCls.__name__}", (_CheckedConnection, pool_cls.ConnectionCls), {}
+        )
+        checked[scheme] = type(f"_Checked{pool_cls.__name__}", (pool_cls,), {"ConnectionCls": conn_cls})
+    manager.pool_classes_by_scheme = checked
 
 
 class _WatchedAdapter(HTTPAdapter):

@@ -1,6 +1,7 @@
 import { useEffect } from 'react';
 import { useDispatch, useSelector, useStore } from 'react-redux';
 
+import { reportAccountRefusal } from '../api/accountRefusal';
 import { clearAuthToken } from '../hooks/oidcRenewal';
 import {
   selectLastEventId,
@@ -77,6 +78,11 @@ export function useEventStream(): void {
           '[useEventStream] giving up after repeated 401s on /api/events',
         );
         dispatch(setToken(null));
+      },
+      onForbidden: (error) => {
+        // As above: a refusal belongs only to this connection's token.
+        if (selectToken(store.getState()) !== token) return;
+        reportAccountRefusal(403, error);
       },
       // The non-401 error budget is spent: the client keeps retrying, once
       // a minute and at once when the tab wakes. Observable in devtools.

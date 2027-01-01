@@ -383,6 +383,22 @@ preserve the indexed text or fit it within the source's token limit, it stops be
 Files with no readable text, and text files that are not valid UTF-8, are now listed as skipped too. As before,
 they keep no indexed copy. Empty files are left out without a warning.
 
+#### S3 sources with a custom endpoint connect directly
+
+A source with a **Custom endpoint URL** (MinIO, DigitalOcean Spaces and the like) now connects through the
+same address checks as the other sources, for every connection. It no longer uses `HTTP_PROXY` or
+`HTTPS_PROXY`, so the worker needs a direct route to the endpoint, and every address the endpoint's name
+resolves to must be public or listed in
+[`SAFE_URL_ALLOWED_HOSTS`](/Deploying/Security#allowing-private-hosts). Sources on AWS itself are unchanged.
+
+#### Deactivated accounts are refused on every request
+
+A user deactivated by an admin or over SCIM now gets `403` with `"error": "account_deactivated"` on every
+signed-in request, under any `AUTH_TYPE` (a session that was also revoked still gets `401` with
+`token_revoked`). Before upgrading, check that no account still in use is deactivated:
+`SELECT user_id FROM users WHERE active = false;`. See
+[Access Control](/Deploying/Access-Control#admin-dashboard).
+
 #### S3 sources read PNG and JPEG files when OCR is on
 
 With `OCR_ENABLED` on and **Read scanned pages and images** on for the source, an S3 source now reads `.png`,

@@ -650,6 +650,32 @@ def test_csv_rows_become_table_lines():
 
 
 @pytest.mark.unit
+def test_csv_semicolon_preserves_quoted_commas_and_decimal_amounts():
+    data = b'item;amount\n"Bolt, steel";12,50\nNut;4,25\n'
+    out = extract_document_lines(data, "orders.csv", "text/csv")
+
+    assert out["lines"] == ["item | amount", "Bolt, steel | 12,50", "Nut | 4,25"]
+    assert out["tables"] == [{"first_line": 1, "last_line": 3, "header": ["item", "amount"]}]
+
+
+@pytest.mark.unit
+def test_csv_prefers_commas_when_semicolons_also_fit():
+    out = extract_document_lines(b"A,B;C\n1,2;3\n", "items.csv")
+
+    assert out["lines"] == ["A | B;C", "1 | 2;3"]
+
+
+@pytest.mark.unit
+def test_csv_separator_sample_ends_inside_a_quoted_field():
+    description = "x" * (64 * 1024)
+    data = f'item;amount\nNut;4,25\n"{description}";12,50\n'.encode()
+
+    out = extract_document_lines(data, "orders.csv")
+
+    assert out["lines"] == ["item | amount", "Nut | 4,25", f"{description} | 12,50"]
+
+
+@pytest.mark.unit
 def test_markdown_tables_from_the_fallback_parser_become_rows(monkeypatch):
     markdown = "# Deck\n\n| Item | Qty |\n|---|---:|\n| Bolt | 10 |\n\nClosing"
     monkeypatch.setattr(document_lines, "_parse_with_configured_parser", lambda data, name, suffix: markdown)
