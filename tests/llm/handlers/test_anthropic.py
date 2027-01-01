@@ -94,6 +94,10 @@ class TestParseMessage:
         assert parsed.content == "x"
         assert parsed.finish_reason == "length"
 
+    def test_refusal_stop_reason_maps_to_content_filter(self, handler):
+        parsed = handler.parse_response(message([], stop_reason="refusal"))
+        assert parsed.finish_reason == "content_filter"
+
     def test_a_tool_use_block_the_limit_ended_has_no_whole_arguments(self, handler):
         blocks = [tool_use_block("c1", "a", {"q": "x"}), tool_use_block("c2", "b", {"page": "<svg"})]
         parsed = handler.parse_response(message(blocks, stop_reason="max_tokens"))
