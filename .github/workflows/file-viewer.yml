@@ -22,6 +22,7 @@ on:
       - 'frontend/src/components/mermaidSecurity.ts'
       - 'frontend/src/components/artifactViewUtils.ts'
       - 'frontend/src/components/useArtifactBytes.ts'
+      - 'frontend/src/utils/frameInteraction.ts'
       # Where the frame is loaded from, and its colours.
       - 'frontend/src/api/client.ts'
       - 'frontend/src/api/endpoints.ts'
@@ -53,6 +54,7 @@ on:
       - 'frontend/src/components/mermaidSecurity.ts'
       - 'frontend/src/components/artifactViewUtils.ts'
       - 'frontend/src/components/useArtifactBytes.ts'
+      - 'frontend/src/utils/frameInteraction.ts'
       # Where the frame is loaded from, and its colours.
       - 'frontend/src/api/client.ts'
       - 'frontend/src/api/endpoints.ts'

@@ -12,6 +12,7 @@ import { cn } from '@/lib/utils';
 
 import { baseURL } from '../api/client';
 import endpoints from '../api/endpoints';
+import { isBehindWindow } from '../utils/frameInteraction';
 import { checkedLink } from './fileMessages';
 import OpenLinkDialog from './OpenLinkDialog';
 
@@ -38,7 +39,7 @@ export default function DocumentPreview({
       status !== 'ready' ||
       link.open ||
       document.activeElement !== frame ||
-      frame.closest('[aria-hidden="true"]') ||
+      isBehindWindow(frame) ||
       navigator.userActivation?.isActive === false
     )
       return;

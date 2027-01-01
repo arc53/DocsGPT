@@ -63,6 +63,8 @@ of a viewer.
 | `pong` | Without one for 10 seconds the frame goes |
 
 The app checks every message (`frontend/src/filePreview/fileMessages.ts`) and takes at most 200 a second.
+It accepts up to five requests to open search or a link dialog in ten seconds. Extra requests are ignored and the
+file stays open. The next press works as soon as the oldest request leaves that interval.
 
 ## What the frame gives a file
 
@@ -88,8 +90,7 @@ before the viewer starts. A change to the policy in `frame.py` or to `guards.js`
   seconds more, so the app waits that long before it opens one. Most of the work is in a worker, which can hang without
   harm.
 - **Current browsers protect best:** some of the headers are new, and older browsers don't know them.
-- **Who types and taps the file within the same second** has to tap once more, since the app keeps the keyboard with
-  somebody who types.
+- **Tapping a file just after typing** can take a second tap in browsers that don't tell the app where the tap landed.
 - **Word files are fitted by us,** because office-engine takes the widest page and one sideways page would make all the
   others small. A file that starts with a sideways page has only office-engine's own fit.
 - **SVG is shown only where it is a picture:** charts, small charts in cells, an SVG in a file. A shape filled with a

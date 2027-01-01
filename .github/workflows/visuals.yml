@@ -16,6 +16,7 @@ on:
       - 'frontend/src/conversation/VisualView.tsx'
       - 'frontend/src/components/VisualCard.tsx'
       - 'frontend/src/components/ui/use-focus-return.ts'
+      - 'frontend/src/utils/frameInteraction.ts'
       # Where the frame is loaded from, and its colours.
       - 'frontend/src/api/client.ts'
       - 'frontend/src/api/endpoints.ts'
@@ -38,6 +39,7 @@ on:
       - 'frontend/src/conversation/VisualView.tsx'
       - 'frontend/src/components/VisualCard.tsx'
       - 'frontend/src/components/ui/use-focus-return.ts'
+      - 'frontend/src/utils/frameInteraction.ts'
       # Where the frame is loaded from, and its colours.
       - 'frontend/src/api/client.ts'
       - 'frontend/src/api/endpoints.ts'
