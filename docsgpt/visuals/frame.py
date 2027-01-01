@@ -25,6 +25,7 @@ INNER_SCRIPTS = (
     "chart-data.js",
     "chart-drawing.js",
     "charts.js",
+    "pictures.js",
     "inner-frame.js",
 )
 
@@ -117,7 +118,7 @@ def _headers(outer_script: str, inner_script: str, *, visual_scripts: bool) -> d
         "default-src 'none'",
         script_src,
         "style-src 'unsafe-inline'",
-        "img-src data: blob:",
+        "img-src blob:",
         "font-src data:",
         # No media-src: a playlist in a data: address is itself a list of addresses to load.
         # Keeps the inner frame from going anywhere: its address is this page's business.

@@ -236,13 +236,18 @@ const Visual = memo(function Visual({
           }
           // At once: nothing can open over a modal dialog.
           cardRef.current?.close();
-          document.dispatchEvent(
+          const isTaken = !document.dispatchEvent(
             new KeyboardEvent('keydown', {
               key: event.key === 'Search' ? 'k' : 'Escape',
               metaKey: event.key === 'Search',
               bubbles: true,
+              cancelable: true,
             }),
           );
+          // The search opens in a moment, and gives the keyboard back to where
+          // it is now: beside the visual, one Tab from its buttons.
+          if (isTaken && event.key === 'Search')
+            cardRef.current?.focus({ preventScroll: true });
           break;
         }
         case 'sliding':

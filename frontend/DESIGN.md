@@ -860,6 +860,8 @@ outside the fade.
 - **Slider**: only in a visual, `<input type="range">` with the label on its
   left and the value on its right above a 4px track, `primary` up to the 16px
   thumb. The app's own numbers stay fields.
+- **The search opened from a visual** gives the focus back beside it: to the
+  dialog around it, one Tab from the visual's buttons.
 - **When something is wrong**: one muted `text-sm` line in plain words, Retry
   or Show again beside it, then what the visual says as text and tables (a
   diagram's code in its `CodeFrame`), then Details with the error. No Alert:

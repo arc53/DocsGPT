@@ -518,6 +518,55 @@ test('names the host it could not reach, not the address', async ({ app }) => {
     ]);
 });
 
+// Libraries from the internet. Nothing of them comes, but the rest of the code
+// must go on, and learn that it did not come.
+const CDN = 'https://cdn.example.invalid/chart.js?d=1';
+const MAKES_SCRIPT: Record<string, string> = {
+  createElement: `const s = document.createElement('script'); s.src = '${CDN}'; s.async = true;
+    s.onload = () => done('loaded'); s.onerror = () => done('failed'); document.head.appendChild(s);`,
+  'an attribute': `const s = document.createElement('script'); s.setAttribute('src', '${CDN}');
+    s.addEventListener('error', () => done('failed')); document.body.append(s);`,
+  'an address set in the page': `const s = document.createElement('SCRIPT');
+    const first = document.getElementsByTagName('script')[0]; first.parentNode.insertBefore(s, first);
+    s.onerror = () => done('failed'); s.src = '${CDN}';`,
+  'a fragment': `document.body.append(document.createRange().createContextualFragment(
+    '<script src="${CDN}" onerror="done(\\'failed\\')"><\\/script>'));`,
+  'a promise': `new Promise((yes, no) => { const s = document.createElement('script'); s.type = 'module';
+    s.crossOrigin = 'anonymous'; s.src = '${CDN}'; s.onload = yes; s.onerror = no;
+    document.head.append(s) }).catch(() => done('failed'));`,
+};
+for (const [name, code] of Object.entries(MAKES_SCRIPT))
+  test(`a script from the internet, by ${name}: names its host and runs the rest`, async ({
+    app,
+  }) => {
+    await app.show(
+      `<p id=p>x</p>${script(
+        `window.told = []; const done = (how) => told.push(how); window.done = done;
+        ${code}
+        p.textContent = 'the rest';`,
+      )}`,
+    );
+    await expect(app.frame.locator('#p')).toHaveText('the rest');
+    await expect
+      .poll(() => app.frame.evaluate('window.told'))
+      .toEqual(['failed']);
+    await expect
+      .poll(() => app.events())
+      .toEqual([['blocked', 'cdn.example.invalid']]);
+  });
+
+test('a script made by a script shows none of its text', async ({ app }) => {
+  await app.show(
+    `<p>x</p>${script(
+      `const s = document.createElement('script'); s.text = 'let a = 1'; s.textContent = 'let b = 2';
+      document.body.append(s);
+      document.body.insertAdjacentHTML('beforeend', '<script>let c = "3"<\\/script>')`,
+    )}`,
+  );
+  expect(await app.frame.evaluate('document.body.innerText.trim()')).toBe('x');
+  expect(await app.events()).toEqual([]);
+});
+
 test('has no clipboard and cannot change what the reader copies', async ({
   app,
 }) => {

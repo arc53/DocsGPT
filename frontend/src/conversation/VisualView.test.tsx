@@ -538,6 +538,38 @@ describe('VisualView', () => {
     expect(dialog.dataset.state).toBeUndefined();
   });
 
+  // The search gives the keyboard back to where it was.
+  it.each([false, true])(
+    'takes the keyboard out of the visual for the search, large: %s',
+    async (isLarge) => {
+      await draw();
+      if (isLarge) await click('sidePanel.expand');
+      const frame = document.createElement('button');
+      hosts[0].box.append(frame);
+      frame.focus();
+      await tell({ type: 'key', key: 'Escape' });
+      expect(document.activeElement).toBe(frame);
+
+      const open = (event: Event) => event.preventDefault();
+      window.addEventListener('keydown', open);
+      await tell({ type: 'key', key: 'Search' });
+      window.removeEventListener('keydown', open);
+      // A screen reader says where that is.
+      const place = container.querySelector('[role=group]')!;
+      expect(document.activeElement).toBe(place);
+      expect(place.getAttribute('aria-label')).toBe('Late fee');
+    },
+  );
+
+  it('leaves the keyboard in the visual where there is no search', async () => {
+    await draw();
+    const frame = document.createElement('button');
+    hosts[0].box.append(frame);
+    frame.focus();
+    await tell({ type: 'key', key: 'Search' });
+    expect(document.activeElement).toBe(frame);
+  });
+
   it('passes the app its keys and presses', async () => {
     await draw();
     const keys = vi.fn();

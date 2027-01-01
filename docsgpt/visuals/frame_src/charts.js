@@ -238,7 +238,7 @@ class Chart {
   }
 
   /**
-   * The chart with its title and legend as a PNG data address, or null when there is none.
+   * The chart with its title and legend as a PNG data address, or null when there is none. The outer frame paints it.
    *
    * `colors` are the theme values to draw with, by name ("--chart-1"): a saved picture is light even when the app is
    * dark. `font` is the file of our font, or null when the system's own is used.
@@ -298,12 +298,8 @@ class Chart {
     const code = new XMLSerializer()
       .serializeToString(picture)
       .replace(/var\((--[\w-]+)\)/g, (_, name) => colors[name] || 'currentColor');
-    const image = new Image();
-    image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(code)}`;
-    await image.decode();
-    const canvas = make('canvas', { width: image.width * 2, height: image.height * 2 }); // sharp on dense screens
-    canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
-    return canvas.toDataURL('image/png');
+    const painted = await paintSvg(code);
+    return painted?.pixels ?? null;
   }
 
   /** Its cells, row by row. The app writes the CSV file: a visual could send a file of its own. */

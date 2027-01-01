@@ -36,6 +36,7 @@ const EXPORT_TIMEOUT_MS = 5000;
 const RELOAD_TRIES = 3;
 const MAX_FOCUS_TAKEN = 3;
 const FOCUS_WINDOW_MS = 10_000;
+const MAX_SEARCHES = 3;
 const SAME_MOMENT_MS = 100;
 
 /**
@@ -115,6 +116,8 @@ type Run = {
   pingedAt: number;
   /** When it got the keyboard without the pointer on it, lately. */
   focusTaken: number[];
+  /** How often it said that the reader pressed the shortcut for the search. */
+  searches: number;
   reportedHeight?: number;
   errors: number;
   blocked: number;
@@ -183,8 +186,7 @@ function startWatching() {
   });
   // Firefox tells who has the keyboard now only after the event.
   addEventListener('blur', () => {
-    // The reader went into the frame: nothing took the focus.
-    if (now() - tabbedAt < SAME_MOMENT_MS) return;
+    const byTab = now() - tabbedAt < SAME_MOMENT_MS;
     const field = left?.field;
     const lostByMouse =
       byMouse &&
@@ -193,7 +195,7 @@ function startWatching() {
         field instanceof HTMLInputElement);
     setTimeout(() =>
       running().forEach((visual) =>
-        visual.checkFocus(lostByMouse ? field : undefined),
+        visual.checkFocus(byTab, lostByMouse ? field : undefined),
       ),
     );
   });
@@ -355,14 +357,17 @@ export class Visual {
    * prevent. So `field`, which lost it, gets it back, and a visual that takes it
    * again and again is stopped: nobody could write a message.
    */
-  checkFocus(field?: HTMLElement) {
+  checkFocus(byTab: boolean, field?: HTMLElement) {
     const { run } = this;
-    if (!run || !this.hasFocus(run) || run.frame.matches(':hover')) return;
+    if (!run || document.activeElement !== run.frame) return;
+    const isBehind = this.isBehindWindow();
+    // The reader went there: nothing took the focus.
+    if (!isBehind && (byTab || run.frame.matches(':hover'))) return;
     run.focusTaken = [
       ...run.focusTaken.filter((at) => now() - at < FOCUS_WINDOW_MS),
       now(),
     ];
-    if (run.focusTaken.length > MAX_FOCUS_TAKEN) this.stop('loop');
+    if (isBehind || run.focusTaken.length > MAX_FOCUS_TAKEN) this.stop('loop');
     field?.focus({ preventScroll: true });
   }
 
@@ -401,6 +406,7 @@ export class Visual {
       good: false,
       pressed: false,
       focusTaken: [],
+      searches: 0,
       answeredAt: now(),
       pingedAt: now(),
       errors: 0,
@@ -542,13 +548,14 @@ export class Visual {
       case 'stopped':
         this.stop(message.reason === 'left' ? 'left' : 'loop');
         break;
-      case 'key':
-        if (this.hasFocus(run))
-          onEvent({
-            type: 'key',
-            key: message.key === 'Search' ? 'Search' : 'Escape',
-          });
+      case 'key': {
+        if (!this.hasFocus(run)) break;
+        const key = message.key === 'Search' ? 'Search' : 'Escape';
+        // A reader seldom searches from a visual.
+        if (key === 'Search' && ++run.searches > MAX_SEARCHES) break;
+        onEvent({ type: 'key', key });
         break;
+      }
       case 'pressed':
         this.whenFocused(run, () => {
           run.pressed = true;
@@ -581,9 +588,18 @@ export class Visual {
     }
   }
 
+  /** Whether a window of the app is open above it: no reader can get to it. */
+  private isBehindWindow() {
+    const large = document.querySelector('dialog[open]'); // of another visual
+    return (
+      (!!large && !large.contains(this.box)) ||
+      getComputedStyle(this.box).pointerEvents === 'none'
+    );
+  }
+
   /** The visual can say that a key was pressed; the browser knows better. */
   private hasFocus(run: Run) {
-    return document.activeElement === run.frame;
+    return document.activeElement === run.frame && !this.isBehindWindow();
   }
 
   /** The focus moves into the frame a moment after the reader's press. */

@@ -72,7 +72,8 @@ function useFocusReturn(
       // stepping aside for a control in the page): leave it there.
       const active = document.activeElement;
       if (active && active !== document.body && active.isConnected) return;
-      if (target?.isConnected) target.focus();
+      // As Radix does it: the page doesn't scroll to a large target.
+      if (target?.isConnected) target.focus({ preventScroll: true });
       else fallback?.()?.focus();
     },
     [onCloseAutoFocus, fallback],

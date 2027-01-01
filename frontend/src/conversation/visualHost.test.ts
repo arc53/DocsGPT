@@ -149,6 +149,25 @@ it('believes in a pressed key only while the frame has the focus', async () => {
   ]);
 });
 
+it('lets a visual open the search only a few times', async () => {
+  await started();
+  vi.spyOn(document, 'activeElement', 'get').mockReturnValue(frame());
+  for (let i = 0; i < 9; i++) tell('key', { key: 'Escape' });
+  for (let i = 0; i < 3; i++) {
+    tell('key', { key: 'Search' });
+    await vi.advanceTimersByTimeAsync(3500);
+    tell('pong');
+  }
+  tell('key', { key: 'Search' });
+  tell('key', { key: 'Escape' });
+  const keys = events.flatMap((event) =>
+    event.type === 'key' ? [event.key] : [],
+  );
+  expect(keys.filter((key) => key === 'Search')).toHaveLength(3);
+  expect(keys.at(-1)).toBe('Escape');
+  expect(frame()).not.toBeNull();
+});
+
 it('removes a visual that takes the keyboard again and again', async () => {
   await started();
   const focused = vi.spyOn(document, 'activeElement', 'get');
@@ -270,6 +289,43 @@ it.each([
   focused.mockRestore();
   expect(!frame()).toBe(stops);
 });
+
+it.each([
+  ['a window', '', false],
+  ['a window, after Tab', 'Tab', false],
+  ['another visual in the large view', '', true],
+])(
+  'removes a visual that takes the keyboard from %s',
+  async (_, key, isLarge) => {
+    await started();
+    const take = async () => {
+      const focused = vi
+        .spyOn(document, 'activeElement', 'get')
+        .mockReturnValue(frame());
+      for (const type of ['key', 'pressed']) tell(type, { key: 'Escape' });
+      window.dispatchEvent(new KeyboardEvent('keydown', { key }));
+      window.dispatchEvent(new Event('blur'));
+      await vi.advanceTimersByTimeAsync(1);
+      focused.mockRestore();
+    };
+    const heard = () =>
+      events.filter(({ type }) => type === 'key' || type === 'pressed').length;
+    await take();
+    expect(frame()).not.toBeNull();
+    expect(heard()).toBe(2);
+    // Radix does this to the body, and every browser but this simulated one to
+    // what is in it.
+    const large = document.createElement('dialog');
+    large.setAttribute('open', '');
+    if (isLarge) document.body.append(large);
+    else box.style.pointerEvents = 'none';
+    await take();
+    large.remove();
+    expect(heard()).toBe(2);
+    expect(frame()).toBeNull();
+    expect(events.at(-1)).toEqual({ type: 'stopped', reason: 'loop' });
+  },
+);
 
 it('takes an export only as the answer to its question', async () => {
   await started();

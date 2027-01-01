@@ -59,6 +59,46 @@
     return `:root{${rules}}`;
   };
 
+  // The pictures of a visual are pixels, so this frame paints its SVGs. See "Pictures" in the README.
+  const WIDEST = 1600; // pixels: sharp over the whole width of a visual on a dense screen
+  const MOST_PIXELS = 16e6; // of a canvas in Safari
+  const MOST_WAITING = 500; // thousands at once would hold up the app in Firefox
+  let waiting = 0;
+  const paint = async ({ id, svg }) => {
+    if (waiting >= MOST_WAITING) {
+      toVisual({ type: 'painted', id, painted: null });
+      return;
+    }
+    waiting += 1;
+    const image = new Image();
+    const room = document.createElement('div');
+    room.style.cssText = `position: fixed; visibility: hidden; width: ${WIDEST}px`;
+    room.append(image);
+    document.body.append(room);
+    let painted = null;
+    try {
+      const file = new Blob([svg], { type: 'image/svg+xml' });
+      image.src = URL.createObjectURL(file);
+      await image.decode();
+      const { width, height } = image.getBoundingClientRect();
+      const isFluid = width === WIDEST && image.naturalWidth !== WIDEST; // it says no size
+      const [, drawn] = isFluid ? /\sviewBox\s*=\s*["']\s*(?:[^"',\s]+[,\s]+){2}([\d.]+)/.exec(await file.text()) : [];
+      const dense = isFluid ? 1 : Math.min(8, Math.max(2, Math.floor(WIDEST / Math.max(width, height))));
+      const density = Math.min(dense, Math.sqrt(MOST_PIXELS / (width * height)));
+      const canvas = document.createElement('canvas');
+      canvas.width = Math.round(width * density);
+      canvas.height = Math.round(height * density);
+      canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
+      painted = { pixels: canvas.toDataURL(), pixelWidth: canvas.width, width: drawn ?? width, isFluid };
+    } catch {
+      // It is no SVG, or has HTML in it: Chrome and Safari give out no pixels of that.
+    }
+    URL.revokeObjectURL(image.src);
+    room.remove();
+    waiting -= 1;
+    if (frame.isConnected) toVisual({ type: 'painted', id, painted });
+  };
+
   let font = null;
   let loads = 0;
   let pageLoaded = false; // our inner script said so
@@ -102,6 +142,7 @@ ${escaped}</textarea><script>${INNER_SCRIPT}<\/script></body>
         toVisual({ type: 'font', bytes: font }, font ? [font] : []); // moved, not copied
         font = null;
       } else if (data.type === 'loaded') pageLoaded = true;
+      else if (data.type === 'paint') paint(data);
       else if (Object.hasOwn(TO_APP, data.type)) {
         const checked = TO_APP[data.type](data);
         if (checked) toApp(data.type, checked);
