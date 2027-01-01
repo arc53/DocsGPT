@@ -92,14 +92,17 @@ know.
 
 An `<svg>` in the visual's HTML is no such picture and works as in any page, with its filters, gradients and `<use>`.
 
-This works in the visual's HTML and CSS, in HTML and `<style>` elements that a script adds, and for the address that a
-script gives an `<img>`. What doesn't work:
+Responsive images work in `srcset` and `<picture>`. The browser chooses among the painted pictures using the file's
+size and density hints. A script can change an image, an inline style or the text of a `<style>` element.
+When a script creates SVG files, revoking their object URLs releases the sources. The visual keeps up to 1,024
+sources or 30 MB, dropping the oldest first.
 
-- **A `data:` picture in CSS that a script changes:** `element.style`, `insertRule()`, `replaceSync()`, the text of a
-  `<style>` in the page. `setAttribute('style', …)` works.
+Some pictures have limits.
+
+- **New pictures in rules changed directly through the CSSOM** with `insertRule()` or `replaceSync()` don't appear.
 - **A part of an SVG by its name** (`…#f`): a filter, mask or shape in CSS, a view in an `<img>`.
-- **An SVG picture in some places:** `srcset`, `<picture>` and the `<image>` of a drawing, where pixels work. No picture
-  works in a `poster`, or in an `<img>` that a script makes with `innerHTML` and never adds to the page.
+- **An SVG picture in the `<image>` of a drawing** doesn't appear. A bitmap works there. No picture appears in a
+  `poster`, or in an `<img>` that a script makes with `innerHTML` and never adds to the page.
 - **Movement in an SVG picture.** It shows its first moment, so one that fades in stays empty. In Chrome and Safari also
   an SVG picture with HTML in it (`<foreignObject>`).
 - **An SVG in an `<img>` that stretches** (`preserveAspectRatio="none"`, or no `viewBox`): it keeps its shape, unless the
