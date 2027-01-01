@@ -102,3 +102,33 @@ test('Markdown links ask the reader and preserve local navigation', async ({
   ).toBeInViewport();
   await expect(question(page)).toHaveCount(0);
 });
+
+test('a reader can open a linked picture after checking its address', async ({
+  page,
+  context,
+}) => {
+  const url = 'https://example.com/reports/plot.png?year=2025';
+  const requests: string[] = [];
+  await context.route(url, (route) => {
+    requests.push(route.request().url());
+    return route.fulfill({ contentType: 'text/plain', body: 'Plot' });
+  });
+  await openArtifact(page, {
+    filename: 'Report.md',
+    mime: 'text/markdown',
+    body: `![Sales in 2025](${url})`,
+  });
+  await page.getByRole('button', { name: 'Sales in 2025' }).click();
+  await expect(question(page)).toContainText(url);
+  await expect(
+    question(page).getByRole('button', { name: 'Cancel' }),
+  ).toBeFocused();
+  expect(requests).toEqual([]);
+  const tab = context.waitForEvent('page');
+  await question(page).getByRole('button', { name: 'Open link' }).click();
+  const picture = await tab;
+  await expect(picture).toHaveURL(url);
+  expect(requests).toEqual([url]);
+  await picture.close();
+  await expect(question(page)).toHaveCount(0);
+});
