@@ -1,11 +1,12 @@
 import {
   createContext,
   useContext,
+  useMemo,
   useRef,
   useState,
   type ReactNode,
 } from 'react';
-import ReactMarkdown from 'react-markdown';
+import ReactMarkdown, { type Components } from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import { markdownCode, markdownHeadings, markdownTables } from '@/lib/markdown';
@@ -78,59 +79,69 @@ function PreviewLink({
 export default function MarkdownPreview({ content }: { content: string }) {
   const [isDarkTheme] = useDarkTheme();
   const box = useRef<HTMLDivElement>(null);
+  // Replacing a renderer unmounts its links, including any open confirmation dialog.
+  const components = useMemo<Components>(
+    () => ({
+      ...markdownHeadings,
+      ...markdownTables,
+      ...markdownCode({ surface: 'muted', isDarkTheme }),
+      a({ children, href }) {
+        if (href?.startsWith('#')) {
+          return (
+            <Button
+              variant="link"
+              size="text"
+              onClick={() => jumpToHeading(box.current, href)}
+            >
+              <InLink.Provider value>{children}</InLink.Provider>
+            </Button>
+          );
+        }
+        return (
+          <PreviewLink key={href} href={href}>
+            {children}
+          </PreviewLink>
+        );
+      },
+      img({ src, alt }) {
+        const url = typeof src === 'string' ? src : undefined;
+        return (
+          <PreviewLink key={url} href={url}>
+            {alt || url}
+          </PreviewLink>
+        );
+      },
+      p({ children }) {
+        return <p className="whitespace-pre-wrap">{children}</p>;
+      },
+      ul({ children }) {
+        return (
+          <ul className="list-inside list-disc pl-4 whitespace-normal">
+            {children}
+          </ul>
+        );
+      },
+      ol({ children }) {
+        return (
+          <ol className="list-inside list-decimal pl-4 whitespace-normal">
+            {children}
+          </ol>
+        );
+      },
+      blockquote({ children }) {
+        return (
+          <blockquote className="border-border border-l-4 pl-4 italic">
+            {children}
+          </blockquote>
+        );
+      },
+    }),
+    [isDarkTheme],
+  );
   return (
     <div ref={box} className="h-full overflow-auto p-4">
       <div className="text-foreground flex flex-col gap-3 text-sm leading-normal wrap-break-word whitespace-pre-wrap">
-        <ReactMarkdown
-          remarkPlugins={[remarkGfm]}
-          components={{
-            ...markdownHeadings,
-            ...markdownTables,
-            ...markdownCode({ surface: 'muted', isDarkTheme }),
-            a({ children, href }) {
-              if (href?.startsWith('#')) {
-                return (
-                  <Button
-                    variant="link"
-                    size="text"
-                    onClick={() => jumpToHeading(box.current, href)}
-                  >
-                    <InLink.Provider value>{children}</InLink.Provider>
-                  </Button>
-                );
-              }
-              return <PreviewLink href={href}>{children}</PreviewLink>;
-            },
-            img({ src, alt }) {
-              const url = typeof src === 'string' ? src : undefined;
-              return <PreviewLink href={url}>{alt || url}</PreviewLink>;
-            },
-            p({ children }) {
-              return <p className="whitespace-pre-wrap">{children}</p>;
-            },
-            ul({ children }) {
-              return (
-                <ul className="list-inside list-disc pl-4 whitespace-normal">
-                  {children}
-                </ul>
-              );
-            },
-            ol({ children }) {
-              return (
-                <ol className="list-inside list-decimal pl-4 whitespace-normal">
-                  {children}
-                </ol>
-              );
-            },
-            blockquote({ children }) {
-              return (
-                <blockquote className="border-border border-l-4 pl-4 italic">
-                  {children}
-                </blockquote>
-              );
-            },
-          }}
-        >
+        <ReactMarkdown remarkPlugins={[remarkGfm]} components={components}>
           {content}
         </ReactMarkdown>
       </div>

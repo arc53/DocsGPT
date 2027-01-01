@@ -312,18 +312,20 @@ describe('ArtifactPanel', () => {
         data: { content: `# Results\n\n![Sales](${url})`, line_count: 3 },
       },
     });
-    await act(async () => {
-      root.render(
-        <SidePanel
-          variant="docked"
-          surface="artifact"
-          open
-          onOpenChange={vi.fn()}
-        >
-          <ArtifactPanel artifactId="a2" conversationId="c1" />
-        </SidePanel>,
-      );
-    });
+    const renderNote = () =>
+      act(async () => {
+        root.render(
+          <SidePanel
+            variant="docked"
+            surface="artifact"
+            open
+            onOpenChange={vi.fn()}
+          >
+            <ArtifactPanel artifactId="a2" conversationId="c1" />
+          </SidePanel>,
+        );
+      });
+    await renderNote();
 
     expect(container.textContent).toContain('Results');
     expect(container.querySelector('img')).toBeNull();
@@ -331,9 +333,12 @@ describe('ArtifactPanel', () => {
       (button) => button.textContent === 'Sales',
     );
     await act(async () => picture!.click());
-    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
-      url,
-    );
+    const dialog = document.querySelector('[role="dialog"]');
+    expect(dialog?.textContent).toContain(url);
+    // An unrelated chat render must leave the reader's pending choice intact.
+    await renderNote();
+    expect(document.querySelector('[role="dialog"]')).toBe(dialog);
+    expect(picture?.isConnected).toBe(true);
   });
 
   // L9: the raw-JSON fallback is a code block in the padded panel, so it is a
