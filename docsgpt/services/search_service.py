@@ -194,7 +194,7 @@ def _search_sources(
 
     Per-source errors are logged and skipped so one broken index doesn't
     take down the whole search; a query that can't be embedded fails it
-    (:func:`_fetch_sources`). Results are de-duplicated by content hash.
+    (:func:`_fetch_sources`). Results are de-duplicated by exact text.
     A hit's link follows its source's "Link to the original files" as a
     chat citation's does (:func:`_apply_links`).
 
@@ -216,7 +216,7 @@ def _search_sources(
     # Blank ids build no store but still count here, so the per-source budget
     # matches what the serial implementation handed each real source.
     chunks_per_source = max(1, chunks // len(source_ids))
-    seen_texts: set[int] = set()
+    seen_texts: set[str] = set()
 
     active_ids = [sid for sid in source_ids if sid and sid.strip()]
     if not active_ids:
@@ -242,10 +242,9 @@ def _search_sources(
                     page_content = doc.get("text", doc.get("page_content", ""))
                     metadata = doc.get("metadata", {})
 
-                text_hash = hash(page_content[:200])
-                if text_hash in seen_texts:
+                if page_content in seen_texts:
                     continue
-                seen_texts.add(text_hash)
+                seen_texts.add(page_content)
 
                 # The document's title, whole; else its file name, else "Untitled".
                 title = display_title(metadata)

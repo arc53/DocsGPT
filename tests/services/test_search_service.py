@@ -6,6 +6,10 @@ stubbed via a patched ``db_readonly`` context manager, and
 vectorstore. No Flask app context, no real DB, no real embeddings.
 """
 
+import importlib.util
+import os
+import subprocess
+import sys
 from contextlib import contextmanager
 from unittest.mock import MagicMock, patch
 
@@ -159,6 +163,58 @@ class TestSearchChunksBound:
 
 @pytest.mark.unit
 class TestSearchResults:
+    @pytest.mark.parametrize("document_format", ["dict", "document", "langchain"])
+    def test_distinct_passages_with_shared_prefix_are_retained(self, document_format):
+        if document_format == "langchain" and not os.environ.get("DOCSGPT_TEST_LANGCHAIN_CHILD"):
+            if importlib.util.find_spec("langchain_core") is None:
+                pytest.skip("langchain_core is not installed")
+            # Import LangChain only in a child process so its modules cannot leak into other tests.
+            node = f"{__file__}::TestSearchResults::test_distinct_passages_with_shared_prefix_are_retained[langchain]"
+            result = subprocess.run(
+                [sys.executable, "-m", "pytest", node, "-q", "--tb=short"],
+                env={**os.environ, "DOCSGPT_TEST_LANGCHAIN_CHILD": "1"},
+                capture_output=True,
+                text=True,
+                timeout=120,
+            )
+            assert result.returncode == 0, result.stdout + result.stderr
+            return
+
+        from docsgpt.services import search_service
+
+        prefix = "P" * 200
+        texts = [prefix + suffix for suffix in (" 30 days", " 60 days", " 90 days", " extra")]
+        metadata = [
+            {"title": "Manual", "source": "manual.pdf", "doc_id": "doc-1"},
+            {"title": "Manual", "source": "manual.pdf", "doc_id": "doc-1"},
+            {"title": "Other", "source": "other.pdf", "url": "https://example.com/other", "doc_id": "doc-2"},
+            {"title": "Extra", "source": "extra.pdf"},
+        ]
+
+        def hit(text, meta):
+            if document_format == "langchain":
+                document = pytest.importorskip("langchain_core.documents").Document
+                return document(page_content=text, metadata=meta)
+            if document_format == "document":
+                from docsgpt.vectorstore.document_class import Document
+
+                return Document(page_content=text, metadata=meta)
+            return {"text": text, "metadata": meta}
+
+        hits = [hit(text, meta) for text, meta in zip(texts, metadata)]
+        duplicate = hit(texts[0], {"title": "Duplicate", "source": "duplicate.pdf"})
+        origins = []
+        with patch.object(search_service, "_fetch_sources", return_value=[hits[:2], [duplicate, *hits[2:]]]), patch.object(
+            search_service, "_apply_links"
+        ) as apply_links:
+            results = search_service._search_sources("refund", ["a", "b"], 3, origins=origins)
+
+        assert [result["text"] for result in results] == texts[:3]
+        assert [result["title"] for result in results] == ["Manual", "Manual", "Other"]
+        assert [result["source"] for result in results] == ["manual.pdf", "manual.pdf", "other.pdf"]
+        assert origins == ["a", "a", "b"]
+        assert apply_links.call_args.args[0] == [(results[2], "b", metadata[2])]
+
     def test_returns_hit_shape(self):
         agent = {"source_id": "src-1", "extra_source_ids": [], "user_id": "owner"}
         fake_vs = MagicMock()
@@ -211,7 +267,7 @@ class TestSearchResults:
             results = search("k", "q", 3)
         assert len(results) == 3
 
-    def test_deduplicates_results_by_content_prefix(self):
+    def test_deduplicates_results_by_exact_content(self):
         agent = {"source_id": "src-1", "extra_source_ids": [], "user_id": "owner"}
         dup_text = "Duplicate content " * 20
         docs = [
@@ -381,10 +437,9 @@ def _serial_search_sources(query, source_ids, chunks):
                 else:
                     page_content = doc.get("text", doc.get("page_content", ""))
                     metadata = doc.get("metadata", {})
-                text_hash = hash(page_content[:200])
-                if text_hash in seen_texts:
+                if page_content in seen_texts:
                     continue
-                seen_texts.add(text_hash)
+                seen_texts.add(page_content)
                 from docsgpt.retriever.labels import display_title
 
                 title = display_title(metadata)
@@ -494,6 +549,7 @@ class TestSearchSourcesFanOut:
                     embedder,
                     [
                         {"text": duplicate, "metadata": {"title": "dup again"}},
+                        {"text": duplicate + " distinct suffix", "metadata": {"title": "distinct"}},
                         {"text": "b-1", "metadata": {}},
                     ],
                 ),
