@@ -114,6 +114,7 @@ When one of these is wrong, visuals read "Couldn't draw this visual." with their
 
 - A visual loads nothing from the internet and opens no links. Fields for a password, a card or a file are removed from it. Any other text field can look like one of them, so don't type a password into a visual.
 - Pictures need to be part of the visual itself. Responsive pictures and changes to inline styles work. An embedded SVG picture shows a still image and can look the wrong size if it has no dimensions. Drawings made directly in the page keep their animation.
+- A visual can have up to 1,024 SVG pictures waiting to finish drawing at once. Extra pictures are skipped and their alternative text appears when available.
 - A visual keeps up to 1,024 SVG files created by its scripts, up to 30 MB in total. It drops the oldest first. Pictures added directly to a stylesheet through `insertRule()` or `replaceSync()` don't appear.
 - A visual's page may have at most 256 KB, 10,000 elements and 100 levels of elements inside each other. A larger page is refused, and the model tries again or answers with text and a table.
 - A visual is at most 8,000 pixels high; a taller one scrolls inside that height. At most 100 of its tables are drawn as charts.

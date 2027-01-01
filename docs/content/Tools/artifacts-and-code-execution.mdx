@@ -320,6 +320,8 @@ A snapshot can't change once it's built, so a new version of the contents comes 
   off. It doesn't use the fonts embedded in a Word file: a font your computer doesn't have is replaced by a similar one.
 - The panel reads up to 512 KiB of stored text per file, including HTML, SVG and Markdown. Larger files are available
   to download. CSV files open as plain text.
+- HTML and SVG previews can have up to 1,024 embedded SVG pictures waiting to finish drawing at once. The preview
+  skips extra pictures and shows their alternative text when available.
 - With `URL_STRATEGY=s3`, the browser reads a file from the bucket, so previews need a CORS rule on the bucket that
   allows the web app's address. Without one the panel offers the download.
 

@@ -92,32 +92,41 @@ const readSvg = (address) => {
   return decodeURIComponent(data.replace(/%(?![\da-f]{2})/gi, '%25')); // people write width="100%"
 };
 
-// Paint requests and the load confirmation share a message queue. A large page must not
-// make the outer frame process hundreds of pictures before it hears that we loaded.
-const MAX_EARLY_PAINTS = 16;
-let queuedPaints = [];
-const sendLoaded = () => {
-  send('loaded');
-  const queue = queuedPaints;
-  queuedPaints = null;
-  for (const request of queue) send('paint', request);
-};
+// Loading and the regular ping replies share the paint message queue. Keep it short
+// even after the page has loaded so other messages can get through on a slow device.
+const MAX_ACTIVE_PAINTS = 16;
+const MAX_PENDING_PAINTS = 1024; // active and queued together, even as a script keeps adding images
+const queuedPaints = [];
 const asked = new Map(); // what the outer frame has not answered yet, by number
 let askedCount = 0;
+const startPaints = () => {
+  while (asked.size < MAX_ACTIVE_PAINTS && queuedPaints.length) {
+    const { svg, intrinsic, resolve } = queuedPaints.shift();
+    const id = ++askedCount;
+    try {
+      send('paint', { id, svg, intrinsic });
+      asked.set(id, resolve);
+    } catch {
+      resolve(null);
+    }
+  }
+};
 /**
  * An SVG as { pixels, pixelWidth, width, isFluid }: a PNG in a `data:` address and its width, then the width of the SVG.
  * A fluid one names none, so that is the width of its drawing. Null when it is no SVG.
  */
 const paintSvg = (svg, intrinsic = false) =>
   new Promise((resolve) => {
-    const request = { id: ++askedCount, svg, intrinsic };
-    asked.set(request.id, resolve);
-    if (queuedPaints && request.id > MAX_EARLY_PAINTS) queuedPaints.push(request);
-    else send('paint', request);
+    if (queuedPaints.length + asked.size >= MAX_PENDING_PAINTS) return resolve(null);
+    queuedPaints.push({ svg, intrinsic, resolve });
+    startPaints();
   });
 const receivePainted = ({ id, painted }) => {
-  asked.get(id)?.(painted);
+  const resolve = asked.get(id);
+  if (!resolve) return;
   asked.delete(id);
+  resolve(painted);
+  startPaints();
 };
 
 const paintings = new Map(); // promises of the pictures that are not painted yet, by the address of the SVG

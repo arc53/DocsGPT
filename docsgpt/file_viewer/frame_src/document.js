@@ -77,5 +77,5 @@ for (const [from, to] of [[page.documentElement, root], [page.body, document.bod
   for (const { name, value } of [...from.attributes]) to.setAttribute(name, value);
 document.head.append(...page.head.childNodes);
 document.body.append(...page.body.childNodes);
-sendLoaded();
+send('loaded');
 send('ready');
