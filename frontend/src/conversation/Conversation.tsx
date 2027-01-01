@@ -14,13 +14,10 @@ import userService from '../api/services/userService';
 import { canOpenAgentEditor } from '../agents/agentAccess';
 import SharedAgentCard from '../agents/SharedAgentCard';
 import { Agent } from '../agents/types';
-import ArtifactPanel from '../components/ArtifactPanel';
 import ErrorBoundary from '../components/ErrorBoundary';
 import MessageInput from '../components/MessageInput';
-import { SidePanel } from '../components/ui/side-panel';
 import { agentChatPath, agentEditPathFor } from '../agents/paths';
 import { HeroModelSelect } from '../Hero';
-import { useMediaQuery } from '../hooks';
 import {
   selectAgents,
   selectConversationId,
@@ -31,7 +28,7 @@ import {
   setSelectedAgent,
 } from '../preferences/preferenceSlice';
 import { AppDispatch } from '../store';
-import { ChatCompanionContext, type AnswerSource } from './chatCompanion';
+import { ChatCompanionContext } from './chatCompanion';
 import { handleSendFeedback } from './conversationHandlers';
 import { followItemWorkspace } from './followWorkspace';
 import type { WorkspaceItemFields } from '../workspace/itemOrigin';
@@ -41,7 +38,6 @@ import { useToolPauseExpiry } from './useToolPauseExpiry';
 import ConversationMessages from './ConversationMessages';
 import { MovedSlidersContext, useMovedSliders } from './movedSliders';
 import SliderValues from './SliderValues';
-import SourcesPanel from './SourcesPanel';
 import { FEEDBACK, Query } from './conversationModels';
 import { pendingQuestionCall, type QuestionAction } from './questionCall';
 import { lastShownIndex } from './shownQueries';
@@ -70,33 +66,14 @@ import {
   selectAttachments,
   toSendableAttachments,
 } from '../upload/uploadSlice';
-import type { ArtifactCardItem, OpenArtifactRequest } from './artifactCards';
-import { promptIndexForArtifactVersion } from './artifactPrompts';
-import ArtifactsPanel from './ArtifactsPanel';
+import { artifactKind, type OpenArtifactRequest } from './artifactCards';
+import ChatCompanionPanel from './ChatCompanionPanel';
+import { useChatCompanionSlot } from './useChatCompanionSlot';
+import { useChatKey } from './useChatKey';
 import { cn } from '@/lib/utils';
-
-/** What the chat's one docked side panel shows (DESIGN.md "Side panels"). */
-type ChatCompanion =
-  | { kind: 'artifact'; id: string; toolName: string; version?: number }
-  // An answer's artifacts; `key` names the answer, `open` is the one
-  // showing, null shows the list.
-  | {
-      kind: 'artifacts';
-      key: string;
-      items: ArtifactCardItem[];
-      open: OpenArtifactRequest | null;
-    }
-  // `index` is the source whose reader shows; null shows the list.
-  | {
-      kind: 'sources';
-      sources: AnswerSource[];
-      index: number | null;
-      answeredAt?: string;
-    };
 
 export default function Conversation() {
   const { t } = useTranslation();
-  const { isMobile } = useMediaQuery();
   const dispatch = useDispatch<AppDispatch>();
   const navigate = useNavigate();
   const params = useParams<{
@@ -308,56 +285,22 @@ export default function Conversation() {
   // whose history must not open anything.
   const autoOpenMountKey = useRef<number | null>(null);
 
-  const [companion, setCompanion] = useState<ChatCompanion | null>(null);
-  // Keeps the last content on screen while the phone sheet slides out.
-  const [shownCompanion, setShownCompanion] = useState(companion);
-  if (companion && companion !== shownCompanion) setShownCompanion(companion);
-  // Until the docked panel has shrunk out, so the columns widen with it.
-  const [companionPresent, setCompanionPresent] = useState(false);
-  if (companion && !companionPresent) setCompanionPresent(true);
-
-  // The first prompt sent while the chat had no id. The id the server then
-  // assigns belongs to that chat; a chat opened from the sidebar while the
-  // URL is still /c/new starts with another prompt.
-  const [unsavedFirstPrompt, setUnsavedFirstPrompt] = useState<string | null>(
-    null,
-  );
-  const firstPrompt = queries[0]?.prompt ?? null;
-  if (conversationId === null && unsavedFirstPrompt !== firstPrompt)
-    setUnsavedFirstPrompt(firstPrompt);
-
-  const [conversationMountKey, setConversationMountKey] = useState(0);
-  const [prevMountConversationId, setPrevMountConversationId] = useState<
-    string | null
-  >(conversationId);
-  const [prevMountAgentId, setPrevMountAgentId] = useState(urlAgentId);
-  const conversationChanged = prevMountConversationId !== conversationId;
-  const agentChanged = prevMountAgentId !== urlAgentId;
-  if (conversationChanged || agentChanged) {
-    const isServerAssignedId =
-      prevMountConversationId === null &&
-      conversationId !== null &&
-      isNewChatRoute &&
-      unsavedFirstPrompt !== null &&
-      unsavedFirstPrompt === firstPrompt;
-    // Another agent's new chat keeps the null id, so only the agent tells
-    // it apart; a draft or armed send must not carry over to that agent.
-    const isNewChatForAnotherAgent =
-      agentChanged && prevMountConversationId === null && !conversationId;
-    setPrevMountConversationId(conversationId);
-    setPrevMountAgentId(urlAgentId);
-    if (
-      (conversationChanged && !isServerAssignedId) ||
-      isNewChatForAnotherAgent
-    ) {
-      // Switching chats keeps this component mounted (a route change
-      // does not remount it), so the per-chat state resets here.
-      setConversationMountKey((k) => k + 1);
-      setQueuedQuestion(null);
-      setLastQueryReturnedErr(false);
-      setCompanion(null);
-    }
+  // Switching chats keeps this component mounted (a route change does not
+  // remount it), so the per-chat state resets here.
+  const conversationMountKey = useChatKey({
+    conversationId,
+    agentId: urlAgentId,
+    queries,
+    isNewChatRoute,
+  });
+  const [resetFor, setResetFor] = useState(conversationMountKey);
+  if (resetFor !== conversationMountKey) {
+    setResetFor(conversationMountKey);
+    setQueuedQuestion(null);
+    setLastQueryReturnedErr(false);
   }
+  const companion = useChatCompanionSlot(conversationMountKey);
+  const { openArtifact } = companion;
 
   const handleFetchAnswer = useCallback(
     ({
@@ -590,126 +533,29 @@ export default function Conversation() {
     if (latest.artifact_id === lastAutoOpenedArtifactId.current) return;
 
     lastAutoOpenedArtifactId.current = latest.artifact_id;
-    setCompanion({
-      kind: 'artifact',
+    openArtifact({
       id: latest.artifact_id,
       toolName: latest.tool_name,
+      kind: artifactKind({ toolName: latest.tool_name }),
     });
-  }, [queries, conversationMountKey]);
+  }, [queries, conversationMountKey, openArtifact]);
 
-  const handleOpenArtifact = useCallback((artifact: OpenArtifactRequest) => {
-    lastAutoOpenedArtifactId.current = artifact.id;
-    setCompanion({ kind: 'artifact', ...artifact });
-  }, []);
-
-  const promptJumpRef = useRef<((index: number) => void) | null>(null);
-  const registerPromptJump = useCallback(
-    (jump: ((index: number) => void) | null) => {
-      promptJumpRef.current = jump;
+  const handleOpenArtifact = useCallback(
+    (artifact: OpenArtifactRequest) => {
+      lastAutoOpenedArtifactId.current = artifact.id;
+      openArtifact(artifact);
     },
-    [],
+    [openArtifact],
   );
-
-  const handleScrollToPrompt = useCallback((index: number) => {
-    promptJumpRef.current?.(index);
-  }, []);
-
-  // The artifact showing, whether opened from its card or from a list.
-  const shownArtifact =
-    companion?.kind === 'artifact'
-      ? companion
-      : companion?.kind === 'artifacts'
-        ? companion.open
-        : null;
-  const openArtifactId = shownArtifact?.id ?? null;
-  const openArtifactVersion = shownArtifact?.version;
-  const openArtifactListKey =
-    companion?.kind === 'artifacts' ? companion.key : null;
-  const companionContext = useMemo(
-    () => ({
-      openSources: (
-        sources: AnswerSource[],
-        index?: number,
-        answeredAt?: string,
-      ) =>
-        setCompanion({
-          kind: 'sources',
-          sources,
-          index: index ?? null,
-          answeredAt,
-        }),
-      openArtifact: openArtifactId
-        ? { id: openArtifactId, version: openArtifactVersion }
-        : null,
-      openArtifactList: (items: ArtifactCardItem[], key: string) =>
-        setCompanion({ kind: 'artifacts', key, items, open: null }),
-      openArtifactListKey,
-      // The open list follows its answer as the answer's files arrive.
-      syncArtifactList: (key: string, items: ArtifactCardItem[]) =>
-        setCompanion((current) =>
-          current?.kind === 'artifacts' &&
-          current.key === key &&
-          current.items !== items
-            ? { ...current, items }
-            : current,
-        ),
-    }),
-    [openArtifactId, openArtifactVersion, openArtifactListKey],
-  );
-
-  const isCompanionDocked = !isMobile && companionPresent;
-
-  const companionPanel =
-    shownCompanion?.kind === 'artifact' ? (
-      <ArtifactPanel
-        // Another artifact or version is a fresh panel: its fetch and the
-        // version it opens on are per artifact.
-        key={`${shownCompanion.id}:${shownCompanion.version ?? ''}`}
-        artifactId={shownCompanion.id}
-        toolName={shownCompanion.toolName}
-        version={shownCompanion.version}
-        conversationId={conversationId}
-        promptIndexForVersion={(artifactId, version) =>
-          promptIndexForArtifactVersion(queries, artifactId, version)
-        }
-        onScrollToPrompt={handleScrollToPrompt}
-      />
-    ) : shownCompanion?.kind === 'artifacts' ? (
-      <ArtifactsPanel
-        items={shownCompanion.items}
-        open={shownCompanion.open}
-        onOpenChange={(open) =>
-          setCompanion((current) =>
-            current?.kind === 'artifacts' ? { ...current, open } : current,
-          )
-        }
-        conversationId={conversationId}
-        promptIndexForVersion={(artifactId, version) =>
-          promptIndexForArtifactVersion(queries, artifactId, version)
-        }
-        onScrollToPrompt={handleScrollToPrompt}
-      />
-    ) : shownCompanion?.kind === 'sources' ? (
-      <SourcesPanel
-        sources={shownCompanion.sources}
-        answeredAt={shownCompanion.answeredAt}
-        openIndex={shownCompanion.index}
-        onOpenIndexChange={(index) =>
-          setCompanion((current) =>
-            current?.kind === 'sources' ? { ...current, index } : current,
-          )
-        }
-      />
-    ) : null;
 
   return (
-    <ChatCompanionContext.Provider value={companionContext}>
+    <ChatCompanionContext.Provider value={companion.context}>
       {dialog}
       <div className="relative flex h-full overflow-hidden">
         <div
           className={cn(
             'relative flex h-full min-h-0 min-w-0 flex-1 flex-col transition-[padding] duration-300 ease-in-out',
-            isCompanionDocked && 'px-6',
+            companion.isDocked && 'px-6',
           )}
         >
           <div className="relative min-h-0 flex-1">
@@ -734,13 +580,13 @@ export default function Conversation() {
                   onOpenArtifact={handleOpenArtifact}
                   onToolAction={handleToolAction}
                   onQuestionAction={handleQuestionAction}
-                  isSplitView={isCompanionDocked}
+                  isSplitView={companion.isDocked}
                   agentId={selectedAgent?.id}
                   // Same rule as the composer's Knowledge picker: an agent's
                   // sources are its own.
                   canAddToKnowledge={!selectedAgent}
                   onKnowledgeAdded={handleKnowledgeAdded}
-                  registerPromptJump={registerPromptJump}
+                  registerPromptJump={companion.registerPromptJump}
                   headerContent={
                     selectedAgent ? (
                       <div className="flex w-full items-center justify-center py-4">
@@ -767,7 +613,7 @@ export default function Conversation() {
             <div
               className={cn(
                 'from-background pointer-events-none absolute bottom-0 left-1/2 h-6 w-full -translate-x-1/2 rounded-t-2xl bg-linear-to-t to-transparent bg-clip-content px-2',
-                isCompanionDocked
+                companion.isDocked
                   ? 'max-w-325'
                   : 'max-w-325 md:w-11/12 lg:w-10/12 xl:w-9/12 2xl:w-8/12',
               )}
@@ -779,7 +625,7 @@ export default function Conversation() {
           <div
             className={cn(
               'z-10 flex h-auto w-full flex-col items-end self-center rounded-2xl py-1',
-              isCompanionDocked
+              companion.isDocked
                 ? 'max-w-290'
                 : 'max-w-290 md:w-10/12 lg:w-9/12 xl:w-8/12 2xl:w-7/12',
             )}
@@ -830,18 +676,11 @@ export default function Conversation() {
           </div>
         </div>
 
-        {/* One docked slot: an artifact or an answer's sources. */}
-        <SidePanel
-          variant="docked"
-          surface="artifact"
-          open={companion !== null}
-          onOpenChange={(open) => {
-            if (!open) setCompanion(null);
-          }}
-          onClosed={() => setCompanionPresent(false)}
-        >
-          {companionPanel}
-        </SidePanel>
+        <ChatCompanionPanel
+          slot={companion}
+          conversationId={conversationId}
+          queries={queries}
+        />
       </div>
     </ChatCompanionContext.Provider>
   );

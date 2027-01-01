@@ -116,6 +116,7 @@ describe('ArtifactsPanel', () => {
       id: 'chart',
       toolName: 'code_executor',
       version: 1,
+      kind: 'image',
     });
   });
 

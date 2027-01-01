@@ -10,7 +10,7 @@ import { focusSheet } from '@/components/ui/use-focus-return';
 import { useMediaQuery } from '@/hooks';
 import { cn } from '@/lib/utils';
 
-import { useSidePanelResize } from './use-side-panel-resize';
+import { type StartWidth, useSidePanelResize } from './use-side-panel-resize';
 
 type SidePanelSize = 'default' | 'wide';
 const DOCKED_MS = 300;
@@ -79,6 +79,7 @@ type SidePanelProps = SidePanelBaseProps &
          */
         size?: SidePanelSize;
         surface?: never;
+        startWidth?: never;
         atLeast?: never;
         onCoverChange?: never;
       }
@@ -87,6 +88,12 @@ type SidePanelProps = SidePanelBaseProps &
         size?: never;
         /** The key for this panel's remembered width. Related surfaces can share it. */
         surface: string;
+        /**
+         * The width until the reader drags the edge, and after a double-click
+         * on it: default (480px), or half of the host (480px or more when
+         * there is room) for a file, which needs a page's width.
+         */
+        startWidth?: StartWidth;
         /** A subview's temporary floor, subject to the page minimum. */
         atLeast?: 'half';
         /** The panel covering the page, or null once the page is live again. */
@@ -107,6 +114,7 @@ function SidePanel({
   variant = 'modal',
   size = 'default',
   surface,
+  startWidth,
   atLeast,
   onCoverChange,
   className,
@@ -190,8 +198,10 @@ function SidePanel({
   const resize = useSidePanelResize({
     panelRef: asideRef,
     surface,
+    startWidth,
     atLeast,
     open: open && !dialog,
+    settled,
   });
 
   // Keyboard focus must not land on the page covered by a full panel.

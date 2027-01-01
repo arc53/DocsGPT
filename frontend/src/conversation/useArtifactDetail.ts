@@ -15,7 +15,7 @@ export type ArtifactDetail =
 
 /**
  * The artifact (or answer's list) a view without a docked side panel shows:
- * the builder preview's drawer and the shared-agent page.
+ * the agent preview's drawer.
  *
  * The open list follows its answer as the answer's files arrive, and Back
  * puts focus on the card that opened it, which the detail hid.

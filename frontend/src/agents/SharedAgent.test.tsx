@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, useContext } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 // Each selector reads its own value; anything unset reads null.
@@ -15,8 +15,13 @@ vi.mock('react-i18next', () => ({
   useTranslation: () => ({ t: (key: string) => key }),
 }));
 
-vi.mock('react-router-dom', () => ({
-  useParams: () => ({ agentId: 'share-token' }),
+const route = vi.hoisted(() => ({ agentId: 'share-token' }));
+vi.mock('react-router-dom', () => ({ useParams: () => route }));
+
+const media = vi.hoisted(() => ({ isMobile: false, isDesktop: true }));
+vi.mock('../hooks', async (original) => ({
+  ...(await original<object>()),
+  useMediaQuery: () => media,
 }));
 
 // The composer as the page drives it: what it was handed, and its submit.
@@ -36,6 +41,7 @@ vi.mock('../components/MessageInput', () => ({
 }));
 vi.mock('../conversation/ConversationMessages', () => ({
   default: (props: {
+    isSplitView?: boolean;
     starters?: string[];
     handleQuestion: (args: { question: string }) => void;
     onQuestionAction?: (
@@ -47,13 +53,10 @@ vi.mock('../conversation/ConversationMessages', () => ({
       decision: 'approved' | 'denied',
       comment?: string,
     ) => void;
-    onOpenArtifact?: (request: {
-      id: string;
-      toolName: string;
-      version?: number;
-    }) => void;
+    onOpenArtifact?: (request: OpenArtifactRequest) => void;
   }) => (
-    <div data-testid="messages">
+    <div data-testid="messages" data-split={String(props.isSplitView)}>
+      <OpenSources />
       {/* A starter, as the empty chat's AgentStarters sends it. */}
       {props.starters?.map((starter) => (
         <button
@@ -96,17 +99,30 @@ vi.mock('../conversation/ConversationMessages', () => ({
           type="button"
           data-testid="open-artifact"
           onClick={() =>
-            props.onOpenArtifact?.({ id: 'run-file', toolName: '', version: 1 })
+            props.onOpenArtifact?.({
+              id: 'run-file',
+              toolName: '',
+              version: 1,
+              kind: 'document',
+            })
           }
         />
       )}
     </div>
   ),
 }));
-vi.mock('../components/ArtifactPanel', () => ({
-  default: (props: { artifactId: string }) => (
-    <div data-testid="artifact-panel">{props.artifactId}</div>
-  ),
+vi.mock('../components/ArtifactPanel', async () => {
+  const { PanelHeader } = await import('../components/ui/side-panel');
+  return {
+    default: (props: { artifactId: string }) => (
+      <div data-testid="artifact-panel">
+        <PanelHeader title={props.artifactId} />
+      </div>
+    ),
+  };
+});
+vi.mock('../conversation/SourcesPanel', () => ({
+  default: () => <div data-testid="sources-panel" />,
 }));
 vi.mock('./SharedAgentCard', () => ({ default: () => null }));
 vi.mock('../conversation/conversationSlice', () => ({
@@ -136,6 +152,8 @@ vi.mock('../api/services/userService', () => ({
   },
 }));
 
+import type { OpenArtifactRequest } from '../conversation/artifactCards';
+import { ChatCompanionContext } from '../conversation/chatCompanion';
 import SharedAgent from './SharedAgent';
 import {
   addQuery,
@@ -145,7 +163,20 @@ import {
   selectQueries,
 } from '../conversation/conversationSlice';
 import { selectAttachments, type Attachment } from '../upload/uploadSlice';
+import { selectConversationId } from '../preferences/preferenceSlice';
 import { selectWorkspaceId } from '../workspace/workspaceSlice';
+
+// An answer's Sources row, as the message list draws it.
+function OpenSources() {
+  const companion = useContext(ChatCompanionContext);
+  return (
+    <button
+      type="button"
+      data-testid="open-sources"
+      onClick={() => companion?.openSources?.([])}
+    />
+  );
+}
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -216,21 +247,114 @@ describe('SharedAgent', () => {
   });
 
   // The runner owns the run, so its files open here as they do in the chat.
-  it("opens an answer's artifact in a side panel", async () => {
-    getSharedAgent.mockResolvedValue({
-      ok: true,
-      status: 200,
-      json: async () => ({ id: 'a1', name: 'Vendor Due Diligence' }),
+  describe('the side panel beside the chat', () => {
+    beforeEach(async () => {
+      vi.useFakeTimers();
+      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(
+        1200,
+      );
+      redux.values.set(selectConversationId, 'chat-1');
+      getSharedAgent.mockResolvedValue({
+        ok: true,
+        status: 200,
+        json: async () => ({ id: 'a1', name: 'Vendor Due Diligence' }),
+      });
+      await render();
     });
-    await render();
-    const open = container.querySelector<HTMLButtonElement>(
-      '[data-testid="open-artifact"]',
-    );
-    expect(open).not.toBeNull();
-    await act(async () => open!.click());
-    const panel = document.querySelector('[data-testid="artifact-panel"]');
-    expect(panel?.textContent).toBe('run-file');
-    expect(panel?.closest('[role="dialog"]')).not.toBeNull();
+    afterEach(() => {
+      vi.useRealTimers();
+      vi.restoreAllMocks();
+      route.agentId = 'share-token';
+      media.isMobile = false;
+      media.isDesktop = true;
+    });
+
+    const byId = (id: string) =>
+      document.querySelector<HTMLElement>(`[data-testid="${id}"]`);
+    const press = (el: HTMLElement | null) => act(async () => el!.click());
+    const panel = () =>
+      container.querySelector<HTMLElement>('[data-slot="side-panel"]');
+    const split = () => byId('messages')?.dataset.split;
+    const close = () =>
+      press(container.querySelector('[aria-label="sidePanel.close"]'));
+    const settle = () => act(async () => vi.advanceTimersByTime(300));
+
+    it('opens a file at half, next to a chat that stays live', async () => {
+      const card = byId('open-artifact')!;
+      card.focus();
+      await press(card);
+      expect(byId('artifact-panel')!.textContent).toBe('run-file');
+      expect(panel()!.dataset.width).toBe('600');
+      expect(panel()!.closest('[role="dialog"]')).toBeNull();
+      expect(panel()!.previousElementSibling!.contains(byId('messages'))).toBe(
+        true,
+      );
+
+      const x = container.querySelector<HTMLElement>(
+        '[aria-label="sidePanel.close"]',
+      )!;
+      x.focus();
+      await press(x);
+      expect(document.activeElement).toBe(card);
+    });
+
+    it('opens sources there too, at their own width', async () => {
+      await press(byId('open-sources'));
+      expect(panel()!.contains(byId('sources-panel'))).toBe(true);
+      expect(panel()!.dataset.width).toBe('480');
+    });
+
+    it('gives the chat its wide columns back once the panel has shrunk out', async () => {
+      expect(split()).toBe('false');
+      await press(byId('open-artifact'));
+      expect(split()).toBe('true');
+      await close();
+      expect(split()).toBe('true');
+      await settle();
+      expect(split()).toBe('false');
+    });
+
+    it('closes when another chat opens', async () => {
+      await press(byId('open-artifact'));
+      redux.values.set(selectConversationId, 'chat-2');
+      await render();
+      expect(panel()!.dataset.state).toBe('closed');
+      await settle();
+      expect(panel()).toBeNull();
+    });
+
+    it('stays open when the new chat gets its id', async () => {
+      redux.values.set(selectConversationId, null);
+      redux.values.set(selectQueries, [{ prompt: 'The brief, please' }]);
+      await render();
+      await press(byId('open-artifact'));
+      redux.values.set(selectConversationId, 'chat-3');
+      await render();
+      expect(panel()!.dataset.state).toBe('open');
+    });
+
+    // Loading the agent takes the panel away before it has shrunk out.
+    it("closes when another agent opens, whose chat isn't squeezed", async () => {
+      redux.values.set(selectConversationId, null);
+      await render();
+      await press(byId('open-artifact'));
+      route.agentId = 'another-token';
+      await render();
+      expect(getSharedAgent).toHaveBeenCalledTimes(2);
+      expect(byId('messages')).not.toBeNull();
+      expect(panel()).toBeNull();
+      expect(split()).toBe('false');
+    });
+
+    it('stays a sheet on a phone', async () => {
+      media.isMobile = true;
+      media.isDesktop = false;
+      await press(byId('open-artifact'));
+      expect(panel()).toBeNull();
+      expect(
+        byId('artifact-panel')!.closest('[data-slot="sheet-content"]'),
+      ).not.toBeNull();
+    });
   });
 
   const file = (status: Attachment['status']): Attachment => ({

@@ -12,5 +12,5 @@
       "@helpers/*": ["./helpers/*"]
     }
   },
-  "include": ["specs/**/*.ts", "helpers/**/*.ts", "visuals/**/*.ts", "playwright*.config.ts"]
+  "include": ["specs/**/*.ts", "helpers/**/*.ts", "visuals/**/*.ts", "file-viewer/**/*.ts", "playwright*.config.ts"]
 }

@@ -1694,6 +1694,21 @@
       "downloadFailed": "Download failed",
       "fallbackTitle": "Artifact",
       "fetchFailed": "Failed to fetch artifact",
+      "file": {
+        "differs": "Preview can differ from the file",
+        "differsHint": "The preview can differ from the file. Numbers or text may be cut off. Download the file to be sure.",
+        "failed": "The preview didn't open.",
+        "fitText": "Fit the text",
+        "fitWidth": "Fit to width",
+        "frameTitle": "Preview of {{name}}",
+        "openLink": "Open link",
+        "openThisLink": "Open this link?",
+        "password": "This file has a password, so it can't be previewed.",
+        "sheets": "Sheets",
+        "showPage": "Show the whole page",
+        "slide": "Slide {{at}} of {{total}}",
+        "tooLarge": "This file is too large to preview."
+      },
       "loadFailed": "Failed to load artifact",
       "notFound": "Artifact not found",
       "note": {

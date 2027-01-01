@@ -272,6 +272,24 @@ describe('StatusMark', () => {
         document.querySelector('[data-slot="tooltip-content"]')?.textContent,
       ).toContain('Retrying');
     });
+
+    // At the top of a panel there is no room above the mark.
+    it('opens under a mark that sits in a header', async () => {
+      const side = () =>
+        document
+          .querySelector('[data-slot="tooltip-content"]')
+          ?.getAttribute('data-side');
+      await act(async () =>
+        root.render(<StatusMark level="info" label="Differs" open />),
+      );
+      expect(side()).toBe('top');
+      await act(async () =>
+        root.render(
+          <StatusMark level="info" label="Differs" side="bottom" open />,
+        ),
+      );
+      expect(side()).toBe('bottom');
+    });
   });
 });
 

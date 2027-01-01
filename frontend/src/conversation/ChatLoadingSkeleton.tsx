@@ -46,7 +46,7 @@ export function AgentCardSkeleton() {
       variant="filled"
       padding="lg"
       aria-hidden="true"
-      className="w-full max-w-[720px] sm:w-fit sm:min-w-[480px]"
+      className="w-full max-w-[720px] sm:w-fit sm:min-w-[min(480px,100%)]"
     >
       <div className="flex items-start gap-3">
         <Skeleton surface="muted" className="size-12 rounded-full" />

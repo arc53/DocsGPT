@@ -40,6 +40,8 @@ export type OpenArtifactRequest = {
   id: string;
   toolName: string;
   version?: number;
+  /** What its card says it is: the panel opens wider for a file than for a note. */
+  kind?: ArtifactKind;
 };
 
 /** A workflow run's artifact as `GET /api/artifacts?workflow_run_id=` lists it. */
@@ -139,6 +141,25 @@ export function artifactKind({
     if (tool.includes('note')) return 'note';
   }
   return 'file';
+}
+
+/** The request a card, or its row in the list, opens its artifact with. */
+export function openRequest(item: ArtifactCardItem): OpenArtifactRequest {
+  return {
+    id: item.id,
+    toolName: item.toolName,
+    version: item.version,
+    kind: item.kind,
+  };
+}
+
+/**
+ * Whether a request opens a file rather than a note, a todo or a memory.
+ * Without a kind, the tool that made it says so, as for a card.
+ */
+export function opensAsFile({ kind, toolName }: OpenArtifactRequest): boolean {
+  const known = kind ?? artifactKind({ toolName });
+  return known !== 'note' && known !== 'todo' && known !== 'memory';
 }
 
 /**

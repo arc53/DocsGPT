@@ -2,6 +2,8 @@ import {
   artifactKind,
   cardsFromRunArtifacts,
   cardsFromToolCalls,
+  opensAsFile,
+  openRequest,
   orderArtifactCards,
   type ArtifactCardItem,
 } from './artifactCards';
@@ -49,6 +51,36 @@ describe('artifactKind', () => {
     expect(artifactKind({ toolName: 'notes' })).toBe('note');
     expect(artifactKind({ toolName: 'todo_list' })).toBe('todo');
     expect(artifactKind({ toolName: 'memory' })).toBe('memory');
+  });
+});
+
+// The panel's width follows it, so it is known before anything is fetched.
+describe('opensAsFile', () => {
+  const request = { id: 'a1', toolName: '' };
+
+  it('tells a file from a note, a todo and a memory by the kind', () => {
+    expect(opensAsFile({ ...request, kind: 'spreadsheet' })).toBe(true);
+    expect(opensAsFile({ ...request, kind: 'file' })).toBe(true);
+    expect(opensAsFile({ ...request, kind: 'note' })).toBe(false);
+    expect(opensAsFile({ ...request, kind: 'todo' })).toBe(false);
+    expect(opensAsFile({ ...request, kind: 'memory' })).toBe(false);
+  });
+
+  it('goes by the tool when the request names no kind', () => {
+    expect(opensAsFile({ ...request, toolName: 'todo_list' })).toBe(false);
+    expect(opensAsFile({ ...request, toolName: 'code_executor' })).toBe(true);
+  });
+
+  it("is asked with a card's own kind", () => {
+    const [note] = cardsFromToolCalls([
+      call({ tool_name: 'notes', artifact_id: 'n1' }),
+    ]);
+    expect(openRequest(note)).toEqual({
+      id: 'n1',
+      toolName: 'notes',
+      version: undefined,
+      kind: 'note',
+    });
   });
 });
 

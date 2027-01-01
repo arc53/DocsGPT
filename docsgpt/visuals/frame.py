@@ -56,49 +56,25 @@ def _read(name: str) -> str:
     return (SOURCES / name).read_text(encoding="utf-8")
 
 
-def _csp_hash(script: str) -> str:
+def csp_hash(script: str) -> str:
     """The CSP source that lets exactly this script run."""
     return f"'sha256-{base64.b64encode(hashlib.sha256(script.encode()).digest()).decode()}'"
 
 
-def _js_string(text: str) -> str:
+def js_string(text: str) -> str:
     """``text`` as a JavaScript string; ``<`` is escaped so it cannot end the script element."""
     return json.dumps(text).replace("<", "\\u003c")
 
 
-def _headers(outer_script: str, inner_script: str, *, visual_scripts: bool) -> dict[str, str]:
-    """The page's headers.
+def page_headers(policy: list[str]) -> dict[str, str]:
+    """What every page of ours for foreign content is served with; the file viewer uses it too.
 
     Args:
-        outer_script: The script of the page itself.
-        inner_script: The first script of the frame it makes, which inherits the policy.
-        visual_scripts: Whether the visual's own scripts may run.
+        policy: The directives of its Content-Security-Policy.
 
     Returns:
         The headers by name.
     """
-    # Only our two scripts can start. The visual's scripts have no other way in than the inner one, which
-    # runs them with eval; without 'unsafe-eval' the browser itself refuses them.
-    script_src = f"script-src {_csp_hash(outer_script)} {_csp_hash(inner_script)}"
-    if visual_scripts:
-        script_src += " 'unsafe-eval'"
-    policy = [
-        # Also when somebody opens the address by itself in a tab.
-        "sandbox allow-scripts allow-forms",
-        "default-src 'none'",
-        script_src,
-        "style-src 'unsafe-inline'",
-        "img-src data: blob:",
-        "font-src data:",
-        # No media-src: a playlist in a data: address is itself a list of addresses to load.
-        # Keeps the inner frame from going anywhere: its address is this page's business.
-        "frame-src 'none'",
-        "form-action 'none'",
-        "base-uri 'none'",
-        # Every piece of HTML a script makes passes the filter in inner-frame.js.
-        "require-trusted-types-for 'script'",
-        "trusted-types default",
-    ]
     return {
         "Content-Type": "text/html; charset=utf-8",
         # No frame-ancestors: it would blank the visuals of an installation shown in another site's frame,
@@ -119,6 +95,42 @@ def _headers(outer_script: str, inner_script: str, *, visual_scripts: bool) -> d
     }
 
 
+def _headers(outer_script: str, inner_script: str, *, visual_scripts: bool) -> dict[str, str]:
+    """The page's headers.
+
+    Args:
+        outer_script: The script of the page itself.
+        inner_script: The first script of the frame it makes, which inherits the policy.
+        visual_scripts: Whether the visual's own scripts may run.
+
+    Returns:
+        The headers by name.
+    """
+    # Only our two scripts can start. The visual's scripts have no other way in than the inner one, which
+    # runs them with eval; without 'unsafe-eval' the browser itself refuses them.
+    script_src = f"script-src {csp_hash(outer_script)} {csp_hash(inner_script)}"
+    if visual_scripts:
+        script_src += " 'unsafe-eval'"
+    policy = [
+        # Also when somebody opens the address by itself in a tab.
+        "sandbox allow-scripts allow-forms",
+        "default-src 'none'",
+        script_src,
+        "style-src 'unsafe-inline'",
+        "img-src data: blob:",
+        "font-src data:",
+        # No media-src: a playlist in a data: address is itself a list of addresses to load.
+        # Keeps the inner frame from going anywhere: its address is this page's business.
+        "frame-src 'none'",
+        "form-action 'none'",
+        "base-uri 'none'",
+        # Every piece of HTML a script makes passes the filter in inner-frame.js.
+        "require-trusted-types-for 'script'",
+        "trusted-types default",
+    ]
+    return page_headers(policy)
+
+
 @lru_cache(maxsize=1)
 def frame_page() -> FramePage:
     """The page, built once per process.
@@ -130,8 +142,8 @@ def frame_page() -> FramePage:
     inner_script = "(() => {\n'use strict';\n" + "\n".join(_read(name) for name in INNER_SCRIPTS) + "})();\n"
     outer_script = (
         _read("outer-frame.js")
-        .replace("__INNER_SCRIPT__", _js_string(inner_script))
-        .replace("__STYLE__", _js_string(_read("visual.css")))
+        .replace("__INNER_SCRIPT__", js_string(inner_script))
+        .replace("__STYLE__", js_string(_read("visual.css")))
     )
     return FramePage(
         html=_PAGE.replace("__OUTER_SCRIPT__", outer_script),

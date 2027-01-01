@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, type ReactNode } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 import type { DocumentArtifact } from './artifactViewUtils';
@@ -16,6 +16,11 @@ vi.mock('./MarkdownPreview', () => ({ default: () => null }));
 vi.mock('./mermaidSecurity', () => ({
   renderMermaidDiagram: renderMermaidDiagramMock,
 }));
+
+// A new release has taken this part of the app away.
+vi.mock('../filePreview/FilePreview', () => {
+  throw new Error('gone');
+});
 
 import DocumentArtifactView from './DocumentArtifactView';
 
@@ -57,6 +62,40 @@ describe('DocumentArtifactView', () => {
     );
     expect(container.querySelector('iframe')?.srcdoc).toContain(
       'background:#fff',
+    );
+  });
+
+  it('shows the card when the preview itself cannot be loaded', async () => {
+    const version = {
+      version: 1,
+      filename: 'plan.docx',
+      mime_type: null,
+      size: 10,
+      sha256: null,
+      preview_text: null,
+      produced_by: null,
+      created_at: null,
+    };
+    const renderPanel = vi.fn((body: ReactNode) => body);
+    await act(async () => {
+      root.render(
+        <DocumentArtifactView
+          artifact={{ ...diagram, kind: 'document', versions: [version] }}
+          onRefresh={() => undefined}
+          renderPanel={renderPanel}
+        />,
+      );
+    });
+    await vi.waitFor(() =>
+      expect(container.textContent).toContain(
+        'components.artifact.file.failed',
+      ),
+    );
+    expect(renderPanel).toHaveBeenLastCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.objectContaining({ isEdgeToEdge: false, canDiffer: false }),
     );
   });
 });

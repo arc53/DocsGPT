@@ -1,13 +1,26 @@
 import { IconButton } from '@/components/ui/icon-button';
 import { ActionMenu } from '@/components/ui/dropdown-menu';
 import ConfirmationModal from '../modals/ConfirmationModal';
-import { ACTIONS } from '@/components/ui/actions';
+import { ACTIONS, ActionButton } from '@/components/ui/actions';
 import { FileText, History } from 'lucide-react';
-import { useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import {
+  lazy,
+  Suspense,
+  useEffect,
+  useEffectEvent,
+  useLayoutEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ComponentProps,
+  type ReactNode,
+} from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
 import userService from '../api/services/userService';
+import type { FileKind } from '../filePreview/fileMessages';
+import type FilePreviewComponent from '../filePreview/FilePreview';
 import { selectToken } from '../preferences/preferenceSlice';
 import MarkdownPreview from './MarkdownPreview';
 import { renderMermaidDiagram } from './mermaidSecurity';
@@ -15,9 +28,11 @@ import { LoadingState } from '@/components/ui/loading-state';
 import {
   buildPreviewDocument,
   bytesPreviewModeForMime,
+  claimedFileKind,
   displayFilename,
   findCurrentVersion,
   formatBytes,
+  isGenerated,
   previewModeForKind,
   sortVersionsDesc,
   triggerResponseDownload,
@@ -26,8 +41,10 @@ import {
   type DocumentArtifact,
 } from './artifactViewUtils';
 import { Alert, AlertDescription } from './ui/alert';
+import { Button } from './ui/button';
 import { CodeBlock } from './ui/code-block';
 import { useArtifactBytes } from './useArtifactBytes';
+import { cn } from '@/lib/utils';
 import {
   Select,
   SelectContent,
@@ -35,6 +52,30 @@ import {
   SelectTrigger,
   SelectValue,
 } from './ui/select';
+
+type FilePreviewProps = ComponentProps<typeof FilePreviewComponent>;
+
+/** Loaded with the first file, so the chat doesn't carry it. */
+const FilePreview = lazy(() =>
+  import('../filePreview/FilePreview').catch(() => ({ default: NoPreview })),
+);
+
+/** Stands in when the browser can't get that part of the app. */
+function NoPreview({ renderCard, onKind }: FilePreviewProps) {
+  const { t } = useTranslation();
+  const report = useEffectEvent(onKind);
+  useLayoutEffect(() => report(null), []);
+  return renderCard(t('components.artifact.file.failed'));
+}
+
+/** The version on screen, for the panel around it. */
+export type ShownVersion = {
+  version: ArtifactVersion | null;
+  /** A file that fills the panel and brings its own bar. */
+  isEdgeToEdge: boolean;
+  /** The preview may not look like the file does in its own program. */
+  canDiffer: boolean;
+};
 
 function asPreviewString(spec: unknown): string {
   if (typeof spec === 'string') return spec;
@@ -120,16 +161,26 @@ function DownloadCard({
   size,
   onDownload,
   downloading,
+  reason,
+  onRetry,
 }: {
   filename: string;
   size: number | null;
   onDownload: () => void;
   downloading: boolean;
+  /** Why a file that has a preview shows none. */
+  reason?: string;
+  onRetry?: () => void;
 }) {
   const { t } = useTranslation();
   return (
     <div className="flex h-full flex-col items-center justify-center gap-4">
-      <div className="border-border flex flex-col items-center gap-3 rounded-xl border p-8 text-center">
+      <div
+        className={cn(
+          'border-border flex flex-col items-center gap-3 rounded-xl border p-8 text-center',
+          reason && 'max-w-80',
+        )}
+      >
         <FileText className="text-muted-foreground size-12" />
         <div>
           <p className="text-foreground text-sm font-medium wrap-anywhere">
@@ -139,14 +190,36 @@ function DownloadCard({
             <p className="text-muted-foreground text-xs">{formatBytes(size)}</p>
           )}
         </div>
-        <IconButton
-          place="row"
-          variant="ghost-muted"
-          label={t('components.artifact.download')}
-          icon={ACTIONS.download.icon}
-          loading={downloading}
-          onClick={onDownload}
-        />
+        {reason ? (
+          <>
+            <p role="status" className="text-muted-foreground text-sm">
+              {reason}
+            </p>
+            <div className="flex flex-wrap justify-center gap-2">
+              {onRetry && (
+                <ActionButton verb="retry" place="row" onClick={onRetry} />
+              )}
+              <Button
+                place="row"
+                variant="outline"
+                loading={downloading}
+                onClick={onDownload}
+              >
+                <ACTIONS.download.icon aria-hidden />
+                {t('components.artifact.download')}
+              </Button>
+            </div>
+          </>
+        ) : (
+          <IconButton
+            place="row"
+            variant="ghost-muted"
+            label={t('components.artifact.download')}
+            icon={ACTIONS.download.icon}
+            loading={downloading}
+            onClick={onDownload}
+          />
+        )}
       </div>
     </div>
   );
@@ -230,6 +303,7 @@ export default function DocumentArtifactView({
     body: ReactNode,
     picker: ReactNode,
     actions: ReactNode,
+    shown: ShownVersion,
   ) => ReactNode;
 }) {
   const { t } = useTranslation();
@@ -290,6 +364,17 @@ export default function DocumentArtifactView({
 
   const isCurrent = selectedVersion === artifact.current_version;
   const mode = previewModeForKind(artifact.kind, selectedRow?.mime_type);
+  // Anything not previewable (old office docs, octet-stream) stays a card.
+  const bytesMode: BytesPreviewMode = bytesPreviewModeForMime(
+    selectedRow?.mime_type,
+    artifact.kind,
+  );
+  const claimedKind =
+    selectedRow && bytesMode === 'card' ? claimedFileKind(selectedRow) : null;
+  const fileKey = `${artifact.id}:${selectedRow?.version}`;
+  // What the preview found out about this file; its claim until then.
+  const [found, setFound] = useState<{ key: string; kind: FileKind | null }>();
+  const fileKind = found?.key === fileKey ? found.kind : claimedKind;
   const filename = displayFilename(artifact, selectedRow);
 
   const handleDownload = async () => {
@@ -337,16 +422,35 @@ export default function DocumentArtifactView({
     }
   };
 
-  const downloadCard = (
+  const renderCard = (reason?: string, onRetry?: () => void) => (
     <DownloadCard
       filename={filename}
       size={selectedRow?.size ?? null}
       onDownload={handleDownload}
       downloading={downloading}
+      reason={reason}
+      onRetry={onRetry}
     />
   );
 
   const renderPreview = () => {
+    if (claimedKind && selectedRow) {
+      return (
+        <Suspense fallback={<LoadingState fill="parent" />}>
+          <FilePreview
+            key={fileKey}
+            artifactId={artifact.id}
+            version={selectedRow.version}
+            size={selectedRow.size}
+            name={filename}
+            token={token}
+            renderCard={renderCard}
+            onKind={(kind) => setFound({ key: fileKey, kind })}
+          />
+        </Suspense>
+      );
+    }
+
     // Preferred path: the version's `spec` already carries renderable
     // html/svg/mermaid markup — render it in the sandboxed frame, no fetch.
     if (mode === 'frame') {
@@ -371,16 +475,11 @@ export default function DocumentArtifactView({
       // No inline text: try fetching the bytes below.
     }
 
-    // Bytes path: no usable spec/inline content, so decide the preview by the
-    // version's mime (kind fallback) and fetch the stored bytes for an inline
-    // render. Anything not previewable (office docs, pdf, octet-stream) and any
-    // fetch failure fall back to the download card.
-    const bytesMode: BytesPreviewMode = bytesPreviewModeForMime(
-      selectedRow?.mime_type,
-      artifact.kind,
-    );
+    // Bytes path: no usable spec/inline content, so fetch the stored bytes for
+    // an inline render by the version's mime (kind fallback). Any fetch failure
+    // falls back to the download card.
     if (bytesMode === 'card' || !selectedRow) {
-      return downloadCard;
+      return renderCard();
     }
     return (
       <BytesPreview
@@ -390,7 +489,7 @@ export default function DocumentArtifactView({
         version={selectedVersion}
         mode={bytesMode}
         token={token}
-        fallback={downloadCard}
+        fallback={renderCard()}
       />
     );
   };
@@ -464,7 +563,10 @@ export default function DocumentArtifactView({
         cancelLabel={t('actions.cancel')}
       />
       {actionError && (
-        <Alert variant="destructive">
+        <Alert
+          variant="destructive"
+          className={cn(fileKind && 'mx-6 mt-6 w-auto')}
+        >
           <AlertDescription>{actionError}</AlertDescription>
         </Alert>
       )}
@@ -472,5 +574,15 @@ export default function DocumentArtifactView({
       <div className="min-h-0 flex-1 overflow-hidden">{renderPreview()}</div>
     </div>
   );
-  return renderPanel ? renderPanel(body, picker, actions) : body;
+  return renderPanel
+    ? renderPanel(body, picker, actions, {
+        version: selectedRow,
+        isEdgeToEdge: fileKind !== null,
+        canDiffer:
+          fileKind !== null &&
+          fileKind !== 'pdf' &&
+          selectedRow !== null &&
+          !isGenerated(selectedRow),
+      })
+    : body;
 }

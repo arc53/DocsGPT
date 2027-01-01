@@ -13,9 +13,11 @@ const artifacts = [
   {
     id: '9d28fc58-f02f-4d78-a45d-143f60d580e4',
     label: 'summer_sweep_up.pdf',
+    filename: 'summer_sweep_up.pdf',
     toolName: 'artifact_generator',
     ref: 'A3',
   },
+  { id: 'n1', label: 'Notes', toolName: 'notes', ref: 'A4' },
 ];
 
 describe('MarkdownAnswer sandbox: links', () => {
@@ -62,6 +64,18 @@ describe('MarkdownAnswer sandbox: links', () => {
     expect(onOpenArtifact).toHaveBeenCalledWith({
       id: '9d28fc58-f02f-4d78-a45d-143f60d580e4',
       toolName: 'artifact_generator',
+      kind: 'pdf',
+    });
+  });
+
+  // It has no file name, so its tool says what it is.
+  it('opens a linked note as a note', () => {
+    const onOpenArtifact = render('[my notes](artifact:A4)');
+    act(() => container.querySelector('button')!.click());
+    expect(onOpenArtifact).toHaveBeenCalledWith({
+      id: 'n1',
+      toolName: 'notes',
+      kind: 'note',
     });
   });
 
@@ -209,6 +223,7 @@ describe('MarkdownAnswer sandbox: images and scheme-less paths', () => {
     expect(onOpenArtifact).toHaveBeenCalledWith({
       id: '9d28fc58-f02f-4d78-a45d-143f60d580e4',
       toolName: 'artifact_generator',
+      kind: 'pdf',
     });
   });
 

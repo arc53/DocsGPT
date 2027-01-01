@@ -29,7 +29,7 @@ export default function SharedAgentCard({
     <Card
       variant="filled"
       padding="lg"
-      className="w-full max-w-[720px] sm:w-fit sm:min-w-[480px]"
+      className="w-full max-w-[720px] sm:w-fit sm:min-w-[min(480px,100%)]"
     >
       <div className="flex items-start gap-3">
         <div className="flex size-12 items-center justify-center overflow-hidden rounded-full p-1">

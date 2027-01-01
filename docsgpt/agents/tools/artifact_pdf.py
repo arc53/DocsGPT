@@ -867,5 +867,6 @@ def render_pdf_spec(spec_path: str, out_path: str, font_table: Sequence[Mapping[
         else:
             style_name = "BodyText"
         add(str(block.get("text", "")), style_name, 6)
-    doc.build(story)
+    # Without the last gap: at the foot of a full page it would open an empty one.
+    doc.build(story[:-1])
 

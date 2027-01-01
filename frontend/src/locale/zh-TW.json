@@ -1663,6 +1663,21 @@
       "downloadFailed": "下載失敗",
       "fallbackTitle": "產出物",
       "fetchFailed": "無法取得 Artifact",
+      "file": {
+        "differs": "預覽可能與檔案不同",
+        "differsHint": "預覽可能與檔案不同，數字或文字可能顯示不全。如需確認，請下載檔案。",
+        "failed": "預覽未能開啟。",
+        "fitText": "符合文字",
+        "fitWidth": "符合寬度",
+        "frameTitle": "{{name}} 的預覽",
+        "openLink": "開啟連結",
+        "openThisLink": "開啟此連結？",
+        "password": "此檔案有密碼，無法預覽。",
+        "sheets": "工作表",
+        "showPage": "顯示整頁",
+        "slide": "第 {{at}} 張，共 {{total}} 張",
+        "tooLarge": "此檔案太大，無法預覽。"
+      },
       "loadFailed": "無法載入 Artifact",
       "notFound": "找不到 Artifact",
       "note": {

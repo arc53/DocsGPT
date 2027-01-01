@@ -205,6 +205,8 @@ class _Renderer:
         table.autofit = False
         for index, weight in enumerate(weights):
             width = int(usable * weight / total)
+            # Word reads the cells; LibreOffice and the chat's preview read the table's grid.
+            table.columns[index].width = width
             for cell in table.columns[index].cells:
                 cell.width = width
 

@@ -59,8 +59,14 @@ export default defineConfig(({ mode }) => {
       dedupe: ['@radix-ui/react-dismissable-layer'],
     },
     server: {
-      // The second one is for visualFrame.test.ts.
-      fs: { allow: ['.', '../docsgpt/visuals/frame_src'] },
+      // The others are for visualFrame.test.ts and fileFrame.test.ts.
+      fs: {
+        allow: [
+          '.',
+          '../docsgpt/visuals/frame_src',
+          '../docsgpt/file_viewer/frame_src',
+        ],
+      },
       // Extra dev hosts (e.g. a tailscale name) come from VITE_ALLOWED_HOSTS in
       // an untracked .env.local; machine-specific names stay out of the repo.
       allowedHosts: env.VITE_ALLOWED_HOSTS

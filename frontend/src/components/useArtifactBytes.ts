@@ -14,6 +14,30 @@ type BytesState =
   | { status: 'image'; url: string };
 
 /**
+ * The response with a version's bytes. Under URL_STRATEGY=s3 the endpoint
+ * answers with a presigned URL, and the bytes come from there: a bucket without
+ * a CORS grant for the app origin blocks that read. The backend strategy
+ * streams them itself. Rejects when either says no.
+ */
+export async function fetchArtifactBytes(
+  artifactId: string,
+  version: number,
+  token: string | null,
+): Promise<Response> {
+  const response = await userService.downloadArtifact(
+    artifactId,
+    token,
+    version,
+    'url',
+  );
+  if (!response.ok) throw new Error('download failed');
+  const presignedUrl = await readPresignedUrlEnvelope(response);
+  const bytesResponse = presignedUrl ? await fetch(presignedUrl) : response;
+  if (!bytesResponse.ok) throw new Error('bytes fetch failed');
+  return bytesResponse;
+}
+
+/**
  * Fetch a version's downloadable bytes via the authed download endpoint and
  * expose them for inline preview. Version-aware: refetches whenever the
  * artifact id, version, or mode changes, and ignores stale responses. Images
@@ -49,21 +73,8 @@ export function useArtifactBytes(
       }
     };
 
-    userService
-      .downloadArtifact(artifactId, token, version, 'url')
-      .then(async (response: Response) => {
-        if (!response.ok) throw new Error('download failed');
-
-        // Under URL_STRATEGY=s3 the endpoint returns a presigned URL; fetch the
-        // bytes directly from it (a bucket without a CORS grant for the app
-        // origin blocks this read → caught below → download-card fallback). The
-        // backend strategy streams the bytes here, so this is a no-op for it.
-        const presignedUrl = await readPresignedUrlEnvelope(response);
-        const bytesResponse = presignedUrl
-          ? await fetch(presignedUrl)
-          : response;
-        if (!bytesResponse.ok) throw new Error('bytes fetch failed');
-
+    fetchArtifactBytes(artifactId, version, token)
+      .then(async (bytesResponse) => {
         if (mode === 'image') {
           const blob = await bytesResponse.blob();
           if (cancelled) return;

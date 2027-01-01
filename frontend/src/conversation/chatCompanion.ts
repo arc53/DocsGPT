@@ -49,9 +49,9 @@ export type AnswerSource = {
 /**
  * The chat's one docked side panel slot (DESIGN.md "Side panels"): an answer
  * opens its sources there, beside the chat, replacing an open artifact.
- * `index` opens that source's reader instead of the list. Without a provider
- * (a shared chat, an agent preview) the answer opens its sources in a modal
- * SidePanel instead.
+ * `index` opens that source's reader instead of the list. The chat and a
+ * shared agent's page have the slot. Without it (the read-only shared chat, an
+ * agent preview) the answer opens its sources in a modal SidePanel instead.
  */
 export const ChatCompanionContext = createContext<{
   /** Unset where sources keep their modal panel (the builder preview). */

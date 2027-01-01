@@ -4,6 +4,7 @@
  * Kept free of React so the logic is unit-testable in isolation.
  */
 
+import type { FileKind } from '../filePreview/fileMessages';
 import { downloadBlob } from '../utils/browserUtils';
 
 export type ArtifactKind =
@@ -70,8 +71,9 @@ const TEXT_PLAIN_MIME = new Set([
 
 /**
  * Decide how to render downloadable artifact bytes from the version's
- * `mime_type` (falling back to `kind` when the mime is missing/coarse). Office
- * documents, pdf, and anything unrecognized map to `card` (download only).
+ * `mime_type` (falling back to `kind` when the mime is missing/coarse). Anything
+ * else maps to `card`: a Word, Excel, PowerPoint or PDF file, which has a viewer
+ * of its own (`claimedFileKind`), and what can only be downloaded.
  * Mermaid is intentionally NOT handled here — mermaid lives in `spec`, not as
  * stored bytes, so it stays on the spec-based frame path.
  */
@@ -99,6 +101,42 @@ export function bytesPreviewModeForMime(
   }
 
   return 'card';
+}
+
+const FILE_KIND_BY_MIME = new Map<string, FileKind>([
+  [
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'docx',
+  ],
+  ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'xlsx'],
+  [
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'pptx',
+  ],
+  ['application/pdf', 'pdf'],
+]);
+const FILE_KINDS = new Set<string | undefined>(FILE_KIND_BY_MIME.values());
+
+/**
+ * The kind a version claims to be when it calls itself one of the four files
+ * with a viewer, else null. Only its bytes say what it really is
+ * (`filePreview/fileKind.ts`).
+ */
+export function claimedFileKind(
+  version: Pick<ArtifactVersion, 'filename' | 'mime_type'>,
+): FileKind | null {
+  const extension = version.filename?.split('.').pop()?.toLowerCase();
+  if (FILE_KINDS.has(extension)) return extension as FileKind;
+  const mime = (version.mime_type ?? '').toLowerCase().split(';')[0].trim();
+  return FILE_KIND_BY_MIME.get(mime) ?? null;
+}
+
+/** Whether the document generator wrote this version: its previews are exact. */
+export function isGenerated(
+  version: Pick<ArtifactVersion, 'produced_by'>,
+): boolean {
+  const source = version.produced_by as { tool?: unknown } | null | undefined;
+  return source?.tool === 'artifact_generator';
 }
 
 /**
@@ -305,14 +343,16 @@ export async function readPresignedUrlEnvelope(
   return null;
 }
 
-/** Trigger a top-level browser navigation to `url` (opens a new tab). */
-function triggerUrlNavigation(url: string, fallbackName: string): void {
+/**
+ * Opens `url` in a new tab that learns nothing about this one. With
+ * `fallbackName` it is a download: the attribute is ignored for cross-origin
+ * URLs, so the object's own Content-Disposition drives the save, and the new
+ * tab keeps the app in place if the object renders inline.
+ */
+export function openInNewTab(url: string, fallbackName?: string): void {
   const link = document.createElement('a');
   link.href = url;
-  // `download` is ignored for cross-origin URLs, so the object's own
-  // Content-Disposition drives the save; open a new tab so the app isn't
-  // navigated away if the object renders inline.
-  link.download = fallbackName;
+  if (fallbackName !== undefined) link.download = fallbackName;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   document.body.appendChild(link);
@@ -336,7 +376,7 @@ export async function triggerResponseDownload(
 
   const presignedUrl = await readPresignedUrlEnvelope(response);
   if (presignedUrl) {
-    triggerUrlNavigation(presignedUrl, fallbackName);
+    openInNewTab(presignedUrl, fallbackName);
     return true;
   }
 

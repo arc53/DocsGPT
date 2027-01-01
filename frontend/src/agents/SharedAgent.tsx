@@ -1,18 +1,18 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useDispatch, useSelector } from 'react-redux';
 import { useParams } from 'react-router-dom';
 
 import userService from '../api/services/userService';
-import ArtifactPanel from '../components/ArtifactPanel';
 import MessageInput from '../components/MessageInput';
 import { getSendReadiness } from '../components/message-input/armedSend';
 import { Avatar } from '../components/ui/avatar';
-import { SidePanel } from '../components/ui/side-panel';
 import { EmptyState } from '@/components/ui/empty-state';
 import { LoadingState } from '@/components/ui/loading-state';
-import ArtifactsPanel from '../conversation/ArtifactsPanel';
 import { ChatCompanionContext } from '../conversation/chatCompanion';
+import ChatCompanionPanel from '../conversation/ChatCompanionPanel';
+import { useChatCompanionSlot } from '../conversation/useChatCompanionSlot';
+import { useChatKey } from '../conversation/useChatKey';
 import { useConfirmSkip } from '../conversation/useConfirmSkip';
 import { useToolPauseExpiry } from '../conversation/useToolPauseExpiry';
 import ConversationMessages from '../conversation/ConversationMessages';
@@ -33,7 +33,6 @@ import {
 } from '../conversation/questionCall';
 import { followItemWorkspace } from '../conversation/followWorkspace';
 import { composerSubmitTarget } from '../conversation/turnSubmission';
-import { useArtifactDetail } from '../conversation/useArtifactDetail';
 import {
   selectConversationId,
   selectToken,
@@ -49,6 +48,7 @@ import type { ItemWorkspace } from '../workspace/useFollowItemWorkspace';
 import { selectWorkspaceId } from '../workspace/workspaceSlice';
 import SharedAgentCard from './SharedAgentCard';
 import { Agent } from './types';
+import { cn } from '@/lib/utils';
 
 export default function SharedAgent() {
   const { t } = useTranslation();
@@ -65,28 +65,11 @@ export default function SharedAgent() {
   // A starter that must wait for pending attachments is parked here;
   // MessageInput consumes it into an armed composer send.
   const [queuedQuestion, setQueuedQuestion] = useState<string | null>(null);
-  // The runner owns this chat and its runs, so its artifacts open here.
-  const {
-    detail,
-    setDetail,
-    reset,
-    openArtifact,
-    openArtifactList,
-    syncArtifactList,
-    shown,
-    listKey,
-  } = useArtifactDetail();
-  // Keeps the last content on screen while the panel slides out.
-  const [shownDetail, setShownDetail] = useState(detail);
-  if (detail && detail !== shownDetail) setShownDetail(detail);
-  const artifactCompanion = useMemo(
-    () => ({
-      openArtifact: shown,
-      openArtifactList,
-      openArtifactListKey: listKey,
-      syncArtifactList,
-    }),
-    [shown, openArtifactList, listKey, syncArtifactList],
+  // The runner owns this chat and its runs, so its artifacts open here. The
+  // page stays mounted for another chat or another agent's link, and the
+  // panel closes with its chat.
+  const companion = useChatCompanionSlot(
+    useChatKey({ conversationId, agentId, queries, isNewChatRoute: true }),
   );
 
   const [sharedAgent, setSharedAgent] = useState<Agent>();
@@ -278,23 +261,33 @@ export default function SharedAgent() {
     );
   if (!inAgentWorkspace) return <LoadingState fill="parent" />;
   return (
-    <div className="relative h-full w-full">
+    <ChatCompanionContext.Provider value={companion.context}>
       {dialog}
-      <div className="absolute top-5 left-4 hidden items-center gap-3 sm:flex">
-        <Avatar
-          src={sharedAgent.image}
-          alt={t('agents.shared.logoAlt')}
-          shape="circle"
-          className="overflow-hidden"
-          imgClassName="size-6 object-contain"
-        />
-        <h2 className="text-foreground text-lg font-semibold">
-          {sharedAgent.name}
-        </h2>
-      </div>
-      <div className="flex h-full w-full flex-col items-center justify-between sm:pt-12">
-        <div className="flex w-full flex-col items-center overflow-y-auto">
-          <ChatCompanionContext.Provider value={artifactCompanion}>
+      <div className="relative flex h-full overflow-hidden">
+        <div
+          className={cn(
+            'flex h-full min-w-0 flex-1 flex-col items-center transition-[padding] duration-300 ease-in-out',
+            companion.isDocked && 'px-6',
+          )}
+        >
+          {/* In the column, not over the page: beside the panel it moves and
+            shortens with it. */}
+          <div className="hidden w-full shrink-0 items-center gap-3 px-4 pt-5 sm:flex">
+            <Avatar
+              src={sharedAgent.image}
+              alt={t('agents.shared.logoAlt')}
+              shape="circle"
+              className="overflow-hidden"
+              imgClassName="size-6 object-contain"
+            />
+            <h2
+              className="text-foreground min-w-0 truncate text-lg font-semibold"
+              title={sharedAgent.name}
+            >
+              {sharedAgent.name}
+            </h2>
+          </div>
+          <div className="flex w-full flex-col items-center overflow-y-auto">
             <ConversationMessages
               handleQuestion={(args) => confirmSkip(() => handleQuestion(args))}
               handleQuestionSubmission={handleQuestionSubmission}
@@ -305,65 +298,50 @@ export default function SharedAgent() {
               starters={sharedAgent.starters}
               onToolAction={handleToolAction}
               onQuestionAction={handleQuestionAction}
-              onOpenArtifact={openArtifact}
+              onOpenArtifact={companion.openArtifact}
+              isSplitView={companion.isDocked}
+              registerPromptJump={companion.registerPromptJump}
               headerContent={
                 <div className="flex w-full items-center justify-center py-4">
                   <SharedAgentCard agent={sharedAgent} />
                 </div>
               }
             />
-          </ChatCompanionContext.Provider>
-        </div>
-        <div className="flex w-[95%] max-w-290 flex-col items-center pb-2 md:w-10/12 lg:w-9/12 xl:w-8/12 2xl:w-7/12">
-          <div className="w-full px-2">
-            <MessageInput
-              confirmSend={confirmSend}
-              onSubmit={(text) => handleQuestionSubmission(text)}
-              queuedQuestion={queuedQuestion}
-              onQueuedQuestionConsumed={() => setQueuedQuestion(null)}
-              loading={status === 'loading'}
-              placeholder={
-                waitingQuestion ? t('questions.typeAnswer') : undefined
-              }
-              showSourceButton={sharedAgent ? false : true}
-              showToolButton={sharedAgent ? false : true}
-              autoFocus={false}
-            />
           </div>
-          <p className="text-muted-foreground hidden w-screen self-center bg-transparent py-2 text-center text-xs md:inline md:w-full">
-            {t('tagline')}
-          </p>
+          <div
+            className={cn(
+              'mt-auto flex max-w-290 flex-col items-center pb-2',
+              companion.isDocked
+                ? 'w-full'
+                : 'w-[95%] md:w-10/12 lg:w-9/12 xl:w-8/12 2xl:w-7/12',
+            )}
+          >
+            <div className="w-full px-2">
+              <MessageInput
+                confirmSend={confirmSend}
+                onSubmit={(text) => handleQuestionSubmission(text)}
+                queuedQuestion={queuedQuestion}
+                onQueuedQuestionConsumed={() => setQueuedQuestion(null)}
+                loading={status === 'loading'}
+                placeholder={
+                  waitingQuestion ? t('questions.typeAnswer') : undefined
+                }
+                showSourceButton={sharedAgent ? false : true}
+                showToolButton={sharedAgent ? false : true}
+                autoFocus={false}
+              />
+            </div>
+            <p className="text-muted-foreground hidden w-screen self-center bg-transparent py-2 text-center text-xs md:inline md:w-full">
+              {t('tagline')}
+            </p>
+          </div>
         </div>
+        <ChatCompanionPanel
+          slot={companion}
+          conversationId={conversationId}
+          queries={queries}
+        />
       </div>
-      <SidePanel
-        open={detail !== null}
-        onOpenChange={(open) => {
-          if (!open) reset();
-        }}
-      >
-        {shownDetail?.kind === 'artifact' ? (
-          <ArtifactPanel
-            key={`${shownDetail.open.id}:${shownDetail.open.version ?? ''}`}
-            artifactId={shownDetail.open.id}
-            toolName={shownDetail.open.toolName}
-            version={shownDetail.open.version}
-            conversationId={conversationId}
-          />
-        ) : shownDetail?.kind === 'artifacts' ? (
-          <ArtifactsPanel
-            items={shownDetail.items}
-            open={shownDetail.open}
-            onOpenChange={(next) =>
-              setDetail((current) =>
-                current?.kind === 'artifacts'
-                  ? { ...current, open: next }
-                  : current,
-              )
-            }
-            conversationId={conversationId}
-          />
-        ) : null}
-      </SidePanel>
-    </div>
+    </ChatCompanionContext.Provider>
   );
 }

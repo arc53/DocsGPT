@@ -1673,6 +1673,21 @@
       "downloadFailed": "Download fehlgeschlagen",
       "fallbackTitle": "Artefakt",
       "fetchFailed": "Artefakt konnte nicht abgerufen werden",
+      "file": {
+        "differs": "Vorschau kann von der Datei abweichen",
+        "differsHint": "Die Vorschau kann von der Datei abweichen. Zahlen oder Text können abgeschnitten sein. Lade die Datei herunter, um sicherzugehen.",
+        "failed": "Die Vorschau wurde nicht geöffnet.",
+        "fitText": "Text einpassen",
+        "fitWidth": "An Breite anpassen",
+        "frameTitle": "Vorschau von {{name}}",
+        "openLink": "Link öffnen",
+        "openThisLink": "Diesen Link öffnen?",
+        "password": "Diese Datei hat ein Passwort, daher gibt es keine Vorschau.",
+        "sheets": "Tabellenblätter",
+        "showPage": "Ganze Seite anzeigen",
+        "slide": "Folie {{at}} von {{total}}",
+        "tooLarge": "Diese Datei ist zu groß für eine Vorschau."
+      },
       "loadFailed": "Artefakt konnte nicht geladen werden",
       "notFound": "Artefakt nicht gefunden",
       "note": {

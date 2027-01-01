@@ -1718,6 +1718,21 @@
       "downloadFailed": "Échec du téléchargement",
       "fallbackTitle": "Artefact",
       "fetchFailed": "Échec de la récupération de l’artefact",
+      "file": {
+        "differs": "L’aperçu peut être différent du fichier",
+        "differsHint": "L’aperçu peut être différent du fichier. Des chiffres ou du texte peuvent être coupés. Téléchargez le fichier pour vérifier.",
+        "failed": "L’aperçu ne s’est pas ouvert.",
+        "fitText": "Ajuster au texte",
+        "fitWidth": "Ajuster à la largeur",
+        "frameTitle": "Aperçu de {{name}}",
+        "openLink": "Ouvrir le lien",
+        "openThisLink": "Ouvrir ce lien ?",
+        "password": "Ce fichier est protégé par un mot de passe, il n’a donc pas d’aperçu.",
+        "sheets": "Feuilles",
+        "showPage": "Afficher la page entière",
+        "slide": "Diapositive {{at}} sur {{total}}",
+        "tooLarge": "Ce fichier est trop volumineux pour un aperçu."
+      },
       "loadFailed": "Échec du chargement de l’artefact",
       "notFound": "Artefact introuvable",
       "note": {

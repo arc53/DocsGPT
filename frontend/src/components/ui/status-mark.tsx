@@ -84,7 +84,9 @@ type StatusMarkProps = {
    */
   focusable?: boolean;
   className?: string;
-} & Pick<React.ComponentProps<typeof Tooltip>, 'open' | 'onOpenChange'>;
+} & Pick<React.ComponentProps<typeof Tooltip>, 'open' | 'onOpenChange'> &
+  /** `bottom` in a header, where nothing is above the mark. */
+  Pick<React.ComponentProps<typeof TooltipContent>, 'side'>;
 
 /**
  * A row's status: a 16px icon after the name (DESIGN.md › Status marks) in a
@@ -100,6 +102,7 @@ function StatusMark({
   className,
   open,
   onOpenChange,
+  side,
 }: StatusMarkProps) {
   if (level === 'neutral') return null;
   return (
@@ -121,7 +124,7 @@ function StatusMark({
           <GlyphDrawing level={level} />
         </span>
       </TooltipTrigger>
-      <TooltipContent>{hint ?? label}</TooltipContent>
+      <TooltipContent side={side}>{hint ?? label}</TooltipContent>
     </Tooltip>
   );
 }

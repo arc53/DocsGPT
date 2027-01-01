@@ -4,6 +4,7 @@ import {
   ARTIFACT_URL_ENVELOPE_MIME,
   buildPreviewDocument,
   bytesPreviewModeForMime,
+  claimedFileKind,
   displayFilename,
   filenameFromContentDisposition,
   findCurrentVersion,
@@ -140,6 +141,24 @@ describe('bytesPreviewModeForMime', () => {
   it('exposes a sane inline text bound', () => {
     expect(MAX_INLINE_TEXT_BYTES).toBeGreaterThan(0);
     expect(MAX_INLINE_TEXT_BYTES).toBeLessThanOrEqual(1024 * 1024);
+  });
+});
+
+describe('claimedFileKind', () => {
+  const claims = (filename: string | null, mime_type: string | null = null) =>
+    claimedFileKind({ filename, mime_type });
+
+  it('goes by the extension first, then by the mime type', () => {
+    expect(claims('a.b.DOCX', 'application/pdf')).toBe('docx');
+    expect(claims('report', 'application/pdf; charset=binary')).toBe('pdf');
+    expect(claims(null, 'application/pdf')).toBe('pdf');
+  });
+
+  it('is null for every file without a viewer', () => {
+    expect(claims('old.doc', 'application/msword')).toBeNull();
+    expect(claims('sheet.xlsm', null)).toBeNull();
+    expect(claims('x.constructor', null)).toBeNull();
+    expect(claims(null, null)).toBeNull();
   });
 });
 

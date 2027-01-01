@@ -752,3 +752,14 @@ def test_render_with_the_image_fonts(tmp_path, monkeypatch):
     # Shaped Devanagari maps conjunct glyphs to private-use code points, so only
     # the simple letters come back out.
     assert "ह" in text
+
+
+def test_a_text_that_fills_its_page_adds_no_empty_one(tmp_path):
+    from pypdf import PdfReader
+
+    blocks = [{"type": "paragraph", "text": f"Line {number}"} for number in range(27)]
+    pages = PdfReader(str(_render(tmp_path, {"blocks": blocks}))).pages
+    assert len(pages) == 1
+    blocks.append({"type": "paragraph", "text": "One more"})
+    pages = PdfReader(str(_render(tmp_path, {"blocks": blocks}))).pages
+    assert [bool(page.extract_text().strip()) for page in pages] == [True, True]

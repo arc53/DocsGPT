@@ -1,4 +1,4 @@
-import { act } from 'react';
+import { act, type ComponentProps, type ReactNode, useState } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
 vi.mock('react-i18next', () => ({
@@ -26,6 +26,32 @@ vi.mock('../api/services/userService', () => ({
   },
 }));
 
+// The preview itself is FilePreview.test's.
+type PreviewProps = ComponentProps<typeof FilePreview>;
+const preview = vi.hoisted(() => ({ props: null as unknown }));
+vi.mock('../filePreview/FilePreview', () => ({
+  default: function Preview(props: PreviewProps) {
+    preview.props = props;
+    const [first] = useState(props.version);
+    const [card, setCard] = useState<ReactNode>(null);
+    return (
+      <div data-preview={first}>
+        {card ?? (
+          <button
+            onClick={() => {
+              props.onKind(null);
+              setCard(props.renderCard('why', () => setCard(null)));
+            }}
+          >
+            fail
+          </button>
+        )}
+      </div>
+    );
+  },
+}));
+
+import type FilePreview from '../filePreview/FilePreview';
 import ArtifactPanel from './ArtifactPanel';
 import { SidePanel } from './ui/side-panel';
 
@@ -400,5 +426,168 @@ describe('ArtifactPanel', () => {
     await act(async () => confirm!.click());
     expect(documentMock.mock.calls.length).toBeGreaterThan(loads);
     expect(onScrollToPrompt).toHaveBeenCalledTimes(1);
+  });
+
+  describe('a file with a preview', () => {
+    const DOCX =
+      'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
+    const open = async (
+      versions: { filename: string; [more: string]: unknown }[],
+    ) => {
+      documentMock.mockResolvedValue({
+        ok: true,
+        json: async () => ({
+          success: true,
+          artifact: {
+            id: 'a1',
+            kind: 'file',
+            title: 'Plan',
+            current_version: versions.length,
+            versions: versions.map((version, index) => ({
+              size: 2048,
+              ...version,
+              version: index + 1,
+            })),
+          },
+        }),
+      });
+      await act(async () =>
+        root.render(
+          <SidePanel
+            variant="docked"
+            surface="artifact"
+            open
+            onOpenChange={vi.fn()}
+          >
+            <ArtifactPanel artifactId="a1" conversationId="c1" />
+          </SidePanel>,
+        ),
+      );
+      // The preview is a part of the app of its own.
+      await act(async () => {
+        await import('../filePreview/FilePreview');
+      });
+    };
+    const pick = async (index: number) => {
+      const enter = () =>
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true });
+      await act(async () =>
+        container.querySelector('[role="combobox"]')!.dispatchEvent(enter()),
+      );
+      const options = document.querySelectorAll('[role="option"]');
+      await act(async () => options[index].dispatchEvent(enter()));
+    };
+    const shown = () =>
+      container.querySelector<HTMLElement>('[data-preview]')?.dataset.preview;
+    const header = () => container.querySelector('[data-slot="panel-header"]')!;
+    const notice = () => header().querySelector('[data-slot="status-mark"]');
+    const isEdgeToEdge = () =>
+      container
+        .querySelector('[data-slot="panel-body"]')!
+        .firstElementChild!.classList.contains('-m-6');
+    const click = (text: string) =>
+      act(async () =>
+        [...container.querySelectorAll('button')]
+          .find((button) => button.textContent === text)!
+          .click(),
+      );
+
+    it.each([
+      ['plan.docx', null],
+      ['deck.PPTX', 'application/octet-stream'],
+      ['costs.xlsx', null],
+      ['report.pdf', 'application/pdf'],
+      ['no-extension', DOCX],
+    ])('shows %s edge to edge', async (filename, mime_type) => {
+      await open([{ filename, mime_type }]);
+      expect(preview.props).toMatchObject({
+        artifactId: 'a1',
+        version: 1,
+        size: 2048,
+        name: filename,
+      });
+      expect(shown()).toBe('1');
+      expect(isEdgeToEdge()).toBe(true);
+    });
+
+    it.each([
+      ['old.doc', 'application/msword'],
+      ['macros.xlsm', 'application/vnd.ms-excel.sheet.macroEnabled.12'],
+      ['data.zip', 'application/zip'],
+    ])('keeps the download card for %s', async (filename, mime_type) => {
+      await open([{ filename, mime_type }]);
+      expect(shown()).toBeUndefined();
+      expect(notice()).toBeNull();
+      expect(isEdgeToEdge()).toBe(false);
+      const panelBody = container.querySelector('[data-slot="panel-body"]')!;
+      expect(panelBody.textContent).toBe(`${filename}2 KB`);
+      expect(
+        panelBody.querySelector('[aria-label="components.artifact.download"]'),
+      ).not.toBeNull();
+    });
+
+    it('starts over for another version', async () => {
+      await open([{ filename: 'a.docx' }, { filename: 'b.docx' }]);
+      expect(shown()).toBe('2');
+      await pick(1);
+      expect(shown()).toBe('1');
+      expect(preview.props).toMatchObject({ version: 1, name: 'a.docx' });
+    });
+
+    it('says next to the kind that the preview can differ', async () => {
+      await open([{ filename: 'plan.docx' }]);
+      expect(header().textContent).toContain(
+        'conversation.artifacts.kind.document',
+      );
+      expect(notice()?.getAttribute('aria-label')).toBe(
+        'components.artifact.file.differs',
+      );
+      expect(notice()?.getAttribute('data-level')).toBe('info');
+    });
+
+    it('does not say it of a PDF', async () => {
+      await open([{ filename: 'plan.pdf' }]);
+      expect(shown()).toBe('1');
+      expect(notice()).toBeNull();
+    });
+
+    // Kind and notice are of the version on screen, not of the newest.
+    it('follows the version that is shown', async () => {
+      await open([
+        { filename: 'costs.xlsx', produced_by: { tool: 'run_code' } },
+        {
+          filename: 'costs.docx',
+          produced_by: { tool: 'artifact_generator' },
+        },
+      ]);
+      expect(header().textContent).toContain('kind.document');
+      expect(notice()).toBeNull();
+      await pick(1);
+      expect(header().textContent).toContain('kind.spreadsheet');
+      expect(notice()).not.toBeNull();
+    });
+
+    it('goes by what the file is, not by its name', async () => {
+      await open([{ filename: 'plan.docx' }]);
+      await act(async () => (preview.props as PreviewProps).onKind('pdf'));
+      expect(notice()).toBeNull();
+      await act(async () => (preview.props as PreviewProps).onKind('xlsx'));
+      expect(notice()).not.toBeNull();
+    });
+
+    it('gives way to the card with the reason and what can be done', async () => {
+      await open([{ filename: 'plan.docx' }]);
+      await click('fail');
+      expect(notice()).toBeNull();
+      expect(isEdgeToEdge()).toBe(false);
+      const card = container.querySelector('[data-preview]')!;
+      expect(card.textContent).toContain('plan.docx');
+      expect(card.querySelector('[role="status"]')?.textContent).toBe('why');
+      expect(
+        [...card.querySelectorAll('button')].map((one) => one.textContent),
+      ).toEqual(['actions.retry', 'components.artifact.download']);
+      await click('actions.retry');
+      expect(container.querySelector('[role="status"]')).toBeNull();
+    });
   });
 });

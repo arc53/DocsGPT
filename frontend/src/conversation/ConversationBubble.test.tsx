@@ -468,6 +468,7 @@ describe('ConversationBubble', () => {
       id: 'chart',
       toolName: 'code_executor',
       version: undefined,
+      kind: 'image',
     });
   });
 
@@ -517,6 +518,7 @@ describe('ConversationBubble', () => {
       id: 'art-1',
       toolName: 'code_executor',
       version: 2,
+      kind: 'data',
     });
     // The action row holds only the answer's own actions now.
     expect(

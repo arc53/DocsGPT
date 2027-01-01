@@ -50,6 +50,8 @@ export type SandboxArtifact = {
   id: string;
   /** Filename when the tool reported one, else a tool label. */
   label?: string;
+  /** Only a file has one; with `toolName` it says what the panel opens. */
+  filename?: string;
   /** Tool that produced it; the artifact viewer keys its preview off this. */
   toolName?: string;
   /**

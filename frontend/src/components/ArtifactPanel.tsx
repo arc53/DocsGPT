@@ -1,4 +1,4 @@
-import { StatusTag } from '@/components/ui/status-mark';
+import { StatusMark, StatusTag } from '@/components/ui/status-mark';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
@@ -16,7 +16,9 @@ import { selectToken } from '../preferences/preferenceSlice';
 import { useArtifactKindLabel } from './ArtifactCard';
 import { isDocumentArtifact, type DocumentArtifact } from './artifactViewUtils';
 import CopyButton from './CopyButton';
-import DocumentArtifactView from './DocumentArtifactView';
+import DocumentArtifactView, {
+  type ShownVersion,
+} from './DocumentArtifactView';
 import { EmptyState } from '@/components/ui/empty-state';
 import { LoadingState } from '@/components/ui/loading-state';
 import { Button } from './ui/button';
@@ -285,16 +287,6 @@ export default function ArtifactPanel({
   const title =
     documentArtifact?.title || getArtifactTitle(t, artifact, toolName);
   const kindLabel = useArtifactKindLabel();
-  // A file names its kind under the title, as its card does.
-  const currentRow = documentArtifact?.versions.find(
-    (v) => v.version === documentArtifact.current_version,
-  );
-  const documentKind = documentArtifact
-    ? artifactKind({
-        filename: currentRow?.filename,
-        mimeType: currentRow?.mime_type,
-      })
-    : null;
 
   // Reset last successful todo artifact ID when conversation changes
   useEffect(() => {
@@ -464,17 +456,39 @@ export default function ArtifactPanel({
     }
   };
 
+  // A file names its kind under the title, as its card does: the kind of the
+  // version on screen, and whether its preview can be trusted.
+  const describe = ({ version: row, canDiffer }: ShownVersion) => {
+    const kind = kindLabel(
+      artifactKind({ filename: row?.filename, mimeType: row?.mime_type }),
+    );
+    return canDiffer ? (
+      <span className="flex items-center gap-1.5">
+        {kind}
+        <StatusMark
+          level="info"
+          side="bottom"
+          label={t('components.artifact.file.differs')}
+          hint={t('components.artifact.file.differsHint')}
+        />
+      </span>
+    ) : (
+      kind
+    );
+  };
+
   const panel = (
     body: React.ReactNode,
     metadata?: React.ReactNode,
     actions?: React.ReactNode,
+    shown?: ShownVersion,
   ) => (
     <>
       <PanelHeader
         metadata={metadata}
         actions={actions}
         title={title || t('components.artifact.preview')}
-        description={documentKind ? kindLabel(documentKind) : undefined}
+        description={shown && describe(shown)}
         onBack={onBack}
         backLabel={
           onBack
@@ -482,7 +496,22 @@ export default function ArtifactPanel({
             : undefined
         }
       />
-      <PanelBody scroll={false}>{body}</PanelBody>
+      <PanelBody scroll={false}>
+        {shown ? (
+          // The same box for a file and for its card: the file runs on in it.
+          <div
+            className={cn(
+              'min-h-0 flex-1',
+              // Over the body's padding, up to the panel's edges.
+              shown.isEdgeToEdge && '-m-6',
+            )}
+          >
+            {body}
+          </div>
+        ) : (
+          body
+        )}
+      </PanelBody>
     </>
   );
 

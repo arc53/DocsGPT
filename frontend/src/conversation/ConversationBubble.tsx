@@ -58,6 +58,7 @@ import { connectorIconKey } from '../connectors/i18n';
 import { AnswerSegment } from './answerSegments';
 import {
   cardsFromToolCalls,
+  openRequest,
   orderArtifactCards,
   type OpenArtifactRequest,
 } from './artifactCards';
@@ -736,13 +737,7 @@ const ConversationBubble = forwardRef<
                 : undefined
             }
             showAllOpen={companion?.openArtifactListKey === artifactListKey}
-            onOpen={(item) =>
-              onOpenArtifact({
-                id: item.id,
-                toolName: item.toolName,
-                version: item.version,
-              })
-            }
+            onOpen={(item) => onOpenArtifact(openRequest(item))}
             className="mt-3 mr-5 ml-6"
           />
         )}

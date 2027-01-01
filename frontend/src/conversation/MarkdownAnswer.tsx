@@ -28,6 +28,7 @@ import {
 } from './markdown/answerMarkdown';
 import { remarkCitations } from './markdown/remarkCitations';
 import { remarkDisplayMath } from './markdown/remarkDisplayMath';
+import { artifactKind, type OpenArtifactRequest } from './artifactCards';
 import {
   resolveSandboxLink,
   type SandboxArtifact,
@@ -68,7 +69,13 @@ const MarkdownBlock = memo(function MarkdownBlock({
 // per content so the memoised blocks are not re-rendered for nothing.
 function useStableArtifacts(list?: SandboxArtifact[]) {
   const signature = JSON.stringify(
-    list?.map(({ id, label, toolName, ref }) => [id, label, toolName, ref]),
+    list?.map(({ id, label, filename, toolName, ref }) => [
+      id,
+      label,
+      filename,
+      toolName,
+      ref,
+    ]),
   );
   return useMemo(() => list, [signature]);
 }
@@ -100,7 +107,7 @@ export default function MarkdownAnswer({
   artifacts?: SandboxArtifact[];
   /** This turn's own artifacts; the filename fallback prefers them. */
   turnArtifacts?: SandboxArtifact[];
-  onOpenArtifact?: (artifact: { id: string; toolName: string }) => void;
+  onOpenArtifact?: (artifact: OpenArtifactRequest) => void;
   /** Opens the cited source (0-based index into the answer's sources). */
   onOpenSource?: (index: number) => void;
 }) {
@@ -157,6 +164,7 @@ export default function MarkdownAnswer({
             onOpenArtifact({
               id: artifact.id,
               toolName: artifact.toolName ?? '',
+              kind: artifactKind(artifact),
             })
           }
         >

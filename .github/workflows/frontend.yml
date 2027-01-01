@@ -2,19 +2,22 @@ name: Frontend
 
 # Lints, tests and builds the web UI on every change to frontend/. Before this
 # the first check a frontend change met was the Docker image build. The scripts
-# of a visual's frame live with the backend, and their unit tests are here.
+# of the frames for visuals and files live with the backend, and their unit
+# tests are here.
 
 on:
   pull_request:
     paths:
       - 'frontend/**'
       - 'docsgpt/visuals/frame_src/**'
+      - 'docsgpt/file_viewer/frame_src/**'
       - '.github/workflows/frontend.yml'
   push:
     branches: [main]
     paths:
       - 'frontend/**'
       - 'docsgpt/visuals/frame_src/**'
+      - 'docsgpt/file_viewer/frame_src/**'
       - '.github/workflows/frontend.yml'
   workflow_dispatch:
 

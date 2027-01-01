@@ -19,6 +19,7 @@ import MarkdownAnswer from './MarkdownAnswer';
 import McpAppView from './McpAppView';
 import QuestionBlock from './QuestionBlock';
 import { isQuestionCall } from './questionCall';
+import type { OpenArtifactRequest } from './artifactCards';
 import { type SandboxArtifact } from './sandboxLinks';
 import StepGroup, { NotRunBadge, StepIcon, ToolCallDetail } from './StepGroup';
 import StreamingStatusLine from './StreamingStatusLine';
@@ -50,7 +51,7 @@ type AnswerFlowProps = {
   artifacts?: SandboxArtifact[];
   /** This turn's own artifacts, which win when a link names a bare filename. */
   turnArtifacts?: SandboxArtifact[];
-  onOpenArtifact?: (artifact: { id: string; toolName: string }) => void;
+  onOpenArtifact?: (artifact: OpenArtifactRequest) => void;
   renderApproval: (toolCall: ToolCallsType) => React.ReactNode;
   /** An `ask_user` call's questions: waiting cards, or their folded record. */
   renderQuestion?: (toolCall: ToolCallsType) => React.ReactNode;

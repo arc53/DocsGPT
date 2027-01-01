@@ -21,6 +21,7 @@ from docsgpt.api.admin import admin_ns  # noqa: E402
 from docsgpt.api.agent_origins import enforce_agent_origin  # noqa: E402
 from docsgpt.api.answer import answer  # noqa: E402
 from docsgpt.api.devices import devices_bp  # noqa: E402
+from docsgpt.api.file_viewer import file_viewer_bp  # noqa: E402
 from docsgpt.api.internal.routes import internal  # noqa: E402
 from docsgpt.api.oidc import oidc_bp  # noqa: E402
 from docsgpt.api.oidc.denylist import is_denied as oidc_session_denied  # noqa: E402
@@ -135,6 +136,7 @@ app.register_blueprint(oidc_bp)
 app.register_blueprint(scim_bp)
 app.register_blueprint(v1_bp)
 app.register_blueprint(visual_bp)
+app.register_blueprint(file_viewer_bp)
 # Register the admin namespace once. The membership guard makes this idempotent
 # if docsgpt.app is re-imported (coverage tests reload the module): without
 # it, re-running add_namespace would re-register routes on the already-served
