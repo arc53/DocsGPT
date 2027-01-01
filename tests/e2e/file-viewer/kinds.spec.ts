@@ -170,25 +170,42 @@ test('a PowerPoint file', async ({ app }) => {
   });
 });
 
-test('a PDF file, as a picture with text to select', async ({ app }) => {
-  expect(await app.show('pdf', pdf([{ text: ['Hello PDF'] }, {}]))).toBe(
-    'drawn',
-  );
-  expect(await words(app)).toContain('Hello PDF');
-  expect((await app.state())?.place).toEqual({ at: 1, count: 2 });
-  const { isPainted, scale } = await app.frame.evaluate(() => {
-    const canvas = document.querySelector('canvas')!;
-    const { data } = canvas
-      .getContext('2d')!
-      .getImageData(0, 0, canvas.width, canvas.height);
-    return {
-      isPainted: data.some((value, at) => at % 4 === 0 && value < 100),
-      scale: canvas.width / canvas.getBoundingClientRect().width,
-    };
+for (const rotation of [0, 90, 180, 270] as const)
+  test(`a PDF file with selectable text at ${rotation} degrees`, async ({
+    app,
+  }) => {
+    const file = pdf([{ text: ['Hello PDF'], rotation }, {}]);
+    expect(await app.show('pdf', file)).toBe('drawn');
+    expect(await words(app)).toContain('Hello PDF');
+    expect((await app.state())?.place).toEqual({ at: 1, count: 2 });
+    const { ink, paper, scale } = await app.frame.evaluate(() => {
+      const canvas =
+        document.querySelector<HTMLCanvasElement>('.pages canvas')!;
+      const context = canvas.getContext('2d')!;
+      const page = canvas.getBoundingClientRect();
+      const scale = canvas.width / page.width;
+      // The selectable text must cover the letters in the picture, even on a rotated page.
+      const text = document
+        .querySelector('.textLayer span')!
+        .getBoundingClientRect();
+      const { data } = context.getImageData(
+        (text.left - page.left) * scale,
+        (text.top - page.top) * scale,
+        text.width * scale,
+        text.height * scale,
+      );
+      return {
+        ink: data.some(
+          (value, at) => at % 4 === 0 && value < 100 && data[at + 3] === 255,
+        ),
+        paper: [...context.getImageData(0, 0, 1, 1).data],
+        scale,
+      };
+    });
+    expect(ink).toBe(true);
+    expect(paper).toEqual([255, 255, 255, 255]);
+    expect(scale).toBeGreaterThanOrEqual(1.9); // sharp on every screen
   });
-  expect(isPainted).toBe(true);
-  expect(scale).toBeGreaterThanOrEqual(1.9); // sharp on every screen
-});
 
 test('a PDF counts only reachable pages and reports the original total', async ({
   app,

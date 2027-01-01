@@ -206,16 +206,19 @@ test('a page as large as a wall gets no larger a picture than others', async ({
   app,
 }) => {
   await app.show('pdf', pdf([{ text: ['x'], width: 14400, height: 14400 }]));
+  const original = await app.frame.evaluateHandle(() =>
+    document.querySelector('.pages canvas')!,
+  );
   for (let step = 0; step < 20; step += 1) await zoomTo(app, 'in');
   await expect.poll(async () => (await zoom(app))?.percent).toBe(400);
-  await app.page.waitForTimeout(1000);
-  const pixels = await app.frame.evaluate(() =>
-    Math.max(
-      ...[...document.querySelectorAll('canvas')].map(
-        ({ width, height }) => width * height,
-      ),
-    ),
-  );
+  // The old canvas stays stretched until the new one has finished painting.
+  await expect
+    .poll(() => original.evaluate((canvas) => canvas.isConnected))
+    .toBe(false);
+  const pixels = await app.frame
+    .locator('.pages canvas')
+    .evaluate((canvas: HTMLCanvasElement) => canvas.width * canvas.height);
+  expect(pixels).toBeGreaterThan(0);
   expect(pixels).toBeLessThanOrEqual(16_000_000);
 });
 

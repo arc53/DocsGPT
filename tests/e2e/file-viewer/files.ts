@@ -300,6 +300,7 @@ type Picture = {
 };
 type PdfPage = {
   text?: string[];
+  rotation?: 0 | 90 | 180 | 270;
   /** Where the text starts, in points from the left. */
   left?: number;
   width?: number;
@@ -343,8 +344,9 @@ export function pdf(pages: PdfPage[], extra = ''): Buffer {
     const content = stream(
       `BT /F 12 Tf 14 TL ${left} ${height - 72} Td\n${lines}\nET${picture ? '\nq 200 0 0 200 72 500 cm /P Do Q' : ''}`,
     );
+    const rotation = page.rotation ? `/Rotate ${page.rotation}` : '';
     objects[3 + index] =
-      `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${width} ${height}]/Resources<</Font<</F 3 0 R>>${picture ? `/XObject<</P ${picture}>>` : ''}>>/Contents ${content}/Annots[${links.join('')}]>>`;
+      `<</Type/Page/Parent 2 0 R/MediaBox[0 0 ${width} ${height}]${rotation}/Resources<</Font<</F 3 0 R>>${picture ? `/XObject<</P ${picture}>>` : ''}>>/Contents ${content}/Annots[${links.join('')}]>>`;
   });
   objects[0] = `<</Type/Catalog/Pages 2 0 R${extra}>>`;
   objects[1] = `<</Type/Pages/Count ${pages.length}/Kids[${pages.map((_, index) => numberOf(index)).join(' ')}]>>`;
