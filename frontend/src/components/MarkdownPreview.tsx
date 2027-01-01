@@ -1,10 +1,74 @@
+import {
+  createContext,
+  useContext,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import ReactMarkdown from 'react-markdown';
 import remarkGfm from 'remark-gfm';
 
 import { markdownCode, markdownHeadings, markdownTables } from '@/lib/markdown';
 
+import { checkedLink } from '../filePreview/fileMessages';
+import OpenLinkDialog from '../filePreview/OpenLinkDialog';
 import { useDarkTheme } from '../hooks';
 import { Button } from './ui/button';
+
+const InLink = createContext(false);
+
+/** Only look for the fragment inside this file. Markdown headings have no DOM IDs. */
+function jumpToHeading(box: HTMLElement | null, fragment: string) {
+  if (!box) return;
+  let name: string;
+  try {
+    name = decodeURIComponent(fragment.slice(1)).toLowerCase();
+  } catch {
+    return;
+  }
+  if (!name || name === 'top') {
+    box.scrollTop = 0;
+    return;
+  }
+  const counts = new Map<string, number>();
+  for (const heading of box.querySelectorAll('h1,h2,h3,h4,h5,h6')) {
+    const slug = (heading.textContent ?? '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N}\p{M} _-]/gu, '')
+      .replaceAll(' ', '-');
+    const index = counts.get(slug) ?? 0;
+    counts.set(slug, index + 1);
+    if (name === (index ? `${slug}-${index}` : slug)) {
+      heading.scrollIntoView({ block: 'start' });
+      return;
+    }
+  }
+}
+
+/** Linked images use their enclosing link. Standalone images offer the source to the reader. */
+function PreviewLink({
+  href,
+  children,
+}: {
+  href?: string;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(false);
+  const inside = useContext(InLink);
+  const address = checkedLink(href);
+  if (inside || !address) return <>{children}</>;
+  return (
+    <>
+      <Button variant="link" size="text" onClick={() => setOpen(true)}>
+        <InLink.Provider value>{children}</InLink.Provider>
+      </Button>
+      {open && (
+        <OpenLinkDialog address={address} open onClose={() => setOpen(false)} />
+      )}
+    </>
+  );
+}
 
 /**
  * Minimal GFM markdown renderer for artifact text previews. ReactMarkdown
@@ -13,8 +77,9 @@ import { Button } from './ui/button';
  */
 export default function MarkdownPreview({ content }: { content: string }) {
   const [isDarkTheme] = useDarkTheme();
+  const box = useRef<HTMLDivElement>(null);
   return (
-    <div className="h-full overflow-auto p-4">
+    <div ref={box} className="h-full overflow-auto p-4">
       <div className="text-foreground flex flex-col gap-3 text-sm leading-normal break-words whitespace-pre-wrap">
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
@@ -23,13 +88,22 @@ export default function MarkdownPreview({ content }: { content: string }) {
             ...markdownTables,
             ...markdownCode({ surface: 'muted', isDarkTheme }),
             a({ children, href }) {
-              return (
-                <Button variant="link" size="text" asChild>
-                  <a href={href} target="_blank" rel="noopener noreferrer">
-                    {children}
-                  </a>
-                </Button>
-              );
+              if (href?.startsWith('#')) {
+                return (
+                  <Button
+                    variant="link"
+                    size="text"
+                    onClick={() => jumpToHeading(box.current, href)}
+                  >
+                    <InLink.Provider value>{children}</InLink.Provider>
+                  </Button>
+                );
+              }
+              return <PreviewLink href={href}>{children}</PreviewLink>;
+            },
+            img({ src, alt }) {
+              const url = typeof src === 'string' ? src : undefined;
+              return <PreviewLink href={url}>{alt || url}</PreviewLink>;
             },
             ul({ children }) {
               return (

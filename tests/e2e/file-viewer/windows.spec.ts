@@ -4,87 +4,16 @@
 import { expect, type Page, test } from '@playwright/test';
 
 import { docx } from './files';
-import { API_PORT, APP_URL } from './ports';
+import { openArtifact } from './chat';
 
 const WORD =
   'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-const FILE = { id: 'word', filename: 'Report.docx', version: 1 };
-const TIME = '2027-01-01T00:00:00Z';
-const ANSWERS: Record<string, unknown> = {
-  '/api/config': { auth_type: null, requires_auth: false },
-  '/api/get_conversations': [{ id: 'chat', name: 'A chat' }],
-  '/api/get_single_conversation': {
-    name: 'A chat',
-    queries: [
-      {
-        prompt: 'Write a report',
-        response: 'Here it is.',
-        message_id: 'answer',
-        status: 'complete',
-        sources: [],
-        tool_calls: [
-          {
-            tool_name: 'code_executor',
-            action_name: 'run_code',
-            call_id: 'call',
-            arguments: {},
-            status: 'completed',
-            result: 'ok',
-            artifacts: [{ ...FILE, title: FILE.filename }],
-          },
-        ],
-        timestamp: TIME,
-      },
-    ],
-  },
-  '/api/artifacts/word': {
-    success: true,
-    artifact: {
-      id: 'word',
-      kind: 'file',
-      title: FILE.filename,
-      current_version: 1,
-      spec: null,
-      versions: [
-        {
-          version: 1,
-          mime_type: WORD,
-          filename: FILE.filename,
-          size: 2000,
-          sha256: null,
-          preview_text: null,
-          produced_by: { tool: 'code_executor' },
-          created_at: TIME,
-        },
-      ],
-    },
-  },
-};
-
-/** Opens the file beside its chat. */
 async function open(page: Page) {
-  const headers = {
-    'access-control-allow-origin': '*',
-    'access-control-allow-headers': '*',
-  };
-  await page.route(`http://127.0.0.1:${API_PORT}/**`, (route) => {
-    const { pathname } = new URL(route.request().url());
-    if (pathname === '/api/file-viewer') return route.continue();
-    if (pathname === '/api/artifacts/word/download')
-      return route.fulfill({
-        headers,
-        contentType: WORD,
-        body: docx('Hello', { links: ['https://example.com/'] }),
-      });
-    const json = ANSWERS[pathname];
-    return route.fulfill({
-      status: json ? 200 : 404,
-      headers,
-      json: json ?? {},
-    });
+  await openArtifact(page, {
+    filename: 'Report.docx',
+    mime: WORD,
+    body: docx('Hello', { links: ['https://example.com/'] }),
   });
-  await page.goto(`${APP_URL}/c/chat`);
-  await page.getByText(FILE.filename, { exact: true }).first().click();
   await expect(page.locator('[data-slot="file-bar"]')).toBeVisible({
     timeout: 30_000,
   });

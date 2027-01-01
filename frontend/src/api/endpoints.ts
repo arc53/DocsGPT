@@ -442,6 +442,7 @@ const endpoints = {
     VISUAL_FRAME: (scripts: boolean) =>
       scripts ? '/api/visual' : '/api/visual?scripts=off',
     FILE_VIEWER: '/api/file-viewer',
+    DOCUMENT_VIEWER: '/api/file-viewer?mode=document',
   },
 };
 

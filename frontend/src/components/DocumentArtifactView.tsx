@@ -19,6 +19,7 @@ import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 
 import userService from '../api/services/userService';
+import DocumentPreview from '../filePreview/DocumentPreview';
 import type { FileKind } from '../filePreview/fileMessages';
 import type FilePreviewComponent from '../filePreview/FilePreview';
 import { selectToken } from '../preferences/preferenceSlice';
@@ -26,7 +27,6 @@ import MarkdownPreview from './MarkdownPreview';
 import { renderMermaidDiagram } from './mermaidSecurity';
 import { LoadingState } from '@/components/ui/loading-state';
 import {
-  buildPreviewDocument,
   bytesPreviewModeForMime,
   claimedFileKind,
   displayFilename,
@@ -88,72 +88,46 @@ function asPreviewString(spec: unknown): string {
   return '';
 }
 
-function FramePreview({
-  artifactKind,
-  source,
-}: {
-  artifactKind: string;
-  source: string;
-}) {
-  const { t } = useTranslation();
-  const [rendered, setRendered] = useState<string | null>(null);
-  const [renderError, setRenderError] = useState(false);
-  const isMermaid = artifactKind.toLowerCase() === 'mermaid';
+/** Mermaid measures the diagram in its own sandbox. Read the resulting UTF-8
+ * document as text, without ever mounting its wrapper in the app. */
+function diagramDocument(wrapper: string) {
+  const data =
+    /\bsrc="data:text\/html;(?:charset=utf-8;)?base64,([a-z0-9+/=]+)"/i.exec(
+      wrapper,
+    )?.[1];
+  if (!data) throw new Error('Missing diagram document');
+  return new TextDecoder('utf-8', { fatal: true }).decode(
+    Uint8Array.from(atob(data), (letter) => letter.charCodeAt(0)),
+  );
+}
 
-  // `securityLevel: 'sandbox'` makes mermaid build the diagram's live DOM inside
-  // its OWN opaque-origin `sandbox=""` iframe (not the app document) and return
-  // an `<iframe src="data:text/html;base64,…">` wrapper, so untrusted diagram
-  // text never becomes live nodes in the app origin. The wrapper is embedded
-  // into the outer scriptless `sandbox=""` preview iframe below.
+function DiagramPreview({ source }: { source: string }) {
+  const [rendered, setRendered] = useState<string | null>(null);
   useEffect(() => {
-    if (!isMermaid) {
-      setRendered(source);
-      return;
-    }
     let cancelled = false;
-    setRendered(null);
-    setRenderError(false);
     renderMermaidDiagram({
       id: `artifact-mermaid-${Date.now()}`,
       code: source,
-      // The preview document is white in both themes.
       isDarkTheme: false,
       securityLevel: 'sandbox',
     })
-      .then(({ svg }) => {
-        if (!cancelled) setRendered(svg);
-      })
-      .catch(() => {
-        if (!cancelled) setRenderError(true);
+      .then(({ svg }) => diagramDocument(svg))
+      .catch(() => '')
+      .then((html) => {
+        if (!cancelled) setRendered(html);
       });
     return () => {
       cancelled = true;
     };
-  }, [isMermaid, source]);
+  }, [source]);
 
-  if (renderError) {
-    return (
-      <CodeBlock surface="pane" tone="muted">
-        {source}
-      </CodeBlock>
-    );
-  }
-  if (rendered === null) {
-    return <LoadingState fill="parent" />;
-  }
-
-  // For mermaid, `rendered` is mermaid's sandboxed-iframe wrapper; the 'mermaid'
-  // preview document carries a CSP that permits its inner `data:` frame.
-  const previewKind = isMermaid ? 'mermaid' : artifactKind;
-  return (
-    <iframe
-      // No allow-same-origin: content is fully isolated from the app origin.
-      sandbox=""
-      title={t('components.artifact.preview')}
-      className="border-border h-full w-full rounded-md border bg-white"
-      srcDoc={buildPreviewDocument(previewKind, rendered)}
-    />
+  if (rendered === null) return <LoadingState fill="parent" />;
+  const code = (
+    <CodeBlock surface="pane" tone="muted">
+      {source}
+    </CodeBlock>
   );
+  return rendered ? <DocumentPreview html={rendered} fallback={code} /> : code;
 }
 
 function DownloadCard({
@@ -226,11 +200,8 @@ function DownloadCard({
 }
 
 /**
- * Render a version's downloadable BYTES inline by fetching them through the
- * authed download path. html/svg are embedded ONLY inside the scriptless
- * `sandbox=""` + CSP iframe (never the app DOM); images are shown via an inert
- * blob-URL `<img>`; text/markdown render as escaped React content. On fetch
- * error (or oversized text) it falls back to the supplied download card.
+ * Show the selected version using the same authenticated bytes as its download.
+ * Markup uses the static reader, pictures a blob URL, and text the app's own components.
  */
 function BytesPreview({
   artifactId,
@@ -267,18 +238,7 @@ function BytesPreview({
   }
   // state.status === 'text'
   if (mode === 'iframe-html' || mode === 'iframe-svg') {
-    return (
-      <iframe
-        // No allow-same-origin / no scripts: bytes are isolated from the app origin.
-        sandbox=""
-        title={t('components.artifact.preview')}
-        className="border-border h-full w-full rounded-md border bg-white"
-        srcDoc={buildPreviewDocument(
-          mode === 'iframe-svg' ? 'svg' : 'html',
-          state.text,
-        )}
-      />
-    );
+    return <DocumentPreview html={state.text} fallback={fallback} />;
   }
   if (mode === 'text-markdown') {
     return <MarkdownPreview content={state.text} />;
@@ -458,7 +418,15 @@ export default function DocumentArtifactView({
         isCurrent ? artifact.spec : selectedRow?.preview_text,
       );
       if (source) {
-        return <FramePreview artifactKind={artifact.kind} source={source} />;
+        return artifact.kind.toLowerCase() === 'mermaid' ? (
+          <DiagramPreview key={fileKey} source={source} />
+        ) : (
+          <DocumentPreview
+            key={fileKey}
+            html={source}
+            fallback={renderCard(t('components.artifact.file.failed'))}
+          />
+        );
       }
       // No usable spec content: fall through to the bytes path below.
     }

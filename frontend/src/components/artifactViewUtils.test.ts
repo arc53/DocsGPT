@@ -2,7 +2,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import {
   ARTIFACT_URL_ENVELOPE_MIME,
-  buildPreviewDocument,
   bytesPreviewModeForMime,
   claimedFileKind,
   displayFilename,
@@ -11,8 +10,6 @@ import {
   formatBytes,
   isDocumentArtifact,
   MAX_INLINE_TEXT_BYTES,
-  PREVIEW_CSP,
-  PREVIEW_CSP_MERMAID,
   previewModeForKind,
   readPresignedUrlEnvelope,
   sortVersionsDesc,
@@ -218,41 +215,6 @@ describe('displayFilename', () => {
     expect(displayFilename({ id: 'x', title: null }, { filename: null })).toBe(
       'artifact-x',
     );
-  });
-});
-
-describe('buildPreviewDocument', () => {
-  it('embeds the restrictive CSP and content', () => {
-    const doc = buildPreviewDocument('html', '<p>hi</p>');
-    expect(doc).toContain(PREVIEW_CSP);
-    expect(doc).toContain('<p>hi</p>');
-    expect(doc).toContain('Content-Security-Policy');
-  });
-
-  it('keeps script-src none in the CSP', () => {
-    expect(PREVIEW_CSP).toContain("script-src 'none'");
-    expect(PREVIEW_CSP).toContain("default-src 'none'");
-    expect(PREVIEW_CSP).not.toContain('allow-same-origin');
-  });
-
-  it('does not allow frame-src for non-mermaid kinds', () => {
-    expect(PREVIEW_CSP).not.toContain('frame-src');
-    const doc = buildPreviewDocument('html', '<p>hi</p>');
-    expect(doc).not.toContain('frame-src');
-  });
-
-  it('uses the mermaid CSP that permits a data: frame for mermaid', () => {
-    const doc = buildPreviewDocument(
-      'mermaid',
-      '<iframe src="data:..."></iframe>',
-    );
-    expect(doc).toContain(PREVIEW_CSP_MERMAID);
-    expect(PREVIEW_CSP_MERMAID).toContain('frame-src data:');
-    // Scripts and origins stay forbidden on the outer document.
-    expect(PREVIEW_CSP_MERMAID).toContain("script-src 'none'");
-    expect(PREVIEW_CSP_MERMAID).toContain("default-src 'none'");
-    expect(PREVIEW_CSP_MERMAID).not.toContain('allow-same-origin');
-    expect(PREVIEW_CSP_MERMAID).not.toContain('allow-scripts');
   });
 });
 

@@ -1,0 +1,104 @@
+import { expect, test, type Page } from '@playwright/test';
+
+import { openArtifact } from './chat';
+
+const content = (page: Page) =>
+  page.frameLocator('iframe[src*="mode=document"]').frameLocator('iframe');
+const question = (page: Page) =>
+  page.getByRole('dialog', { name: 'Open this link?' });
+
+test('an HTML report keeps its own layout, table, pictures and page links', async ({
+  page,
+}) => {
+  const image = encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><rect width="80" height="40" fill="red"/></svg>',
+  );
+  await openArtifact(page, {
+    filename: 'Report.html',
+    mime: 'text/html',
+    kind: 'html',
+    body: `<!doctype html><html><head><style>h1{color:maroon}</style></head><body>
+      <h1>Report</h1><table data-chart="columns"><tr><th>Year</th><th>Sales</th></tr><tr><td>2025</td><td>15</td></tr></table>
+      <img src="data:image/svg+xml,${image}" alt="Sample">
+      <a href="#notes">Footnotes</a><div style="height:160vh"></div>
+      <p id="notes">End of report</p><a href="https://example.com/report">More</a></body></html>`,
+  });
+  const doc = content(page);
+  await expect(doc.getByRole('heading')).toHaveCSS('color', 'rgb(128, 0, 0)');
+  await expect(doc.locator('body')).toHaveCSS(
+    'background-color',
+    'rgb(255, 255, 255)',
+  );
+  await expect(doc.getByRole('cell', { name: '15' })).toBeVisible();
+  await expect
+    .poll(() =>
+      doc
+        .locator('img')
+        .evaluate((image: HTMLImageElement) => image.naturalWidth),
+    )
+    .toBeGreaterThan(0);
+  // Chromium can report a newly opened panel as visible before accepting a press.
+  await expect(async () => {
+    await doc.getByText('Footnotes').click({ timeout: 2000 });
+    await expect(doc.locator('#notes')).toBeInViewport({ timeout: 800 });
+  }).toPass({ timeout: 8000 });
+  await expect(question(page)).toHaveCount(0);
+  await doc.getByText('More').click();
+  await expect(question(page)).toContainText('https://example.com/report');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await expect(question(page)).toHaveCount(0);
+  await expect(doc.locator('#notes')).toBeInViewport();
+});
+
+test('a saved SVG drawing keeps its shapes and keyboard links', async ({
+  page,
+}) => {
+  await openArtifact(page, {
+    filename: 'Prices.svg',
+    mime: 'image/svg+xml',
+    kind: 'svg',
+    body: '',
+    spec: {
+      svg: '<svg viewBox="0 0 200 60"><rect width="80" height="40" fill="red"/><a href="https://example.com/prices"><text x="10" y="24">Prices</text></a></svg>',
+    },
+  });
+  const doc = content(page);
+  await expect(doc.locator('rect')).toBeVisible();
+  await doc.getByRole('link').press('Enter');
+  await expect(question(page)).toContainText('https://example.com/prices');
+});
+
+test('a saved Mermaid diagram is drawn in the document', async ({ page }) => {
+  await openArtifact(page, {
+    filename: 'Flow.mmd',
+    mime: 'text/plain',
+    kind: 'mermaid',
+    body: '',
+    spec: { source: 'flowchart LR\nA[Café] --> B[Restaurant]' },
+  });
+  const doc = content(page);
+  await expect(doc.locator('svg').first()).toBeVisible({ timeout: 20000 });
+  await expect(doc.locator('body')).toContainText('Café');
+  await expect(doc.locator('body')).toContainText('Restaurant');
+});
+
+test('Markdown links ask the reader and preserve local navigation', async ({
+  page,
+}) => {
+  await openArtifact(page, {
+    filename: 'Guide.md',
+    mime: 'text/markdown',
+    body:
+      '[More](https://example.com/guide)\n\n[Jump](#back-matter)\n\n' +
+      'Read this paragraph.\n\n'.repeat(60) +
+      '## Back matter',
+  });
+  await page.getByText('More', { exact: true }).last().click();
+  await expect(question(page)).toContainText('https://example.com/guide');
+  await page.getByRole('button', { name: 'Cancel' }).click();
+  await page.getByText('Jump', { exact: true }).click();
+  await expect(
+    page.getByRole('heading', { name: 'Back matter' }),
+  ).toBeInViewport();
+  await expect(question(page)).toHaveCount(0);
+});

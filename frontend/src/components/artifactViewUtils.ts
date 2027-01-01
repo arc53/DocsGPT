@@ -1,6 +1,6 @@
 /**
  * Pure helpers for the document-artifact view: preview-mode mapping, version
- * ordering, sandbox srcdoc/CSP construction, and download-trigger plumbing.
+ * ordering, and download-trigger plumbing.
  * Kept free of React so the logic is unit-testable in isolation.
  */
 
@@ -226,60 +226,6 @@ export function displayFilename(
   version: Pick<ArtifactVersion, 'filename'> | null,
 ): string {
   return version?.filename || artifact.title || `artifact-${artifact.id}`;
-}
-
-// `frame-ancestors` is ignored when delivered via a <meta> element (CSP spec),
-// and these CSPs live in the srcdoc document's <meta> — there is no HTTP
-// response to attach a real header to. It only produced a console warning while
-// doing nothing; the preview iframe's framing is already constrained by its
-// sandbox (no allow-same-origin), so the directive is omitted here.
-
-/**
- * Restrictive CSP for the preview iframe. No network, no scripts from origins,
- * no plugins; inline styles/SVG allowed so generated markup renders. Used for
- * html/svg markup that is embedded inline as static nodes.
- */
-export const PREVIEW_CSP =
-  "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; " +
-  "font-src data:; script-src 'none'; form-action 'none'; base-uri 'none'";
-
-/**
- * CSP for the mermaid preview. Mermaid's `securityLevel: 'sandbox'` output is an
- * `<iframe src="data:text/html;base64,…" sandbox>` carrying the diagram, so the
- * preview document must additionally permit a `data:` nested frame. The diagram
- * itself runs inside that inner sandboxed frame; this outer document still
- * forbids scripts and origins.
- */
-export const PREVIEW_CSP_MERMAID =
-  "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; " +
-  "font-src data:; script-src 'none'; frame-src data:; form-action 'none'; " +
-  "base-uri 'none'";
-
-/**
- * Wrap artifact markup in a minimal HTML document carrying the restrictive CSP.
- * The result is fed to a `sandbox="allow-scripts"`-less iframe via `srcdoc`;
- * the iframe must NOT be granted `allow-same-origin`, so the content cannot
- * reach the app's origin, cookies, or storage even though the CSP also blocks
- * script execution as defense in depth. The `mermaid` kind selects the variant
- * CSP that allows mermaid's inner `data:` sandboxed-iframe output to load.
- */
-export function buildPreviewDocument(kind: string, content: string): string {
-  const csp = kind === 'mermaid' ? PREVIEW_CSP_MERMAID : PREVIEW_CSP;
-  return [
-    '<!doctype html>',
-    '<html>',
-    '<head>',
-    '<meta charset="utf-8">',
-    `<meta http-equiv="Content-Security-Policy" content="${csp}">`,
-    '<style>html,body{margin:0;padding:12px;background:#fff;color:#111;' +
-      'font-family:system-ui,sans-serif}img,svg{max-width:100%;height:auto}' +
-      'iframe{border:0;width:100%}</style>',
-    '</head>',
-    '<body>',
-    content,
-    '</body>',
-    '</html>',
-  ].join('');
 }
 
 /**
