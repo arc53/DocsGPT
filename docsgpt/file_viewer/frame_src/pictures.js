@@ -38,8 +38,9 @@ const receivePixels = ({ id, pixels }) => {
 };
 
 const painted = new Map(); // { width, ready: the address of the pixels, or null } by the address of the SVG
+const discard = (picture) => picture?.ready.then((pixels) => pixels && revokeAddress(pixels));
 const forget = (address) => {
-  painted.get(address)?.ready.then((pixels) => pixels && revokeAddress(pixels));
+  discard(painted.get(address));
   painted.delete(address);
 };
 const revokeAddress = URL.revokeObjectURL.bind(URL);
@@ -50,23 +51,29 @@ URL.revokeObjectURL = (address) => {
 
 const setAddress = (image, address) => setAttribute(image, 'src', address);
 const shown = new Map(); // { address, since } by the <img>
-/** Shows the pixels of an <img>'s SVG, painted now if there are none or too few. */
-const showPixels = (image, address) => {
+/** Request more pixels when an image grows. Keep the previous copy until the new one succeeds. */
+const requestPixels = (image, address) => {
   const { width, height } = image.getBoundingClientRect();
   const sharp = Math.min(window.devicePixelRatio, Math.sqrt(MAX_PICTURE_PIXELS / Math.max(1, width * height)));
   const wanted = Math.ceil(width * sharp);
-  let picture = painted.get(address);
-  if (!picture || wanted > picture.width * 1.1) {
-    const ready = Promise.resolve()
-      .then(() => pixelsOf(readSvg(address), wanted, Math.ceil(height * sharp)))
-      .then((pixels) => pixels && pictureAddress(pixels))
-      .catch(() => null);
-    forget(address);
-    picture = { width: wanted, ready };
-    painted.set(address, picture);
-    if (painted.size > MAX_PAINTED) forget(painted.keys().next().value);
-  }
-  picture.ready.then((pixels) => {
+  const previous = painted.get(address);
+  if (previous && wanted <= previous.width * 1.1) return;
+  const ready = Promise.resolve()
+    .then(() => pixelsOf(readSvg(address), wanted, Math.ceil(height * sharp)))
+    .then((pixels) => pixels && pictureAddress(pixels))
+    .catch(() => null)
+    .then((pixels) => {
+      if (!pixels) return previous?.ready ?? null;
+      discard(previous);
+      return pixels;
+    });
+  painted.delete(address);
+  painted.set(address, { width: wanted, ready });
+  if (painted.size > MAX_PAINTED) forget(painted.keys().next().value);
+};
+const showPixels = (image, address) => {
+  const picture = painted.get(address);
+  picture?.ready.then((pixels) => {
     if (shown.get(image)?.address !== address || painted.get(address) !== picture) return;
     if (image.getAttribute('src') !== (pixels ?? address)) setAddress(image, pixels ?? address);
   });
@@ -79,10 +86,12 @@ const paintPictures = () => {
   requestAnimationFrame(() => {
     isLooking = false;
     for (const [image, { address, since }] of shown) {
-      if (image.isConnected) showPixels(image, address);
+      if (image.isConnected) requestPixels(image, address);
       else if (performance.now() - since > LOST_AFTER_MS) shown.delete(image);
       else paintPictures(); // React makes an element some time before it puts it in the page
     }
+    // A later image can request a larger copy of the same SVG. All copies wait for the final request.
+    for (const [image, { address }] of shown) if (image.isConnected) showPixels(image, address);
   });
 };
 /** Once the pictures in the page are painted. */
