@@ -326,8 +326,8 @@ export default function SharedAgent() {
                 placeholder={
                   waitingQuestion ? t('questions.typeAnswer') : undefined
                 }
-                showSourceButton={sharedAgent ? false : true}
-                showToolButton={sharedAgent ? false : true}
+                showSourceButton={false}
+                showToolButton={false}
                 autoFocus={false}
               />
             </div>
