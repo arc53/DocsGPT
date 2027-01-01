@@ -10,12 +10,16 @@ the real conversions.
 from __future__ import annotations
 
 import importlib.util
+import io
+import struct
 import subprocess
+import zipfile
 from pathlib import Path
 from types import ModuleType
-from typing import List
+from typing import Dict, List, Optional
 
 import pytest
+from lxml import etree
 
 _HELPERS = Path(__file__).resolve().parents[2] / "deployment" / "sandbox" / "helpers"
 
@@ -216,6 +220,277 @@ def test_office_convert_run_returns_the_process_result(office):
     assert result.returncode == 3
     assert result.stdout.strip() == "out"
     assert result.stderr.strip() == "err"
+
+
+# In PowerPoint and Excel files LibreOffice draws a negative bar upward, without its
+# minus sign, unless the series and every separately formatted point say invertIfNegative=0.
+
+_CHART_NS = "http://schemas.openxmlformats.org/drawingml/2006/chart"
+
+
+def _pptx_chart(path: Path, invert: Optional[bool] = None, red_point: bool = False) -> Path:
+    """Save a deck with one python-pptx column chart that has negative values."""
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.dml.color import RGBColor
+    from pptx.enum.chart import XL_CHART_TYPE
+
+    data = CategoryChartData()
+    data.categories = ["Q1", "Q2", "Q3"]
+    data.add_series("Net", [120, -83, 60])
+    deck = Presentation()
+    slide = deck.slides.add_slide(deck.slide_layouts[6])
+    series = slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, 0, 0, 6000000, 4000000, data).chart.series[0]
+    if invert is not None:
+        series.invert_if_negative = invert
+    if red_point:
+        fill = series.points[1].format.fill
+        fill.solid()
+        fill.fore_color.rgb = RGBColor(255, 0, 0)
+    deck.save(path)
+    return path
+
+
+def _zip(path: Path, parts: Dict[str, str]) -> Path:
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as package:
+        for name, text in parts.items():
+            package.writestr(name, text)
+    return path
+
+
+def _chart_xml(body: str, ns: str = _CHART_NS) -> str:
+    return f'<c:chartSpace xmlns:c="{ns}"><c:chart><c:plotArea>{body}</c:plotArea></c:chart></c:chartSpace>'
+
+
+def _converted(office: ModuleType, monkeypatch, src: Path, to: str = "pdf") -> Dict[str, object]:
+    """Convert ``src`` with a stubbed soffice; return the path, name and parts of the file soffice was given."""
+    seen: Dict[str, object] = {}
+
+    def effect(cmd):
+        given = Path(cmd[-1])
+        seen["path"] = given
+        seen["parts"] = {}
+        if zipfile.is_zipfile(given):
+            with zipfile.ZipFile(given) as package:
+                seen["parts"] = {name: package.read(name) for name in package.namelist()}
+        (Path(cmd[cmd.index("--outdir") + 1]) / f"{given.stem}.{to}").write_bytes(b"data")
+
+    monkeypatch.setattr(office, "find_soffice", lambda: "soffice")
+    monkeypatch.setattr(office, "run", _FakeRun(effect))
+    assert office.main([str(src), "--to", to, "--outdir", str(src.parent / "out")]) == 0
+    return seen
+
+
+def _invert_flags(xml: bytes) -> List[Optional[str]]:
+    """Return invertIfNegative of each bar series and point, None where it is not set."""
+    flags = []
+    for node in etree.fromstring(xml).iter("{*}ser", "{*}dPt"):
+        found = node.findall("{*}invertIfNegative")
+        assert len(found) <= 1
+        flags.append(found[0].get("val") if found else None)
+    return flags
+
+
+@pytest.mark.parametrize("invert", [None, True, False])
+def test_office_convert_keeps_negative_bars_below_the_axis(office, tmp_path, monkeypatch, invert):
+    """One red point: python-pptx writes it without the setting, whatever the series says."""
+    src = _pptx_chart(tmp_path / "deck.pptx", invert=invert, red_point=True)
+    original = src.read_bytes()
+
+    seen = _converted(office, monkeypatch, src)
+
+    chart = next(name for name in seen["parts"] if name.startswith("ppt/charts/chart"))
+    assert _invert_flags(seen["parts"][chart]) == ["0", "0"]
+    assert (tmp_path / "out" / "deck.pdf").is_file()
+    # soffice reads a corrected copy: the user's file is untouched and the copy is gone afterwards.
+    assert seen["path"] != src and seen["path"].name == "deck.pptx"
+    assert src.read_bytes() == original
+    assert not seen["path"].exists()
+    with zipfile.ZipFile(io.BytesIO(original)) as package:
+        assert package.namelist() == list(seen["parts"])
+        assert all(package.read(name) == data for name, data in seen["parts"].items() if name != chart)
+
+
+def test_office_convert_keeps_negative_bars_below_the_axis_in_a_workbook(office, tmp_path, monkeypatch):
+    from openpyxl import Workbook
+    from openpyxl.chart import BarChart, Reference
+
+    book = Workbook()
+    for row in (["Net"], [120], [-83]):
+        book.active.append(row)
+    chart = BarChart()
+    chart.add_data(Reference(book.active, min_col=1, min_row=1, max_row=3), titles_from_data=True)
+    book.active.add_chart(chart, "C2")
+    src = tmp_path / "book.xlsx"
+    book.save(src)
+
+    parts = _converted(office, monkeypatch, src)["parts"]
+
+    assert _invert_flags(parts["xl/charts/chart1.xml"]) == ["0"]
+
+
+@pytest.mark.parametrize("ns", [_CHART_NS, "http://purl.oclc.org/ooxml/drawingml/chart"])
+@pytest.mark.parametrize("kind", ["barChart", "bar3DChart"])
+def test_office_convert_corrects_every_series_and_point_of_a_bar_chart(office, tmp_path, monkeypatch, kind, ns):
+    series = (
+        "<c:ser><c:idx val='0'/><c:invertIfNegative/><c:dPt><c:idx val='1'/><c:invertIfNegative val='1'/></c:dPt>"
+        "<c:dPt><c:idx val='2'/></c:dPt></c:ser><c:ser><c:idx val='1'/></c:ser>"
+    )
+    src = _zip(tmp_path / "deck.pptx", {"ppt/charts/chart1.xml": _chart_xml(f"<c:{kind}>{series}</c:{kind}>", ns)})
+
+    xml = _converted(office, monkeypatch, src)["parts"]["ppt/charts/chart1.xml"]
+
+    assert _invert_flags(xml) == ["0"] * 4
+    assert {etree.QName(node).namespace for node in etree.fromstring(xml).iter()} == {ns}
+
+
+@pytest.mark.parametrize(
+    ("target", "expected"),
+    [
+        ("a%20b.png", "{folder}/a%20b.png"),
+        ("img/a.png", "{folder}/img/a.png"),
+        ("..\\a.png", "{parent}/a.png"),
+        ("https://example.com/a.png", "https://example.com/a.png"),
+        ("file:///C:\\pics\\a.png", "file:///C:\\pics\\a.png"),
+        ("C:\\pics\\a.png", "C:\\pics\\a.png"),
+        ("https://[your-company].com/a.png", "https://[your-company].com/a.png"),
+    ],
+)
+@pytest.mark.parametrize(("to", "hyperlink"), [("pdf", "other.docx"), ("html", "{folder}/other.docx")])
+def test_office_convert_keeps_relative_links_working_in_the_copy(
+    office, tmp_path, monkeypatch, target, expected, to, hyperlink
+):
+    """LibreOffice looks linked files up next to the copy, and in html it writes hyperlinks with the copy's directory."""
+    rel = '<Relationship Id="r{}" Type="http://schemas.openxmlformats.org/officeDocument/2006/relationships/{}" {}/>'
+    rels = "ppt/slides/_rels/slide1.xml.rels"
+    folder = tmp_path / "my docs #1"
+    folder.mkdir()
+    parts = {
+        "ppt/charts/chart1.xml": _chart_xml("<c:barChart><c:ser><c:idx val='0'/></c:ser></c:barChart>"),
+        rels: '<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">'
+        + rel.format(1, "image", f'Target="{target}" TargetMode="External"')
+        + rel.format(2, "hyperlink", 'Target="other.docx" TargetMode="External"')
+        + rel.format(3, "image", 'Target="../media/image1.png"')
+        + rel.format(4, "video", 'Target="a.mp4" TargetMode="External"')
+        + "</Relationships>",
+    }
+
+    copied = _converted(office, monkeypatch, _zip(folder / "deck.pptx", parts), to=to)["parts"][rels]
+
+    targets = [node.get("Target") for node in etree.fromstring(copied)]
+    urls = {"folder": folder.as_uri(), "parent": tmp_path.as_uri()}
+    assert targets == [
+        expected.format(**urls),
+        hyperlink.format(**urls),
+        "../media/image1.png",
+        f"{folder.as_uri()}/a.mp4",
+    ]
+
+
+def test_office_convert_keeps_part_names_stored_without_the_utf8_flag(office, tmp_path, monkeypatch):
+    """The zip command of macOS writes them so; read as cp437, the part would get another name in the copy."""
+    chart = _chart_xml("<c:barChart><c:ser><c:idx val='0'/></c:ser></c:barChart>")
+    src = _zip(tmp_path / "deck.pptx", {"ppt/charts/chart1.xml": chart, "ppt/media/XX.png": "picture"})
+    src.write_bytes(src.read_bytes().replace(b"XX.png", "ü.png".encode()))
+
+    seen = _converted(office, monkeypatch, src)
+
+    assert seen["path"] != src
+    assert list(seen["parts"]) == ["ppt/charts/chart1.xml", "ppt/media/ü.png"]
+
+
+@pytest.mark.parametrize("to", ["pptx", "xlsx", "odp"])
+def test_office_convert_uses_the_file_itself_when_the_output_keeps_the_chart(office, tmp_path, monkeypatch, to):
+    """The values survive such a conversion, and links relative to the document would break from a copy."""
+    src = _pptx_chart(tmp_path / "deck.pptm")
+    assert _converted(office, monkeypatch, src, to=to)["path"] == src
+
+
+@pytest.mark.parametrize("to", ["png", "html"])
+def test_office_convert_corrects_the_chart_for_every_output_that_draws_it(office, tmp_path, monkeypatch, to):
+    src = _pptx_chart(tmp_path / "deck.pptx")
+    assert _converted(office, monkeypatch, src, to=to)["path"] != src
+
+
+def test_office_convert_uses_a_word_document_itself(office, tmp_path, monkeypatch):
+    """LibreOffice draws the same chart right in a Word document."""
+    chart = _chart_xml("<c:barChart><c:ser><c:idx val='0'/></c:ser></c:barChart>")
+    src = _zip(tmp_path / "report.docx", {"word/charts/chart1.xml": chart})
+    assert _converted(office, monkeypatch, src)["path"] == src
+
+
+def test_office_convert_does_not_take_an_embedded_workbook_for_the_document(office, tmp_path, monkeypatch, capsys):
+    """zipfile finds an archive at the end of any file, such as a PDF with an attached workbook."""
+    package = _pptx_chart(tmp_path / "attached.pptx").read_bytes()
+    src = tmp_path / "report.pdf"
+    src.write_bytes(b"%PDF-1.7 the document itself" + package)
+    assert zipfile.is_zipfile(src)
+
+    assert _converted(office, monkeypatch, src, to="png")["path"] == src
+    assert capsys.readouterr().err == ""
+
+
+def test_office_convert_drops_the_old_zip_fields_from_the_copy(office, tmp_path):
+    """They hold the sizes and offsets of the original archive; LibreOffice then loses the chart or the file."""
+    chart = _chart_xml("<c:barChart><c:ser><c:idx val='0'/></c:ser></c:barChart>")
+    src = tmp_path / "deck.pptx"
+    with zipfile.ZipFile(src, "w") as package:
+        for name in ("ppt/charts/chart1.xml", "ppt/presentation.xml"):
+            part = zipfile.ZipInfo(name)
+            part.extra = struct.pack("<HHQQ", 1, 16, 7, 7)
+            package.writestr(part, chart)
+    (tmp_path / "copy").mkdir()
+
+    with zipfile.ZipFile(office.correct_charts(src, tmp_path / "copy", "pdf")) as package:
+        assert Path(package.filename) != src
+        assert [part.extra for part in package.infolist()] == [b"", b""]
+        assert package.testzip() is None
+
+
+@pytest.mark.parametrize(
+    "body",
+    [
+        "<c:barChart><c:ser><c:idx val='0'/><c:invertIfNegative val='0'/></c:ser></c:barChart>",
+        "<c:barChart><c:ser><c:idx val='0'/><c:invertIfNegative val='false'/></c:ser></c:barChart>",
+        "<c:lineChart><c:ser><c:idx val='0'/></c:ser></c:lineChart>",
+        # In a bubble chart the setting decides whether a negative bubble shows at all.
+        "<c:bubbleChart><c:ser><c:idx val='0'/><c:invertIfNegative val='1'/></c:ser></c:bubbleChart>",
+    ],
+)
+def test_office_convert_uses_the_file_itself_when_no_bar_needs_the_setting(office, tmp_path, monkeypatch, body):
+    src = _zip(tmp_path / "deck.pptx", {"ppt/charts/chart1.xml": _chart_xml(body)})
+    assert _converted(office, monkeypatch, src)["path"] == src
+
+
+def test_office_convert_still_converts_when_a_chart_cannot_be_read(office, tmp_path, monkeypatch, capsys):
+    src = _zip(tmp_path / "deck.pptx", {"ppt/charts/chart1.xml": "<c:chartSpace>"})
+    assert _converted(office, monkeypatch, src)["path"] == src
+    assert "negative bars" in capsys.readouterr().err
+
+
+def test_office_convert_leaves_no_partial_copy_when_the_disk_is_full(office, tmp_path, monkeypatch, capsys):
+    """The half-written copy would take the space soffice needs."""
+    src = _pptx_chart(tmp_path / "deck.pptx")
+    copies = []
+
+    def no_space(reader, writer, *args):
+        copies.extend(p for p in Path(office.tempfile.gettempdir()).glob("lo-*/*/deck.pptx"))
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(office.tempfile, "tempdir", str(tmp_path))
+    monkeypatch.setattr(office.shutil, "copyfileobj", no_space)
+    left = []
+    monkeypatch.setattr(office, "find_soffice", lambda: "soffice")
+
+    def effect(cmd):
+        assert cmd[-1] == str(src)
+        left.extend(p for p in copies if p.exists())
+        (tmp_path / "deck.pdf").write_bytes(b"%PDF")
+
+    monkeypatch.setattr(office, "run", _FakeRun(effect))
+    assert office.main([str(src), "--outdir", str(tmp_path)]) == 0
+    assert copies and not left
+    assert "No space left" in capsys.readouterr().err
 
 
 # -- html-to-pdf / html-screenshot ---------------------------------------------
