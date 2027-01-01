@@ -60,7 +60,7 @@ def _finished_job_with_files(conversation_id, message_id, key, files):
     context._auto_resume = True
     row, _ = jobs.create_job(context, tool_name="code_executor", action_name="run_code", journal_key=key,
                              arguments={})
-    artifacts = [{"id": f"{row['id']}-{ref}", "filename": name, "ref": ref} for name, ref in files]
+    artifacts = [{"id": f"{row['id']}-{ref}", "filename": name, "ref": ref, "version": 2} for name, ref in files]
     result = {"text": "ok", "status": "completed", "artifacts": artifacts}
     return jobs.finalize(row["id"], status="completed", result=result, deliver=False)
 
@@ -374,12 +374,13 @@ class TestContinuation:
         conversation_id, message_id = conversation
         job = _finished_job_with_files(conversation_id, message_id, "a", [("race.mp4", "A1"), ("data.csv", "A2")])
         wake.on_job_finished(job)
+        live_metadata = continuation._wake_metadata(_wakes(bg_db, conversation_id))
         continuation.continue_conversation_body(conversation_id, 0)
         last = _messages(bg_db, conversation_id)[-1]
-        assert last["metadata"]["job_artifacts"] == [
-            {"id": f"{job['id']}-A1", "filename": "race.mp4", "ref": "A1", "tool_name": "code_executor",
+        assert live_metadata["job_artifacts"] == last["metadata"]["job_artifacts"] == [
+            {"id": f"{job['id']}-A1", "filename": "race.mp4", "ref": "A1", "version": 2, "tool_name": "code_executor",
              "job_id": str(job["id"])},
-            {"id": f"{job['id']}-A2", "filename": "data.csv", "ref": "A2", "tool_name": "code_executor",
+            {"id": f"{job['id']}-A2", "filename": "data.csv", "ref": "A2", "version": 2, "tool_name": "code_executor",
              "job_id": str(job["id"])},
         ]
         assert "shown under your reply" in last["prompt"]
