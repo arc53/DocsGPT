@@ -403,7 +403,7 @@ function make(read, list) {
     'The file previews of DocsGPT contain the software, fonts and data files below.\n',
     ...texts.map(
       ([title, text]) =>
-        `${RULE}\n${title}\n${RULE}\n\n${String(text).replace(/\r\n/g, '\n').trim()}\n`,
+        `${RULE}\n${title}\n${RULE}\n\n${String(text).replace(/[ \t]*\r?\n/g, '\n').trim()}\n`,
     ),
   ].join('\n');
   return { files, licenses };
