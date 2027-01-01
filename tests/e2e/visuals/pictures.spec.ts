@@ -76,6 +76,7 @@ const MARKUP: Record<string, string> = {
   'a percent-encoded GIF in a srcset': `<img id=it srcset="${GIF} 1x, ${GIF} 2x" ${BOX}>`,
   'pixels in a <picture>': `<picture><source srcset="${PNG}"><img id=it ${BOX}></picture>`,
   'pixels in a drawing': `<svg id=it width=40 height=20><image href="${PNG}" width=40 height=40 /></svg>`,
+  'wrapped base64 in a drawing': `<svg id=it width=40 height=20><image href="${PNG.replace(/.{48}/g, '$&\n')}" width=40 height=40 /></svg>`,
   'pixels in an older drawing': `<svg id=it width=40 height=20><image xlink:href="${PNG}" width=40 height=40 /></svg>`,
   'pixels in a style sheet': `<style>#it { background: ${css(PNG)} }</style><p id=it ${BOX}></p>`,
   'pixels in a style sheet, without quotes': `<style>#it { background: url(${PNG}) }</style><p id=it ${BOX}></p>`,

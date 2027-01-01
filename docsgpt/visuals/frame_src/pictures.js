@@ -11,8 +11,8 @@ const MAX_KEPT_LETTERS = 3e7; // of all pictures: a script can make a new one at
 const MAX_SVG_BYTES = 3e7; // source blobs have a life of their own, even if no picture ever uses them
 const MAX_SVG_FILES = 1024;
 
-// Leave trailing commas between srcset candidates and closing CSS quotes and parentheses in place.
-const PIXELS = /data:image\/(?!svg)[\w.+-]+(?:;[\w.=-]+)*,[^\s"'()#]+(?<!,)/gi;
+// Base64 can span lines. For other data leave the commas between srcset candidates and CSS delimiters in place.
+const PIXELS = /data:image\/(?!svg)[\w.+-]+(?:;[\w.=-]+)*?(?:;base64,[\w+/%=\r\n\t]+|,[^\s"'()#]+(?<!,))/gi;
 const SVG_ADDRESS = /^\s*data:image\/svg\+xml[;,]/i;
 const SVG_IN_CSS =
   /url\(\s*(?:"data:image\/svg(?:[^"\\]|\\[^])*"|'data:image\/svg(?:[^'\\]|\\[^])*'|data:image\/svg[^\s"'()]*|["']?blob:svg-\d+["']?)\s*\)/gi;
