@@ -18,6 +18,24 @@ describe('which kind of file it is', () => {
     expect(await checkFile(file)).toEqual({ kind: 'docx' });
   });
 
+  it.each([
+    ['Report%201.xml', 'Report%201.xml'],
+    ['R%C3%A9seau.xml', 'R%C3%A9seau.xml'],
+    ['Report 1.xml', 'Report 1.xml'],
+    ['Réseau.xml', 'R%C3%A9seau.xml'],
+  ])('matches the main part %s to the override %s', async (name, override) => {
+    const parts = officeParts('docx');
+    const main = 'word/document.xml';
+    const path = `word/${name}`;
+    const types = parts['[Content_Types].xml'] as string;
+    const relations = parts['_rels/.rels'] as string;
+    parts['[Content_Types].xml'] = types.replace(main, `word/${override}`);
+    parts['_rels/.rels'] = relations.replace(main, path);
+    parts[path] = parts[main];
+    delete parts[main];
+    expect(await checkFile(zip(parts))).toEqual({ kind: 'docx' });
+  });
+
   // Python's ElementTree writes its own prefixes, and other programs their own
   // way to say where the main part is.
   it('reads the lists however a program wrote them', async () => {

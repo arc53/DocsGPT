@@ -236,14 +236,20 @@ async function mainKind(
     ?.values.get('Target');
   if (!target) return undefined;
   const { pathname } = new URL(target, 'http://zip/');
-  const path = decodeURIComponent(pathname).toLowerCase();
+  // Office packages can keep the URI escapes in the ZIP entry itself. Other
+  // writers store literal spaces or Unicode and escape only the override.
+  const encoded = pathname.toLowerCase();
+  const path = parts.has(encoded.slice(1))
+    ? encoded
+    : decodeURIComponent(pathname).toLowerCase();
   if (!parts.has(path.slice(1))) return undefined;
 
   const row =
-    types.find(
-      ({ tag, values }) =>
-        tag === 'Override' && values.get('PartName')?.toLowerCase() === path,
-    ) ??
+    types.find(({ tag, values }) => {
+      if (tag !== 'Override') return false;
+      const name = values.get('PartName')?.toLowerCase();
+      return name === path || name === encoded;
+    }) ??
     types.find(
       ({ tag, values }) =>
         tag === 'Default' &&
