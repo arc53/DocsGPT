@@ -58,6 +58,7 @@ import { connectorIconKey } from '../connectors/i18n';
 import { AnswerSegment } from './answerSegments';
 import {
   cardsFromToolCalls,
+  openRequest,
   orderArtifactCards,
   type OpenArtifactRequest,
 } from './artifactCards';
@@ -164,9 +165,8 @@ const ConversationBubble = forwardRef<
     /** A missing selection pauses editing without discarding an open draft. */
     needsModel?: boolean;
     /**
-     * Every artifact in the conversation, for resolving inline links. Refs
-     * are conversation-scoped, so a link may point at an earlier turn's file.
-     * The chip RAIL still uses this turn's artifacts only.
+     * The conversation's files through this answer. Refs are conversation-
+     * scoped, so a link may point at an earlier turn's file.
      */
     conversationArtifacts?: ReturnType<typeof deriveArtifactChips>;
     /** Files of the background jobs this answer reports; shown in its rail. */
@@ -264,7 +264,6 @@ const ConversationBubble = forwardRef<
   const editableQueryRef = useRef<HTMLDivElement>(null);
   const [isQuestionCollapsed, setIsQuestionCollapsed] = useState(true);
 
-  const completedArtifacts = deriveArtifactChips(toolCalls, jobArtifacts);
   const readVisual = useReadVisual();
   const showsVisual = hasVisual(toolCalls);
   // Only a view that can open an artifact lists the run's (a shared chat
@@ -282,6 +281,19 @@ const ConversationBubble = forwardRef<
       ]),
     [toolCalls, jobArtifacts, runArtifacts.items],
   );
+  // Links use write order, before cards are grouped by kind. As for cards,
+  // a tool's own version wins if the workflow list also reports its id.
+  const turnArtifacts = useMemo(() => {
+    const files = deriveArtifactChips(toolCalls, jobArtifacts, 'last');
+    if (!runArtifacts.items.length) return files;
+    const ids = new Set(files.map((file) => file.id));
+    // The run's cards stay in creation order. Only the link targets follow
+    // later edits, keeping the original order for ties and undated files.
+    const runFiles = runArtifacts.items
+      .filter((item) => !ids.has(item.id))
+      .sort((a, b) => (a.writtenAt ?? 0) - (b.writtenAt ?? 0));
+    return [...files, ...runFiles];
+  }, [toolCalls, jobArtifacts, runArtifacts.items]);
   // Names this answer's artifact list in the side panel.
   const artifactListKey = useId();
   const syncArtifactList = companion?.syncArtifactList;
@@ -676,11 +688,8 @@ const ConversationBubble = forwardRef<
                 !message &&
                 Boolean(workflow?.steps.length))
             }
-            artifacts={conversationArtifacts ?? completedArtifacts}
-            // The chip rail below renders from this turn's artifacts alone, so
-            // a bare-filename link has to resolve against the same set or the
-            // two controls in one bubble open different files.
-            turnArtifacts={completedArtifacts}
+            artifacts={conversationArtifacts}
+            turnArtifacts={turnArtifacts}
             onOpenArtifact={onOpenArtifact}
             renderApproval={(toolCall: ToolCallsType) => (
               // Stretched to the column (see Chat answer column): in the
@@ -736,13 +745,7 @@ const ConversationBubble = forwardRef<
                 : undefined
             }
             showAllOpen={companion?.openArtifactListKey === artifactListKey}
-            onOpen={(item) =>
-              onOpenArtifact({
-                id: item.id,
-                toolName: item.toolName,
-                version: item.version,
-              })
-            }
+            onOpen={(item) => onOpenArtifact(openRequest(item))}
             className="mt-3 mr-5 ml-6"
           />
         )}

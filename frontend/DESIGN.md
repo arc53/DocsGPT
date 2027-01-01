@@ -280,7 +280,7 @@ Otherwise Secondary. Does it lose work or access? Add the red tint.
 | Take over                                            | Secondary with `Wallet`; Main in its confirm                                                                    |
 | Sync now                                             | Main and text-only in a synced source's header; with `RefreshCw` as a footer's Quiet extra or a row's Secondary |
 | Edit                                                 | Secondary with `Pencil`; a reader's lone footer Edit is its Main                                                |
-| Download                                             | Icon-only Quiet; an export in page chrome is one Secondary Export, its formats in a menu                        |
+| Download                                             | Icon-only Quiet; Secondary with its label under the reason a file has no preview; an export in page chrome is one Secondary Export, its formats in a menu |
 | Copy                                                 | `CopyButton`; Copy link is a footer's Main where copying is the dialog's point                                  |
 | Open / Go to                                         | A Link; a list row that opens something is the link itself, with no Open button                                 |
 | Delete an object                                     | Its ⋯'s last item, red, after a rule (see ActionMenu); filled `destructive` only as its confirm's submit        |
@@ -638,7 +638,8 @@ rounded-3xl`) are `variant="sidebar-item"`: left-aligned, full-radius, normal
   Panels unmount when hidden, except one whose state is costly to rebuild
   (the graph source view's laid-out canvas and zoom): that `TabsContent`
   takes `forceMount` plus `data-[state=inactive]:hidden`. Tabs that don't fit
-  their row become a picker (see When a row runs out of room).
+  their row become a picker (see When a row runs out of room). A workbook's
+  sheets are the one exception (see File previews).
 
 ### Card (`ui/card.tsx`)
 
@@ -859,10 +860,43 @@ outside the fade.
 - **Slider**: only in a visual, `<input type="range">` with the label on its
   left and the value on its right above a 4px track, `primary` up to the 16px
   thumb. The app's own numbers stay fields.
+- **The search opened from a visual** gives the focus back beside it: to the
+  dialog around it, one Tab from the visual's buttons.
 - **When something is wrong**: one muted `text-sm` line in plain words, Retry
   or Show again beside it, then what the visual says as text and tables (a
   diagram's code in its `CodeFrame`), then Details with the error. No Alert:
   the answer itself is fine.
+
+### File previews (`filePreview/FilePreview.tsx`)
+
+A Word, Excel, PowerPoint or PDF file in the artifact panel fills it edge to
+edge: no padding, no border, and `muted` around its pages. Everything else in
+that panel keeps the body's padding.
+
+- **One bar under the file** (`FilePreviewBar`): 44px on `background` with a
+  top border. At its left is the place in the file ("Page 1 of 2", "Slide 1 of
+  8", muted `text-xs`) or a workbook's sheets, at its right the graph canvas's
+  zoom: out, the percentage, in, then Fit to width. A workbook has nothing to
+  fit. When the preview shows only part of a file, the bar grows to fit a
+  warning (`InlineMessage`) above the controls with the counts and how to
+  read the rest. Nothing floats over the file, and the toasts keep off the bar.
+- **Sheets are tabs** in the look of `ui/tabs`, without the baseline: the bar's
+  border is above them. Many sheets scroll sideways, as in every spreadsheet
+  program, and don't become a picker. The current one scrolls into view with a
+  piece of the next.
+- **On a phone** Word and PDF open with their text fitted to the screen, and the
+  last button switches between Fit the text and Show the whole page.
+- **It can look different** from the file: an info mark after the kind says so
+  (see Status marks).
+- **While it loads**: the ring. **Without a preview**: the download card with
+  the reason in one muted line and Download with its label, and Retry before it
+  only when trying again can help.
+- **A web or email link in a file** brings up "Open this link?" with the whole
+  address as the browser will open it, and Cancel has the focus. The same
+  dialog serves Markdown, HTML and SVG. Section links stay in the document.
+- **What a file opens gives the focus back beside it**: after that question, or
+  the search opened from the file, the focus is on the box around the file, one
+  Tab away from it.
 
 ### SectionHeader (`ui/section-header.tsx`)
 
@@ -1828,6 +1862,9 @@ Alert always match. No site writes `text-warning` or imports `TriangleAlert` for
 3. **Would the reader do something different after reading the reason** (reconnect, switch model, ask an
    admin, expect a different answer)? Yes: it is visible, as plain muted text right after the tag or on the line
    under the name. No (a raw error, an id, since when, a count, or nothing can be done): it goes in the hint.
+   One exception: that a file's preview can differ from the file. It is true of every Word, Excel and PowerPoint
+   file and rarely matters, so a sentence on each would only be read once. It is an info `StatusMark` after the
+   kind in the panel's header, with the sentence and what to do (download the file) in its hint.
 
 Never:
 
@@ -1892,12 +1929,12 @@ Level calls:
   because such a hint fails question 3 and the opened object says the same; never add a second tap target. The
   word truncates inside the tag instead of pushing the row; the site may cap it with a `max-w-*` (Now keeps
   `max-w-56`).
-- **`<StatusMark level label hint? focusable? />`**: the icon form. A 16px glyph in a Tooltip trigger, named by its
+- **`<StatusMark level label hint? focusable? side? />`**: the icon form. A 16px glyph in a Tooltip trigger, named by its
   word (`label`); the tooltip is `hint`, the word plus the detail (since when, the last error). Use it where there
   is no room for a tag (a tree item, a chip, a navigator item: after the name, `shrink-0`, so a cut-off name never
   hides it) and in a status column for a step that has a hint. Focusable by default, and its click stays on it, so
   it never opens the row it sits in. Inside a list that is one tab stop itself (a cmdk navigator) or a row that is
-  a button, pass `focusable={false}`. It draws nothing for neutral. One mark per row: a row in several states shows
+  a button, pass `focusable={false}`. In a header, `side="bottom"`. It draws nothing for neutral. One mark per row: a row in several states shows
   the worst (`worstStatus`: danger, warning, progress, info), and its hint names the others.
 - **`<StatusGlyph level label />`**: the glyph alone, with no tooltip and no tab stop: a 16px box, `role="img"`,
   named by `label`. Danger, warning, info and success draw their `TONE_ICONS` glyph in its colour, progress the
@@ -2486,15 +2523,31 @@ At `lg` and above, choose the variant by whether the page stays interactive.
   outside that host. The panel fills the host's height and uses
   `bg-background`, `border-l` and `z-20` above the app's floating buttons.
   Each docked panel needs a stable `surface` key to remember its width.
+  It opens at 480px. `startWidth="half"` opens it at half the host, at least
+  480px, for content that needs a page's width.
 
-One docked slot per page holds the current panel. In chat, an artifact, the
-artifact list and sources share `surface="artifact"` and the same saved width.
-In a shared chat or an agent preview, sources open modal. In an agent
-preview, an artifact or its list takes over the drawer with Back to the run
-(`PreviewArtifactsContext` in `AgentPreviewSheet`).
+One docked slot per page holds the current panel. In the chat and on a shared
+agent's page the slot is `conversation/ChatCompanionPanel`, and it has two
+widths, each remembered on its own:
+
+- **`surface="file"`, `startWidth="half"`**: a file (HTML, PDF, slides,
+  documents, spreadsheets, images, data) and the list of an answer's files,
+  so opening a file from its list moves nothing.
+- **`surface="artifact"`, 480px**: notes, todo lists, memories and sources.
+
+Going from one to the other in an open panel changes the width once, with the
+panel's own 300ms. So the panel must know what it opens before it is fetched:
+whatever opens an artifact passes its `kind` (`openRequest` in
+`conversation/artifactCards`). The slot closes when the chat changes.
+
+The read-only page of a shared chat and an agent preview have no slot: sources
+open modal there. In an agent preview, an artifact or its list takes over the
+drawer with Back to the run (`PreviewArtifactsContext` in `AgentPreviewSheet`).
 
 **Docked resizing.** Drag the left edge from 360px up to the host width
-minus 400px for the page. Double-click to reset to 480px. The 1px border
+minus 400px for the page. A dragged width is remembered in pixels. Without one
+the panel keeps its start width, and half stays half as the host changes.
+Double-click to go back to the start width. The 1px border
 becomes a 2px accent on hover and drag. The focused separator accepts
 Left and Right in 16px steps (64px with Shift), Home and End for the limits,
 and Enter to expand. The header's Expand button covers the host. Collapse
@@ -2503,7 +2556,9 @@ restores the last free width. The covered page keeps its scroll and is inert.
 - Pull 96px beyond the upper limit to snap to full. Pull back 32px before
   release to reverse the snap. Under 760px of host space the panel fills the
   host automatically, with no separator or Expand button. A smaller host
-  clamps the displayed width and preserves the saved preference.
+  clamps the displayed width and preserves the saved preference. The panel
+  follows a host that changes size (the window, the sidebar) at once, without
+  a transition of its own.
 - A subview can use `atLeast="half"` to raise its minimum temporarily
   while preserving 400px for the page. The graph and workflow canvases defer
   measuring or panning until the host's `panelresizeend` event during a drag.
@@ -2593,8 +2648,9 @@ sampled, so don't shrink or hide the strip (the measurements are in
 Content read alongside the chat (notes, todos, files, `components/ArtifactPanel`),
 an answer's artifact list (`conversation/ArtifactsPanel`, with an artifact as
 its second level) and an answer's sources (`conversation/SourcesPanel`, with a
-cited source's `CitationReader` as its second level) share the chat's docked
-side panel (see Side panels). Don't add another pattern.
+cited source's `CitationReader` as its second level) share the docked side
+panel of the chat and of a shared agent's page (see Side panels). Don't add
+another pattern.
 
 ### ActionMenu (`ui/dropdown-menu.tsx`)
 

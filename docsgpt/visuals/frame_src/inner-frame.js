@@ -9,7 +9,7 @@
 // can reach. So guards use only what is saved here, before that code runs, and never call a method through an object.
 
 const LOOP_LIMIT_MS = 1000; // how long a visual's code may stay in loops
-const FONT_WAIT_MS = 400; // how long a finished visual waits for its font
+const FONT_WAIT_MS = 400; // how long a finished visual waits for its font and its pictures
 const LOAD_WAIT_MS = 2000; // Chrome's load event never comes when the policy blocks the file of an SVG <use>
 const EMPTY_WAIT_MS = 2000; // how long a visual may stay empty before it counts as not drawn
 const SLIDER_WAIT_MS = 100; // how long the visual has to write a slider's new value and its results
@@ -97,43 +97,80 @@ for (const name of Object.getOwnPropertyNames(window)) {
   if (/^(webkit|moz)?(RTC|WebTransport|XSLT|MediaMetadata)/.test(name)) lock(window, name, undefined);
 }
 
-// ---------- Guard: no <link>, <iframe>, <meta> and the like, however they are made
+// ---------- Guard: no <script>, <link>, <iframe>, <meta> and the like, however they are made
 //
 // <link rel="preconnect"> sends a host name out in Safari and Firefox, and no header stops it. A nested frame would
-// have its own fresh set of the interfaces above. The policy has `require-trusted-types-for 'script'`, so every string
-// that becomes HTML goes through createHTML below.
+// have its own fresh set of the interfaces above. For a <script> see failScript. Every text that becomes HTML goes
+// through filterHtml, and once more through createHTML where the browser has Trusted Types: the policy has
+// `require-trusted-types-for 'script'`.
 
 const BANNED = 'link|meta|base|iframe|frame|frameset|fencedframe|portal|object|embed|applet';
 // In XML a tag can have a prefix made of almost any character, and an entity can hold a tag.
-const BANNED_TAG = new RegExp(`<!ENTITY|</?(?:[^ \\t\\n\\f\\r/<>]*:)?(?=(?:${BANNED})(?:[\\s/>]|$))`, 'gi');
+const BANNED_TAG = new RegExp(`<!ENTITY|</?(?:[^ \\t\\n\\f\\r/<>]*:)?(?=(?:script|${BANNED})(?:[\\s/>]|$))`, 'gi');
 const BANNED_NAME = new RegExp(`^(?:.*:)?(?:${BANNED})$`, 'is');
+const SCRIPT_NAME = /^(?:.*:)?script$/is;
 const execute = saved(RegExp.prototype.exec);
 const slice = saved(String.prototype.slice);
 const toText = String;
 
-/** Renames banned tags: <link> becomes <x-link>, which is nothing to the browser. */
-const filterHtml = (html) => {
-  let filtered = '';
+/** `text.replace(pattern, change)` for a pattern that finds all, without any method the visual could have replaced. */
+const replaceEach = (text, pattern, change) => {
+  let changed = '';
   let copied = 0;
   let found;
-  BANNED_TAG.lastIndex = 0;
-  while ((found = execute(BANNED_TAG, html))) {
-    const end = found.index + found[0].length;
-    filtered += `${slice(html, copied, end)}x-`;
-    copied = end;
+  pattern.lastIndex = 0;
+  while ((found = execute(pattern, text))) {
+    changed += slice(text, copied, found.index) + change(found[0]);
+    copied = found.index + found[0].length;
   }
-  return filtered + slice(html, copied);
+  return changed + slice(text, copied);
 };
+/** Renames banned tags: <link> becomes <x-link>, which is nothing to the browser. */
+const filterHtml = (html) => replaceEach(html, BANNED_TAG, (tag) => `${tag}x-`);
 let parsingPage = false; // our own parsing of the visual: it takes the banned elements out itself, to report them
 window.trustedTypes?.createPolicy('default', {
   createHTML: (html) => (parsingPage ? html : filterHtml(html)),
   createScript: (code) => code, // eval is how the visual's scripts run
-  createScriptURL: (url) => url, // the policy lets no address load a script
+  // Nothing loads from the internet, so the app names the site. Never null, which would throw in the visual's code.
+  createScriptURL(url) {
+    if (execute(/^(data|blob):/i, url)) return url; // these reach nothing, and the policy stops them
+    reportInternet(url);
+    return 'about:blank';
+  },
+});
+
+const filtered = (value) => filterHtml(value === null ? '' : toText(value));
+const textSetter = (prototype, name) => {
+  const { get, set } = Object.getOwnPropertyDescriptor(prototype, name);
+  Object.defineProperty(prototype, name, {
+    get,
+    set(value) {
+      apply(set, this, [filtered(value)]);
+    },
+    configurable: false,
+  });
+  return saved(set);
+};
+textSetter(Element.prototype, 'innerHTML');
+textSetter(ShadowRoot.prototype, 'innerHTML');
+const setOuterHtml = textSetter(Element.prototype, 'outerHTML');
+const { insertAdjacentHTML } = Element.prototype;
+lock(Element.prototype, 'insertAdjacentHTML', function (position, html) {
+  apply(insertAdjacentHTML, this, [position, filtered(html)]);
+});
+const { createContextualFragment } = Range.prototype;
+lock(Range.prototype, 'createContextualFragment', function (html) {
+  return apply(createContextualFragment, this, [filtered(html)]);
+});
+const { parseFromString } = DOMParser.prototype;
+lock(DOMParser.prototype, 'parseFromString', function (text, type) {
+  return apply(parseFromString, this, [filtered(text), type]);
 });
 
 const { createElement, createElementNS } = Document.prototype;
 const allowedName = (value) => {
   const name = toText(value); // once: an object could give another name each time
+  if (execute(SCRIPT_NAME, name)) return 'x-script'; // see failScript
   return execute(BANNED_NAME, name) ? 'x-blocked' : name;
 };
 lock(Document.prototype, 'createElement', function (name, options) {
@@ -154,6 +191,21 @@ for (const prototype of [Element.prototype, ShadowRoot.prototype, Document, Docu
       lock(prototype, name, undefined);
 lock(Document.prototype, 'open', () => {});
 lock(Document.prototype, 'close', () => {});
+
+// ---------- Guard: only pixels get an address
+//
+// The policy allows pictures at `blob:` addresses, and each file gets its address as a PNG. An <img> looks at the bytes
+// and shows any pixels. For an SVG see pictures.js.
+
+const createAddress = URL.createObjectURL.bind(URL);
+const sliceOf = saved(Blob.prototype.slice);
+const sizeOfFile = savedGetter(Blob.prototype, 'size');
+const typeOfFile = savedGetter(Blob.prototype, 'type');
+lock(URL, 'createObjectURL', (file) =>
+  execute(/^image\/svg\+xml\b/, typeOfFile(file))
+    ? nameSvgFile(file)
+    : createAddress(sliceOf(file, 0, sizeOfFile(file), 'image/png')),
+);
 
 // ---------- Guard: no fields for passwords, cards, codes or files. A visual has no box around it, so a reader could
 // take its fields for the app's own.
@@ -395,15 +447,18 @@ for (const [prototype, name, attribute] of [
 const { setAttributeNS } = Element.prototype;
 lock(Element.prototype, 'setAttribute', function (name, value) {
   const attribute = toText(name);
-  setAttribute(
-    this,
-    attribute,
-    allowedValue(toText(value), () => attribute),
-  );
+  const allowed = allowedValue(toText(value), () => attribute);
+  if (execute(TAKES_PICTURES, attribute)) setWithPictures(this, attribute, allowed);
+  else setAttribute(this, attribute, allowed);
 });
 lock(Element.prototype, 'setAttributeNS', function (namespace, name, value) {
   const attribute = toText(name);
-  apply(setAttributeNS, this, [namespace, attribute, allowedValue(toText(value), () => attribute)]);
+  const allowed = allowedValue(toText(value), () => attribute);
+  const picture = execute(TAKES_PICTURES, attribute);
+  if (picture && (namespace == null || namespace === '') && !execute(/:/, attribute))
+    return setWithPictures(this, attribute, allowed);
+  const text = picture ? withPixels(allowed) : allowed;
+  apply(setAttributeNS, this, [namespace, attribute, text]);
 });
 for (const [prototype, name] of [
   [Element.prototype, 'setAttributeNode'],
@@ -589,6 +644,7 @@ const memoryStorage = () => {
 };
 lock(window, 'localStorage', memoryStorage());
 lock(window, 'sessionStorage', memoryStorage());
+startPictures();
 
 // ---------- Messages from the app, passed on by the outer frame
 
@@ -604,6 +660,7 @@ const FROM_APP = {
     themeChanged();
   },
   ping: () => send('pong'),
+  painted: receivePainted,
   async font({ bytes }) {
     if (bytes) {
       const face = new FontFace('Inter', bytes, { weight: '100 900' });
@@ -861,18 +918,24 @@ const removeLabels = (changes, withWrappers = false) => {
 const sentPage = document.getElementById('page');
 const hasScripts = scriptsOn && /<script|[\s"'/]on[a-z]+\s*=/i.test(sentPage.textContent);
 parsingPage = true;
-const page = new DOMParser().parseFromString(sentPage.textContent, 'text/html');
-parsingPage = false;
+const page = apply(parseFromString, new DOMParser(), [sentPage.textContent, 'text/html']);
 sentPage.remove();
+document.currentScript.remove(); // so that document.scripts holds only the visual's own
 document.querySelectorAll('meta').forEach((element) => element.remove()); // ours have done their work
 
 const removeBanned = (tree) => {
   if (scriptsOn) tree.querySelectorAll('script[src]').forEach((script) => reportInternet(script.getAttribute('src')));
-  tree.querySelectorAll(`${BANNED.replaceAll('|', ',')},noscript,script[src]`).forEach((element) => element.remove());
+  tree
+    .querySelectorAll(`${BANNED.replaceAll('|', ',')},noscript,script[src],svg script,math script`)
+    .forEach((element) => element.remove());
+  // The visual's own scripts stay: its code looks for them, for example to read the data in one. They run further below
+  // and not in the browser's way, so here each becomes a copy that the browser leaves alone.
+  tree.querySelectorAll('script').forEach((script) => setOuterHtml(script, script.outerHTML));
   // What is in a <template> isn't found from outside it, and a script can move it into the page.
   tree.querySelectorAll('template').forEach(({ content }) => content && removeBanned(content));
 };
 removeBanned(page);
+parsingPage = false;
 const fieldWatcher = new PageObserver(() => {});
 fieldWatcher.observe(page, { childList: true, subtree: true });
 page.querySelectorAll(SECRET_FIELDS).forEach(removeField);
@@ -910,6 +973,7 @@ const compileHandler = (code) => {
   };
 };
 const adoptElement = (element, target = element) => {
+  adoptPictures(element);
   for (const { name, value } of [...element.attributes]) {
     if (!/^on[a-z]+$/i.test(name)) continue;
     element.removeAttribute(name);
@@ -919,11 +983,28 @@ const adoptElement = (element, target = element) => {
 for (const element of page.querySelectorAll('*'))
   adoptElement(element, element === page.body || element === page.documentElement ? window : element);
 
+/**
+ * For the <x-script> that the visual gets when its code makes a <script>, as a rule to load a library: tells the app
+ * which site it wanted, and its code that nothing came. Later, as what it reads here can be the visual's own code.
+ */
+const failScript = (script) =>
+  later(() => {
+    const address = script.src ?? script.getAttribute('src');
+    if (!address) return;
+    if (!/^(data|blob):/i.test(address)) reportInternet(address);
+    script.dispatchEvent(new Event('error'));
+  });
+
 // A picture that did not load gives way to its text (visual.css), unless the visual handles that itself.
-document.addEventListener(
+addEventListener(
   'error',
-  ({ target: picture }) => {
+  (event) => {
+    const { target: picture } = event;
     if (picture.localName !== 'img') return;
+    if (!picture.complete) {
+      stopEvent(event); // for the address it came with, see pictures.js. Another picture is on its way
+      return;
+    }
     picture.setAttribute('data-broken', '');
     if (!picture.alt || picture.onerror || picture.nextElementSibling?.matches('.picture-text')) return;
     const text = document.createElement('span');
@@ -962,7 +1043,10 @@ const treeWatcher = new PageObserver((changes) => {
   for (const { addedNodes } of changes)
     for (const node of addedNodes)
       if (node.nodeType === Node.ELEMENT_NODE)
-        for (const element of [node, ...node.querySelectorAll('*')]) adoptElement(element);
+        for (const element of [node, ...node.querySelectorAll('*')]) {
+          adoptElement(element);
+          if (nameOf(element) === 'x-script') failScript(element);
+        }
   removeLabels(changes);
 });
 function watchTree(tree) {
@@ -983,11 +1067,10 @@ try {
 // ---------- The visual's scripts. They run as one piece, so that a `const` of one is known in the next, as on any
 // page.
 
-const scripts = [...document.scripts].filter(
-  (script) => scriptsOn && script !== document.currentScript && /^$|javascript|^module$/i.test(script.type),
-);
+const scripts = [...document.scripts].filter((script) => scriptsOn && /^$|javascript|^module$/i.test(script.type));
 let runningScript = null;
-Object.defineProperty(document, 'currentScript', { get: () => runningScript, configurable: true });
+// On the prototype: the browser's own getter gives our script, in which all this runs.
+Object.defineProperty(Document.prototype, 'currentScript', { get: () => runningScript, configurable: false });
 const write = (...html) => {
   if (runningScript) runningScript.insertAdjacentHTML('beforebegin', html.join(''));
   else document.body.insertAdjacentHTML('beforeend', html.join(''));
@@ -1069,8 +1152,10 @@ const isDrawn = () =>
 const settle = (loadedAt) => {
   const waited = now() - loadedAt;
   const empty = !isDrawn();
-  if ((!fontDone && waited < FONT_WAIT_MS) || (empty && waited < EMPTY_WAIT_MS)) {
-    later(settle, fontDone ? 100 : 10, loadedAt);
+  const isLoading = !fontDone || paintings.size > 0 || [...document.images].some((image) => !image.complete);
+  const isSoonDone = isLoading && waited < FONT_WAIT_MS;
+  if (isSoonDone || (empty && waited < EMPTY_WAIT_MS)) {
+    later(settle, isSoonDone ? 10 : 100, loadedAt);
     return;
   }
   measure();

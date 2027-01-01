@@ -112,6 +112,21 @@ const PAGES: [string, string, string, string?][] = [
     'ok',
   ],
   [
+    'a script that holds data',
+    `${OUT}<script type="application/json" id=data>{"a": "<b>&amp;</b>"}</script>${script("out.textContent = JSON.parse(document.getElementById('data').textContent).a")}`,
+    '<b>&amp;</b>',
+  ],
+  [
+    'a script that holds a template',
+    `${OUT}<script type="text/x-template" id=row data-name="a&quot;b"><i>{{x}}</i></script>${script("const row = document.querySelector('script[type=\"text/x-template\"]'); out.textContent = row.innerHTML.replace('{{x}}', row.dataset.name) + row.text.length + (row instanceof HTMLScriptElement)")}`,
+    '<i>a"b</i>12true',
+  ],
+  [
+    'scripts of the page by their number',
+    `${OUT}${script("out.textContent = document.scripts.length + (document.scripts[0] === document.currentScript ? 'first' : 'other')")}${script('')}`,
+    '2first',
+  ],
+  [
     'document.write',
     `<p id=p>${script("document.write('<i id=out>ok</i>')")}</p>`,
     'ok',

@@ -28,6 +28,7 @@ import {
 } from './markdown/answerMarkdown';
 import { remarkCitations } from './markdown/remarkCitations';
 import { remarkDisplayMath } from './markdown/remarkDisplayMath';
+import { openRequest, type OpenArtifactRequest } from './artifactCards';
 import {
   resolveSandboxLink,
   type SandboxArtifact,
@@ -68,7 +69,15 @@ const MarkdownBlock = memo(function MarkdownBlock({
 // per content so the memoised blocks are not re-rendered for nothing.
 function useStableArtifacts(list?: SandboxArtifact[]) {
   const signature = JSON.stringify(
-    list?.map(({ id, label, toolName, ref }) => [id, label, toolName, ref]),
+    list?.map(({ id, label, filename, toolName, ref, version, kind }) => [
+      id,
+      label,
+      filename,
+      toolName,
+      ref,
+      version,
+      kind,
+    ]),
   );
   return useMemo(() => list, [signature]);
 }
@@ -92,15 +101,11 @@ export default function MarkdownAnswer({
    * text, with no source to jump to. Unset links every ``[N]``.
    */
   sourceCount?: number;
-  /**
-   * Every artifact in the conversation, in creation order (``A1`` is the
-   * first) — refs are conversation-scoped, so a link may name an earlier turn's
-   * file.
-   */
+  /** Files available to this answer, including earlier turns' files. */
   artifacts?: SandboxArtifact[];
-  /** This turn's own artifacts; the filename fallback prefers them. */
+  /** This turn's own artifacts, with the versions shown on its cards. */
   turnArtifacts?: SandboxArtifact[];
-  onOpenArtifact?: (artifact: { id: string; toolName: string }) => void;
+  onOpenArtifact?: (artifact: OpenArtifactRequest) => void;
   /** Opens the cited source (0-based index into the answer's sources). */
   onOpenSource?: (index: number) => void;
 }) {
@@ -153,12 +158,7 @@ export default function MarkdownAnswer({
           type="button"
           variant="link"
           size="text"
-          onClick={() =>
-            onOpenArtifact({
-              id: artifact.id,
-              toolName: artifact.toolName ?? '',
-            })
-          }
+          onClick={() => onOpenArtifact(openRequest(artifact))}
         >
           {content}
         </Button>
@@ -234,7 +234,10 @@ export default function MarkdownAnswer({
           const { artifact } = sandboxLink;
           return renderArtifactChip(
             artifact,
-            alt || artifact.label || t('conversation.openFile'),
+            alt ||
+              artifact.filename ||
+              artifact.label ||
+              t('conversation.openFile'),
           );
         }
         if (sandboxLink.kind === 'plain') {

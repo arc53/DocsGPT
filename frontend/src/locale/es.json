@@ -1718,6 +1718,23 @@
       "downloadFailed": "Error en la descarga",
       "fallbackTitle": "Artefacto",
       "fetchFailed": "No se pudo obtener el artefacto",
+      "file": {
+        "differs": "La vista previa puede ser distinta del archivo",
+        "differsHint": "La vista previa puede ser distinta del archivo. Puede que haya números o texto cortados. Descarga el archivo para asegurarte.",
+        "failed": "No se pudo previsualizar este archivo.",
+        "fitText": "Ajustar el texto",
+        "fitWidth": "Ajustar al ancho",
+        "frameTitle": "Vista previa de {{name}}",
+        "openLink": "Abrir enlace",
+        "openThisLink": "¿Abrir este enlace?",
+        "pagesLimited": "Se muestran las primeras {{shown, number}} de {{total, number}} páginas. Descarga el archivo para ver el resto.",
+        "password": "Este archivo tiene contraseña, así que no se puede previsualizar.",
+        "sheets": "Hojas",
+        "sheetsLimited": "Solo se enumeran las primeras {{shown, number}} de {{total, number}} hojas. Descarga el archivo para ver el resto.",
+        "showPage": "Mostrar la página completa",
+        "slide": "Diapositiva {{at}} de {{total}}",
+        "tooLarge": "Este archivo es demasiado grande para previsualizarlo."
+      },
       "loadFailed": "No se pudo cargar el artefacto",
       "notFound": "Artefacto no encontrado",
       "note": {

@@ -48,10 +48,10 @@ body {
 }
 /* The scripts of the page don't count as its first and last part. "body >" is inside the brackets because Safari would
    otherwise count the siblings of every element, which takes many seconds in a long table. */
-:where(:nth-child(1 of body > :not(script, style))) {
+:where(:nth-child(1 of body > :not(script, style, x-script))) {
   margin-top: 0;
 }
-:nth-last-child(1 of body > :not(script, style)) {
+:nth-last-child(1 of body > :not(script, style, x-script)) {
   margin-bottom: 0;
 }
 :where(ul, ol) {
@@ -82,7 +82,12 @@ body {
 :where(img, svg, canvas) {
   max-width: 100%;
 }
+/* An SVG keeps its shape in any box. Its pixels do so only here. */
+:where(img[srcset][src^='data:image/svg' i], img[srcset][src^='blob:svg']) {
+  object-fit: contain;
+}
 [hidden],
+x-script,
 img[data-broken],
 img:not([data-broken]) + .picture-text {
   display: none !important;

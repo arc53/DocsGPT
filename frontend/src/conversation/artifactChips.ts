@@ -33,22 +33,39 @@ export function formatToolName(toolName: string | undefined): string {
  * One entry per artifact, not per tool call: a single call (``run_code``) can
  * write several files, and only the first was reachable before. An artifact
  * that several calls saved (each save adds a version) gets one chip, placed
- * where it first appeared and described by the latest call.
- *
- * Lives here rather than inside ``ConversationBubble`` so the regression test
- * exercises this function instead of a copy of it.
+ * where it first appeared and described by the latest call. For links, order
+ * by last write instead so a repeated filename picks the final save.
  */
 export function deriveArtifactChips(
   toolCalls: ToolCallsType[] | undefined,
   jobArtifacts?: JobArtifact[],
+  order: 'first' | 'last' = 'first',
 ): ArtifactChip[] {
   const chips = new Map<string, ArtifactChip>();
-  for (const chip of collectArtifactChips(toolCalls)) chips.set(chip.id, chip);
-  // A file a tool call on this turn also reported keeps that call's details.
+  addTurnArtifacts(chips, toolCalls, jobArtifacts, order);
+  return [...chips.values()];
+}
+
+/** Add a turn to the index, returning whether the list changed. */
+function addTurnArtifacts(
+  chips: Map<string, ArtifactChip>,
+  toolCalls: ToolCallsType[] | undefined,
+  jobArtifacts: JobArtifact[] | undefined,
+  order: 'first' | 'last',
+): boolean {
+  const writes = collectArtifactChips(toolCalls);
+  const previousSize = chips.size;
+  for (const chip of writes) {
+    // An edit may omit the stable ref. Its version belongs to this save only.
+    chip.ref ??= chips.get(chip.id)?.ref;
+    if (order === 'last') chips.delete(chip.id);
+    chips.set(chip.id, chip);
+  }
+  // A job report can repeat a file from the call that launched it.
   for (const chip of jobArtifactChips(jobArtifacts)) {
     if (!chips.has(chip.id)) chips.set(chip.id, chip);
   }
-  return [...chips.values()];
+  return writes.length > 0 || chips.size !== previousSize;
 }
 
 /**
@@ -59,6 +76,7 @@ export type JobArtifact = {
   id: string;
   filename?: string;
   ref?: string;
+  version?: number;
   tool_name?: string;
   job_id?: string;
 };
@@ -78,6 +96,7 @@ export function readJobArtifacts(value: unknown): JobArtifact[] | undefined {
         id,
         filename: text(entry, 'filename'),
         ref: text(entry, 'ref'),
+        version: typeof entry.version === 'number' ? entry.version : undefined,
         tool_name: text(entry, 'tool_name'),
         job_id: text(entry, 'job_id'),
       },
@@ -95,29 +114,30 @@ function jobArtifactChips(
     label:
       artifact.filename || formatToolName(artifact.tool_name) || 'Artifact',
     filename: artifact.filename,
+    version: artifact.version,
     toolName: artifact.tool_name ?? '',
     callId: artifact.job_id ?? '',
   }));
 }
 
 /**
- * Every artifact in a conversation, once each, where it first appeared: a
- * job's file is on both the turn that started the job and the reply that
- * reported it.
+ * Each answer can refer to earlier files by name or ref. Keep the last
+ * version seen up to that answer, so a later edit cannot retarget its links.
+ * Turns without writes share the previous list.
  */
-export function conversationArtifactChips(
+export function conversationArtifactsByTurn(
   queries: { tool_calls?: ToolCallsType[]; job_artifacts?: JobArtifact[] }[],
-): ArtifactChip[] {
+): ArtifactChip[][] {
   const chips = new Map<string, ArtifactChip>();
-  for (const query of queries) {
-    for (const chip of deriveArtifactChips(
-      query.tool_calls,
-      query.job_artifacts,
-    )) {
-      if (!chips.has(chip.id)) chips.set(chip.id, chip);
+  let available: ArtifactChip[] = [];
+  return queries.map((query) => {
+    if (
+      addTurnArtifacts(chips, query.tool_calls, query.job_artifacts, 'last')
+    ) {
+      available = [...chips.values()];
     }
-  }
-  return [...chips.values()];
+    return available;
+  });
 }
 
 function collectArtifactChips(

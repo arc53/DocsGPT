@@ -2,3 +2,9 @@
 * text=auto
 # Encoding ranks are SHA256-checked (docsgpt/utils.py), so CRLF conversion breaks them
 *.tiktoken binary
+# Published viewers, fonts and their licences (frontend/scripts/build-viewers.mjs)
+frontend/src/filePreview/viewers/**/*.gz binary linguist-vendored
+frontend/public/licenses/** text eol=lf linguist-vendored
+# Preserve byte offsets and line endings in viewer fixtures on every platform.
+tests/e2e/file-viewer/files/*.pdf binary
+tests/e2e/file-viewer/files/*.xlsx binary

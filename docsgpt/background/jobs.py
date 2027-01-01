@@ -19,6 +19,7 @@ from docsgpt.background.results import (
     LOST_NOTE,
     STORED_RESULT_MAX_CHARS,
     head_tail,
+    job_artifact_fields,
     job_notices,
     stored_result,
     tail_of,
@@ -165,7 +166,7 @@ def tool_outputs(tool: Any, action_name: str, parameters: Dict[str, Any]) -> Tup
     if callable(get_artifacts):
         try:
             artifacts = [
-                {"id": str(a["id"]).strip(), "filename": a.get("filename"), "ref": a.get("ref")}
+                {"id": str(a["id"]).strip(), **job_artifact_fields(a)}
                 for a in (get_artifacts(action_name, **parameters) or [])
                 if isinstance(a, dict) and a.get("id")
             ]

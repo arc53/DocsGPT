@@ -11,7 +11,8 @@
     "e2e:install": "playwright install chromium",
     "e2e:report": "playwright show-report",
     "e2e:visuals": "playwright test -c playwright.visuals.config.ts",
-    "e2e:visuals:install": "playwright install chromium firefox webkit"
+    "e2e:visuals:install": "playwright install chromium firefox webkit",
+    "e2e:file-viewer": "playwright test -c playwright.file-viewer.config.ts"
   },
   "devDependencies": {
     "@playwright/test": "^1.63.0",

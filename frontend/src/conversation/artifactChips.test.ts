@@ -14,8 +14,9 @@
 import { describe, expect, it } from 'vitest';
 
 import {
-  conversationArtifactChips,
+  conversationArtifactsByTurn,
   deriveArtifactChips,
+  readJobArtifacts,
 } from './artifactChips';
 import type { ToolCallsType } from './types';
 
@@ -179,13 +180,23 @@ describe('a finished job reported by a later reply', () => {
   });
 
   it('lists a file on both turns once in the conversation', () => {
-    const chips = conversationArtifactChips([
+    const [, chips] = conversationArtifactsByTurn([
       { tool_calls: launching },
       { job_artifacts: reported },
     ]);
     expect(chips.map((chip) => chip.id)).toEqual(['chart', 'report']);
     // Where it first appeared: the call that wrote it.
     expect(chips[0].callId).toBe('c1');
+  });
+
+  it('keeps a reported version when present and leaves older files unpinned', () => {
+    const files = readJobArtifacts([
+      { ...reported[0], version: 2 },
+      reported[1],
+    ]);
+    expect(
+      deriveArtifactChips(undefined, files).map((file) => file.version),
+    ).toEqual([2, undefined]);
   });
 });
 

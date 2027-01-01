@@ -236,13 +236,23 @@ const Visual = memo(function Visual({
           }
           // At once: nothing can open over a modal dialog.
           cardRef.current?.close();
-          document.dispatchEvent(
+          const beforeShortcut = document.activeElement;
+          const isTaken = !document.dispatchEvent(
             new KeyboardEvent('keydown', {
               key: event.key === 'Search' ? 'k' : 'Escape',
               metaKey: event.key === 'Search',
               bubbles: true,
+              cancelable: true,
             }),
           );
+          // Give the search a place to return to beside the visual, unless
+          // it already moved focus into its own field.
+          if (
+            isTaken &&
+            event.key === 'Search' &&
+            document.activeElement === beforeShortcut
+          )
+            cardRef.current?.focus({ preventScroll: true });
           break;
         }
         case 'sliding':

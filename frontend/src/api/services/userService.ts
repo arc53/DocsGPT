@@ -729,6 +729,7 @@ const userService = {
     token: string | null,
     version?: number,
     disposition?: 'url',
+    signal?: AbortSignal,
   ): Promise<Response> =>
     apiClient.get(
       endpoints.USER.DOWNLOAD_ARTIFACT(artifactId, version, disposition),
@@ -737,6 +738,7 @@ const userService = {
       // JSON (for a top-level navigation) instead of a CORS-blocked 302; the
       // Accept header is the same opt-in via content negotiation.
       disposition === 'url' ? { Accept: 'application/json' } : {},
+      signal,
     ),
   restoreArtifactVersion: (
     artifactId: string,

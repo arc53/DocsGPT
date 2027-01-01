@@ -27,6 +27,8 @@ export type ArtifactCardItem = {
   kind: ArtifactKind;
   /** The version the card points at; unset for a note or todo. */
   version?: number;
+  /** Last write time in milliseconds, used to resolve a workflow's repeated filenames. */
+  writtenAt?: number;
   /** The download name. */
   filename?: string;
   /** The tool that made it ('' for a workflow run's file); the panel loads a note or todo by it. */
@@ -40,6 +42,8 @@ export type OpenArtifactRequest = {
   id: string;
   toolName: string;
   version?: number;
+  /** What its card says it is: the panel opens wider for a file than for a note. */
+  kind?: ArtifactKind;
 };
 
 /** A workflow run's artifact as `GET /api/artifacts?workflow_run_id=` lists it. */
@@ -48,6 +52,8 @@ export type RunArtifactSummary = {
   kind: string | null;
   title: string | null;
   current_version: number | null;
+  created_at?: string | null;
+  updated_at?: string | null;
   filename?: string | null;
   mime_type?: string | null;
 };
@@ -110,15 +116,17 @@ const KIND_BY_MIME: [string, ArtifactKind][] = [
  *   The card's kind; `file` when nothing is known.
  */
 export function artifactKind({
+  extension,
   filename,
   mimeType,
   toolName,
 }: {
+  extension?: string | null;
   filename?: string | null;
   mimeType?: string | null;
   toolName?: string | null;
 }): ArtifactKind {
-  const extension = filename?.includes('.')
+  extension ??= filename?.includes('.')
     ? filename.split('.').pop()?.toLowerCase()
     : undefined;
   // Own keys only: a generated file named `x.constructor` must not read
@@ -139,6 +147,34 @@ export function artifactKind({
     if (tool.includes('note')) return 'note';
   }
   return 'file';
+}
+
+/** An inline link can lack the tool name or precomputed kind a card has. */
+export type ArtifactTarget = {
+  id: string;
+  toolName?: string;
+  filename?: string;
+  version?: number;
+  kind?: ArtifactKind;
+};
+
+/** Cards, list rows and inline links all open the same version. */
+export function openRequest(item: ArtifactTarget): OpenArtifactRequest {
+  return {
+    id: item.id,
+    toolName: item.toolName ?? '',
+    version: item.version,
+    kind: item.kind ?? artifactKind(item),
+  };
+}
+
+/**
+ * Whether a request opens a file rather than a note, a todo or a memory.
+ * Without a kind, the tool that made it says so, as for a card.
+ */
+export function opensAsFile({ kind, toolName }: OpenArtifactRequest): boolean {
+  const known = kind ?? artifactKind({ toolName });
+  return known !== 'note' && known !== 'todo' && known !== 'memory';
 }
 
 /**
@@ -182,6 +218,10 @@ export function cardsFromRunArtifacts(
       mimeType: artifact.mime_type,
     }),
     version: artifact.current_version ?? undefined,
+    writtenAt:
+      Date.parse(artifact.updated_at ?? '') ||
+      Date.parse(artifact.created_at ?? '') ||
+      undefined,
     filename: artifact.filename ?? undefined,
     toolName: '',
     // No filename means the current version's row is missing: nothing to save.

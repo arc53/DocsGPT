@@ -13,10 +13,11 @@ import { IconButton } from '../components/ui/icon-button';
 import { ListRow, ListRows } from '../components/ui/list-row';
 import { SectionHeader } from '../components/ui/section-header';
 import { PanelBody, PanelHeader } from '../components/ui/side-panel';
-import type {
-  ArtifactCardItem,
-  ArtifactKind,
-  OpenArtifactRequest,
+import {
+  openRequest,
+  type ArtifactCardItem,
+  type ArtifactKind,
+  type OpenArtifactRequest,
 } from './artifactCards';
 
 type Group = 'documents' | 'images' | 'data' | 'other';
@@ -132,13 +133,7 @@ export default function ArtifactsPanel({
                             data-artifact-row=""
                             title={item.title}
                             className="block max-w-full cursor-pointer truncate text-left outline-none after:absolute after:inset-0"
-                            onClick={() =>
-                              onOpenChange({
-                                id: item.id,
-                                toolName: item.toolName,
-                                version: item.version,
-                              })
-                            }
+                            onClick={() => onOpenChange(openRequest(item))}
                           >
                             {item.title}
                           </button>

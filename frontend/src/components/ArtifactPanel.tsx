@@ -1,25 +1,23 @@
-import { StatusTag } from '@/components/ui/status-mark';
+import { StatusMark, StatusTag } from '@/components/ui/status-mark';
 import React, { useEffect, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import type { TFunction } from 'i18next';
-import ReactMarkdown from 'react-markdown';
 import { useSelector } from 'react-redux';
-import remarkGfm from 'remark-gfm';
 
-import { markdownCode, markdownHeadings, markdownTables } from '@/lib/markdown';
 import { cn } from '@/lib/utils';
 
 import userService from '../api/services/userService';
 import { artifactKind } from '../conversation/artifactCards';
-import { useDarkTheme } from '../hooks';
 import { selectToken } from '../preferences/preferenceSlice';
 import { useArtifactKindLabel } from './ArtifactCard';
 import { isDocumentArtifact, type DocumentArtifact } from './artifactViewUtils';
 import CopyButton from './CopyButton';
-import DocumentArtifactView from './DocumentArtifactView';
+import MarkdownPreview from './MarkdownPreview';
+import DocumentArtifactView, {
+  type ShownVersion,
+} from './DocumentArtifactView';
 import { EmptyState } from '@/components/ui/empty-state';
 import { LoadingState } from '@/components/ui/loading-state';
-import { Button } from './ui/button';
 import { CodeBlock } from './ui/code-block';
 import { PanelBody, PanelHeader } from './ui/side-panel';
 
@@ -186,66 +184,15 @@ function TodoListView({ data }: { data: TodoArtifactData }) {
 
 function NoteView({ data }: { data: NoteArtifactData }) {
   const { t } = useTranslation();
-  const [isDarkTheme] = useDarkTheme();
-
+  if (data.content) return <MarkdownPreview content={data.content} />;
   return (
-    <div className="flex h-full w-full flex-col overflow-hidden">
-      <div className="flex-1 overflow-y-auto p-4">
-        {data.content ? (
-          <div className="text-foreground flex flex-col gap-3 text-sm leading-normal wrap-break-word whitespace-pre-wrap">
-            <ReactMarkdown
-              remarkPlugins={[remarkGfm]}
-              components={{
-                ...markdownHeadings,
-                ...markdownTables,
-                ...markdownCode({ surface: 'muted', isDarkTheme }),
-                ul({ children }) {
-                  return (
-                    <ul className="list-inside list-disc pl-4 whitespace-normal">
-                      {children}
-                    </ul>
-                  );
-                },
-                ol({ children }) {
-                  return (
-                    <ol className="list-inside list-decimal pl-4 whitespace-normal">
-                      {children}
-                    </ol>
-                  );
-                },
-                a({ children, href }) {
-                  return (
-                    <Button variant="link" size="text" asChild>
-                      <a href={href} target="_blank" rel="noopener noreferrer">
-                        {children}
-                      </a>
-                    </Button>
-                  );
-                },
-                p({ children }) {
-                  return <p className="whitespace-pre-wrap">{children}</p>;
-                },
-                blockquote({ children }) {
-                  return (
-                    <blockquote className="border-border border-l-4 pl-4 italic">
-                      {children}
-                    </blockquote>
-                  );
-                },
-              }}
-            >
-              {data.content}
-            </ReactMarkdown>
-          </div>
-        ) : (
-          <EmptyState
-            size="sm"
-            illustration="none"
-            title={t('components.artifact.note.empty')}
-            className="h-full"
-          />
-        )}
-      </div>
+    <div className="h-full overflow-y-auto p-4">
+      <EmptyState
+        size="sm"
+        illustration="none"
+        title={t('components.artifact.note.empty')}
+        className="h-full"
+      />
     </div>
   );
 }
@@ -285,16 +232,6 @@ export default function ArtifactPanel({
   const title =
     documentArtifact?.title || getArtifactTitle(t, artifact, toolName);
   const kindLabel = useArtifactKindLabel();
-  // A file names its kind under the title, as its card does.
-  const currentRow = documentArtifact?.versions.find(
-    (v) => v.version === documentArtifact.current_version,
-  );
-  const documentKind = documentArtifact
-    ? artifactKind({
-        filename: currentRow?.filename,
-        mimeType: currentRow?.mime_type,
-      })
-    : null;
 
   // Reset last successful todo artifact ID when conversation changes
   useEffect(() => {
@@ -464,17 +401,43 @@ export default function ArtifactPanel({
     }
   };
 
+  // A file names its kind under the title, as its card does: the kind of the
+  // version on screen, and whether its preview can be trusted.
+  const describe = ({ version: row, fileKind, canDiffer }: ShownVersion) => {
+    const kind = kindLabel(
+      artifactKind({
+        extension: fileKind,
+        filename: row?.filename,
+        mimeType: row?.mime_type,
+      }),
+    );
+    return canDiffer ? (
+      <span className="flex items-center gap-1.5">
+        {kind}
+        <StatusMark
+          level="info"
+          side="bottom"
+          label={t('components.artifact.file.differs')}
+          hint={t('components.artifact.file.differsHint')}
+        />
+      </span>
+    ) : (
+      kind
+    );
+  };
+
   const panel = (
     body: React.ReactNode,
     metadata?: React.ReactNode,
     actions?: React.ReactNode,
+    shown?: ShownVersion,
   ) => (
     <>
       <PanelHeader
         metadata={metadata}
         actions={actions}
         title={title || t('components.artifact.preview')}
-        description={documentKind ? kindLabel(documentKind) : undefined}
+        description={shown && describe(shown)}
         onBack={onBack}
         backLabel={
           onBack
@@ -482,7 +445,22 @@ export default function ArtifactPanel({
             : undefined
         }
       />
-      <PanelBody scroll={false}>{body}</PanelBody>
+      <PanelBody scroll={false}>
+        {shown ? (
+          // The same box for a file and for its card: the file runs on in it.
+          <div
+            className={cn(
+              'min-h-0 flex-1',
+              // Over the body's padding, up to the panel's edges.
+              shown.fileKind && '-m-6',
+            )}
+          >
+            {body}
+          </div>
+        ) : (
+          body
+        )}
+      </PanelBody>
     </>
   );
 

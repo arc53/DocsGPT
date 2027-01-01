@@ -63,7 +63,10 @@ class _Tool:
         return "art-1"
 
     def get_artifacts(self, action_name, **kwargs):
-        return [{"id": "art-1", "filename": "out.csv", "ref": "A1"}]
+        return [
+            {"id": "art-1", "filename": "out.csv", "ref": "A1", "version": 3},
+            {"id": "art-2", "filename": "legacy.csv", "ref": "A2"},
+        ]
 
     def drain_native_parts(self):
         self.drained = True
@@ -131,7 +134,7 @@ class TestFinalize:
         assert done["status"] == "completed"
         assert done["result"]["status"] == "completed"
         assert "\x00" not in done["result"]["text"]
-        assert done["result"]["artifacts"][0]["ref"] == "A1"
+        assert done["result"]["artifacts"] == tool.get_artifacts("read")
         assert tool.drained is True
         journal = _journal(bg_db, f"{message_id}:c1")
         assert journal["status"] == "confirmed"
@@ -139,6 +142,7 @@ class TestFinalize:
         assert entry["status"] == "completed"
         assert entry["job_status"] == "completed"
         assert entry["artifact_id"] == "art-1"
+        assert entry["artifacts"] == done["result"]["artifacts"]
         assert entry["job_started_at"] and entry["job_finished_at"] >= entry["job_started_at"]
         assert entry["job_notices"] == []
 

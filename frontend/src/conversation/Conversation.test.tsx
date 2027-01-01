@@ -11,11 +11,12 @@ const state = {
     modelFallback: null as { modelId: string | null } | null,
   },
   conversation: {
-    conversationId: null,
+    conversationId: null as string | null,
     queries: [] as {
       prompt: string;
       errorCode?: string;
       compressionSummary?: boolean;
+      tool_calls?: { [key: string]: string }[];
     }[],
     status: 'idle',
   },
@@ -50,15 +51,24 @@ vi.mock('../Hero', () => ({
 vi.mock('../components/ArtifactPanel', () => ({ default: () => null }));
 vi.mock('./ArtifactsPanel', () => ({
   default: ({
+    onOpenChange,
     onScrollToPrompt,
   }: {
+    onOpenChange: (open: OpenArtifactRequest) => void;
     onScrollToPrompt?: (index: number) => void;
   }) => (
-    <button
-      type="button"
-      data-testid="scroll-to-prompt"
-      onClick={() => onScrollToPrompt?.(0)}
-    />
+    <>
+      <button
+        type="button"
+        data-testid="scroll-to-prompt"
+        onClick={() => onScrollToPrompt?.(0)}
+      />
+      <button
+        type="button"
+        data-testid="open-row"
+        onClick={() => onOpenChange({ id: 'f1', toolName: '', kind: 'pdf' })}
+      />
+    </>
   ),
 }));
 // The sources panel's header, so its X closes the docked slot.
@@ -66,15 +76,17 @@ vi.mock('./SourcesPanel', async () => {
   const { PanelHeader } = await import('../components/ui/side-panel');
   return { default: () => <PanelHeader title="Sources" /> };
 });
-// The message list opens the sources and reports the layout it is given.
+// The message list opens things in the slot and reports the layout it is given.
 vi.mock('./ConversationMessages', async () => {
   const { ChatCompanionContext } = await import('./chatCompanion');
   return {
     default: ({
       isSplitView,
       registerPromptJump,
+      onOpenArtifact,
     }: {
       isSplitView: boolean;
+      onOpenArtifact: (request: OpenArtifactRequest) => void;
       registerPromptJump?: (jump: ((index: number) => void) | null) => void;
     }) => {
       const companion = useContext(ChatCompanionContext);
@@ -96,12 +108,21 @@ vi.mock('./ConversationMessages', async () => {
             data-testid="open-artifacts"
             onClick={() => companion?.openArtifactList?.([], 'answer-1')}
           />
+          {(['spreadsheet', 'note'] as const).map((kind) => (
+            <button
+              key={kind}
+              type="button"
+              data-testid={`open-${kind}`}
+              onClick={() => onOpenArtifact({ id: kind, toolName: '', kind })}
+            />
+          ))}
         </div>
       );
     },
   };
 });
 
+import type { OpenArtifactRequest } from './artifactCards';
 import Conversation from './Conversation';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
@@ -115,6 +136,7 @@ beforeEach(() => {
   state.preference.selectedModel = null;
   state.preference.modelFallback = null;
   state.conversation.queries = [];
+  state.conversation.conversationId = null;
   container = document.createElement('div');
   document.body.appendChild(container);
   root = createRoot(container);
@@ -169,6 +191,72 @@ describe('Conversation model selection', () => {
 });
 
 describe('Conversation docked companion', () => {
+  const press = (id: string) =>
+    act(async () =>
+      container
+        .querySelector<HTMLButtonElement>(`[data-testid="${id}"]`)!
+        .click(),
+    );
+  const width = () =>
+    container.querySelector<HTMLElement>('[data-slot="side-panel"]')?.dataset
+      .width;
+
+  describe('with 1200px for the chat', () => {
+    beforeEach(() => {
+      vi.spyOn(HTMLElement.prototype, 'clientWidth', 'get').mockReturnValue(
+        1200,
+      );
+    });
+    afterEach(() => vi.restoreAllMocks());
+
+    it('opens a file at half, and a note, a todo or sources at 480px', async () => {
+      await act(async () => root.render(<Conversation />));
+      await press('open-spreadsheet');
+      expect(width()).toBe('600');
+      await press('open-note');
+      expect(width()).toBe('480');
+      await press('open-spreadsheet');
+      expect(width()).toBe('600');
+      await press('messages');
+      expect(width()).toBe('480');
+    });
+
+    it("lists an answer's files at the width they open at", async () => {
+      await act(async () => root.render(<Conversation />));
+      await press('open-artifacts');
+      expect(width()).toBe('600');
+      await press('open-row');
+      expect(width()).toBe('600');
+    });
+
+    it('opens a todo it just wrote at 480px', async () => {
+      await act(async () => root.render(<Conversation />));
+      state.conversation.queries = [
+        {
+          prompt: 'Plan it',
+          tool_calls: [
+            { artifact_id: 't1', tool_name: 'todo_list', status: 'completed' },
+          ],
+        },
+      ];
+      await act(async () => root.render(<Conversation />));
+      expect(width()).toBe('480');
+    });
+
+    // The closing panel still shows the file, so it keeps the file's width.
+    it('keeps its width while it closes', async () => {
+      await act(async () => root.render(<Conversation />));
+      await press('open-artifacts');
+      state.conversation.conversationId = 'another-chat';
+      await act(async () => root.render(<Conversation />));
+      expect(
+        container.querySelector<HTMLElement>('[data-slot="side-panel"]')!
+          .dataset.state,
+      ).toBe('closed');
+      expect(width()).toBe('600');
+    });
+  });
+
   it('opens sources at the remembered artifact width', async () => {
     const key = 'docsgpt-side-panel:artifact';
     localStorage.setItem(key, JSON.stringify({ w: 575, full: false }));

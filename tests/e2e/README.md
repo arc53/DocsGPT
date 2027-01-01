@@ -47,9 +47,28 @@ npm run e2e:visuals -- --project firefox messages
 
 Run it after every change to `docsgpt/visuals/` or to
 `frontend/src/conversation/visual*.ts`. CI runs it then too
-(`.github/workflows/visuals.yml`), the only browser tests it runs.
+(`.github/workflows/visuals.yml`).
 `ways-out.ts` lists the ways a page could send data out. When you find a new
 one, add it there first and see the test fail.
+
+## File viewer
+
+`file-viewer/` tests the sandboxed frame that shows Word, Excel, PowerPoint and
+PDF files, in the same three browsers and with the same few servers (API port
+7182, Vite port 5182).
+
+```bash
+npm run e2e:visuals:install   # the three browsers, first time only
+npm run e2e:file-viewer
+npm run e2e:file-viewer -- --project webkit reader
+```
+
+Run it after every change to `docsgpt/file_viewer/` or to
+`frontend/src/filePreview/`, and before every update of a viewer. CI runs it
+then too (`.github/workflows/file-viewer.yml`). `files.ts` makes the test files.
+
+`specs/tier-a/file-previews.spec.ts` opens a stored file in the whole app. It
+belongs to the full stack.
 
 ## Reports
 
@@ -63,15 +82,18 @@ Traces, screenshots, and videos for failed tests land under `test-results/`.
 Trace is captured `on-first-retry` (the first attempt runs clean; the retry
 records for debugging).
 
-The tests of visuals only print their results: no HTML report, traces or videos.
+The tests of visuals and of the file viewer only print their results: no HTML
+report, traces or videos.
 
 ## Structure
 
 - `specs/` — test files, grouped by tier (`auth/`, `tier-a/`, `tier-b/`, `tier-c/`).
 - `visuals/` — the browser tests of visuals, with a config of their own
   (`playwright.visuals.config.ts`).
+- `file-viewer/` — those of the file viewer (`playwright.file-viewer.config.ts`).
 - `helpers/` — shared TypeScript helpers: `auth.ts`, `db.ts`, `reset.ts`,
-  `api.ts`. Imported via the `@helpers/*` path alias.
+  `api.ts`, `files.ts` (files in a chat, stored by the backend). Imported via
+  the `@helpers/*` path alias.
 - `fixtures/` — static fixture documents (PDFs, markdown, text) used by
   upload specs. Body content must be deterministic — no dates, UUIDs, or
   random tokens.

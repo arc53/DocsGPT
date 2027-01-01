@@ -19,6 +19,7 @@ import MarkdownAnswer from './MarkdownAnswer';
 import McpAppView from './McpAppView';
 import QuestionBlock from './QuestionBlock';
 import { isQuestionCall } from './questionCall';
+import type { OpenArtifactRequest } from './artifactCards';
 import { type SandboxArtifact } from './sandboxLinks';
 import StepGroup, { NotRunBadge, StepIcon, ToolCallDetail } from './StepGroup';
 import StreamingStatusLine from './StreamingStatusLine';
@@ -46,11 +47,11 @@ type AnswerFlowProps = {
   messageId?: string;
   /** Set when the bubble already carries its own progress UI (a research run). */
   suppressStatusLine?: boolean;
-  /** Every artifact in the conversation, so ``sandbox:`` links can reach them. */
+  /** The conversation's artifacts up through this answer. */
   artifacts?: SandboxArtifact[];
-  /** This turn's own artifacts, which win when a link names a bare filename. */
+  /** This turn's own artifacts, which determine the version its links open. */
   turnArtifacts?: SandboxArtifact[];
-  onOpenArtifact?: (artifact: { id: string; toolName: string }) => void;
+  onOpenArtifact?: (artifact: OpenArtifactRequest) => void;
   renderApproval: (toolCall: ToolCallsType) => React.ReactNode;
   /** An `ask_user` call's questions: waiting cards, or their folded record. */
   renderQuestion?: (toolCall: ToolCallsType) => React.ReactNode;

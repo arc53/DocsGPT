@@ -3,6 +3,7 @@
 import chartData from '../../../docsgpt/visuals/frame_src/chart-data.js?raw';
 import loopGuard from '../../../docsgpt/visuals/frame_src/loop-guard.js?raw';
 import numbers from '../../../docsgpt/visuals/frame_src/numbers.js?raw';
+import pictures from '../../../docsgpt/visuals/frame_src/pictures.js?raw';
 import { checkedExport } from './visualMessages';
 
 type Series = {
@@ -35,6 +36,60 @@ const frame = new Function(
   chartData: (table: Element) => ChartData;
   plainRows: (table: Element) => string[][];
 };
+
+function pictureFrame() {
+  const send = vi.fn();
+  const { paintSvg, receivePainted } = new Function(
+    'send',
+    `${pictures}\nreturn { paintSvg, receivePainted };`,
+  )(send) as {
+    paintSvg: (svg: string) => Promise<string | null>;
+    receivePainted: (reply: { id: number; painted: string | null }) => void;
+  };
+  return { send, paintSvg, receivePainted };
+}
+
+it('leaves room for frame messages throughout a burst of pictures', async () => {
+  const { send, paintSvg, receivePainted } = pictureFrame();
+  const images = Array.from({ length: 700 }, (_, n) => `picture-${n}`);
+  const results = images.map((image) => paintSvg(image));
+  expect(send).toHaveBeenCalledTimes(16);
+  // An out-of-order failure frees one slot. A repeated reply frees none.
+  const failed = send.mock.calls[3][1].id;
+  receivePainted({ id: failed, painted: null });
+  receivePainted({ id: failed, painted: null });
+  receivePainted({ id: -1, painted: null });
+  expect(send).toHaveBeenCalledTimes(17);
+  results.push(paintSvg('added later'));
+  expect(send).toHaveBeenCalledTimes(17);
+  let replies = 1;
+  for (let index = 0; index < results.length; index++) {
+    if (index === 3) continue;
+    const [type, request] = send.mock.calls[index];
+    expect(type).toBe('paint');
+    receivePainted({ id: request.id, painted: request.svg });
+    replies += 1;
+    expect(send.mock.calls.length - replies).toBeLessThanOrEqual(16);
+  }
+  expect(send).toHaveBeenCalledTimes(results.length);
+  await expect(Promise.all(results)).resolves.toEqual([
+    ...images.map((image, index) => (index === 3 ? null : image)),
+    'added later',
+  ]);
+});
+
+it('falls back when the picture queue fills and accepts work again as it drains', async () => {
+  const { send, paintSvg, receivePainted } = pictureFrame();
+  for (let index = 0; index < 1024; index++) void paintSvg(String(index));
+  await expect(paintSvg('overflow')).resolves.toBeNull();
+  receivePainted({ id: send.mock.calls[0][1].id, painted: null });
+  const later = paintSvg('new');
+  for (let index = 1; index < 1025; index++) {
+    const { id, svg } = send.mock.calls[index][1];
+    receivePainted({ id, painted: svg });
+  }
+  await expect(later).resolves.toBe('new');
+});
 
 describe('loop guard', () => {
   const ENDLESS = 'a loop did not end';

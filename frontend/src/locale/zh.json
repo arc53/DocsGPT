@@ -1663,6 +1663,23 @@
       "downloadFailed": "下载失败",
       "fallbackTitle": "工件",
       "fetchFailed": "无法获取工件",
+      "file": {
+        "differs": "预览可能与文件不同",
+        "differsHint": "预览可能与文件不同，数字或文字可能显示不全。如需确认，请下载文件。",
+        "failed": "无法预览此文件。",
+        "fitText": "适应文字",
+        "fitWidth": "适应宽度",
+        "frameTitle": "{{name}} 的预览",
+        "openLink": "打开链接",
+        "openThisLink": "打开此链接？",
+        "pagesLimited": "共 {{total, number}} 页，仅预览前 {{shown, number}} 页。请下载文件查看其余页面。",
+        "password": "此文件有密码，无法预览。",
+        "sheets": "工作表",
+        "sheetsLimited": "共 {{total, number}} 个工作表，仅列出前 {{shown, number}} 个。请下载文件查看其余工作表。",
+        "showPage": "显示整页",
+        "slide": "第 {{at}} 张，共 {{total}} 张",
+        "tooLarge": "此文件太大，无法预览。"
+      },
       "loadFailed": "无法加载工件",
       "notFound": "未找到工件",
       "note": {

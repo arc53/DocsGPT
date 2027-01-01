@@ -328,6 +328,8 @@ def test_table_has_a_styled_repeating_header_and_padded_rows(tmp_path):
     assert table.rows[2].cells[1].paragraphs[0].alignment == 2  # RIGHT
     widths = [table.rows[1].cells[i].width for i in range(2)]
     assert widths[0] == pytest.approx(3 * widths[1], rel=0.01)
+    # Word goes by the cells, LibreOffice and the chat's preview by the table's own grid.
+    assert [column.width for column in table.columns] == widths
 
 
 def test_table_without_header_and_named_style(tmp_path):

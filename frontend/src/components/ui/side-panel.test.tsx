@@ -471,7 +471,10 @@ describe('SidePanel variant="docked"', () => {
   describe('resizing', () => {
     const key = 'docsgpt-side-panel:artifact';
     const dock = (
-      props: Pick<Partial<SidePanelProps>, 'open' | 'surface' | 'atLeast'> = {},
+      props: Pick<
+        Partial<SidePanelProps>,
+        'open' | 'surface' | 'startWidth' | 'atLeast'
+      > = {},
     ) => render(panel({ variant: 'docked', ...props }));
     const edge = () =>
       container.querySelector<HTMLElement>('[aria-label="sidePanel.resize"]');
@@ -484,6 +487,10 @@ describe('SidePanel variant="docked"', () => {
         );
       });
     };
+    const reset = () =>
+      act(async () => {
+        edge()!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
+      });
     const drag = async (type: string, clientX: number, pointerId = 1) => {
       await act(async () => {
         edge()!.dispatchEvent(
@@ -508,12 +515,10 @@ describe('SidePanel variant="docked"', () => {
       expect(width()).toBe('360px');
       await press('End');
       expect(width()).toBe('800px');
-      await act(async () => {
-        edge()!.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }));
-      });
+      await reset();
       expect(width()).toBe('480px');
       expect(JSON.parse(localStorage.getItem(key)!)).toEqual({
-        w: 480,
+        w: 'start',
         full: false,
       });
     });
@@ -777,6 +782,129 @@ describe('SidePanel variant="docked"', () => {
       expect(width()).toBe('480px');
     });
 
+    describe('startWidth="half"', () => {
+      const files = { surface: 'file', startWidth: 'half' } as const;
+      const fileKey = 'docsgpt-side-panel:file';
+
+      it('opens at half of the host, 480px or more when there is room', async () => {
+        const setHost = mockHostResize();
+        try {
+          await dock(files);
+          expect(width()).toBe('600px');
+          await setHost(1101);
+          expect(width()).toBe('551px');
+          await setHost(900);
+          expect(width()).toBe('480px');
+          // The page keeps its 400px.
+          await setHost(800);
+          expect(width()).toBe('400px');
+          await setHost(759);
+          expect(width()).toBe('759px');
+          expect(edge()).toBeNull();
+          await setHost(1400);
+          expect(width()).toBe('700px');
+          // Following the host is no choice of the reader's.
+          expect(localStorage.getItem(fileKey)).toBeNull();
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      });
+
+      // Live check: with its transition restarted on every step, the panel
+      // stood still until the sidebar had closed, and only then grew.
+      it('follows the host at once, and eases into any other width', async () => {
+        const setHost = mockHostResize();
+        // The transition in force each time the panel's width is laid out.
+        const laidOut: string[] = [];
+        vi.spyOn(
+          HTMLElement.prototype,
+          'offsetWidth',
+          'get',
+        ).mockImplementation(function (this: HTMLElement) {
+          if (this === aside()) laidOut.push(this.style.transition);
+          return 0;
+        });
+        vi.useFakeTimers();
+        try {
+          await dock(files);
+          // It is still growing in: the host's size must not cut that short.
+          await setHost(1300);
+          expect(laidOut).toEqual([]);
+          await act(async () => vi.advanceTimersByTime(300));
+          await setHost(1400);
+          expect(width()).toBe('700px');
+          expect(laidOut).toEqual(['none']);
+          expect(aside()!.style.transition).toBe('');
+          await dock();
+          expect(width()).toBe('480px');
+          expect(laidOut).toHaveLength(1);
+        } finally {
+          vi.useRealTimers();
+          vi.restoreAllMocks();
+          vi.unstubAllGlobals();
+        }
+      });
+
+      it('keeps a dragged width in pixels, for its own surface', async () => {
+        const setHost = mockHostResize();
+        try {
+          await dock(files);
+          await drag('pointerdown', 600);
+          await drag('pointerup', 550);
+          expect(width()).toBe('650px');
+          await setHost(1400);
+          expect(width()).toBe('650px');
+          expect(JSON.parse(localStorage.getItem(fileKey)!)).toEqual({
+            w: 650,
+            full: false,
+          });
+          await dock();
+          expect(width()).toBe('480px');
+          await dock(files);
+          expect(width()).toBe('650px');
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      });
+
+      it('goes back to half on a double-click, and follows the host again', async () => {
+        const setHost = mockHostResize();
+        try {
+          localStorage.setItem(
+            fileKey,
+            JSON.stringify({ w: 650, full: false }),
+          );
+          await dock(files);
+          expect(width()).toBe('650px');
+          await reset();
+          expect(width()).toBe('600px');
+          await setHost(1400);
+          expect(width()).toBe('700px');
+          await dock({ ...files, open: false });
+          await dock(files);
+          expect(width()).toBe('700px');
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      });
+
+      it('comes back from Expand to half, not to the pixels it had', async () => {
+        const setHost = mockHostResize();
+        try {
+          await dock(files);
+          await click(button('sidePanel.expand'));
+          await dock({ ...files, open: false });
+          await dock(files);
+          expect(aside()!.dataset.width).toBe('full');
+          await setHost(1400);
+          await click(button('sidePanel.collapse'));
+          expect(width()).toBe('700px');
+        } finally {
+          vi.unstubAllGlobals();
+        }
+      });
+    });
+
     it.each([
       ['compact', '480px'],
       ['half', '600px'],
@@ -787,6 +915,13 @@ describe('SidePanel variant="docked"', () => {
       localStorage.setItem(key, value);
       await dock();
       expect(width()).toBe(expected);
+    });
+
+    it('collapses an old full preference to the start width', async () => {
+      localStorage.setItem(key, 'full');
+      await dock();
+      await click(button('sidePanel.collapse'));
+      expect(width()).toBe('480px');
     });
 
     it('keeps the current width if storage becomes unavailable on reopen', async () => {

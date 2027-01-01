@@ -149,6 +149,36 @@ it('believes in a pressed key only while the frame has the focus', async () => {
   ]);
 });
 
+it('lets a reader keep searching from the same visual', async () => {
+  await started();
+  const original = frame();
+  vi.spyOn(document, 'activeElement', 'get').mockReturnValue(frame());
+  for (let i = 0; i < 5; i++) {
+    tell('key', { key: 'Search' });
+    await vi.advanceTimersByTimeAsync(3500);
+    tell('pong');
+  }
+  expect(events.filter(({ type }) => type === 'key')).toHaveLength(5);
+  expect(frame()).toBe(original);
+});
+
+it('pauses a burst of searches without delaying Escape or queuing another search', async () => {
+  await started();
+  const original = frame();
+  vi.spyOn(document, 'activeElement', 'get').mockReturnValue(original);
+  const search = () => tell('key', { key: 'Search' });
+  for (let i = 0; i < 4; i++) search();
+  await vi.advanceTimersByTimeAsync(2500);
+  search();
+  tell('key', { key: 'Escape' });
+  await vi.advanceTimersByTimeAsync(500);
+  expect(events.filter(({ type }) => type === 'key')).toHaveLength(4);
+  expect(events.at(-1)).toEqual({ type: 'key', key: 'Escape' });
+  search();
+  expect(events.at(-1)).toEqual({ type: 'key', key: 'Search' });
+  expect(frame()).toBe(original);
+});
+
 it('removes a visual that takes the keyboard again and again', async () => {
   await started();
   const focused = vi.spyOn(document, 'activeElement', 'get');
@@ -233,18 +263,29 @@ it('waits for a click when the visual froze its tab last time', async () => {
   expect(frame()).not.toBeNull();
 });
 
+const pressKey = (key: string) =>
+  window.dispatchEvent(
+    Object.assign(new KeyboardEvent('keydown', { key }), { isTrusted: true }),
+  );
+
 it.each([
   ['gives the keyboard back to the field', 'mouse', '', true],
   ['leaves it where a finger may have put it', 'touch', '', false],
   ['leaves it where the Tab key may have put it', 'mouse', 'Tab', false],
-])('a frame takes the keyboard: %s', async (_, pointerType, key, back) => {
+])('right after typing: %s', async (_, pointerType, key, back) => {
   const field = document.body.appendChild(document.createElement('textarea'));
   await started();
-  const moved = new MouseEvent('pointermove');
-  Object.defineProperty(moved, 'pointerType', { value: pointerType });
-  window.dispatchEvent(moved);
-  window.dispatchEvent(new KeyboardEvent('keydown', { key: key || 'a' }));
+  window.dispatchEvent(
+    Object.assign(new PointerEvent('pointermove', { pointerType }), {
+      isTrusted: true,
+    }),
+  );
   field.focus();
+  pressKey('a');
+  field.dispatchEvent(new Event('input', { bubbles: true }));
+  if (key) pressKey(key);
+  // VisualView dispatches these itself to dismiss open menus.
+  box.dispatchEvent(new MouseEvent('pointerdown', { bubbles: true }));
   field.blur(); // the simulated browser doesn't do it by itself
   const focused = vi.spyOn(document, 'activeElement', 'get');
   focused.mockReturnValue(frame());
@@ -263,12 +304,96 @@ it.each([
   const focused = vi.spyOn(document, 'activeElement', 'get');
   focused.mockReturnValue(frame());
   for (let i = 0; i < 6; i++) {
-    if (key) window.dispatchEvent(new KeyboardEvent('keydown', { key }));
+    if (key) pressKey(key);
     window.dispatchEvent(new Event('blur'));
     await vi.advanceTimersByTimeAsync(300);
   }
   focused.mockRestore();
   expect(!frame()).toBe(stops);
+});
+
+it('lets a finger go back to the visual after typing without losing its state', async () => {
+  await started();
+  const original = frame()!;
+  const field = document.body.appendChild(document.createElement('textarea'));
+  try {
+    for (let turn = 0; turn < 5; turn++) {
+      field.focus();
+      field.dispatchEvent(new Event('input', { bubbles: true }));
+      original.dispatchEvent(
+        Object.assign(
+          new PointerEvent('pointerover', { pointerType: 'touch' }),
+          { isTrusted: true },
+        ),
+      );
+      original.focus();
+      window.dispatchEvent(new Event('blur'));
+      await vi.advanceTimersByTimeAsync(150);
+      expect(document.activeElement).toBe(original);
+      expect(frame()).toBe(original);
+    }
+  } finally {
+    field.remove();
+  }
+});
+
+it.each(['pointer events', 'aria-hidden', 'another visual'])(
+  'returns focus to the dialog control without restarting a visual behind %s',
+  async (cover) => {
+    await started();
+    const original = frame()!;
+    const dialog = document.body.appendChild(document.createElement('dialog'));
+    const button = dialog.appendChild(document.createElement('button'));
+    if (cover === 'another visual') dialog.setAttribute('open', '');
+    else if (cover === 'aria-hidden') box.setAttribute('aria-hidden', 'true');
+    else box.style.pointerEvents = 'none';
+    try {
+      button.focus();
+      pressKey('Tab');
+      original.focus();
+      window.dispatchEvent(new Event('blur'));
+      tell('key', { key: 'Escape' });
+      tell('key', { key: 'Search' });
+      tell('pressed');
+      tell('sliding');
+      await vi.advanceTimersByTimeAsync(1);
+      expect(document.activeElement).toBe(button);
+      expect(frame()).toBe(original);
+    } finally {
+      dialog.remove();
+    }
+    box.style.pointerEvents = '';
+    box.removeAttribute('aria-hidden');
+    original.focus();
+    await vi.advanceTimersByTimeAsync(100);
+    expect(events).toEqual([{ type: 'loading' }]);
+    tell('key', { key: 'Search' });
+    expect(events.at(-1)).toEqual({ type: 'key', key: 'Search' });
+  },
+);
+
+it('returns focus to the large view if its button left, and stops repeated interruptions', async () => {
+  await started();
+  const dialog = document.body.appendChild(document.createElement('dialog'));
+  dialog.setAttribute('open', '');
+  dialog.tabIndex = -1;
+  try {
+    const button = dialog.appendChild(document.createElement('button'));
+    button.focus();
+    const original = frame()!;
+    for (let turn = 0; turn < 4; turn++) {
+      expect(frame()).toBe(original);
+      original.focus();
+      window.dispatchEvent(new Event('blur'));
+      button.remove();
+      await vi.advanceTimersByTimeAsync(1);
+      expect(document.activeElement).toBe(dialog);
+    }
+    expect(frame()).toBeNull();
+    expect(events.at(-1)).toEqual({ type: 'stopped', reason: 'loop' });
+  } finally {
+    dialog.remove();
+  }
 });
 
 it('takes an export only as the answer to its question', async () => {
@@ -324,6 +449,19 @@ it('passes on a moved slider while the frame has the focus, also a moment later'
   expect(events.slice(1)).toEqual([
     { ...said, moved: true },
     { ...said, moved: false },
+  ]);
+});
+
+it('clears the previous results if they change behind a dialog', async () => {
+  await started();
+  frame()!.focus();
+  const results = [{ label: 'Fee', value: '420' }];
+  tell('results', { results });
+  box.setAttribute('aria-hidden', 'true');
+  tell('results', { results: [{ label: 'Fee', value: '480' }] });
+  expect(events.slice(1)).toEqual([
+    { type: 'results', results },
+    { type: 'results', results: [] },
   ]);
 });
 

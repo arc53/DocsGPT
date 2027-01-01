@@ -18,9 +18,10 @@ visualHost.ts         outer-frame.js                          inner-frame.js, th
 
 | File | What it does |
 | --- | --- |
-| `outer-frame.js` | Makes the inner frame, passes on the messages it knows and drops the rest |
+| `outer-frame.js` | Makes the inner frame, passes on the messages it knows and drops the rest. Paints SVG pictures |
 | `inner-frame.js` | Runs first in the inner frame: guards, the page, the scripts, the size |
 | `loop-guard.js` | Rewrites loops so that one that never ends can be stopped |
+| `pictures.js` | Gives the visual's pictures addresses that the policy allows |
 | `charts.js` | Turns `<table data-chart="...">` into a chart, with legend, tooltip, table view, CSV and PNG |
 | `chart-data.js`, `chart-drawing.js`, `numbers.js` | What `charts.js` uses |
 | `visual.css` | How plain elements look, and the classes the model is told about |
@@ -32,17 +33,19 @@ told about must keep working.
 
 ## What a visual can do
 
-- Show text, tables, drawings and pictures that are part of its own HTML (`data:`), and run its own scripts. No sound
-  or video files.
+- Show text, tables, drawings and pictures that are part of its own HTML (`data:`, see "Pictures"), and run its own
+  scripts. No sound or video files.
 - Say anything. **What it shows can be false**, and it can look like a message from the app. What a reader copies or
   downloads from it can differ from what they see.
 - Have ordinary text fields, with any label. A page can draw anything, so **such a field can also look like one for a
   password,** with dots over what is typed. What is typed there stays in the frame.
 - Send the app the messages listed in `outer-frame.js`. The app treats them as claims: it checks each value and limits how
   many it takes. No message opens a page, sends a question or types for the reader. While the visual has the keyboard,
-  it can say that the reader pressed Escape or the shortcut for search, and the app then acts as if they had. It can
-  say at any time that a slider moves, and the app then hides the two buttons in the visual's corner. On a touch screen
-  they come back for at least three seconds after a press outside the visual.
+  it can say that the reader pressed Escape or the shortcut for search, and the app then acts as if they had. For the
+  search the keyboard leaves the visual. Each visual can open search three times in three seconds. The app ignores extra
+  requests until the oldest one leaves that interval. When a slider moves and no dialog covers the visual, the app hides
+  the two buttons in the visual's corner. On a touch screen they come back for at
+  least three seconds after a press outside the visual.
 - Offer a slider's label and value, and the results it shows, for the reader's next question. This is the only text that
   a visual can bring near a prompt by itself. See "Slider values".
 
@@ -51,7 +54,7 @@ told about must keep working.
 | It cannot | What stops it |
 | --- | --- |
 | Read the app, the chat or the login | The sandbox |
-| Load from or send to any address | `Content-Security-Policy`, `Connection-Allowlist`, `X-DNS-Prefetch-Control`; WebRTC and WebTransport are removed; no `<link>`, `<meta>` or nested frame can be made |
+| Load from or send to any address | `Content-Security-Policy`, `Connection-Allowlist`, `X-DNS-Prefetch-Control`; WebRTC and WebTransport are removed; no `<script>`, `<link>`, `<meta>` or nested frame can be made. See "Scripts" and "Pictures" |
 | Go to another address, or take the app's page there | `frame-src 'none'` in the outer frame, the sandbox |
 | Take the reader back in the history | The history methods are switched off |
 | Open a link, a window or a download | The sandbox. Links are shown as text with the address next to it, and a click that a script makes on one is cancelled before it starts: Safari connects to a link's host before the sandbox stops the new window. A video can't go into a window of its own |
@@ -66,6 +69,52 @@ The guards in `inner-frame.js` share a page with the code they guard. They use o
 ran. When you add one, assume that the visual has replaced every method and prototype, that an object's prototype was
 changed, and that the stack is full when your code runs: do what protects first, and never catch an error you don't
 know.
+
+## Scripts
+
+- **The visual's own scripts** run with `eval`. Their elements stay in the page, because code looks for them, as copies
+  that the browser leaves alone. Those with an address go. Our own script leaves the page too, so that
+  `document.scripts` holds only the visual's.
+- **A script that a script makes** becomes an `<x-script>`, which the browser doesn't know. This is mostly a library from
+  a CDN. It gets an `error` event, the app names the site, and the rest of the code runs. So a script doesn't find a
+  `<script>` that it has added as HTML, and that word reads `<x-script>` in the text of a field it writes as HTML.
+- **Each text that becomes HTML** goes through `filterHtml` in every browser.
+
+## Pictures
+
+- **The policy allows pictures at `blob:` addresses only,** and each address that a visual gets says that it is one of a
+  PNG. An `<img>` looks at the bytes, so it shows a JPEG or a WebP all the same.
+- **Pixels in a `data:` address** get a `blob:` address in `pictures.js`.
+- **An SVG picture** goes to the outer frame, which paints it. Its pixels come back, more of them than it is large, so
+  that it stays sharp. The PNG of a chart is made in the same way.
+- **An `<img>` keeps its SVG in `src`,** for code that reads or copies it, and shows the pixels with `srcset`. **In CSS
+  the SVG becomes a variable** (`--svg-1`), which has the pixels as soon as they are painted.
+
+An `<svg>` in the visual's HTML is no such picture and works as in any page, with its filters, gradients and `<use>`.
+
+Responsive images work in `srcset` and `<picture>`. The browser chooses among the painted pictures using the file's
+size and density hints. A script can change an image, an inline style or the text of a `<style>` element.
+When a script creates SVG files, revoking their object URLs releases the sources. The visual keeps up to 1,024
+sources or 30 MB, dropping the oldest first.
+
+Some pictures have limits.
+
+- **New pictures in rules changed directly through the CSSOM** with `insertRule()` or `replaceSync()` don't appear.
+- **A part of an SVG by its name** (`…#f`): a filter, mask or shape in CSS, a view in an `<img>`.
+- **An SVG picture in the `<image>` of a drawing** doesn't appear. A bitmap works there. No picture appears in a
+  `poster`, or in an `<img>` that a script makes with `innerHTML` and never adds to the page.
+- **Movement in an SVG picture.** It shows its first moment, so one that fades in stays empty. In Chrome and Safari also
+  an SVG picture with HTML in it (`<foreignObject>`).
+- **An SVG in an `<img>` that stretches** (`preserveAspectRatio="none"`, or no `viewBox`): it keeps its shape, unless the
+  visual says `object-fit: fill`.
+- **An SVG in an `<img>` without any size,** in a table, a flex row or an `inline-block`: it can be as wide as the
+  visual, so it needs a width. And it stays when a script takes its `src` away with `removeAttribute()`.
+- **An SVG in CSS that fits itself to its box.** One without a size is as large as its `viewBox`, so it needs a
+  `background-size`; one in percent repeats every 300 pixels; `100% 100%` stretches it. As `list-style-image` it is far
+  too large in Safari, and as `border-image` wrong in Firefox. A script that writes the whole `style` of `<html>` takes
+  the SVGs out of the CSS.
+- **The size of an SVG picture in `createPattern()`, `createImageBitmap()` and on an `OffscreenCanvas`:** it is the
+  number of its pixels. `drawImage()` on a canvas in the page knows the size that the SVG names.
 
 ## Slider values
 

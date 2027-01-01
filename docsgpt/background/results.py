@@ -21,6 +21,22 @@ LOST_NOTE = (
 )
 
 
+def job_artifact_fields(artifact: Dict[str, Any]) -> Dict[str, Any]:
+    """Keep the launching call and the job's reply on the same saved file version.
+
+    Args:
+        artifact: The file descriptor from the tool or stored job result.
+
+    Returns:
+        The filename, reference and saved version when available.
+    """
+    fields = {"filename": artifact.get("filename"), "ref": artifact.get("ref")}
+    version = artifact.get("version")
+    if isinstance(version, int) and not isinstance(version, bool) and version > 0:
+        fields["version"] = version
+    return fields
+
+
 def head_tail(text: Any, limit: int) -> str:
     """Bound ``text`` to ``limit`` characters, keeping its head and tail.
 

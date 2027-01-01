@@ -19,7 +19,7 @@ import logging
 import re
 from typing import Any, Dict, Iterable, List, Optional
 
-from docsgpt.background.results import final_view, head_tail
+from docsgpt.background.results import final_view, head_tail, job_artifact_fields
 from docsgpt.core.settings import settings
 from docsgpt.storage.db.repositories.background_jobs import BackgroundJobsRepository
 from docsgpt.storage.db.repositories.conversation_wakes import ConversationWakesRepository
@@ -259,7 +259,7 @@ _REF_PATTERN = re.compile(r"[A-Z]\d{1,6}")
 def job_files(job: Dict[str, Any]) -> List[Dict[str, Any]]:
     """The files a job that succeeded wrote, as a continuation message's ``job_artifacts`` lists them.
 
-    Each entry is ``{id, filename?, ref?, tool_name, job_id}``. A failed run's
+    Each entry is ``{id, filename?, ref?, version?, tool_name, job_id}``. A failed run's
     files are left out, as its card on the launching turn leaves them out.
     """
     result = job.get("result") if isinstance(job.get("result"), dict) else {}
@@ -274,8 +274,7 @@ def job_files(job: Dict[str, Any]) -> List[Dict[str, Any]]:
         seen.add(str(artifact["id"]))
         entry = {
             "id": str(artifact["id"]),
-            "filename": artifact.get("filename"),
-            "ref": artifact.get("ref"),
+            **job_artifact_fields(artifact),
             "tool_name": job.get("tool_name"),
             "job_id": str(job.get("id")),
         }

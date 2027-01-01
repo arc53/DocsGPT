@@ -16,7 +16,7 @@ OFF = "/api/visual?scripts=off"
 
 CONTENT_SECURITY_POLICY = (
     "sandbox allow-scripts allow-forms; default-src 'none'; script-src {outer} {inner} 'unsafe-eval'; "
-    "style-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-src 'none'; "
+    "style-src 'unsafe-inline'; img-src blob:; font-src data:; frame-src 'none'; "
     "form-action 'none'; base-uri 'none'; require-trusted-types-for 'script'; trusted-types default"
 )
 

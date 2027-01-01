@@ -6,8 +6,10 @@ const PAGE_MIN = 400;
 const PULL = 96;
 const PULL_BACK = 32;
 
-type Width = { w: number; full: boolean };
-type Preference = { w: number | 'half'; full: boolean };
+/** What `localStorage` holds: `start` until the edge is dragged, then pixels. */
+type Width = { w: number | 'start'; full: boolean };
+type Preference = { w: Width['w'] | 'half'; full: boolean };
+type StartWidth = 'default' | 'half';
 
 const storageKey = (surface: string) => `docsgpt-side-panel:${surface}`;
 const forcedFull = (host: number) => host < MIN + PAGE_MIN;
@@ -15,7 +17,7 @@ const forcedFull = (host: number) => host < MIN + PAGE_MIN;
 const unsavedWidths = new Map<string, Width>();
 
 function readWidth(surface?: string, previous?: Preference): Preference {
-  const fallback = { w: DEFAULT, full: false };
+  const fallback: Preference = { w: 'start', full: false };
   if (!surface) return fallback;
   const unsaved = unsavedWidths.get(surface);
   if (unsaved) return unsaved;
@@ -25,11 +27,10 @@ function readWidth(surface?: string, previous?: Preference): Preference {
     // The old half step needs a measured host. The next user action will
     // save its resolved width in pixels, just like a newly dragged width.
     if (raw === 'half') return { w: 'half', full: false };
-    if (raw === 'full') return { w: DEFAULT, full: true };
+    if (raw === 'full') return { w: 'start', full: true };
     const { w, full } = JSON.parse(raw);
-    if (Number.isFinite(w) && w > 0 && typeof full === 'boolean') {
-      return { w, full };
-    }
+    const known = w === 'start' || (Number.isFinite(w) && w > 0);
+    if (known && typeof full === 'boolean') return { w, full };
   } catch {
     // Keep a mounted panel's preference if storage becomes inaccessible.
     return previous ?? fallback;
@@ -44,6 +45,7 @@ function setWidth(panel: HTMLElement, width: number, space: number) {
   panel.style.setProperty('--panel-space', `${space}px`);
 }
 
+type Dragged = { w: number; full: boolean };
 type Drag = {
   id: number;
   startX: number;
@@ -51,21 +53,26 @@ type Drag = {
   snapped: boolean;
   panel: HTMLElement;
   edge: HTMLElement;
-  finish: (next?: Width) => void;
+  finish: (next?: Dragged) => void;
 };
 
 type ResizeOptions = {
   panelRef: React.RefObject<HTMLElement | null>;
   surface?: string;
+  startWidth?: StartWidth;
   atLeast?: 'half';
   open: boolean;
+  /** The panel has grown in. */
+  settled: boolean;
 };
 
 function useSidePanelResize({
   panelRef,
   surface,
+  startWidth = 'default',
   atLeast,
   open,
+  settled,
 }: ResizeOptions) {
   const coverRef = React.useRef<HTMLDivElement>(null);
   const expandRef = React.useRef<HTMLButtonElement>(null);
@@ -92,15 +99,33 @@ function useSidePanelResize({
   const forced = forcedFull(host);
   const min = atLeast ? Math.min(half, max) : MIN;
   const clamp = (w: number) => Math.min(max, Math.max(min, Math.round(w)));
-  const preferred = saved.w === 'half' ? half : saved.w;
+  const start = startWidth === 'half' ? Math.max(DEFAULT, half) : DEFAULT;
+  const preferred =
+    saved.w === 'start' ? start : saved.w === 'half' ? half : saved.w;
   const free = forced ? 0 : clamp(preferred);
   const full = forced || saved.full;
   const width = full ? host : free;
 
   // A change of host, surface or subview also ends any outstanding capture.
   // Read the host only on resize, never on a pointermove.
+  const lastHost = React.useRef(host);
+  const isSettled = React.useEffectEvent(() => settled);
   React.useLayoutEffect(() => {
-    if (panelRef.current && open) setWidth(panelRef.current, width, free);
+    const panel = panelRef.current;
+    const hostChanged = lastHost.current !== host;
+    lastHost.current = host;
+    if (panel && open) {
+      // A resizing window or a closing sidebar changes the host on every
+      // frame. A transition restarted that often stands still until the end,
+      // so the panel takes these widths at once.
+      const follow = hostChanged && isSettled();
+      if (follow) panel.style.transition = 'none';
+      setWidth(panel, width, free);
+      if (follow) {
+        void panel.offsetWidth;
+        panel.style.transition = '';
+      }
+    }
     return () => drag.current?.finish();
   }, [open, panelRef, surface, atLeast, host, width, free]);
 
@@ -140,8 +165,9 @@ function useSidePanelResize({
 
   function toggle() {
     // A window clamp or a temporary subview floor must not overwrite the
-    // width that should come back when there is room again.
-    save({ w: preferred, full: !full });
+    // width that should come back when there is room again. The start width
+    // stays one, or Expand and back would freeze today's half.
+    save({ w: saved.w === 'start' ? 'start' : preferred, full: !full });
   }
 
   function onKeyDown(event: React.KeyboardEvent) {
@@ -181,7 +207,7 @@ function useSidePanelResize({
     setWidth(panel, startWidth, Math.min(startWidth, max));
 
     const cancel = () => finish();
-    const finish = (next?: Width) => {
+    const finish = (next?: Dragged) => {
       drag.current = null;
       window.removeEventListener('blur', cancel);
       if (edge.hasPointerCapture(id)) edge.releasePointerCapture(id);
@@ -260,9 +286,10 @@ function useSidePanelResize({
       onPointerUp,
       onPointerCancel,
       onLostPointerCapture: onPointerCancel,
-      onDoubleClick: () => save({ w: DEFAULT, full: false }),
+      onDoubleClick: () => save({ w: 'start', full: false }),
     },
   };
 }
 
 export { useSidePanelResize };
+export type { StartWidth };

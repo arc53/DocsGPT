@@ -13,9 +13,11 @@ const artifacts = [
   {
     id: '9d28fc58-f02f-4d78-a45d-143f60d580e4',
     label: 'summer_sweep_up.pdf',
+    filename: 'summer_sweep_up.pdf',
     toolName: 'artifact_generator',
     ref: 'A3',
   },
+  { id: 'n1', label: 'Notes', toolName: 'notes', ref: 'A4' },
 ];
 
 describe('MarkdownAnswer sandbox: links', () => {
@@ -62,7 +64,55 @@ describe('MarkdownAnswer sandbox: links', () => {
     expect(onOpenArtifact).toHaveBeenCalledWith({
       id: '9d28fc58-f02f-4d78-a45d-143f60d580e4',
       toolName: 'artifact_generator',
+      kind: 'pdf',
     });
+  });
+
+  // It has no file name, so its tool says what it is.
+  it('opens a linked note as a note', () => {
+    const onOpenArtifact = render('[my notes](artifact:A4)');
+    act(() => container.querySelector('button')!.click());
+    expect(onOpenArtifact).toHaveBeenCalledWith({
+      id: 'n1',
+      toolName: 'notes',
+      kind: 'note',
+    });
+  });
+
+  it('updates links and images when only the saved version changes', () => {
+    const onOpenArtifact = vi.fn();
+    for (const version of [1, 2]) {
+      act(() => {
+        root.render(
+          <MarkdownAnswer
+            content="[PDF](artifact:A3) ![preview](sandbox:/mnt/data/summer_sweep_up.pdf)"
+            artifacts={[{ ...artifacts[0], version }]}
+            onOpenArtifact={onOpenArtifact}
+          />,
+        );
+      });
+      const buttons = container.querySelectorAll('button');
+      expect(buttons).toHaveLength(2);
+      act(() => buttons.forEach((button) => button.click()));
+      const request = {
+        id: artifacts[0].id,
+        toolName: 'artifact_generator',
+        kind: 'pdf',
+        version,
+      };
+      expect(onOpenArtifact.mock.calls).toEqual([[request], [request]]);
+      onOpenArtifact.mockClear();
+    }
+  });
+
+  it('keeps generated links inert in a read-only chat', () => {
+    act(() => {
+      root.render(
+        <MarkdownAnswer content="[PDF](artifact:A3)" artifacts={artifacts} />,
+      );
+    });
+    expect(container.textContent).toContain('PDF');
+    expect(container.querySelector('a, button')).toBeNull();
   });
 
   // Observed live against gpt-5.6-terra with no prompt rule in place.
@@ -209,6 +259,7 @@ describe('MarkdownAnswer sandbox: images and scheme-less paths', () => {
     expect(onOpenArtifact).toHaveBeenCalledWith({
       id: '9d28fc58-f02f-4d78-a45d-143f60d580e4',
       toolName: 'artifact_generator',
+      kind: 'pdf',
     });
   });
 

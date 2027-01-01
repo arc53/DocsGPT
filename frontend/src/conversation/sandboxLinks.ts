@@ -1,5 +1,7 @@
 import { defaultUrlTransform } from 'react-markdown';
 
+import type { ArtifactTarget } from './artifactCards';
+
 /**
  * Dead-link handling for generated files.
  *
@@ -46,12 +48,9 @@ export const GENERATED_FILE_SCHEMES = [
   'file:',
 ] as const;
 
-export type SandboxArtifact = {
-  id: string;
+export type SandboxArtifact = ArtifactTarget & {
   /** Filename when the tool reported one, else a tool label. */
   label?: string;
-  /** Tool that produced it; the artifact viewer keys its preview off this. */
-  toolName?: string;
   /**
    * The model-facing handle (``A1``). Stable per *conversation*, not per turn —
    * matching it positionally against one turn's artifacts opens the wrong file
@@ -126,11 +125,9 @@ function decodeSegment(segment: string): string {
  *
  * Args:
  *     href: The raw href from the markdown link, if any.
- *     artifacts: Every artifact in the conversation, in creation order (``A1``
- *         is the first). Refs are conversation-scoped, so a link may point at
- *         a file an earlier turn produced.
- *     turnArtifacts: The artifacts of the turn being rendered, when known.
- *         Only the filename fallback consults it; see below.
+ *     artifacts: Conversation artifacts available when the answer was written.
+ *     turnArtifacts: This answer's own files, in order of last write. Their
+ *         versions take precedence over the conversation's.
  *
  * Returns:
  *     How the link should be rendered. ``external`` for ordinary URLs,
@@ -153,7 +150,10 @@ export function resolveSandboxLink(
     ? { kind: 'plain' }
     : { kind: 'external' };
 
+  const local = turnArtifacts ?? [];
   const available = artifacts ?? [];
+  const match = (test: (artifact: SandboxArtifact) => boolean) =>
+    findLast(local, test) ?? findLast(available, test);
   // Strip the scheme, any leading slashes, and a trailing query/fragment.
   const path = href
     .slice(scheme?.length ?? 0)
@@ -179,33 +179,30 @@ export function resolveSandboxLink(
   // matched against the artifact's own ``ref``, never by position: ``A2`` is the
   // conversation's second artifact, which on a later turn is not this turn's
   // second one.
-  const byId = findLast(available, (artifact) => artifact.id === last);
+  const byId = match((artifact) => artifact.id === last);
   if (byId) return { kind: 'artifact', artifact: byId };
 
   if (SHORT_REF.test(last)) {
     const wanted = last.toUpperCase();
-    const byRef = findLast(
-      available,
+    const byRef = match(
       (artifact) => (artifact.ref ?? '').toUpperCase() === wanted,
     );
-    if (byRef) return { kind: 'artifact', artifact: byRef };
+    if (byRef) {
+      // An edit can repeat the id without repeating its conversation ref.
+      const own = findLast(local, (artifact) => artifact.id === byRef.id);
+      return { kind: 'artifact', artifact: own ?? byRef };
+    }
   }
 
   // Fabricated paths (``/mnt/data/…``, ``/tmp/…``, a bare filename) — and
   // ``/artifact/<filename>``, which the model also writes — usually still name
   // a file that exists as an artifact on this turn.
-  // This turn's own files win. An id or a ref names exactly one artifact, so
-  // those match conversation-wide above; a filename does not — two turns can
-  // each produce ``report.pdf``, and `_filename()` hands EVERY html artifact
-  // that same name. Resolving an old message's link to the newest copy made
-  // the prose link disagree with the download chip in its own bubble, which
-  // renders from that turn's artifacts alone. Falls back to the conversation
-  // so a link naming a file from an earlier turn still resolves.
-  const nameMatches = (artifact: SandboxArtifact) =>
-    !!artifact.label && artifact.label.toLowerCase() === last.toLowerCase();
-  const byName =
-    findLast(turnArtifacts ?? [], nameMatches) ??
-    findLast(available, nameMatches);
+  // A workflow file has a filename but no chip label. Older answers may
+  // carry only a label.
+  const name = last.toLowerCase();
+  const byName = match(
+    (artifact) => (artifact.filename || artifact.label)?.toLowerCase() === name,
+  );
   if (byName) return { kind: 'artifact', artifact: byName };
 
   return miss;

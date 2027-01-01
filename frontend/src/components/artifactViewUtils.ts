@@ -1,9 +1,10 @@
 /**
  * Pure helpers for the document-artifact view: preview-mode mapping, version
- * ordering, sandbox srcdoc/CSP construction, and download-trigger plumbing.
+ * ordering, and download-trigger plumbing.
  * Kept free of React so the logic is unit-testable in isolation.
  */
 
+import type { FileKind } from '../filePreview/fileMessages';
 import { downloadBlob } from '../utils/browserUtils';
 
 export type ArtifactKind =
@@ -70,8 +71,9 @@ const TEXT_PLAIN_MIME = new Set([
 
 /**
  * Decide how to render downloadable artifact bytes from the version's
- * `mime_type` (falling back to `kind` when the mime is missing/coarse). Office
- * documents, pdf, and anything unrecognized map to `card` (download only).
+ * `mime_type` (falling back to `kind` when the mime is missing/coarse). Anything
+ * else maps to `card`: a Word, Excel, PowerPoint or PDF file, which has a viewer
+ * of its own (`claimedFileKind`), and what can only be downloaded.
  * Mermaid is intentionally NOT handled here — mermaid lives in `spec`, not as
  * stored bytes, so it stays on the spec-based frame path.
  */
@@ -99,6 +101,42 @@ export function bytesPreviewModeForMime(
   }
 
   return 'card';
+}
+
+const FILE_KIND_BY_MIME = new Map<string, FileKind>([
+  [
+    'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+    'docx',
+  ],
+  ['application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'xlsx'],
+  [
+    'application/vnd.openxmlformats-officedocument.presentationml.presentation',
+    'pptx',
+  ],
+  ['application/pdf', 'pdf'],
+]);
+const FILE_KINDS = new Set<string | undefined>(FILE_KIND_BY_MIME.values());
+
+/**
+ * The kind a version claims to be when it calls itself one of the four files
+ * with a viewer, else null. Only its bytes say what it really is
+ * (`filePreview/fileKind.ts`).
+ */
+export function claimedFileKind(
+  version: Pick<ArtifactVersion, 'filename' | 'mime_type'>,
+): FileKind | null {
+  const extension = version.filename?.split('.').pop()?.toLowerCase();
+  if (FILE_KINDS.has(extension)) return extension as FileKind;
+  const mime = (version.mime_type ?? '').toLowerCase().split(';')[0].trim();
+  return FILE_KIND_BY_MIME.get(mime) ?? null;
+}
+
+/** Whether the document generator wrote this version from a structured spec. */
+export function isGenerated(
+  version: Pick<ArtifactVersion, 'produced_by'>,
+): boolean {
+  const source = version.produced_by as { tool?: unknown } | null | undefined;
+  return source?.tool === 'artifact_generator';
 }
 
 /**
@@ -190,60 +228,6 @@ export function displayFilename(
   return version?.filename || artifact.title || `artifact-${artifact.id}`;
 }
 
-// `frame-ancestors` is ignored when delivered via a <meta> element (CSP spec),
-// and these CSPs live in the srcdoc document's <meta> — there is no HTTP
-// response to attach a real header to. It only produced a console warning while
-// doing nothing; the preview iframe's framing is already constrained by its
-// sandbox (no allow-same-origin), so the directive is omitted here.
-
-/**
- * Restrictive CSP for the preview iframe. No network, no scripts from origins,
- * no plugins; inline styles/SVG allowed so generated markup renders. Used for
- * html/svg markup that is embedded inline as static nodes.
- */
-export const PREVIEW_CSP =
-  "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; " +
-  "font-src data:; script-src 'none'; form-action 'none'; base-uri 'none'";
-
-/**
- * CSP for the mermaid preview. Mermaid's `securityLevel: 'sandbox'` output is an
- * `<iframe src="data:text/html;base64,…" sandbox>` carrying the diagram, so the
- * preview document must additionally permit a `data:` nested frame. The diagram
- * itself runs inside that inner sandboxed frame; this outer document still
- * forbids scripts and origins.
- */
-export const PREVIEW_CSP_MERMAID =
-  "default-src 'none'; img-src data: blob:; style-src 'unsafe-inline'; " +
-  "font-src data:; script-src 'none'; frame-src data:; form-action 'none'; " +
-  "base-uri 'none'";
-
-/**
- * Wrap artifact markup in a minimal HTML document carrying the restrictive CSP.
- * The result is fed to a `sandbox="allow-scripts"`-less iframe via `srcdoc`;
- * the iframe must NOT be granted `allow-same-origin`, so the content cannot
- * reach the app's origin, cookies, or storage even though the CSP also blocks
- * script execution as defense in depth. The `mermaid` kind selects the variant
- * CSP that allows mermaid's inner `data:` sandboxed-iframe output to load.
- */
-export function buildPreviewDocument(kind: string, content: string): string {
-  const csp = kind === 'mermaid' ? PREVIEW_CSP_MERMAID : PREVIEW_CSP;
-  return [
-    '<!doctype html>',
-    '<html>',
-    '<head>',
-    '<meta charset="utf-8">',
-    `<meta http-equiv="Content-Security-Policy" content="${csp}">`,
-    '<style>html,body{margin:0;padding:12px;background:#fff;color:#111;' +
-      'font-family:system-ui,sans-serif}img,svg{max-width:100%;height:auto}' +
-      'iframe{border:0;width:100%}</style>',
-    '</head>',
-    '<body>',
-    content,
-    '</body>',
-    '</html>',
-  ].join('');
-}
-
 /**
  * Extract a filename from a `Content-Disposition` header, honoring both the
  * RFC 5987 `filename*` form and the plain quoted `filename` form.
@@ -305,14 +289,16 @@ export async function readPresignedUrlEnvelope(
   return null;
 }
 
-/** Trigger a top-level browser navigation to `url` (opens a new tab). */
-function triggerUrlNavigation(url: string, fallbackName: string): void {
+/**
+ * Opens `url` in a new tab that learns nothing about this one. With
+ * `fallbackName` it is a download: the attribute is ignored for cross-origin
+ * URLs, so the object's own Content-Disposition drives the save, and the new
+ * tab keeps the app in place if the object renders inline.
+ */
+export function openInNewTab(url: string, fallbackName?: string): void {
   const link = document.createElement('a');
   link.href = url;
-  // `download` is ignored for cross-origin URLs, so the object's own
-  // Content-Disposition drives the save; open a new tab so the app isn't
-  // navigated away if the object renders inline.
-  link.download = fallbackName;
+  if (fallbackName !== undefined) link.download = fallbackName;
   link.target = '_blank';
   link.rel = 'noopener noreferrer';
   document.body.appendChild(link);
@@ -336,7 +322,7 @@ export async function triggerResponseDownload(
 
   const presignedUrl = await readPresignedUrlEnvelope(response);
   if (presignedUrl) {
-    triggerUrlNavigation(presignedUrl, fallbackName);
+    openInNewTab(presignedUrl, fallbackName);
     return true;
   }
 

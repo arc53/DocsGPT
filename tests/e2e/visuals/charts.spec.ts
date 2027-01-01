@@ -203,26 +203,22 @@ test('writes the amounts of a single strip in its picture', async ({ app }) => {
   const legend = app.frame.locator('.chart-legend button');
   await expect(legend.first()).toHaveText('Paid55% · 22');
   await legend.last().click();
-  await app.frame.evaluate(() => {
-    const { prototype } = HTMLImageElement;
-    const source = Object.getOwnPropertyDescriptor(prototype, 'src');
-    Object.defineProperty(prototype, 'src', {
-      set(address: string) {
-        document.title = address;
-        source?.set?.call(this, address);
-      },
-    });
-  });
+  // The outer frame paints it: here is what it is asked for.
+  const outerFrame = app.frame.parentFrame();
+  await outerFrame?.evaluate(() =>
+    addEventListener('message', ({ data }) => {
+      if (data.type === 'paint') document.title = data.svg;
+    }),
+  );
   await app.page.evaluate(() => window.visual?.exportChart('png'));
-  const picture = await app.frame.evaluate(() => {
-    const [, svg = ''] = document.title.split(',');
+  const picture = await outerFrame?.evaluate(() => {
     const page = new DOMParser().parseFromString(
-      decodeURIComponent(svg),
+      document.title,
       'image/svg+xml',
     );
     return [...page.querySelectorAll('text')].map((text) => text.textContent);
   });
-  expect(picture.join(' ')).toContain('Paid 67% · 22 Open 33% · 11');
+  expect(picture?.join(' ')).toContain('Paid 67% · 22 Open 33% · 11');
 });
 
 for (const width of [330, 720])

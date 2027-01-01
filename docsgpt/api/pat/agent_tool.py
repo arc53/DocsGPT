@@ -846,6 +846,7 @@ LEFT_OUT: dict[str, tuple[tuple[str, str], ...]] = {
         ("/api/health", "GET"),
         ("/api/config", "GET"),
         ("/api/visual", "GET"),
+        ("/api/file-viewer", "GET"),
         ("/api/pinned_agents", "GET"),
         ("/api/pin_agent", "POST"),
         ("/api/template_agents", "GET"),

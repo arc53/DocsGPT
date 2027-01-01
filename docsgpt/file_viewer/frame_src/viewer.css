@@ -1,0 +1,46 @@
+html, body { margin: 0; height: 100%; overflow: hidden; }
+#file { position: absolute; inset: 0; overflow: hidden; outline: 0; }
+
+/* Word, Excel, PowerPoint: what office-engine says about <a>, which is <file-link> here (guards.js). */
+.de-root :focus-visible { outline-color: var(--de-accent); }
+.de-page { transform-origin: 50% 0; }
+.de-doc file-link { color: inherit; text-decoration: inherit; }
+file-link[href], file-link[data-anchor], file-link[data-note-to] { cursor: pointer; }
+
+/* Until a picture is there (pictures.js), not its description. */
+img:not([src]) { visibility: hidden; }
+
+/* PDF. A page is white in the dark theme too: the file has its own colours. */
+#file.pdf { overflow: auto; scrollbar-width: thin; }
+.pages { position: relative; }
+.page {
+  position: absolute; overflow: hidden; transform-origin: 50% 0;
+  color-scheme: only light; background: #fff; box-shadow: 0 1px 3px rgb(0 0 0 / .18);
+}
+.page canvas { display: block; width: 100%; height: 100%; }
+.links file-link { position: absolute; z-index: 2; }
+.links file-link:focus-visible { outline: 2px solid var(--accent); }
+
+/* The text over the picture, as PDF.js's own viewer styles it. */
+.textLayer {
+  position: absolute; inset: 0; overflow: clip; opacity: 1; line-height: 1; letter-spacing: normal;
+  word-spacing: normal; text-align: initial; text-size-adjust: none; -webkit-text-size-adjust: none;
+  forced-color-adjust: none; transform-origin: 0 0; z-index: 0;
+  --scale-round-x: 1px; --scale-round-y: 1px; --min-font-size: 1;
+  --text-scale-factor: calc(var(--total-scale-factor) * var(--min-font-size));
+  --min-font-size-inv: calc(1 / var(--min-font-size));
+}
+/* PDF.js lays out text in the unrotated page's coordinates. Turn the layer around its top-left corner. */
+.textLayer[data-main-rotation="90"] { transform: rotate(90deg) translateY(-100%); }
+.textLayer[data-main-rotation="180"] { transform: rotate(180deg) translate(-100%, -100%); }
+.textLayer[data-main-rotation="270"] { transform: rotate(270deg) translateX(-100%); }
+.textLayer :is(span, br) {
+  color: transparent; position: absolute; white-space: pre; cursor: text; transform-origin: 0 0;
+}
+.textLayer > :not(.markedContent), .textLayer .markedContent span:not(.markedContent) {
+  z-index: 1; --font-height: 0; font-size: calc(var(--text-scale-factor) * var(--font-height));
+  --scale-x: 1; --rotate: 0deg;
+  transform: rotate(var(--rotate)) scaleX(var(--scale-x)) scale(var(--min-font-size-inv));
+}
+.textLayer .markedContent { display: contents; }
+.textLayer ::selection { background: rgb(0 0 255 / .25); color: transparent; }
