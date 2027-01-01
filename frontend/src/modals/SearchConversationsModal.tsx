@@ -77,6 +77,28 @@ export default function SearchConversationsModal({
 
   const title = t('modals.searchConversations.searchPlaceholder');
 
+  // A toolbar tooltip can still own Radix's document listener as it fades
+  // out. Once the desktop search field has focus, its first Escape is ours.
+  useEffect(() => {
+    if (isMobile) return;
+    function onEscape(event: KeyboardEvent) {
+      if (
+        event.key !== 'Escape' ||
+        event.target !== inputRef.current ||
+        event.defaultPrevented ||
+        !event.cancelable ||
+        event.isComposing ||
+        event.keyCode === 229
+      )
+        return;
+      event.preventDefault();
+      event.stopPropagation();
+      close();
+    }
+    window.addEventListener('keydown', onEscape, true);
+    return () => window.removeEventListener('keydown', onEscape, true);
+  }, [close, isMobile]);
+
   // Keep the keyboard closed until the user taps the search field on mobile.
   useEffect(() => {
     if (!isMobile) inputRef.current?.focus();

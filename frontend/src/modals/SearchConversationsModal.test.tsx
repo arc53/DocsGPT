@@ -1,6 +1,12 @@
 import { act } from 'react';
 import { createRoot, type Root } from 'react-dom/client';
 
+import {
+  Tooltip,
+  TooltipContent,
+  TooltipTrigger,
+} from '../components/ui/tooltip';
+
 const media = { isMobile: false, isDesktop: true };
 vi.mock('../hooks', () => ({
   useMediaQuery: () => media,
@@ -105,11 +111,17 @@ describe('SearchConversationsModal', () => {
     });
   };
 
-  const key = async (k: string) => {
+  const keyDown = (key: string, options?: KeyboardEventInit) =>
+    new KeyboardEvent('keydown', {
+      key,
+      bubbles: true,
+      cancelable: true,
+      ...options,
+    });
+
+  const key = async (k: string, options?: KeyboardEventInit) => {
     await act(async () => {
-      input().dispatchEvent(
-        new KeyboardEvent('keydown', { key: k, bubbles: true }),
-      );
+      input().dispatchEvent(keyDown(k, options));
     });
   };
 
@@ -129,6 +141,42 @@ describe('SearchConversationsModal', () => {
       'Fuel surcharge policy summary',
       'Q3 carrier rate negotiation',
     ]);
+  });
+
+  it('closes on the first Escape while a toolbar tooltip is still mounted', async () => {
+    const toolbar = createRoot(document.createElement('div'));
+    const tooltipEscape = vi.fn();
+    const escapeOnFocus = (event: FocusEvent) => {
+      if (event.target === input()) input().dispatchEvent(keyDown('Escape'));
+    };
+    try {
+      await act(async () =>
+        toolbar.render(
+          <Tooltip open>
+            <TooltipTrigger>Expand</TooltipTrigger>
+            <TooltipContent onEscapeKeyDown={tooltipEscape}>
+              Expand
+            </TooltipContent>
+          </Tooltip>,
+        ),
+      );
+      document.addEventListener('focusin', escapeOnFocus);
+      await render();
+      expect(close).toHaveBeenCalledOnce();
+      expect(tooltipEscape).not.toHaveBeenCalled();
+    } finally {
+      document.removeEventListener('focusin', escapeOnFocus);
+      await act(async () => toolbar.unmount());
+    }
+  });
+
+  it('leaves Escape to the input method during composition and closes once afterwards', async () => {
+    await render();
+    await key('Escape', { isComposing: true });
+    await key('Escape', { keyCode: 229 });
+    expect(close).not.toHaveBeenCalled();
+    await key('Escape');
+    expect(close).toHaveBeenCalledOnce();
   });
 
   it('shows server results as returned, with snippets on desktop', async () => {
