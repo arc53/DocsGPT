@@ -15,8 +15,8 @@ script in the image) and checks that every Python package imports, every
 command is on PATH, every font file exists (the pdf artifact renderer's too,
 with HarfBuzz shaping, Arabic joining and bidi working) and the image
 environment is set.
-Then it converts real files: docx and pptx to PDF with office-convert, HTML to
-PDF and PNG with headless Chromium, OCR of a rendered image, pdftotext and
+Then it converts real files: docx, pptx and charts with negative bars to PDF
+with office-convert, HTML to PDF and PNG with headless Chromium, OCR of a rendered image, pdftotext and
 pdfplumber on a generated PDF, Node and npm, an animated GIF and WebP through
 imageio, and an H.264 MP4 through the ffmpeg command, checked with ffprobe.
 ``--pip`` also pip-installs two small packages as the sandbox user (needs
@@ -183,6 +183,54 @@ def check_office_pptx_to_pdf(work: Path) -> str:
     out = Path(_run(["office-convert", str(src), "--to", "pdf", "--outdir", str(work / "b")]).stdout.strip())
     _expect(MARKER in _pdf_text(out), "converted PDF lacks the marker text")
     return f"{out.name} {out.stat().st_size} bytes"
+
+
+def check_office_negative_bars(work: Path) -> str:
+    """Negative bars keep their minus sign: LibreOffice drops it unless office-convert corrects the chart."""
+    from openpyxl import Workbook
+    from openpyxl.chart import BarChart, Reference
+    from openpyxl.chart.label import DataLabelList
+    from pptx import Presentation
+    from pptx.chart.data import CategoryChartData
+    from pptx.dml.color import RGBColor
+    from pptx.enum.chart import XL_CHART_TYPE
+
+    # Not round numbers, so an axis label cannot pass for a data label.
+    values = (121, -83, 62, -157)
+    data = CategoryChartData()
+    data.categories = ["Q1", "Q2", "Q3", "Q4"]
+    data.add_series("Net", values)
+    prs = Presentation()
+    slide = prs.slides.add_slide(prs.slide_layouts[6])
+    plot = slide.shapes.add_chart(XL_CHART_TYPE.COLUMN_CLUSTERED, 0, 0, 8000000, 6000000, data).chart.plots[0]
+    plot.has_data_labels = True
+    plot.data_labels.show_value = True
+    # A point with a colour of its own carries its own copy of the setting LibreOffice trips over.
+    fill = plot.series[0].points[1].format.fill
+    fill.solid()
+    fill.fore_color.rgb = RGBColor(255, 0, 0)
+    deck = work / "bars.pptx"
+    prs.save(deck)
+
+    book = Workbook()
+    for value in values:
+        book["Sheet"].append([value])
+    chart = BarChart()
+    chart.add_data(Reference(book["Sheet"], min_col=1, min_row=1, max_row=len(values)))
+    chart.dataLabels = DataLabelList(showVal=True, showSerName=False, showCatName=False, showLegendKey=False)
+    # On a sheet of its own: the values in the cells would pass for the labels.
+    book.create_sheet("Chart").add_chart(chart, "A1")
+    book["Sheet"].sheet_state = "hidden"
+    book.active = 1
+    workbook = work / "book.xlsx"
+    book.save(workbook)
+
+    for src in (deck, workbook):
+        out = Path(_run(["office-convert", str(src), "--to", "pdf", "--outdir", str(work / "out")]).stdout.strip())
+        words = _run(["pdftotext", str(out), "-"]).stdout.split()
+        wrong = [value for value in values if str(value) not in words]
+        _expect(not wrong, f"{src.name}: no bar labelled {wrong}, got {words}")
+    return f"{deck.name}, {workbook.name}"
 
 
 def _write_html(work: Path) -> Path:
@@ -358,6 +406,7 @@ def _checks(manifest: Dict, work: Path, with_pip: bool) -> List[Tuple[str, Calla
         ("writable HOME", lambda: check_writable_home(manifest)),
         ("office-convert docx -> pdf", lambda: check_office_docx_to_pdf(sub("docx"))),
         ("office-convert pptx -> pdf (twice)", lambda: check_office_pptx_to_pdf(sub("pptx"))),
+        ("office-convert negative bars", lambda: check_office_negative_bars(sub("bars"))),
         ("html-to-pdf", lambda: check_html_to_pdf(sub("html-pdf"))),
         ("html-screenshot", lambda: check_html_screenshot(sub("html-png"))),
         ("OCR (pytesseract)", lambda: check_ocr(sub("ocr"))),

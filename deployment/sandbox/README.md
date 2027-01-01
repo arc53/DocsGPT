@@ -206,7 +206,10 @@ What is in it:
   - `office-convert FILE [--to pdf|docx|xlsx|pptx|png|...] [--outdir DIR]`
     runs LibreOffice with a throwaway profile per call (a shared profile makes
     a second soffice exit 0 having written nothing), a timeout, and a non-zero
-    exit with a message when no output appears.
+    exit with a message when no output appears. LibreOffice draws the negative
+    bars of many PowerPoint and Excel charts upward without their minus sign,
+    so to pdf, png and html such a file is converted from a corrected temporary
+    copy; the input is not changed.
   - `html-to-pdf IN.html|URL OUT.pdf` and
     `html-screenshot IN.html|URL OUT.png [--width W --height H]` render with
     headless Chromium (`--no-sandbox --disable-gpu --disable-dev-shm-usage`,
