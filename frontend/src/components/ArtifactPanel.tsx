@@ -458,9 +458,13 @@ export default function ArtifactPanel({
 
   // A file names its kind under the title, as its card does: the kind of the
   // version on screen, and whether its preview can be trusted.
-  const describe = ({ version: row, canDiffer }: ShownVersion) => {
+  const describe = ({ version: row, fileKind, canDiffer }: ShownVersion) => {
     const kind = kindLabel(
-      artifactKind({ filename: row?.filename, mimeType: row?.mime_type }),
+      artifactKind({
+        extension: fileKind,
+        filename: row?.filename,
+        mimeType: row?.mime_type,
+      }),
     );
     return canDiffer ? (
       <span className="flex items-center gap-1.5">
@@ -503,7 +507,7 @@ export default function ArtifactPanel({
             className={cn(
               'min-h-0 flex-1',
               // Over the body's padding, up to the panel's edges.
-              shown.isEdgeToEdge && '-m-6',
+              shown.fileKind && '-m-6',
             )}
           >
             {body}

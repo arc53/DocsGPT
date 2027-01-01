@@ -131,7 +131,7 @@ export function claimedFileKind(
   return FILE_KIND_BY_MIME.get(mime) ?? null;
 }
 
-/** Whether the document generator wrote this version: its previews are exact. */
+/** Whether the document generator wrote this version from a structured spec. */
 export function isGenerated(
   version: Pick<ArtifactVersion, 'produced_by'>,
 ): boolean {

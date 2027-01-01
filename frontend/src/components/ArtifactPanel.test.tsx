@@ -570,8 +570,10 @@ describe('ArtifactPanel', () => {
     it('goes by what the file is, not by its name', async () => {
       await open([{ filename: 'plan.docx' }]);
       await act(async () => (preview.props as PreviewProps).onKind('pdf'));
+      expect(header().textContent).toContain('kind.pdf');
       expect(notice()).toBeNull();
       await act(async () => (preview.props as PreviewProps).onKind('xlsx'));
+      expect(header().textContent).toContain('kind.spreadsheet');
       expect(notice()).not.toBeNull();
     });
 

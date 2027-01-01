@@ -112,15 +112,17 @@ const KIND_BY_MIME: [string, ArtifactKind][] = [
  *   The card's kind; `file` when nothing is known.
  */
 export function artifactKind({
+  extension,
   filename,
   mimeType,
   toolName,
 }: {
+  extension?: string | null;
   filename?: string | null;
   mimeType?: string | null;
   toolName?: string | null;
 }): ArtifactKind {
-  const extension = filename?.includes('.')
+  extension ??= filename?.includes('.')
     ? filename.split('.').pop()?.toLowerCase()
     : undefined;
   // Own keys only: a generated file named `x.constructor` must not read

@@ -72,7 +72,7 @@ function NoPreview({ renderCard, onKind }: FilePreviewProps) {
 export type ShownVersion = {
   version: ArtifactVersion | null;
   /** A file that fills the panel and brings its own bar. */
-  isEdgeToEdge: boolean;
+  fileKind: FileKind | null;
   /** The preview may not look like the file does in its own program. */
   canDiffer: boolean;
 };
@@ -545,7 +545,7 @@ export default function DocumentArtifactView({
   return renderPanel
     ? renderPanel(body, picker, actions, {
         version: selectedRow,
-        isEdgeToEdge: fileKind !== null,
+        fileKind,
         canDiffer:
           fileKind !== null &&
           fileKind !== 'pdf' &&

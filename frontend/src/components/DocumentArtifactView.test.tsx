@@ -128,7 +128,7 @@ describe('DocumentArtifactView', () => {
       expect.anything(),
       expect.anything(),
       expect.anything(),
-      expect.objectContaining({ isEdgeToEdge: false, canDiffer: false }),
+      expect.objectContaining({ fileKind: null, canDiffer: false }),
     );
   });
 });
