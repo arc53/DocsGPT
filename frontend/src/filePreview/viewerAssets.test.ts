@@ -28,7 +28,8 @@ const text = (data: ArrayBuffer | null) =>
   data && new TextDecoder('latin1').decode(data);
 
 describe('viewerAssets', () => {
-  const fetched = vi.fn<(url: string) => Promise<Response>>();
+  const fetched =
+    vi.fn<(url: string, init?: RequestInit) => Promise<Response>>();
   let assets: Assets;
 
   beforeEach(async () => {
@@ -42,6 +43,7 @@ describe('viewerAssets', () => {
   });
 
   afterEach(() => {
+    vi.useRealTimers();
     vi.unstubAllGlobals();
     fetched.mockReset();
   });
@@ -91,6 +93,53 @@ describe('viewerAssets', () => {
       expect(fetched).toHaveBeenCalledTimes(3);
     });
 
+    it('times out a shared script read and retries only that script', async () => {
+      vi.useFakeTimers();
+      fetched
+        .mockReturnValueOnce(new Promise(() => undefined))
+        .mockResolvedValueOnce(new Response('worker'))
+        .mockResolvedValueOnce(new Response('script'));
+      const first = assets.loadViewer('docx');
+      const second = assets.loadViewer('xlsx');
+      const results = Promise.allSettled([first, second]);
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetched.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      expect((await results).map((result) => result.status)).toEqual([
+        'rejected',
+        'rejected',
+      ]);
+      const retry = await assets.loadViewer('pptx');
+      expect(text(retry.script)).toBe('script');
+      expect(text(retry.worker)).toBe('worker');
+      expect(fetched).toHaveBeenCalledTimes(3);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
+    it('stops pending assets only when the last preview closes and can reopen immediately', async () => {
+      vi.useFakeTimers();
+      const closeFirst = assets.retainViewerAssets();
+      const closeSecond = assets.retainViewerAssets();
+      fetched
+        .mockReturnValueOnce(new Promise(() => undefined))
+        .mockReturnValueOnce(new Promise(() => undefined))
+        .mockResolvedValueOnce(new Response('script'))
+        .mockResolvedValueOnce(new Response('worker'));
+      const closed = expect(assets.loadViewer('pdf')).rejects.toThrow();
+      closeFirst();
+      const signals = fetched.mock.calls.map(([, init]) => init?.signal);
+      expect(signals.map((signal) => signal?.aborted)).toEqual([false, false]);
+      closeSecond();
+      expect(signals.map((signal) => signal?.aborted)).toEqual([true, true]);
+      const closeThird = assets.retainViewerAssets();
+      const reopened = assets.loadViewer('pdf');
+      await closed;
+      expect(text((await reopened).script)).toBe('script');
+      closeThird();
+      expect(text((await assets.loadViewer('pdf')).worker)).toBe('worker');
+      expect(fetched).toHaveBeenCalledTimes(4);
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
     it('rejects a server error', async () => {
       fetched.mockResolvedValueOnce(
         new Response(await gzip('not found'), { status: 404 }),
@@ -121,6 +170,23 @@ describe('viewerAssets', () => {
   });
 
   describe('loadResource', () => {
+    it('recovers when the headers arrive but the body stalls', async () => {
+      vi.useFakeTimers();
+      const first = new Response('stalled');
+      vi.spyOn(first, 'arrayBuffer').mockReturnValue(
+        new Promise(() => undefined),
+      );
+      fetched
+        .mockResolvedValueOnce(first)
+        .mockResolvedValueOnce(new Response('font'));
+      const stalled = assets.loadResource('font/Carlito-Bold');
+      await vi.advanceTimersByTimeAsync(60_000);
+      expect(fetched.mock.calls[0][1]?.signal?.aborted).toBe(true);
+      expect(await stalled).toBeNull();
+      expect(text(await assets.loadResource('font/Carlito-Bold'))).toBe('font');
+      expect(vi.getTimerCount()).toBe(0);
+    });
+
     it.each([
       ['font/Carlito-Regular', 'fonts/Carlito-Regular.ttf'],
       ['font/Caladea-BoldItalic', 'fonts/Caladea-BoldItalic.ttf'],

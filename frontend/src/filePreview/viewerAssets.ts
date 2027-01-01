@@ -3,6 +3,7 @@
 //
 // The files are in viewers/, packed with gzip. See the README there.
 
+import { withPreviewTimeout } from '../components/useArtifactBytes';
 import type { FileKind } from './fileMessages';
 
 /** The address of every file, by its path in viewers/ without `.gz`. */
@@ -31,32 +32,67 @@ for (const file of ADDRESSES.keys()) {
   if (file.startsWith('pdf/') && file !== CMAPS) RESOURCES.set(file, file);
 }
 
-async function download(file: string): Promise<ArrayBuffer> {
-  const response = await fetch(ADDRESSES.get(file)!);
-  if (!response.ok) throw new Error(`${file}: ${response.status}`);
-  if (response.headers.get('Content-Type')?.startsWith('text/html')) {
-    throw new Error(`${file}: the server sent a page`);
+async function download(
+  file: string,
+  signal: AbortSignal,
+): Promise<ArrayBuffer> {
+  const response = await fetch(ADDRESSES.get(file)!, { signal });
+  const isPage = response.headers.get('Content-Type')?.startsWith('text/html');
+  if (signal.aborted || !response.ok || isPage) {
+    void response.body?.cancel().catch(() => undefined);
+    signal.throwIfAborted();
+    throw new Error(
+      `${file}: ${response.ok ? 'the server sent a page' : response.status}`,
+    );
   }
   const data = await response.arrayBuffer();
+  signal.throwIfAborted();
   // Some servers send a .gz as packed content, and the browser unpacks it.
   const [first, second] = new Uint8Array(data);
   if (first !== 0x1f || second !== 0x8b) return data;
   const unpacked = new Blob([data])
     .stream()
-    .pipeThrough(new DecompressionStream('gzip'));
+    .pipeThrough(new DecompressionStream('gzip'), { signal });
   return new Response(unpacked).arrayBuffer();
 }
 
-const loaded = new Map<string, Promise<ArrayBuffer>>();
+type Asset = { data: Promise<ArrayBuffer>; pending?: AbortController };
+const loaded = new Map<string, Asset>();
+let viewers = 0;
+
+/** Active frames share downloads. Keep only finished files after the last one leaves. */
+export function retainViewerAssets(): () => void {
+  viewers++;
+  return () => {
+    if (--viewers) return;
+    for (const [file, asset] of loaded) {
+      if (!asset.pending) continue;
+      loaded.delete(file);
+      asset.pending.abort();
+    }
+  };
+}
 
 /** The one copy that stays here. Whoever sends it to a frame has to copy it. */
 function load(file: string): Promise<ArrayBuffer> {
-  let data = loaded.get(file);
-  if (!data) {
-    data = download(file);
-    loaded.set(file, data);
-    data.catch(() => loaded.delete(file));
-  }
+  const cached = loaded.get(file);
+  if (cached) return cached.data;
+  const pending = new AbortController();
+  const data = withPreviewTimeout(
+    (signal) => download(file, signal),
+    pending.signal,
+  );
+  const asset: Asset = { data, pending };
+  loaded.set(file, asset);
+  data.then(
+    () => {
+      delete asset.pending;
+    },
+    () => {
+      // A new frame may already be downloading this file again.
+      if (loaded.get(file) === asset) loaded.delete(file);
+    },
+  );
   return data;
 }
 

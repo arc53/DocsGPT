@@ -11,7 +11,11 @@ import { useTranslation } from 'react-i18next';
 
 import { LoadingState } from '@/components/ui/loading-state';
 
-import { fetchArtifactBytes } from '../components/useArtifactBytes';
+import {
+  fetchArtifactBytes,
+  readBoundedBytes,
+  withPreviewTimeout,
+} from '../components/useArtifactBytes';
 import { useDarkTheme, useMediaQuery } from '../hooks';
 import { type FileEvent, FileHost, type FileState } from './fileHost';
 import { checkFile, type FileCheck, MAX_FILE_BYTES } from './fileKind';
@@ -19,6 +23,7 @@ import type { FileKind } from './fileMessages';
 import FilePreviewBar, { hasTextFit } from './FilePreviewBar';
 import { fileTheme } from './fileTheme';
 import OpenLinkDialog from './OpenLinkDialog';
+import { retainViewerAssets } from './viewerAssets';
 
 /** Why there is no preview: no bytes, what they tell, or what the frame ran into. */
 type Reason =
@@ -45,12 +50,9 @@ async function readFile(
   token: string | null,
   signal: AbortSignal,
 ): Promise<FileRead> {
-  const response = await fetchArtifactBytes(artifactId, version, token);
-  if (Number(response.headers.get('Content-Length')) > MAX_FILE_BYTES) {
-    await response.body?.cancel();
-    return TOO_LARGE;
-  }
-  const bytes = await response.arrayBuffer();
+  const response = await fetchArtifactBytes(artifactId, version, token, signal);
+  const bytes = await readBoundedBytes(response, MAX_FILE_BYTES, signal);
+  if (!bytes) return TOO_LARGE;
   const check = await checkFile(bytes, signal);
   return check.kind ? { kind: check.kind, bytes } : check;
 }
@@ -91,9 +93,14 @@ export default function FilePreview({
   const [attempt, setAttempt] = useState(0);
 
   useEffect(() => {
+    setFailed(null);
+    setRead(isTooLarge ? TOO_LARGE : null);
     if (isTooLarge) return;
     const left = new AbortController();
-    readFile(artifactId, version, token, left.signal).then(
+    withPreviewTimeout(
+      (signal) => readFile(artifactId, version, token, signal),
+      left.signal,
+    ).then(
       (file) => !left.signal.aborted && setRead(file),
       () => !left.signal.aborted && setRead({ kind: null, reason: 'download' }),
     );
@@ -116,7 +123,8 @@ export default function FilePreview({
     if (isKnown) report(kind);
   }, [isKnown, kind]);
 
-  if (read && !file) {
+  if (!read) return <LoadingState fill="parent" />;
+  if (!file) {
     const reason = failed ?? (read.kind ? null : read.reason);
     if (!reason) return renderCard();
     return renderCard(
@@ -133,7 +141,7 @@ function FileView({
   name,
   onFailed,
 }: {
-  file: Extract<FileRead, { bytes: ArrayBuffer }> | null;
+  file: Extract<FileRead, { bytes: ArrayBuffer }>;
   name: string;
   onFailed: (reason: Reason) => void;
 }) {
@@ -148,7 +156,7 @@ function FileView({
   const [link, setLink] = useState({ address: '', isOpen: false });
 
   const scheme = isDark ? 'dark' : 'light';
-  const fit = file && hasTextFit(file.kind) && isMobile ? 'text' : 'page';
+  const fit = hasTextFit(file.kind) && isMobile ? 'text' : 'page';
   const fitRef = useRef(fit);
 
   const frameTitle = t('components.artifact.file.frameTitle', {
@@ -202,7 +210,7 @@ function FileView({
   const start = useEffectEvent(
     (
       box: HTMLElement,
-      { kind, bytes }: NonNullable<typeof file>,
+      { kind, bytes }: typeof file,
       listener: (event: FileEvent) => void,
     ) => {
       fitRef.current = fit;
@@ -219,16 +227,18 @@ function FileView({
     },
   );
   useLayoutEffect(() => {
-    if (!file || !boxRef.current) return;
+    if (!boxRef.current) return;
     let isCurrent = true;
     const host = start(boxRef.current, file, (event) => {
       if (isCurrent) onEvent(event);
     });
+    const releaseAssets = retainViewerAssets();
     hostRef.current = host;
     return () => {
       isCurrent = false;
       hostRef.current = null;
       host.destroy();
+      releaseAssets();
     };
   }, [file]);
 
@@ -262,7 +272,7 @@ function FileView({
           </div>
         )}
       </div>
-      {file && isDrawn && state && (
+      {isDrawn && state && (
         <FilePreviewBar
           kind={file.kind}
           state={state}

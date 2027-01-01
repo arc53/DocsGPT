@@ -52,6 +52,7 @@ import { TooltipProvider } from '@/components/ui/tooltip';
 import type { FileEvent, FileHostOptions, FileState } from './fileHost';
 import FilePreview from './FilePreview';
 import { buffer, container as oldOffice, officeParts, zip } from './testFiles';
+import { loadViewer } from './viewerAssets';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -68,13 +69,13 @@ let container: HTMLDivElement;
 let root: Root;
 const onKind = vi.fn();
 
-const render = async (size: number | null = 2048) => {
+const open = async (size: number | null = 2048, version = 3) => {
   await act(async () =>
     root.render(
       <TooltipProvider>
         <FilePreview
           artifactId="a1"
-          version={3}
+          version={version}
           size={size}
           name="Plan.docx"
           token="tok"
@@ -88,6 +89,9 @@ const render = async (size: number | null = 2048) => {
       </TooltipProvider>,
     ),
   );
+};
+const render = async (size: number | null = 2048) => {
+  await open(size);
   // The file is read and unpacked meanwhile.
   for (let turn = 0; turn < 50 && !hosts.length && !card(); turn++)
     await act(() => new Promise((done) => setTimeout(done)));
@@ -127,6 +131,8 @@ beforeEach(() => {
 afterEach(async () => {
   await act(async () => root.unmount());
   container.remove();
+  vi.unstubAllGlobals();
+  vi.useRealTimers();
 });
 
 describe('a file in the panel', () => {
@@ -137,6 +143,7 @@ describe('a file in the panel', () => {
       'tok',
       3,
       'url',
+      expect.any(AbortSignal),
     );
     expect(hosts).toHaveLength(1);
     expect(hosts[0].options).toMatchObject({
@@ -163,19 +170,59 @@ describe('a file in the panel', () => {
     expect(hosts[0].destroy).toHaveBeenCalledOnce();
   });
 
-  it('ignores a download that comes after it is gone', async () => {
+  it('stops unfinished viewer downloads before a retry and on close', async () => {
+    const fetched = vi.fn<typeof fetch>(() => new Promise(() => undefined));
+    vi.stubGlobal('fetch', fetched);
+    await render();
+    const first = expect(loadViewer('docx')).rejects.toThrow();
+    await say({ type: 'failed', reason: 'slow' });
+    expect(fetched.mock.calls[0][1]?.signal?.aborted).toBe(true);
+    await first;
+    await act(async () => card()!.querySelector('button')!.click());
+    const retry = expect(loadViewer('docx')).rejects.toThrow();
+    expect(fetched.mock.calls[2][1]?.signal?.aborted).toBe(false);
+    await act(async () => root.render(null));
+    expect(fetched.mock.calls[2][1]?.signal?.aborted).toBe(true);
+    await retry;
+    expect(downloadArtifact).toHaveBeenCalledOnce();
+  });
+
+  it('aborts the previous version and the one that is closed', async () => {
+    vi.useFakeTimers();
     let arrive: (response: Response) => void = () => undefined;
-    downloadArtifact.mockReturnValue(
+    downloadArtifact.mockReturnValueOnce(
       new Promise<Response>((done) => (arrive = done)),
     );
-    await render();
-    await act(async () => root.render(null));
+    const cancel = vi.fn();
+    downloadArtifact.mockResolvedValueOnce(
+      new Response(new ReadableStream({ cancel })),
+    );
+    await open();
+    const first = downloadArtifact.mock.calls[0][4];
+    await open(null, 4);
+    expect(first.aborted).toBe(true);
+    const second = downloadArtifact.mock.calls[1][4];
+    expect(second.aborted).toBe(false);
     await act(async () => {
       arrive(answer(WORD));
-      await new Promise((done) => setTimeout(done, 30));
     });
+    expect(ring()).not.toBeNull();
+    await act(async () => root.render(null));
+    expect(second.aborted).toBe(true);
+    expect(cancel).toHaveBeenCalledOnce();
+    expect(vi.getTimerCount()).toBe(0);
     expect(hosts).toHaveLength(0);
     expect(onKind).not.toHaveBeenCalled();
+  });
+
+  it('clears the drawn file while a replacement is loading', async () => {
+    await render();
+    await draw();
+    downloadArtifact.mockReturnValueOnce(new Promise(() => undefined));
+    await open(null, 4);
+    expect(hosts[0].destroy).toHaveBeenCalledOnce();
+    expect(bar()).toBeNull();
+    expect(ring()).not.toBeNull();
   });
 
   it('gives a running file the new colours and does not start it again', async () => {
@@ -258,6 +305,74 @@ describe('no preview', () => {
     expect(readAll).not.toHaveBeenCalled();
     expect(card()?.dataset.card).toBe('components.artifact.file.tooLarge');
   });
+
+  it.each([null, '1'])(
+    'stops the stream as it crosses the cap with Content-Length %s',
+    async (length) => {
+      const cancel = vi.fn(() => new Promise<void>(() => undefined));
+      const body = new ReadableStream({
+        start(controller) {
+          const chunk = new Uint8Array(MB);
+          for (let i = 0; i < 25; i++) controller.enqueue(chunk);
+          controller.enqueue(new Uint8Array(1));
+        },
+        cancel,
+      });
+      const response = new Response(body);
+      if (length) response.headers.set('Content-Length', length);
+      const readAll = vi.spyOn(response, 'arrayBuffer');
+      downloadArtifact.mockResolvedValue(response);
+      await open(null);
+      expect(readAll).not.toHaveBeenCalled();
+      expect(cancel).toHaveBeenCalledOnce();
+      expect(body.locked).toBe(false);
+      expect(card()?.dataset.card).toBe('components.artifact.file.tooLarge');
+      expect(card()?.querySelector('button')).toBeNull();
+    },
+  );
+
+  it('reads a file without a stream and still checks its size', async () => {
+    downloadArtifact.mockResolvedValueOnce({
+      ok: true,
+      headers: new Headers(),
+      body: null,
+      arrayBuffer: async () => buffer('%PDF-1.7'),
+    });
+    await open(null);
+    expect(hosts[0].options.kind).toBe('pdf');
+    downloadArtifact.mockResolvedValueOnce({
+      ok: true,
+      headers: new Headers(),
+      body: null,
+      arrayBuffer: async () => new ArrayBuffer(25 * MB + 1),
+    });
+    await open(null, 4);
+    expect(card()?.dataset.card).toBe('components.artifact.file.tooLarge');
+  });
+
+  it.each(['headers', 'body'])(
+    'offers Retry after stalled %s, with a fresh request and no leftover timer',
+    async (step) => {
+      vi.useFakeTimers();
+      const cancel = vi.fn();
+      downloadArtifact.mockReturnValueOnce(
+        step === 'headers'
+          ? new Promise(() => undefined)
+          : Promise.resolve(new Response(new ReadableStream({ cancel }))),
+      );
+      await open();
+      expect(ring()).not.toBeNull();
+      await act(() => vi.advanceTimersByTimeAsync(60_000));
+      expect(card()?.dataset.card).toBe('components.artifact.file.failed');
+      expect(downloadArtifact.mock.calls[0][4].aborted).toBe(true);
+      if (step === 'body') expect(cancel).toHaveBeenCalledOnce();
+      downloadArtifact.mockResolvedValueOnce(answer(buffer('%PDF-1.7')));
+      await act(async () => card()!.querySelector('button')!.click());
+      expect(downloadArtifact.mock.calls[1][4].aborted).toBe(false);
+      expect(hosts[0].options.kind).toBe('pdf');
+      expect(vi.getTimerCount()).toBe(0);
+    },
+  );
 
   it.each([
     ['locked', oldOffice(['EncryptedPackage']), 'password'],
