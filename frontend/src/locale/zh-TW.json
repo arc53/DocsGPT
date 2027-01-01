@@ -4034,6 +4034,7 @@
         "mcp_airtable": "搜尋、讀取和更新 Airtable 資料庫中的記錄。",
         "mcp_alphavantage": "查詢股票報價、基本面資料、外匯、加密貨幣、經濟指標和市場新聞。",
         "mcp_atlassian": "搜尋和更新 Jira 議題與 Confluence 頁面。",
+        "mcp_automatio": "搜尋網路、閱讀網頁並擷取網頁截圖。",
         "mcp_calcom": "讀取並管理您的 Cal.com 預約、活動類型、空閒時間和排程。",
         "mcp_canva": "處理 Canva 設計，匯出並使用品牌範本。",
         "mcp_clickup": "搜尋、讀取和更新 ClickUp 任務、文件與清單，並新增留言。",

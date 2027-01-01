@@ -1,0 +1,9 @@
+key: mcp:automatio
+name: Automatio
+description: Search the web, read web pages and take screenshots of them.
+icon: automatio
+category: knowledge
+mcp_url: https://automatio.ai/api/v1/mcp
+auth_kind: mcp_oauth
+capabilities: [read, write]
+docs_url: https://automatio.ai/mcp

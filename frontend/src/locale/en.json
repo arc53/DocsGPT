@@ -4094,6 +4094,7 @@
         "mcp_airtable": "Search, read and update records in Airtable bases.",
         "mcp_alphavantage": "Look up stock quotes, fundamentals, forex, crypto, economic indicators and market news.",
         "mcp_atlassian": "Search and update Jira issues and Confluence pages.",
+        "mcp_automatio": "Search the web, read web pages and take screenshots of them.",
         "mcp_calcom": "Read and manage your Cal.com bookings, event types, availability and schedules.",
         "mcp_canva": "Work with Canva designs, export them and use brand templates.",
         "mcp_clickup": "Search, read and update ClickUp tasks, docs and lists, and add comments.",

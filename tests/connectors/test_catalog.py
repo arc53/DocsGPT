@@ -291,6 +291,18 @@ def test_zapier_preset_uses_remote_oauth_catalog_contract():
     assert zapier.capabilities == ("read", "write")
     assert zapier.docs_url == "https://docs.zapier.com/mcp/get-started/connect"
 
+def test_automatio_preset_uses_remote_oauth_catalog_contract():
+    automatio = catalog.get_definition("mcp:automatio")
+
+    assert automatio.name == "Automatio"
+    assert automatio.icon == "automatio"
+    assert automatio.category == "knowledge"
+    assert automatio.mcp_url == "https://automatio.ai/api/v1/mcp"
+    assert automatio.auth_kind == "mcp_oauth"
+    assert automatio.capabilities == ("read", "write")
+    assert automatio.docs_url == "https://automatio.ai/mcp"
+
+
 def test_canva_preset_in_catalog():
     canva_preset = catalog.get_definition("mcp:canva")
     
