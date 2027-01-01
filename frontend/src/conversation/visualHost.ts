@@ -4,6 +4,7 @@
 
 import { baseURL } from '../api/client';
 import endpoints from '../api/endpoints';
+import { frameActionLimit } from '../utils/frameInteraction';
 import {
   frozeLastTime,
   rememberedHeight,
@@ -37,6 +38,7 @@ const RELOAD_TRIES = 3;
 const MAX_FOCUS_TAKEN = 3;
 const FOCUS_WINDOW_MS = 10_000;
 const MAX_SEARCHES = 3;
+const SEARCH_WINDOW_MS = 3000;
 const SAME_MOMENT_MS = 100;
 
 /**
@@ -116,8 +118,7 @@ type Run = {
   pingedAt: number;
   /** When it got the keyboard without the pointer on it, lately. */
   focusTaken: number[];
-  /** How often it said that the reader pressed the shortcut for the search. */
-  searches: number;
+  allowSearch: () => boolean;
   reportedHeight?: number;
   errors: number;
   blocked: number;
@@ -406,7 +407,7 @@ export class Visual {
       good: false,
       pressed: false,
       focusTaken: [],
-      searches: 0,
+      allowSearch: frameActionLimit(MAX_SEARCHES, SEARCH_WINDOW_MS),
       answeredAt: now(),
       pingedAt: now(),
       errors: 0,
@@ -551,8 +552,7 @@ export class Visual {
       case 'key': {
         if (!this.hasFocus(run)) break;
         const key = message.key === 'Search' ? 'Search' : 'Escape';
-        // A reader seldom searches from a visual.
-        if (key === 'Search' && ++run.searches > MAX_SEARCHES) break;
+        if (key === 'Search' && !run.allowSearch()) break;
         onEvent({ type: 'key', key });
         break;
       }

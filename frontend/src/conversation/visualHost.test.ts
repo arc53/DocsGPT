@@ -149,23 +149,34 @@ it('believes in a pressed key only while the frame has the focus', async () => {
   ]);
 });
 
-it('lets a visual open the search only a few times', async () => {
+it('lets a reader keep searching from the same visual', async () => {
   await started();
+  const original = frame();
   vi.spyOn(document, 'activeElement', 'get').mockReturnValue(frame());
-  for (let i = 0; i < 9; i++) tell('key', { key: 'Escape' });
-  for (let i = 0; i < 3; i++) {
+  for (let i = 0; i < 5; i++) {
     tell('key', { key: 'Search' });
     await vi.advanceTimersByTimeAsync(3500);
     tell('pong');
   }
-  tell('key', { key: 'Search' });
+  expect(events.filter(({ type }) => type === 'key')).toHaveLength(5);
+  expect(frame()).toBe(original);
+});
+
+it('pauses a burst of searches without delaying Escape or queuing another search', async () => {
+  await started();
+  const original = frame();
+  vi.spyOn(document, 'activeElement', 'get').mockReturnValue(original);
+  const search = () => tell('key', { key: 'Search' });
+  for (let i = 0; i < 4; i++) search();
+  await vi.advanceTimersByTimeAsync(2500);
+  search();
   tell('key', { key: 'Escape' });
-  const keys = events.flatMap((event) =>
-    event.type === 'key' ? [event.key] : [],
-  );
-  expect(keys.filter((key) => key === 'Search')).toHaveLength(3);
-  expect(keys.at(-1)).toBe('Escape');
-  expect(frame()).not.toBeNull();
+  await vi.advanceTimersByTimeAsync(500);
+  expect(events.filter(({ type }) => type === 'key')).toHaveLength(4);
+  expect(events.at(-1)).toEqual({ type: 'key', key: 'Escape' });
+  search();
+  expect(events.at(-1)).toEqual({ type: 'key', key: 'Search' });
+  expect(frame()).toBe(original);
 });
 
 it('removes a visual that takes the keyboard again and again', async () => {

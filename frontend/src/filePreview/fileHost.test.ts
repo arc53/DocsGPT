@@ -313,27 +313,34 @@ describe('links and keys', () => {
     expect(events).toEqual([{ type: 'link', url: 'https://example.com/' }]);
   });
 
-  it.each([
-    ['link', { url: 'https://example.com' }],
-    ['key', { key: 'Search' }],
-  ])(
-    'gives up on a file that opens too many windows with a %s',
-    async (type, data) => {
-      await opened();
-      focusFrame();
-      for (let i = 0; i < 6; i++) {
-        tell(type, data);
-        await wait(2500); // a reader who looks at links
-      }
-      expect(events).toHaveLength(6);
-      for (let i = 0; i < 12; i++) {
-        tell(type, data);
-        await wait(200);
-      }
-      expect(events.at(-1)).toEqual({ type: 'failed', reason: 'crashed' });
-      expect(events.length).toBeLessThanOrEqual(6 + 5);
-    },
-  );
+  it('lets a reader follow links and search again without reopening the file', async () => {
+    await opened();
+    const original = frame();
+    focusFrame();
+    const link = () => tell('link', { url: 'https://example.com' });
+    const search = () => tell('key', { key: 'Search' });
+    link();
+    await wait(1000);
+    for (let i = 0; i < 4; i++) search();
+    link();
+    search();
+    expect(events).toHaveLength(5);
+    tell('key', { key: 'Escape' });
+    expect(events.at(-1)).toEqual({ type: 'key', key: 'Escape' });
+    await wait(9000);
+    tell('pong');
+    expect(events).toHaveLength(6); // nothing opens by itself
+    link();
+    search();
+    expect(events.at(-1)).toEqual({
+      type: 'link',
+      url: 'https://example.com/',
+    });
+    await wait(1000);
+    search();
+    expect(events.at(-1)).toEqual({ type: 'key', key: 'Search' });
+    expect(frame()).toBe(original);
+  });
 
   it('believes no link when the browser saw no press', async () => {
     await opened();

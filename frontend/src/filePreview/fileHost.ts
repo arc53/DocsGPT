@@ -4,6 +4,7 @@
 
 import { baseURL } from '../api/client';
 import endpoints from '../api/endpoints';
+import { frameActionLimit } from '../utils/frameInteraction';
 import {
   checkedLink,
   checkedName,
@@ -97,8 +98,11 @@ export class FileHost {
   private countSince = now();
   /** When the viewer took the keyboard, lately. */
   private focusTaken: number[] = [];
-  /** When the file opened a window of the app, lately: a link's or the search. */
-  private windowsOpened: number[] = [];
+  /** A link's question and the search share the same limit. */
+  private readonly allowWindow = frameActionLimit(
+    MAX_WINDOWS_OPENED,
+    COUNTED_MS,
+  );
 
   constructor(
     private readonly box: HTMLElement,
@@ -269,9 +273,7 @@ export class FileHost {
 
   /** Passes on what opens a window of the app. */
   private openWindow(event: FileEvent) {
-    this.windowsOpened = lately(this.windowsOpened);
-    if (this.windowsOpened.length > MAX_WINDOWS_OPENED) this.fail('crashed');
-    else this.options.onEvent(event);
+    if (this.allowWindow()) this.options.onEvent(event);
   }
 
   private async open() {
