@@ -7,7 +7,7 @@ import {
   TooltipTrigger,
 } from '@/components/ui/tooltip';
 import { ChevronRight, ThumbsDown, ThumbsUp, WandSparkles } from 'lucide-react';
-import React, { useEffect, useId, useRef, useState } from 'react';
+import React, { useCallback, useEffect, useId, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 import { useSelector } from 'react-redux';
 import { Link, useSearchParams } from 'react-router-dom';
@@ -15,6 +15,7 @@ import { Link, useSearchParams } from 'react-router-dom';
 import {
   selectActivityRevision,
   selectRunningKey,
+  selectWorkflowStepRevision,
 } from '../activity/activitySlice';
 import { formatElapsed, workflowStep } from '../activity/format';
 import {
@@ -85,6 +86,7 @@ const RUNNING_POLL_MS = 30_000;
  * for an answer has no poll to catch up. */
 const EVENT_REFRESH_RETRIES = 3;
 const EVENT_REFRESH_RETRY_MS = 2_000;
+const WORKFLOW_STEP_DEBOUNCE_MS = 800;
 
 /** Rows per page. */
 const PAGE_SIZE = 10;
@@ -214,6 +216,7 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
   const logs = uniqueLogs(Object.values(logsByPage));
   const activityRevision = useSelector(selectActivityRevision);
   const runningKey = useSelector(selectRunningKey);
+  const workflowStepRevision = useSelector(selectWorkflowStepRevision);
 
   // Identifies the filter combination a request was issued under, so a
   // slow response from a previous combination is discarded instead of
@@ -403,6 +406,7 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
   // throw), true otherwise: read, or left to a newer refresh or filter.
   const refreshLoadedPages = async (): Promise<boolean> => {
     const issuedKey = filterKey;
+    const issuedGeneration = generationRef.current;
     const seq = ++refreshSeqRef.current;
     const loaded = logsByPageRef.current;
     const pages = Math.max(
@@ -443,10 +447,14 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
         has_more: last.has_more || last.logs.length > keep,
       };
       if (issuedKey !== filterKeyRef.current) return true;
-      parts.forEach((part) => addTagNames(part.tag_names));
+      if (issuedGeneration !== generationRef.current) return true;
       if (seq !== refreshSeqRef.current) return true;
+      parts.forEach((part) => addTagNames(part.tag_names));
       const previous = logsByPageRef.current;
-      if (!previous[1]) return true;
+      if (!previous[1]) {
+        pendingFirstPageRefreshRef.current = true;
+        return true;
+      }
       const merged = mergeLoadedPages(
         previous,
         data.logs,
@@ -484,11 +492,68 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
   // waits; a newer event, another filter or leaving the page ends the tries.
   const retryChainRef = useRef(0);
   const retryTimerRef = useRef<number | undefined>(undefined);
+  const pendingFirstPageRefreshRef = useRef(false);
+  const stepDebounceTimerRef = useRef<number | undefined>(undefined);
+  const refreshInFlightRef = useRef(false);
+  const refreshQueuedRef = useRef(false);
   const stopRetrying = () => {
     retryChainRef.current += 1;
     window.clearTimeout(retryTimerRef.current);
   };
-  useEffect(() => stopRetrying, [filterKey]);
+  useEffect(() => {
+    pendingFirstPageRefreshRef.current = false;
+    refreshInFlightRef.current = false;
+    refreshQueuedRef.current = false;
+    return () => {
+      stopRetrying();
+      refreshInFlightRef.current = false;
+      refreshQueuedRef.current = false;
+      window.clearTimeout(stepDebounceTimerRef.current);
+      stepDebounceTimerRef.current = undefined;
+    };
+  }, [filterKey]);
+
+  // Shared retry chain for event-driven and reconnect catch-up refreshes.
+  // Activity/runningKey/reconnect changes preempt any slower in-flight refresh
+  // immediately (via refreshSeqRef); step timer fires queue behind it below.
+  const startRefreshWithRetry = useCallback(() => {
+    if (!logsByPageRef.current[1]) {
+      pendingFirstPageRefreshRef.current = true;
+      return;
+    }
+    stopRetrying();
+    const chain = retryChainRef.current;
+    const attempt = async (tries: number) => {
+      refreshInFlightRef.current = true;
+      let ok: boolean;
+      try {
+        ok = await refreshRef.current();
+      } finally {
+        if (chain === retryChainRef.current) {
+          refreshInFlightRef.current = false;
+        }
+      }
+      if (chain !== retryChainRef.current) return;
+      if (refreshQueuedRef.current && ok) {
+        refreshQueuedRef.current = false;
+        startRefreshWithRetry();
+        return;
+      }
+      if (ok || tries >= EVENT_REFRESH_RETRIES) return;
+      retryTimerRef.current = window.setTimeout(
+        () => void attempt(tries + 1),
+        EVENT_REFRESH_RETRY_MS * 2 ** tries,
+      );
+    };
+    void attempt(0);
+  }, []);
+
+  const hasFirstPage = Boolean(logsByPage[1]);
+  useEffect(() => {
+    if (!hasFirstPage || !pendingFirstPageRefreshRef.current) return;
+    pendingFirstPageRefreshRef.current = false;
+    startRefreshWithRetry();
+  }, [hasFirstPage, startRefreshWithRetry]);
 
   // The cue to refresh: the activity revision moves when a run ends (or a
   // poll found news), the running key when a run starts or ends. A run that
@@ -498,29 +563,52 @@ export default function Logs({ agentId, analytics, agent }: LogsProps) {
     const now = `${activityRevision}#${runningKey}`;
     if (seen.current === now) return;
     seen.current = now;
-    stopRetrying();
-    const chain = retryChainRef.current;
-    const attempt = async (tries: number) => {
-      if (await refreshRef.current()) return;
-      if (chain !== retryChainRef.current || tries >= EVENT_REFRESH_RETRIES) {
+    startRefreshWithRetry();
+  }, [activityRevision, runningKey, startRefreshWithRetry]);
+  const showsRunning = logs.some((log) => log.running);
+  const showsActive = logs.some((log) => log.running || log.waiting);
+  const seenWorkflowStep = useRef(workflowStepRevision);
+  useEffect(() => {
+    if (!hasFirstPage) return;
+    if (seenWorkflowStep.current === workflowStepRevision) return;
+    seenWorkflowStep.current = workflowStepRevision;
+    if (!showsActive) return;
+    // Leading-bounded batching: leave an already scheduled timer running so
+    // sustained step traffic still refreshes every WORKFLOW_STEP_DEBOUNCE_MS.
+    if (stepDebounceTimerRef.current !== undefined) return;
+    stepDebounceTimerRef.current = window.setTimeout(() => {
+      stepDebounceTimerRef.current = undefined;
+      if (refreshInFlightRef.current) {
+        refreshQueuedRef.current = true;
         return;
       }
-      retryTimerRef.current = window.setTimeout(
-        () => void attempt(tries + 1),
-        EVENT_REFRESH_RETRY_MS * 2 ** tries,
-      );
-    };
-    void attempt(0);
-  }, [activityRevision, runningKey]);
-  const showsRunning = logs.some((log) => log.running);
+      startRefreshWithRetry();
+    }, WORKFLOW_STEP_DEBOUNCE_MS);
+  }, [hasFirstPage, workflowStepRevision, showsActive, startRefreshWithRetry]);
+  const streamHealth = useSelector(
+    (state: { notifications?: { health?: string } }) =>
+      state.notifications?.health,
+  );
+  const streamHealthy = streamHealth === 'healthy';
+  const sawUnhealthy = useRef(false);
   useEffect(() => {
-    if (!showsRunning) return;
+    if (streamHealth === 'unhealthy') {
+      sawUnhealthy.current = true;
+      return;
+    }
+    if (streamHealthy && sawUnhealthy.current) {
+      sawUnhealthy.current = false;
+      startRefreshWithRetry();
+    }
+  }, [streamHealth, streamHealthy, startRefreshWithRetry]);
+  useEffect(() => {
+    if (!showsRunning || streamHealthy) return;
     const timer = window.setInterval(
       () => void refreshRef.current(),
       RUNNING_POLL_MS,
     );
     return () => window.clearInterval(timer);
-  }, [showsRunning, filterKey]);
+  }, [showsRunning, streamHealthy, filterKey]);
 
   const levelOptions = [
     { label: t('settings.logs.levels.all'), value: 'all' },

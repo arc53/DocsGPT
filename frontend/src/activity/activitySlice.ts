@@ -42,6 +42,12 @@ export type ActivityState = {
    * local patches leave it, so those pages don't reload for every start.
    */
   revision: number;
+  /**
+   * Moves on every ``workflow.run.step`` event for the current workspace, so
+   * Logs can refresh running workflow rows promptly without being limited by
+   * the bounded ``recentEvents`` ring.
+   */
+  workflowStepRevision: number;
   /** The last fetched snapshot without `running`, serialized. */
   settled: string | null;
   /**
@@ -71,6 +77,7 @@ const initialState: ActivityState = {
   error: false,
   live: {},
   revision: 0,
+  workflowStepRevision: 0,
   settled: null,
   requestId: null,
   liveAtRequest: [],
@@ -240,6 +247,10 @@ const activitySlice = createSlice({
         (action) => action.type === sseEventReceived.type,
         (state, action: PayloadAction<SSEEvent>) => {
           if (fromOtherWorkspace(action.payload, state.workspace)) return;
+          if (action.payload.type === 'workflow.run.step') {
+            state.workflowStepRevision += 1;
+            return;
+          }
           const payload = (action.payload.payload || {}) as {
             conversation_id?: string;
           };
@@ -364,6 +375,8 @@ export const selectActivityError = (state: WithActivity) =>
 /** Follow this, not the snapshot, to reload when activity may have changed. */
 export const selectActivityRevision = (state: WithActivity) =>
   state.activity?.revision ?? 0;
+export const selectWorkflowStepRevision = (state: WithActivity) =>
+  state.activity?.workflowStepRevision ?? 0;
 
 /**
  * What runs, as a key: it moves when a run starts or ends (or an API row's
