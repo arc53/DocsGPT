@@ -18,6 +18,9 @@ const svgAddress = (attributes: string, color?: string) =>
   `data:image/svg+xml,${encodeURIComponent(svgCode(attributes, color))}`;
 const SIZED = 'width="40" height="20" viewBox="0 0 40 20"';
 const SVG = svgAddress(SIZED);
+const BLUE = svgAddress(SIZED, '#00f');
+// Browsers can prefer a denser candidate if another image on the page has loaded it already.
+const DENSE = svgAddress('width="120" height="60"', '#00f');
 // A browser wants only the # written in another way.
 const AS_WRITTEN = svgCode(SIZED, '%23f00');
 const inAttribute = (code: string) => code.replaceAll('"', '&quot;');
@@ -72,6 +75,14 @@ const MARKUP: Record<string, string> = {
   ),
   'pixels in a style attribute': `<p id=it style='height: 20px; background: ${css(PNG)}'></p>`,
   'an SVG in an <img>': img(SVG),
+  'an SVG with percentages and no viewBox': img(
+    svgAddress('width="100%" height="100%"'),
+  ),
+  'an SVG in a srcset': `<img id=it srcset="${SVG} 2x, ${DENSE} 3x" ${BOX}>`,
+  'an SVG in a srcset with a fallback SVG': `<img id=it src="${BLUE}" sizes="32px" srcset="${SVG} 80w, ${DENSE} 400w" ${BOX}>`,
+  'pixels in a mixed srcset': `<img id=it srcset="${PNG} 2x, ${DENSE} 3x" ${BOX}>`,
+  'an SVG in a matching picture source': `<picture><source media="(min-width: 2000px)" srcset="${BLUE}"><source type="image/svg+xml" srcset="${SVG}"><img id=it src="${BLUE}" ${BOX}></picture>`,
+  'pixels when a picture source has no usable SVG': `<picture><source srcset="data:image/svg+xml,nothing"><img id=it src="${PNG}" ${BOX}></picture>`,
   'an SVG in an <img>, base64': img(
     `data:image/svg+xml;base64,${btoa(svgCode(SIZED))}`,
   ),
@@ -98,6 +109,14 @@ const SCRIPTS: Record<string, string> = {
     `const c = document.createElement('canvas'), pen = c.getContext('2d'); pen.fillStyle = 'red'; pen.fillRect(0, 0, 999, 999); c.toBlob((file) => { it.src = URL.createObjectURL(file) })`,
   ),
   'an SVG by src': added(`it.src = ${js(SVG)}`),
+  'an SVG by srcset': added(`it.srcset = ${js(SVG)}`),
+  'an SVG by srcset after setting src and sizes': added(
+    `it.src = ${js(BLUE)}; it.sizes = '32px'; it.srcset = ${js(`${SVG} 80w, ${DENSE} 400w`)}`,
+  ),
+  'an SVG by a source attribute': `<picture><source id=s><img id=it ${BOX}></picture>${script(`s.setAttribute('srcset', ${js(SVG)})`)}`,
+  'pixels replacing a pending SVG srcset': added(
+    `it.srcset = ${js(BLUE)}; it.srcset = '${PNG}'`,
+  ),
   'an SVG by an attribute': added(`it.setAttribute('src', ${js(SVG)})`),
   'an SVG by src, in the page already': `${img(PNG)}${script(`it.src = ${js(SVG)}`)}`,
   'an SVG in a blob': added(
@@ -112,6 +131,11 @@ const SCRIPTS: Record<string, string> = {
   'an SVG that is the picture of another': `<p hidden><img src="${SVG}"></p>${added("it.setAttribute('src', document.images[0].getAttribute('src'))")}`,
   'an SVG in a style attribute, by a script': `<p id=it></p>${script(`it.setAttribute('style', ${js(`height: 20px; background: ${css(SVG)}`)})`)}`,
   'an SVG in a style attribute that a script changes': `<p id=it style='background: ${css(SVG)}'></p>${script("it.style.height = '20px'")}`,
+  'pixels assigned to a style property': `<p id=it ${BOX}></p>${script(`it.style.backgroundImage = 'url(${PNG})'`)}`,
+  'an SVG assigned to a style property': `<p id=it ${BOX}></p>${script(`it.style.background = ${js(css(SVG))}`)}`,
+  'an SVG in the new text of a style sheet': `<style id=s></style><p id=it ${BOX}></p>${script(`s.textContent = ${js(`#it { background: ${css(SVG)} }`)}`)}`,
+  'pixels in a changed style text node': `<style id=s>p {}</style><p id=it ${BOX}></p>${script(`s.firstChild.data = ${js(`#it { background: ${css(PNG)} }`)}`)}`,
+  'an SVG blob assigned to a style property': `<p id=it ${BOX}></p>${script(`const at = URL.createObjectURL(new Blob([${js(svgCode(SIZED))}], { type: 'image/svg+xml' })); it.style.backgroundImage = 'url(' + at + ')'`)}`,
   'an SVG in a style sheet that a script changes': `<style>#it { background: ${css(SVG)} }</style><p id=it></p>${script("it.previousElementSibling.sheet.insertRule('#it { height: 20px }')")}`,
   'an SVG in a style sheet of a script': `<p id=it ${BOX}></p>${script(`const s = document.createElement('style'); s.textContent = ${js(`#it { background: ${css(SVG)} }`)}; document.head.append(s)`)}`,
   'pixels after an SVG': added(
@@ -178,6 +202,82 @@ test('an SVG in an <img> is as large as it always was', async ({ app }) => {
     [100, 50],
   ]);
 });
+
+test('a srcset keeps the density of an SVG and waits for its pixels', async ({
+  app,
+}) => {
+  await app.show(
+    `<p>x</p>${script(`
+      const i = new Image();
+      i.srcset = ${js(SVG)} + ' 2x';
+      i.decode().then(() => { document.title = [i.naturalWidth, i.naturalHeight].join() });
+    `)}`,
+  );
+  await expect.poll(() => app.frame.title()).toBe('20,10');
+  expect(await app.events()).toEqual([]);
+});
+
+test('a picture waits for its source and follows media changes', async ({
+  app,
+}) => {
+  await app.show(
+    `<picture><source id=s><img id=it ${BOX}></picture>${script(`
+      s.srcset = ${js(BLUE)};
+      it.decode().then(() => {
+        document.title = [it.naturalWidth, it.naturalHeight].join();
+        it.src = "${PNG}";
+        s.media = "not all";
+      });
+    `)}`,
+  );
+  await expect.poll(() => app.frame.title()).toBe('40,20');
+  await expect.poll(() => colorOf(app, '#it')).toBe('red');
+  expect(await app.events()).toEqual([]);
+});
+
+test('revoking an SVG blob leaves the picture but retires its address', async ({
+  app,
+}) => {
+  await app.show(
+    `<img id=it ${BOX}><p><img id=copy alt=Harbour></p>
+    <picture><source id=s><img id=fallback src="${PNG}"></picture>${script(`
+      const at = URL.createObjectURL(new Blob([${js(svgCode(SIZED))}], { type: 'image/svg+xml' }));
+      it.onload = () => {
+        URL.revokeObjectURL(at);
+        copy.src = at;
+        s.srcset = at;
+      };
+      it.src = at;
+    `)}`,
+  );
+  await expect(app.frame.locator('p')).toHaveText('Harbour');
+  expect(await colorOf(app, '#it')).toBe('red');
+  await expect(app.frame.locator('#fallback')).toHaveJSProperty(
+    'naturalWidth',
+    16,
+  );
+});
+
+for (const [limit, count, padding] of [
+  ['file count', 1024, 0],
+  ['byte size', 300, 100_000],
+])
+  test(`unused SVG blob addresses expire at the ${limit} limit`, async ({
+    app,
+  }) => {
+    await app.show(
+      `<p><img id=old alt=Harbour></p><img id=it ${BOX}>${script(`
+      const file = new Blob([${js(svgCode(SIZED))}, ' '.repeat(${padding})], { type: 'image/svg+xml' });
+      const first = URL.createObjectURL(file);
+      let last;
+      for (let n = 0; n < ${count}; n++) last = URL.createObjectURL(file);
+      old.src = first;
+      it.src = last;
+    `)}`,
+    );
+    await expect(app.frame.locator('p')).toHaveText('Harbour');
+    expect(await colorOf(app, '#it')).toBe('red');
+  });
 
 test('an SVG without a size is as large as its drawing in CSS', async ({
   app,
@@ -337,12 +437,13 @@ test('a picture that is none leaves its text', async ({ app }) => {
   ];
   await app.show(
     pictures.map((src) => `<p><img alt=Harbour src="${src}"></p>`).join('') +
+      `<p><img alt=Harbour srcset="${pictures[2]} 1x"></p>` +
       script(
         `document.body.insertAdjacentHTML('beforeend', ${js(`<p><img alt=Harbour src="${pictures[2]}"></p>`)})`,
       ),
   );
   await expect(app.frame.locator('img:visible')).toHaveCount(0);
-  await expect(app.frame.locator('p')).toHaveText(Array(4).fill('Harbour'));
+  await expect(app.frame.locator('p')).toHaveText(Array(5).fill('Harbour'));
 });
 
 test('a drawing in the page uses its own parts', async ({ app }) => {

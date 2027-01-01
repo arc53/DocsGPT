@@ -8,11 +8,13 @@
 // A picture that is missed stays away, like one from the internet.
 
 const MAX_KEPT_LETTERS = 3e7; // of all pictures: a script can make a new one at each move of a slider
+const MAX_SVG_BYTES = 3e7; // source blobs have a life of their own, even if no picture ever uses them
+const MAX_SVG_FILES = 1024;
 
 const PIXELS = /data:image\/(?!svg)[\w.+-]+(?:;[\w.=-]+)*;base64,[\w+/%=\r\n\t]+/gi;
 const SVG_ADDRESS = /^\s*data:image\/svg\+xml[;,]/i;
 const SVG_IN_CSS =
-  /url\(\s*(?:"data:image\/svg(?:[^"\\]|\\[^])*"|'data:image\/svg(?:[^'\\]|\\[^])*'|data:image\/svg[^\s"'()]*)\s*\)/gi;
+  /url\(\s*(?:"data:image\/svg(?:[^"\\]|\\[^])*"|'data:image\/svg(?:[^'\\]|\\[^])*'|data:image\/svg[^\s"'()]*|["']?blob:svg-\d+["']?)\s*\)/gi;
 /** The address in `url(…)`. */
 const addressIn = (url) => url.replace(/^url\(\s*["']?|["']?\s*\)$/gi, '').replace(/\\([^])/g, '$1');
 
@@ -28,14 +30,18 @@ let keptLetters = 0;
 /** Gives the pixels in a `data:` address one that the policy allows. */
 const keepPicture = (address, { pixels, ...painted }) => {
   const file = new Blob([bytesOf(pixels.slice(pixels.indexOf(',') + 1))]);
-  const picture = { ...painted, at: URL.createObjectURL(file), letters: pixels.length };
+  const letters = pixels.length + (address === pixels ? 0 : address.length);
+  const picture = { ...painted, at: URL.createObjectURL(file), letters };
   pictures.set(address, picture);
-  keptLetters += pixels.length;
+  keptLetters += letters;
   for (const [oldest, { at, letters }] of pictures) {
     if (keptLetters <= MAX_KEPT_LETTERS) break;
     keptLetters -= letters;
     pictures.delete(oldest);
-    variables.delete(oldest);
+    if (variables.has(oldest)) {
+      root.style.removeProperty(variables.get(oldest));
+      variables.delete(oldest);
+    }
     URL.revokeObjectURL(at);
   }
   return picture;
@@ -54,9 +60,23 @@ const withPixels = (text) =>
 
 const svgFiles = new Map(); // by the name a script got for one instead of an address
 let svgFileCount = 0;
+let svgBytes = 0;
+const forgetSvgFile = (name) => {
+  const file = svgFiles.get(name);
+  if (!file) return;
+  svgBytes -= sizeOfFile(file);
+  svgFiles.delete(name);
+};
 const nameSvgFile = (file) => {
   const name = `blob:svg-${++svgFileCount}`;
+  const size = sizeOfFile(file);
+  if (size > MAX_SVG_BYTES) return name; // an unavailable picture, just like a revoked one
+  svgBytes += size;
   svgFiles.set(name, file);
+  for (const oldest of svgFiles.keys()) {
+    if (svgBytes <= MAX_SVG_BYTES && svgFiles.size <= MAX_SVG_FILES) break;
+    forgetSvgFile(oldest);
+  }
   return name;
 };
 const isSvg = (address) => SVG_ADDRESS.test(address) || svgFiles.has(address);
@@ -73,10 +93,10 @@ let askedCount = 0;
  * An SVG as { pixels, pixelWidth, width, isFluid }: a PNG in a `data:` address and its width, then the width of the SVG.
  * A fluid one names none, so that is the width of its drawing. Null when it is no SVG.
  */
-const paintSvg = (svg) =>
+const paintSvg = (svg, intrinsic = false) =>
   new Promise((resolve) => {
     asked.set(++askedCount, resolve);
-    send('paint', { id: askedCount, svg });
+    send('paint', { id: askedCount, svg, intrinsic });
   });
 const receivePainted = ({ id, painted }) => {
   asked.get(id)?.(painted);
@@ -84,31 +104,49 @@ const receivePainted = ({ id, painted }) => {
 };
 
 const paintings = new Map(); // promises of the pictures that are not painted yet, by the address of the SVG
-const paintPicture = async (address) => {
+const paintPicture = async (address, key, intrinsic) => {
   try {
-    const painted = await paintSvg(readSvg(address));
-    return painted && keepPicture(address, painted);
+    const painted = await paintSvg(readSvg(address), intrinsic);
+    return painted && keepPicture(key, painted);
   } catch {
     return null; // no SVG
-  } finally {
-    paintings.delete(address);
   }
 };
-const pictureOfSvg = async (address) => {
-  if (pictures.has(address)) return pictures.get(address);
-  if (!paintings.has(address)) paintings.set(address, paintPicture(address));
-  return paintings.get(address);
+const pictureOfSvg = async (address, intrinsic = false) => {
+  const key = intrinsic ? `intrinsic:${address}` : address;
+  if (pictures.has(key)) return pictures.get(key);
+  if (paintings.has(key)) return paintings.get(key);
+  const painting = paintPicture(address, key, intrinsic);
+  paintings.set(key, painting);
+  const picture = await painting;
+  paintings.delete(key);
+  return picture;
 };
 
 // ---------- Where pictures go
 
-const svgOf = new WeakMap(); // { address, picture, isPainted, painting } of each <img> with an SVG
+const svgOf = new WeakMap(); // the SVG in src of each <img>
+const pendingSets = new WeakMap(); // the latest srcset still being painted for each <img> or <source>
+const waitingFor = (image) => {
+  const waiting = [];
+  const svg = svgOf.get(image);
+  if (svg && !svg.isPainted) waiting.push(svg.painting);
+  if (pendingSets.has(image)) waiting.push(pendingSets.get(image));
+  if (image.parentElement?.localName === 'picture')
+    for (let source = image.previousElementSibling; source; source = source.previousElementSibling)
+      if (pendingSets.has(source)) waiting.push(pendingSets.get(source));
+  return waiting;
+};
 const removeSrcset = (image) => ['srcset', 'sizes'].forEach((name) => removeAttribute(image, name));
 const showSvg = async (image, svg) => {
-  const picture = await pictureOfSvg(svg.address);
+  const picture = await pictureOfSvg(svg.address, !svg.ownsSrcset);
   if (svgOf.get(image) !== svg) return; // it has another picture by now
   svg.isPainted = true;
   svg.picture = picture;
+  if (!svg.ownsSrcset) {
+    setAttribute(image, 'src', picture?.at ?? svg.address); // the fallback for the visual's own srcset
+    return;
+  }
   removeSrcset(image);
   if (picture) {
     // `sizes` is how large the picture is by itself.
@@ -120,15 +158,56 @@ const showSvg = async (image, svg) => {
   setAttribute(image, 'src', svg.address);
 };
 const setPicture = (image, address) => {
+  const previous = svgOf.get(image);
   if (isSvg(address)) {
-    const svg = { address, isPainted: false };
+    const ownsSrcset = previous?.ownsSrcset || !image.hasAttribute('srcset');
+    const svg = { address, isPainted: false, ownsSrcset };
     svgOf.set(image, svg);
     svg.painting = showSvg(image, svg); // the picture before it stays until then, so that nothing jumps
     return;
   }
-  if (svgOf.delete(image)) removeSrcset(image);
+  svgOf.delete(image);
+  if (previous?.ownsSrcset) removeSrcset(image);
   const isBase64 = /^\s*data:image\/[^,]*;\s*base64,/i.test(address);
   setAttribute(image, 'src', withPixels(isBase64 ? address.replace(/\s/g, '') : address)); // it can have several lines
+};
+
+/** Keep selection, media queries and sizes in the browser. A comma inside a URL belongs to it, as in data:. */
+const paintSrcset = async (value) => {
+  const candidates = [...value.matchAll(/([^,\s]\S*)(?:(?<!,)\s+([^,]*))?/g)];
+  const painted = await Promise.all(
+    candidates.map(async ([, token, descriptor = '']) => {
+      const address = token.replace(/,+$/, '');
+      if (address.startsWith('blob:svg-') && !svgFiles.has(address)) return null;
+      const intrinsic = !/\d+w\b/.test(descriptor);
+      const at = isSvg(address) ? (await pictureOfSvg(address, intrinsic))?.at : withPixels(address);
+      return at && `${at} ${descriptor}`.trim();
+    }),
+  );
+  return painted.filter(Boolean).join(', ');
+};
+const setSrcset = (element, value) => {
+  const svg = svgOf.get(element);
+  if (svg?.ownsSrcset) {
+    svgOf.delete(element);
+    // The script may already have supplied sizes for its new srcset.
+    if (svg.picture && element.sizes === `${svg.picture.width}px`) removeAttribute(element, 'sizes');
+  }
+  pendingSets.delete(element);
+  if (/data:image\/svg|blob:svg-/i.test(value)) {
+    setAttribute(element, 'srcset', '');
+    const painting = paintSrcset(value).then((sources) => {
+      if (pendingSets.get(element) !== painting) return;
+      pendingSets.delete(element);
+      if (!element.hasAttribute('srcset')) return;
+      // A failed source leaves the fallback in charge. With no fallback, let the browser report the error.
+      if (!sources && element.localName === 'img' && !element.hasAttribute('src') && !svgOf.has(element))
+        sources = value;
+      setAttribute(element, 'srcset', sources);
+    });
+    pendingSets.set(element, painting);
+  } else setAttribute(element, 'srcset', withPixels(value));
+  if (svg?.ownsSrcset) setPicture(element, svg.address);
 };
 
 const variables = new Map(); // names of the CSS variables for SVGs, by address
@@ -138,26 +217,57 @@ const variableOf = (address) => {
   if (!variables.has(address)) {
     const name = `--svg-${++variableCount}`;
     variables.set(address, name);
-    pictureOfSvg(address).then(
-      (picture) =>
-        picture &&
-        root.style.setProperty(name, `image-set(url("${picture.at}") ${picture.pixelWidth / picture.width}x)`),
-    );
+    pictureOfSvg(address).then((picture) => {
+      if (picture)
+        root.style.setProperty(name, `image-set(url("${picture.at}") ${picture.pixelWidth / picture.width}x)`);
+      else variables.delete(address);
+    });
   }
   return variables.get(address);
 };
 /** CSS with other addresses for its pictures. */
 const withPictures = (css) =>
-  withPixels(replaceEach(css, SVG_IN_CSS, (url) => `var(${variableOf(addressIn(url))}, none)`));
+  withPixels(
+    replaceEach(css, SVG_IN_CSS, (url) => {
+      const address = addressIn(url);
+      return isSvg(address) ? `var(${variableOf(address)}, none)` : url;
+    }),
+  );
+
+/** Changes through element.style and edits to the text of a style sheet also go through the DOM. */
+let styleWatcher;
+const updateStyle = (element, inline) => {
+  if (!inline && element?.localName !== 'style') return; // the text may already have moved
+  const css = inline ? element.getAttribute('style') : element.textContent;
+  if (!/data:image|blob:svg-/i.test(css)) return;
+  const changed = withPictures(css);
+  if (css === changed) return; // don't keep making the same change for unreadable data
+  if (inline) setAttribute(element, 'style', changed);
+  else element.textContent = changed;
+};
 
 const TAKES_PICTURES = /^(?:src|srcset|style|(?:.*:)?href)$/i;
 /** Sets one of these attributes, as a script does. */
 const setWithPictures = (element, name, value) => {
   if (element.localName === 'img' && /^src$/i.test(name)) setPicture(element, value);
+  else if (/^(img|source)$/.test(element.localName) && /^srcset$/i.test(name)) setSrcset(element, value);
   else setAttribute(element, name, (/^style$/i.test(name) ? withPictures : withPixels)(value));
 };
 /** The same for the properties that set them, and what else a script asks an <img> while its SVG is not painted yet. */
 const startPictures = () => {
+  if (scriptsOn) {
+    styleWatcher = new PageObserver((changes) => {
+      for (const { type, target } of changes)
+        updateStyle(type === 'characterData' ? target.parentElement : target, type === 'attributes');
+    });
+    styleWatcher.observe(root, { subtree: true, attributeFilter: ['style'] });
+  }
+  const revoke = URL.revokeObjectURL.bind(URL);
+  URL.revokeObjectURL = (value) => {
+    const address = toText(value);
+    if (svgFiles.has(address)) forgetSvgFile(address);
+    else revoke(address);
+  };
   for (const [prototype, name] of [
     [HTMLImageElement.prototype, 'srcset'],
     [HTMLSourceElement.prototype, 'srcset'],
@@ -166,8 +276,8 @@ const startPictures = () => {
     const { set } = Object.getOwnPropertyDescriptor(prototype, name);
     Object.defineProperty(prototype, name, {
       set(value) {
-        svgOf.delete(this);
-        apply(set, this, [withPixels(toText(value))]);
+        if (name === 'srcset') setSrcset(this, toText(value));
+        else apply(set, this, [withPixels(toText(value))]);
       },
     });
   }
@@ -186,12 +296,12 @@ const startPictures = () => {
     },
     complete: {
       get() {
-        return svgOf.get(this)?.isPainted !== false && isComplete(this);
+        return isComplete(this) && !waitingFor(this).length;
       },
     },
     decode: {
       async value() {
-        await svgOf.get(this)?.painting;
+        await Promise.all(waitingFor(this));
         return apply(decode, this, []);
       },
     },
@@ -214,8 +324,10 @@ const startPictures = () => {
   const { drawImage } = canvas;
   canvas.drawImage = function (image, ...place) {
     const picture = svgOf.get(image)?.picture;
-    if (picture && place.length === 2) place.push(image.naturalWidth, image.naturalHeight);
-    if (picture && place.length === 8) for (let n = 0; n < 4; n++) place[n] *= picture.pixelWidth / image.naturalWidth;
+    if (picture && image.currentSrc === picture.at) {
+      if (place.length === 2) place.push(image.naturalWidth, image.naturalHeight);
+      if (place.length === 8) for (let n = 0; n < 4; n++) place[n] *= picture.pixelWidth / image.naturalWidth;
+    }
     return apply(drawImage, this, [image, ...place]);
   };
 };
@@ -227,6 +339,8 @@ const adoptPictures = (element) => {
     if (name === 'src' && svgOf.has(element)) continue; // a script only moves it
     setWithPictures(element, name, value);
   }
-  if (element.localName === 'style' && /data:image/i.test(element.textContent))
-    element.textContent = withPictures(element.textContent);
+  if (element.localName === 'style') {
+    updateStyle(element, false);
+    styleWatcher?.observe(element, { childList: true, characterData: true, subtree: true });
+  }
 };

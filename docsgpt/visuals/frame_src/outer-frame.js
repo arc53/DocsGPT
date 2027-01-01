@@ -71,7 +71,7 @@
   const MOST_PIXELS = 16e6; // of a canvas in Safari
   const MOST_WAITING = 500; // thousands at once would hold up the app in Firefox
   let waiting = 0;
-  const paint = async ({ id, svg }) => {
+  const paint = async ({ id, svg, intrinsic }) => {
     if (waiting >= MOST_WAITING) {
       toVisual({ type: 'painted', id, painted: null });
       return;
@@ -89,14 +89,17 @@
       await image.decode();
       const { width, height } = image.getBoundingClientRect();
       const isFluid = width === WIDEST && image.naturalWidth !== WIDEST; // it says no size
-      const [, drawn] = isFluid ? /\sviewBox\s*=\s*["']\s*(?:[^"',\s]+[,\s]+){2}([\d.]+)/.exec(await file.text()) : [];
-      const dense = isFluid ? 1 : Math.min(8, Math.max(2, Math.floor(WIDEST / Math.max(width, height))));
+      const drawn = isFluid && /\sviewBox\s*=\s*["']\s*(?:[^"',\s]+[,\s]+){2}([\d.]+)/.exec(await file.text())?.[1];
+      // With a density in srcset the browser needs the actual dimensions to apply it, and chooses by the
+      // descriptor itself. Extra pixels would change either the size or the choice.
+      let dense = isFluid ? 1 : Math.min(8, Math.max(2, Math.floor(WIDEST / Math.max(width, height))));
+      if (intrinsic) dense = isFluid ? (image.naturalWidth || 300) / width : 1;
       const density = Math.min(dense, Math.sqrt(MOST_PIXELS / (width * height)));
       const canvas = document.createElement('canvas');
       canvas.width = Math.round(width * density);
       canvas.height = Math.round(height * density);
       canvas.getContext('2d').drawImage(image, 0, 0, canvas.width, canvas.height);
-      painted = { pixels: canvas.toDataURL(), pixelWidth: canvas.width, width: drawn ?? width, isFluid };
+      painted = { pixels: canvas.toDataURL(), pixelWidth: canvas.width, width: drawn || width, isFluid };
     } catch {
       // It is no SVG, or has HTML in it: Chrome and Safari give out no pixels of that.
     }
