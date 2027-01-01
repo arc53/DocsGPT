@@ -1697,14 +1697,16 @@
       "file": {
         "differs": "Preview can differ from the file",
         "differsHint": "The preview can differ from the file. Numbers or text may be cut off. Download the file to be sure.",
-        "failed": "The preview didn't open.",
+        "failed": "We couldn't preview this file.",
         "fitText": "Fit the text",
         "fitWidth": "Fit to width",
         "frameTitle": "Preview of {{name}}",
         "openLink": "Open link",
         "openThisLink": "Open this link?",
+        "pagesLimited": "Showing the first {{shown, number}} of {{total, number}} pages. Download the file to see the rest.",
         "password": "This file has a password, so it can't be previewed.",
         "sheets": "Sheets",
+        "sheetsLimited": "Only the first {{shown, number}} of {{total, number}} sheets are listed. Download the file to see the rest.",
         "showPage": "Show the whole page",
         "slide": "Slide {{at}} of {{total}}",
         "tooLarge": "This file is too large to preview."

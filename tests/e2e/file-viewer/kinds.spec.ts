@@ -67,6 +67,19 @@ test('a workbook that starts with a chart instead of cells', async ({
   expect((await app.state())?.zoom.percent).toBe(100);
 });
 
+test('a workbook with more sheets than the preview can list', async ({
+  app,
+}) => {
+  const sheets = Object.fromEntries(
+    Array.from({ length: 1001 }, (_, i) => [`Sheet${i + 1}`, [[i + 1]]]),
+  );
+  expect(await app.show('xlsx', xlsx(sheets))).toBe('drawn');
+  const state = await app.state();
+  expect(state?.originalCount).toBe(1001);
+  expect(state?.sheets).toHaveLength(1000);
+  expect(state?.sheets?.at(-1)?.name).toBe('Sheet1000');
+});
+
 // The outer page paints an SVG, and the viewer gets the pixels.
 test('a chart and an SVG in a file are shown as pixels, sharp at every size', async ({
   app,
@@ -175,6 +188,24 @@ test('a PDF file, as a picture with text to select', async ({ app }) => {
   });
   expect(isPainted).toBe(true);
   expect(scale).toBeGreaterThanOrEqual(1.9); // sharp on every screen
+});
+
+test('a PDF counts only reachable pages and reports the original total', async ({
+  app,
+}) => {
+  const pages = Array.from({ length: 5001 }, (_, index) => ({
+    text: [`Page ${index + 1}`],
+  }));
+  expect(await app.show('pdf', pdf(pages))).toBe('drawn');
+  await app.frame.evaluate(() => {
+    const box = document.getElementById('file')!;
+    box.scrollTop = box.scrollHeight;
+  });
+  await expect.poll(() => words(app)).toContain('Page 5000');
+  expect(await app.state()).toMatchObject({
+    place: { at: 5000, count: 5000 },
+    originalCount: 5001,
+  });
 });
 
 test('a workbook with the name of a Word file', async ({ app }) => {

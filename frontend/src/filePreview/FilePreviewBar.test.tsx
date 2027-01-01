@@ -86,6 +86,29 @@ describe('FilePreviewBar', () => {
     );
   });
 
+  it('announces the PDF limit and keeps pagination within the preview', async () => {
+    const place = { at: 5000, count: 5000 };
+    await show('pdf', { ...page, place, originalCount: 5100 }, true);
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'components.artifact.file.pagesLimited 5000 5100',
+    );
+    expect(container.textContent).toContain('pagination.pageOf 5000 5000');
+    expect(button('agents.workflow.zoomIn')).not.toBeNull();
+    await show('pdf', { ...page, place }, true);
+    expect(container.querySelector('[role="status"]')).toBeNull();
+  });
+
+  it('keeps the sheet limit outside the scrolling tabs', async () => {
+    await show('xlsx', { ...book('Summary'), originalCount: 1001 });
+    expect(container.querySelector('[role="status"]')?.textContent).toBe(
+      'components.artifact.file.sheetsLimited 3 1001',
+    );
+    expect(
+      container.querySelector('[role="tablist"] [role="status"]'),
+    ).toBeNull();
+    expect(tabs().map(isShown)).toEqual([true, false, false]);
+  });
+
   it('zooms', async () => {
     await show('docx', page);
     await act(async () => button('agents.workflow.zoomIn')!.click());

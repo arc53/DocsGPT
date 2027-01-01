@@ -35,6 +35,7 @@ declare global {
 export type State = {
   place: { at: number; count: number } | null;
   sheets: { id: string; name: string; current: boolean }[] | null;
+  originalCount?: number;
   zoom: { percent: number; fit: string | null; canFitText: boolean };
 };
 

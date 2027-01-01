@@ -14,6 +14,8 @@ export type FileState = {
   place: { at: number; count: number } | null;
   /** A workbook's sheets in order; null for the others. */
   sheets: FileSheet[] | null;
+  /** Total pages or sheets in the file, only when the preview stops short. */
+  originalCount?: number;
   /**
    * `fit` is null once the reader chose a size. `canFitText`: false when
    * fitting the text wouldn't help or can't be done.
@@ -22,6 +24,7 @@ export type FileState = {
 };
 
 const MAX_PAGES = 1_000_000;
+const MAX_PDF_PAGES = 5000; // the scroll limit in the frame's pdf.js
 const MAX_SHEETS = 1000;
 const MAX_SHEET_ID = 200;
 const MAX_SHEET_NAME = 100;
@@ -65,7 +68,7 @@ export function checkedState(kind: FileKind, state: unknown): FileState | null {
   const isBook = kind !== 'pdf' && !!state.sheets;
   const hasColumn = !isBook && kind !== 'pptx';
   const fits: unknown[] = isBook ? [] : hasColumn ? ['page', 'text'] : ['page'];
-  return {
+  const result: FileState = {
     place: isBook ? null : checkedPlace(state.place),
     sheets: isBook ? checkedSheets(state.sheets) : null,
     zoom: {
@@ -74,6 +77,33 @@ export function checkedState(kind: FileKind, state: unknown): FileState | null {
       canFitText: hasColumn && canFitText === true,
     },
   };
+  // Older frames send the full count or tab list. Never offer more than
+  // the reader can reach, even when the frame hasn't applied the limit.
+  let total = state.originalCount;
+  if (kind === 'pdf' && result.place && result.place.count > MAX_PDF_PAGES) {
+    total = result.place.count;
+    result.place =
+      result.place.at <= MAX_PDF_PAGES
+        ? { at: result.place.at, count: MAX_PDF_PAGES }
+        : null;
+  } else if (
+    isBook &&
+    Array.isArray(state.sheets) &&
+    state.sheets.length > MAX_SHEETS
+  ) {
+    total = state.sheets.length;
+  }
+  const shown = kind === 'pdf' ? result.place?.count : result.sheets?.length;
+  const limit = kind === 'pdf' ? MAX_PDF_PAGES : MAX_SHEETS;
+  if (
+    shown === limit &&
+    typeof total === 'number' &&
+    Number.isInteger(total) &&
+    total > limit &&
+    total <= MAX_PAGES
+  )
+    result.originalCount = total;
+  return result;
 }
 
 /** A web or mail address the app may ask the reader about, or null. */

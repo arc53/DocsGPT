@@ -4,6 +4,7 @@ import { useLayoutEffect, useRef, useState } from 'react';
 import { useTranslation } from 'react-i18next';
 
 import { IconButton } from '@/components/ui/icon-button';
+import { InlineMessage } from '@/components/ui/inline-message';
 import { Tabs, TabsTrigger } from '@/components/ui/tabs';
 import { useAvoidToasts } from '@/components/ui/toast-layout';
 import { cn } from '@/lib/utils';
@@ -52,7 +53,8 @@ export default function FilePreviewBar({
   const { t } = useTranslation();
   const barRef = useRef<HTMLDivElement>(null);
   useAvoidToasts(barRef);
-  const { place, sheets, zoom } = state;
+  const { place, sheets, zoom, originalCount } = state;
+  const limited = originalCount !== undefined;
   const fit = nextFit(kind, zoom, isPhone);
 
   return (
@@ -60,14 +62,37 @@ export default function FilePreviewBar({
       ref={barRef}
       data-slot="file-bar"
       className={cn(
-        'border-border bg-background flex h-11 shrink-0 items-center gap-2 border-t pr-2',
+        'border-border bg-background flex shrink-0 items-center gap-x-2 border-t pr-2',
+        limited ? 'flex-wrap' : 'h-11',
         sheets ? 'pl-1' : 'pl-6',
       )}
     >
+      {limited && (
+        <InlineMessage
+          level="warning"
+          role="status"
+          className={cn('mt-2 basis-full', sheets && 'ml-3')}
+        >
+          {sheets
+            ? t('components.artifact.file.sheetsLimited', {
+                shown: sheets.length,
+                total: originalCount,
+              })
+            : t('components.artifact.file.pagesLimited', {
+                shown: place?.count,
+                total: originalCount,
+              })}
+        </InlineMessage>
+      )}
       {sheets ? (
         <SheetTabs sheets={sheets} fileId={fileId} onSheet={onSheet} />
       ) : (
-        <span className="text-muted-foreground min-w-0 flex-1 truncate text-xs tabular-nums">
+        <span
+          className={cn(
+            'text-muted-foreground min-w-0 flex-1 text-xs tabular-nums',
+            !limited && 'truncate',
+          )}
+        >
           {place &&
             (kind === 'pptx'
               ? t('components.artifact.file.slide', {
@@ -80,7 +105,9 @@ export default function FilePreviewBar({
                 }))}
         </span>
       )}
-      <div className="flex shrink-0 items-center gap-0.5">
+      <div
+        className={cn('flex shrink-0 items-center gap-0.5', limited && 'h-11')}
+      >
         <IconButton
           place="row"
           variant="ghost-muted"

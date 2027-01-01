@@ -137,7 +137,8 @@ const openPdf = async (box, { fit, theme, bytes, script, worker }, need, tell) =
   const report = () => {
     const page = pages[at];
     tell.state({
-      place: { at: at + 1, count: file.numPages },
+      place: { at: at + 1, count: pages.length },
+      originalCount: file.numPages,
       sheets: null,
       zoom: { percent: page.zoom * (move(page)?.scale ?? 1) * 100, fit: fitNow(), canFitText: textZoomNow() !== null },
     });
@@ -200,6 +201,7 @@ const openPdf = async (box, { fit, theme, bytes, script, worker }, need, tell) =
 
   let drawing = null; // { page, zoom, task }
   let drawTimer;
+  let status = 'opening';
   const isNear = ({ top, size, zoom }, views) => {
     const height = box.clientHeight;
     return top + size.height * zoom > box.scrollTop - views * height && top < box.scrollTop + (views + 1) * height;
@@ -270,6 +272,7 @@ const openPdf = async (box, { fit, theme, bytes, script, worker }, need, tell) =
     place(page);
   };
   const drawNext = async () => {
+    if (status === 'failed') return;
     if (drawing) {
       if (isNear(drawing.page, 1) && drawing.page.zoom === drawing.zoom) return;
       drawing.task?.cancel(); // drawn for nothing
@@ -281,9 +284,17 @@ const openPdf = async (box, { fit, theme, bytes, script, worker }, need, tell) =
     drawing = { page, zoom: page.zoom };
     try {
       await draw(page);
+      if (status === 'opening' && page.drawnZoom) {
+        status = 'drawn';
+        afterPaint(() => status === 'drawn' && tell.drawn());
+      }
     } catch (error) {
-      // A page that can't be drawn stays white. One that was given up is drawn when it is needed again.
-      if (error?.name !== 'RenderingCancelledException') page.drawnZoom = drawing.zoom;
+      // A cancelled page can be drawn again. For a real failure offer the original instead of a blank page.
+      if (error?.name !== 'RenderingCancelledException') {
+        status = 'failed';
+        tell.failed('damaged');
+        return;
+      }
     }
     drawing = null;
     drawSoon(0);
@@ -383,7 +394,7 @@ const openPdf = async (box, { fit, theme, bytes, script, worker }, need, tell) =
     drawSoon(DRAW_WAIT_MS);
   };
   await drawNext();
-  afterPaint(tell.drawn);
+  if (status === 'failed') return;
   onResize(box, changeSize);
   box.addEventListener(
     'scroll',

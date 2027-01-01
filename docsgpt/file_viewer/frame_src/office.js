@@ -4,6 +4,7 @@
 // every update.
 
 const MAX_OFFICE_ZOOM = 3; // office-engine takes no more
+const MAX_SHEETS = 1000; // the tab limit in fileMessages.ts
 const PAGE_GAP = 48; // px left free beside a whole page, as office-engine does
 const MAX_WHOLE_ZOOM = 1.25;
 const PAINT_WAIT_MS = 5000; // how long the first page may wait for a picture that doesn't come
@@ -213,10 +214,12 @@ const openOffice = async (box, { kind, name, fit, theme, bytes, script, worker }
   const report = () => {
     const { zoom, page } = controller.snapshot();
     if (!zoom && !isBook) return; // such a chart has no zoom
+    const sheets = isBook ? tabs() : null;
     tell.state({
       place: isBook || !page?.count ? null : { at: page.current, count: page.count },
-      sheets: isBook
-        ? tabs().map((tab, index) => ({
+      originalCount: sheets?.length,
+      sheets: sheets
+        ? sheets.slice(0, MAX_SHEETS).map((tab, index) => ({
             id: String(index),
             name: tab.textContent,
             current: tab.getAttribute('aria-selected') === 'true',

@@ -105,9 +105,56 @@ describe('checkedState', () => {
       name: 'S',
       current: false,
     }));
-    expect(checkedState('xlsx', { ...book, sheets })?.sheets).toHaveLength(
-      1000,
-    );
+    const state = checkedState('xlsx', { ...book, sheets });
+    expect(state?.sheets).toHaveLength(1000);
+    expect(state?.originalCount).toBe(5000);
+    const capped = { ...book, sheets: sheets.slice(0, 1000) };
+    expect(checkedState('xlsx', capped)?.originalCount).toBeUndefined();
+    expect(
+      checkedState('docx', { ...capped, originalCount: 1001 })?.originalCount,
+    ).toBe(1001);
+  });
+
+  it('counts the reachable PDF pages separately from the whole file', () => {
+    const place = { at: 5000, count: 5000 };
+    expect(
+      checkedState('pdf', { ...paged, place, originalCount: 5100 }),
+    ).toMatchObject({ place, originalCount: 5100 });
+    expect(
+      checkedState('pdf', { ...paged, place, originalCount: 5000 })
+        ?.originalCount,
+    ).toBeUndefined();
+    expect(
+      checkedState('docx', { ...paged, place, originalCount: 5100 })
+        ?.originalCount,
+    ).toBeUndefined();
+    // Older frames send the full count as the page count.
+    expect(
+      checkedState('pdf', { ...paged, place: { at: 5000, count: 5100 } }),
+    ).toMatchObject({ place, originalCount: 5100 });
+    expect(
+      checkedState('pdf', { ...paged, place: { at: 5001, count: 5100 } })
+        ?.place,
+    ).toBeNull();
+  });
+
+  it.each([null, '5001', -1, 4999, 5000.5, Infinity, 1e12])(
+    'ignores an invalid original count of %j',
+    (originalCount) => {
+      const place = { at: 1, count: 5000 };
+      expect(
+        checkedState('pdf', { ...paged, place, originalCount })?.originalCount,
+      ).toBeUndefined();
+    },
+  );
+
+  it('ignores truncation claims without a full preview', () => {
+    expect(
+      checkedState('pdf', { ...paged, originalCount: 5001 })?.originalCount,
+    ).toBeUndefined();
+    expect(
+      checkedState('xlsx', { ...book, originalCount: 1001 })?.originalCount,
+    ).toBeUndefined();
   });
 });
 

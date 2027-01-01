@@ -61,7 +61,7 @@ export async function openArtifact(
             version: 1,
             mime_type: mime,
             filename: FILE.filename,
-            size: 2000,
+            size: Buffer.byteLength(body),
             sha256: null,
             preview_text: null,
             produced_by: { tool: 'code_executor' },

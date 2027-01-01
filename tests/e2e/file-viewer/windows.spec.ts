@@ -1,23 +1,45 @@
-// What a file can open in the app: the question about a link.
+// The preview in the app: opening links and downloading the original.
 // The whole app runs here, with one chat that is made up below.
+
+import { readFile } from 'node:fs/promises';
 
 import { expect, type Page, test } from '@playwright/test';
 
-import { docx } from './files';
 import { openArtifact } from './chat';
+import { docx, pdf } from './files';
 
-const WORD =
-  'application/vnd.openxmlformats-officedocument.wordprocessingml.document';
-async function open(page: Page) {
-  await openArtifact(page, {
-    filename: 'Report.docx',
-    mime: WORD,
-    body: docx('Hello', { links: ['https://example.com/'] }),
-  });
+const REPORT = {
+  filename: 'Report.docx',
+  mime: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  body: docx('Hello', { links: ['https://example.com/'] }),
+};
+
+async function open(page: Page, report = REPORT) {
+  await openArtifact(page, report);
   await expect(page.locator('[data-slot="file-bar"]')).toBeVisible({
     timeout: 30_000,
   });
 }
+
+test('a limited preview still downloads the whole PDF', async ({ page }) => {
+  await page.setViewportSize({ width: 390, height: 800 });
+  const body = pdf(Array.from({ length: 5001 }, () => ({})));
+  await open(page, {
+    filename: 'Report.pdf',
+    mime: 'application/pdf',
+    body,
+  });
+  const bar = page.locator('[data-slot="file-bar"]');
+  await expect(bar.getByRole('status')).toContainText(
+    'first 5,000 of 5,001 pages',
+  );
+  await expect(bar).toContainText('Page 1 of 5000');
+  const downloaded = page.waitForEvent('download');
+  await page.getByRole('button', { name: 'Download', exact: true }).click();
+  const file = await downloaded;
+  expect(file.suggestedFilename()).toBe('Report.pdf');
+  expect((await readFile(await file.path())).equals(body)).toBe(true);
+});
 
 const file = (page: Page) => page.getByTitle('Preview of Report.docx');
 const question = (page: Page) =>

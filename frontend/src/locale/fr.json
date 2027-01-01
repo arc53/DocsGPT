@@ -1721,14 +1721,16 @@
       "file": {
         "differs": "L’aperçu peut être différent du fichier",
         "differsHint": "L’aperçu peut être différent du fichier. Des chiffres ou du texte peuvent être coupés. Téléchargez le fichier pour vérifier.",
-        "failed": "L’aperçu ne s’est pas ouvert.",
+        "failed": "Impossible d’afficher un aperçu de ce fichier.",
         "fitText": "Ajuster au texte",
         "fitWidth": "Ajuster à la largeur",
         "frameTitle": "Aperçu de {{name}}",
         "openLink": "Ouvrir le lien",
         "openThisLink": "Ouvrir ce lien ?",
+        "pagesLimited": "L’aperçu affiche les {{shown, number}} premières pages sur {{total, number}}. Téléchargez le fichier pour voir la suite.",
         "password": "Ce fichier est protégé par un mot de passe, il n’a donc pas d’aperçu.",
         "sheets": "Feuilles",
+        "sheetsLimited": "La liste affiche les {{shown, number}} premières feuilles sur {{total, number}}. Téléchargez le fichier pour voir les autres.",
         "showPage": "Afficher la page entière",
         "slide": "Diapositive {{at}} sur {{total}}",
         "tooLarge": "Ce fichier est trop volumineux pour un aperçu."
