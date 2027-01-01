@@ -80,7 +80,7 @@ export default function MarkdownPreview({ content }: { content: string }) {
   const box = useRef<HTMLDivElement>(null);
   return (
     <div ref={box} className="h-full overflow-auto p-4">
-      <div className="text-foreground flex flex-col gap-3 text-sm leading-normal break-words whitespace-pre-wrap">
+      <div className="text-foreground flex flex-col gap-3 text-sm leading-normal wrap-break-word whitespace-pre-wrap">
         <ReactMarkdown
           remarkPlugins={[remarkGfm]}
           components={{
@@ -104,6 +104,9 @@ export default function MarkdownPreview({ content }: { content: string }) {
             img({ src, alt }) {
               const url = typeof src === 'string' ? src : undefined;
               return <PreviewLink href={url}>{alt || url}</PreviewLink>;
+            },
+            p({ children }) {
+              return <p className="whitespace-pre-wrap">{children}</p>;
             },
             ul({ children }) {
               return (

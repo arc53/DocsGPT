@@ -302,6 +302,40 @@ describe('ArtifactPanel', () => {
     await act(async () => retry!.click());
     expect(documentMock).toHaveBeenCalledTimes(2);
   });
+  it('offers the same choice for a web picture in a saved Markdown note', async () => {
+    documentMock.mockResolvedValue({ ok: false, status: 404 });
+    const url = 'https://example.com/sales.png';
+    legacyMock.mockResolvedValue({
+      success: true,
+      artifact: {
+        artifact_type: 'note',
+        data: { content: `# Results\n\n![Sales](${url})`, line_count: 3 },
+      },
+    });
+    await act(async () => {
+      root.render(
+        <SidePanel
+          variant="docked"
+          surface="artifact"
+          open
+          onOpenChange={vi.fn()}
+        >
+          <ArtifactPanel artifactId="a2" conversationId="c1" />
+        </SidePanel>,
+      );
+    });
+
+    expect(container.textContent).toContain('Results');
+    expect(container.querySelector('img')).toBeNull();
+    const picture = [...container.querySelectorAll('button')].find(
+      (button) => button.textContent === 'Sales',
+    );
+    await act(async () => picture!.click());
+    expect(document.querySelector('[role="dialog"]')?.textContent).toContain(
+      url,
+    );
+  });
+
   // L9: the raw-JSON fallback is a code block in the padded panel, so it is a
   // filled Card around the mono recipe and scrolls inside the panel.
   it('shows an unknown artifact type as a filled Card code block', async () => {
