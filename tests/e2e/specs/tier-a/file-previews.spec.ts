@@ -59,6 +59,34 @@ test('a stored file opens beside the chat, in every version, and again after a r
   }
 });
 
+test('each reply opens its own draft when the filename stays the same', async ({
+  browser,
+}) => {
+  await resetDb();
+  const { context, sub } = await newUserContext(browser);
+  try {
+    const chat = storeFiles(
+      sub,
+      [
+        { name: 'Report.docx', data: docx('First draft') },
+        { name: 'Report.docx', data: docx('Published report') },
+      ],
+      { separateTurns: true },
+    );
+    const page = await context.newPage();
+    await page.goto(`/c/${chat}`);
+    await page.getByText('Read draft 1', { exact: true }).click();
+    await expect(file(page).getByText('First draft')).toBeVisible();
+    await page.getByText('Read draft 2', { exact: true }).click();
+    await expect(file(page).getByText('Published report')).toBeVisible();
+    await page.getByText('Read draft 1', { exact: true }).click();
+    await expect(file(page).getByText('First draft')).toBeVisible();
+  } finally {
+    await context.close();
+    removeFiles(sub);
+  }
+});
+
 for (const { name, data, text } of [
   {
     name: 'Budget.xlsx',

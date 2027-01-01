@@ -20,12 +20,13 @@ from docsgpt.storage.db.session import db_session
 TOOL = "code_executor"
 
 
-def store_files(user_id: str, files: list[dict]) -> str:
+def store_files(user_id: str, files: list[dict], separate_turns: bool = False) -> str:
     """Store ``files`` in a new chat of ``user_id``, one tool call each.
 
     Args:
         user_id: The owner, the ``sub`` of their token.
         files: Each with its ``name``, its ``data`` in base64 and the ``tool`` that made it.
+        separate_turns: Save each version in a reply with its own inline link.
 
     Returns:
         The chat's id.
@@ -58,8 +59,14 @@ def store_files(user_id: str, files: list[dict]) -> str:
             }
         )
     with db_session() as conn:
-        message = {"prompt": "Make the files", "response": "Here they are.", "tool_calls": calls}
-        ConversationsRepository(conn).append_message(conversation_id, message)
+        conversations = ConversationsRepository(conn)
+        for turn in ([[call] for call in calls] if separate_turns else [calls]):
+            response = "Here they are."
+            if separate_turns:
+                item = turn[0]["artifacts"][0]
+                response = f"[Read draft {item['version']}](artifact:{item['ref']})"
+            message = {"prompt": "Make the files", "response": response, "tool_calls": turn}
+            conversations.append_message(conversation_id, message)
     return conversation_id
 
 

@@ -15,6 +15,7 @@ const REPO_ROOT = path.resolve(import.meta.dirname, '../../..');
 export function storeFiles(
   sub: string,
   files: { name: string; data: Buffer }[],
+  { separateTurns = false } = {},
 ): string {
   const python =
     process.env.E2E_PYTHON ?? path.join(REPO_ROOT, '.venv', 'bin', 'python');
@@ -24,6 +25,7 @@ export function storeFiles(
     {
       input: JSON.stringify({
         user_id: sub,
+        separate_turns: separateTurns,
         files: files.map(({ name, data }) => ({
           name,
           data: data.toString('base64'),
