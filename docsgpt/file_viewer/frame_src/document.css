@@ -1,0 +1,9 @@
+html, body {
+  margin: 0;
+  padding: 12px;
+  background: #fff;
+  color: #111;
+  font-family: system-ui, sans-serif;
+}
+img, svg { max-width: 100%; height: auto; }
+:where(a[role=link]) { color: LinkText; cursor: pointer; text-decoration: underline; }

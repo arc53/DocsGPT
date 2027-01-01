@@ -12,7 +12,8 @@ from functools import lru_cache
 from pathlib import Path
 from typing import NamedTuple
 
-from docsgpt.visuals.frame import csp_hash, js_string, page_headers
+from docsgpt.visuals.frame import SOURCES as VISUAL_SOURCES
+from docsgpt.visuals.frame import csp_hash, js_string, outer_script_for, page_headers
 
 SOURCES = Path(__file__).parent / "frame_src"
 
@@ -107,4 +108,30 @@ def viewer_page() -> ViewerPage:
         html=_PAGE.replace("__OUTER_SCRIPT__", outer_script),
         inner_script=inner_script,
         headers=page_headers(_policy(outer_script, inner_script)),
+    )
+
+
+@lru_cache(maxsize=1)
+def document_page() -> ViewerPage:
+    """Build the static HTML, SVG and diagram viewer, independent of chat visuals."""
+    pictures = (VISUAL_SOURCES / "pictures.js").read_text(encoding="utf-8")
+    inner = "(() => {\n'use strict';\n" + pictures + "\n" + _read("document.js") + "})();\n"
+    outer = outer_script_for(inner, _read("document.css"), document=True)
+    policy = [
+        "sandbox allow-scripts",
+        "default-src 'none'",
+        f"script-src {csp_hash(outer)} {csp_hash(inner)}",
+        "style-src 'unsafe-inline'",
+        "img-src blob:",
+        "font-src data:",
+        "frame-src 'none'",
+        "form-action 'none'",
+        "base-uri 'none'",
+        "require-trusted-types-for 'script'",
+        "trusted-types default",
+    ]
+    return ViewerPage(
+        html=_PAGE.replace("__OUTER_SCRIPT__", outer),
+        inner_script=inner,
+        headers=page_headers(policy),
     )

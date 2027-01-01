@@ -132,6 +132,35 @@ class TestSources:
         assert INNER_SCRIPTS[0] == "guards.js"
 
     def test_every_script_is_used(self):
-        others = {"outer-frame.js", "worker-guards.js"}
+        others = {"outer-frame.js", "worker-guards.js", "document.js"}
 
         assert {path.name for path in SOURCES.glob("*.js")} == {*INNER_SCRIPTS, *others}
+
+
+@pytest.mark.unit
+class TestDocumentPreview:
+    def test_uses_the_document_renderer_and_its_own_headers(self, client):
+        from docsgpt.file_viewer.frame import document_page
+
+        response = client.get(f"{URL}?mode=document")
+        page = document_page()
+        assert response.text == page.html
+        assert response.headers["Content-Security-Policy"] == (
+            "sandbox allow-scripts; default-src 'none'; "
+            f"script-src {_script_hash(_outer_script(page.html))} {_script_hash(page.inner_script)}; "
+            "style-src 'unsafe-inline'; img-src blob:; font-src data:; frame-src 'none'; "
+            "form-action 'none'; base-uri 'none'; require-trusted-types-for 'script'; trusted-types default"
+        )
+        assert "startCharts" not in page.inner_script
+        assert "background: #fff" in page.html
+        assert not re.search(r"__[A-Z_]+__", page.html)
+        assert not re.search(r"</script|<!--", page.inner_script, re.I)
+
+    def test_document_and_office_pages_cache_separately(self, client):
+        etag = client.get(URL).headers["ETag"]
+        response = client.get(f"{URL}?mode=document", headers={"If-None-Match": etag})
+
+        assert response.status_code == 200
+        assert response.headers["ETag"] != etag
+        assert "Set-Cookie" not in response.headers
+        assert response.headers["Referrer-Policy"] == "no-referrer"

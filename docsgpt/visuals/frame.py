@@ -132,6 +132,16 @@ def _headers(outer_script: str, inner_script: str, *, visual_scripts: bool) -> d
     return page_headers(policy)
 
 
+def outer_script_for(inner_script: str, style: str, *, document: bool = False) -> str:
+    """Build the outer frame with the renderer and message set chosen by the server."""
+    return (
+        _read("outer-frame.js")
+        .replace("__DOCUMENT_PREVIEW__", json.dumps(document))
+        .replace("__INNER_SCRIPT__", js_string(inner_script))
+        .replace("__STYLE__", js_string(style))
+    )
+
+
 @lru_cache(maxsize=1)
 def frame_page() -> FramePage:
     """The page, built once per process.
@@ -141,11 +151,7 @@ def frame_page() -> FramePage:
         without the visual's own scripts.
     """
     inner_script = "(() => {\n'use strict';\n" + "\n".join(_read(name) for name in INNER_SCRIPTS) + "})();\n"
-    outer_script = (
-        _read("outer-frame.js")
-        .replace("__INNER_SCRIPT__", js_string(inner_script))
-        .replace("__STYLE__", js_string(_read("visual.css")))
-    )
+    outer_script = outer_script_for(inner_script, _read("visual.css"))
     return FramePage(
         html=_PAGE.replace("__OUTER_SCRIPT__", outer_script),
         inner_script=inner_script,

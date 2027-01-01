@@ -8,6 +8,7 @@
 // built again field by field, and there is none for opening a link.
 (() => {
   'use strict';
+  const isDocument = __DOCUMENT_PREVIEW__; // static file, with its own script and message set
   const INNER_SCRIPT = __INNER_SCRIPT__;
   const STYLE = __STYLE__;
 
@@ -41,12 +42,18 @@
       return format === 'png' ? { ...answer, data: text(data, 8e6) } : undefined;
     },
   };
+  const fromDocument = {
+    ready: () => ({}),
+    link: ({ url }) => (typeof url === 'string' && url.length <= 8192 ? { url } : undefined),
+  };
+  const messages = isDocument ? fromDocument : TO_APP;
   const FROM_APP = ['ping', 'view', 'export'];
 
   window.trustedTypes?.createPolicy('default', { createHTML: (html) => html }); // for srcdoc below
   const frame = document.createElement('iframe');
-  frame.setAttribute('sandbox', 'allow-scripts allow-forms'); // never allow-same-origin
-  const toApp = (type, data) => parent.postMessage({ visual: 1, type, ...data }, '*');
+  frame.setAttribute('sandbox', isDocument ? 'allow-scripts' : 'allow-scripts allow-forms'); // never allow-same-origin
+  const toApp = (type, data) =>
+    parent.postMessage({ [isDocument ? 'documentPreview' : 'visual']: 1, type, ...data }, '*');
   const toVisual = (data, transfer = []) => frame.contentWindow.postMessage(data, '*', transfer);
 
   const themeCss = ({ scheme, vars }) => {
@@ -111,7 +118,7 @@
   const start = ({ html, lang, theme, font: bytes }) => {
     font = bytes instanceof ArrayBuffer ? bytes : null;
     const language = /^[a-z]{2,3}(-[a-z0-9]{2,8})*$/i.test(lang) ? ` lang="${lang}"` : '';
-    const scripts = new URLSearchParams(location.search).get('scripts') === 'off' ? 'off' : 'on';
+    const scripts = isDocument || new URLSearchParams(location.search).get('scripts') === 'off' ? 'off' : 'on';
     const escaped = html.replaceAll('&', '&amp;').replaceAll('<', '&lt;');
     // The visual travels as the text of a <textarea>: it is markup only once the inner script has checked it.
     // x-dns-prefetch-control: the header of this page doesn't count for the inner one.
@@ -119,7 +126,7 @@
 <html${language} data-scripts="${scripts}">
 <head>
 <meta http-equiv="x-dns-prefetch-control" content="off">
-<style id="theme">${themeCss(theme)}</style>
+<style id="theme">${isDocument ? '' : themeCss(theme)}</style>
 <style>${STYLE}</style>
 </head>
 <body><textarea id="page" hidden>
@@ -143,14 +150,15 @@ ${escaped}</textarea><script>${INNER_SCRIPT}<\/script></body>
         font = null;
       } else if (data.type === 'loaded') pageLoaded = true;
       else if (data.type === 'paint') paint(data);
-      else if (Object.hasOwn(TO_APP, data.type)) {
-        const checked = TO_APP[data.type](data);
+      else if (Object.hasOwn(messages, data.type)) {
+        const checked = messages[data.type](data);
         if (checked) toApp(data.type, checked);
       }
     } else if (source === parent) {
       if (!frame.isConnected) {
         if (data.type === 'start') start(data);
-      } else if (data.type === 'theme') toVisual({ type: 'theme', css: themeCss(data.theme) });
+      } else if (isDocument) return;
+      else if (data.type === 'theme') toVisual({ type: 'theme', css: themeCss(data.theme) });
       else if (FROM_APP.includes(data.type)) toVisual(data);
     }
   });
