@@ -165,9 +165,8 @@ const ConversationBubble = forwardRef<
     /** A missing selection pauses editing without discarding an open draft. */
     needsModel?: boolean;
     /**
-     * Every artifact in the conversation, for resolving inline links. Refs
-     * are conversation-scoped, so a link may point at an earlier turn's file.
-     * The chip RAIL still uses this turn's artifacts only.
+     * The conversation's files through this answer. Refs are conversation-
+     * scoped, so a link may point at an earlier turn's file.
      */
     conversationArtifacts?: ReturnType<typeof deriveArtifactChips>;
     /** Files of the background jobs this answer reports; shown in its rail. */
@@ -265,7 +264,6 @@ const ConversationBubble = forwardRef<
   const editableQueryRef = useRef<HTMLDivElement>(null);
   const [isQuestionCollapsed, setIsQuestionCollapsed] = useState(true);
 
-  const completedArtifacts = deriveArtifactChips(toolCalls, jobArtifacts);
   const readVisual = useReadVisual();
   const showsVisual = hasVisual(toolCalls);
   // Only a view that can open an artifact lists the run's (a shared chat
@@ -283,6 +281,17 @@ const ConversationBubble = forwardRef<
       ]),
     [toolCalls, jobArtifacts, runArtifacts.items],
   );
+  // Links use write order, before cards are grouped by kind. As for cards,
+  // a tool's own version wins if the workflow list also reports its id.
+  const turnArtifacts = useMemo(() => {
+    const files = deriveArtifactChips(toolCalls, jobArtifacts, 'last');
+    if (!runArtifacts.items.length) return files;
+    const ids = new Set(files.map((file) => file.id));
+    return [
+      ...files,
+      ...runArtifacts.items.filter((item) => !ids.has(item.id)),
+    ];
+  }, [toolCalls, jobArtifacts, runArtifacts.items]);
   // Names this answer's artifact list in the side panel.
   const artifactListKey = useId();
   const syncArtifactList = companion?.syncArtifactList;
@@ -677,11 +686,8 @@ const ConversationBubble = forwardRef<
                 !message &&
                 Boolean(workflow?.steps.length))
             }
-            artifacts={conversationArtifacts ?? completedArtifacts}
-            // The chip rail below renders from this turn's artifacts alone, so
-            // a bare-filename link has to resolve against the same set or the
-            // two controls in one bubble open different files.
-            turnArtifacts={completedArtifacts}
+            artifacts={conversationArtifacts}
+            turnArtifacts={turnArtifacts}
             onOpenArtifact={onOpenArtifact}
             renderApproval={(toolCall: ToolCallsType) => (
               // Stretched to the column (see Chat answer column): in the

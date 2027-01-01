@@ -79,6 +79,42 @@ describe('MarkdownAnswer sandbox: links', () => {
     });
   });
 
+  it('updates links and images when only the saved version changes', () => {
+    const onOpenArtifact = vi.fn();
+    for (const version of [1, 2]) {
+      act(() => {
+        root.render(
+          <MarkdownAnswer
+            content="[PDF](artifact:A3) ![preview](sandbox:/mnt/data/summer_sweep_up.pdf)"
+            artifacts={[{ ...artifacts[0], version }]}
+            onOpenArtifact={onOpenArtifact}
+          />,
+        );
+      });
+      const buttons = container.querySelectorAll('button');
+      expect(buttons).toHaveLength(2);
+      act(() => buttons.forEach((button) => button.click()));
+      const request = {
+        id: artifacts[0].id,
+        toolName: 'artifact_generator',
+        kind: 'pdf',
+        version,
+      };
+      expect(onOpenArtifact.mock.calls).toEqual([[request], [request]]);
+      onOpenArtifact.mockClear();
+    }
+  });
+
+  it('keeps generated links inert in a read-only chat', () => {
+    act(() => {
+      root.render(
+        <MarkdownAnswer content="[PDF](artifact:A3)" artifacts={artifacts} />,
+      );
+    });
+    expect(container.textContent).toContain('PDF');
+    expect(container.querySelector('a, button')).toBeNull();
+  });
+
   // Observed live against gpt-5.6-terra with no prompt rule in place.
   it('renders an artifact: ref as the chip button too', () => {
     const onOpenArtifact = render(

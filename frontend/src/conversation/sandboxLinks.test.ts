@@ -222,6 +222,41 @@ describe('resolveSandboxLink', () => {
   });
 });
 
+describe('an artifact edited across turns', () => {
+  const original = { id: 'report', label: 'report.pdf', ref: 'A1', version: 1 };
+  const edited = { ...original, version: 2 };
+
+  it.each(['artifact:a1', 'sandbox:/artifact/report', 'report.pdf'])(
+    'opens the version on this turn for %s',
+    (href) => {
+      expect(resolveSandboxLink(href, [original], [edited])).toEqual({
+        kind: 'artifact',
+        artifact: edited,
+      });
+      expect(resolveSandboxLink(href, [edited], [original])).toEqual({
+        kind: 'artifact',
+        artifact: original,
+      });
+    },
+  );
+
+  it('recognises a conversation ref even when the edit only carries the id', () => {
+    const edit = { id: original.id, version: 2 };
+    expect(resolveSandboxLink('artifact:A1', [original], [edit])).toEqual({
+      kind: 'artifact',
+      artifact: edit,
+    });
+  });
+
+  it('leaves a legacy card unversioned even when a later write has a version', () => {
+    const legacy = { id: original.id, ref: original.ref };
+    expect(resolveSandboxLink('artifact:A1', [edited], [legacy])).toEqual({
+      kind: 'artifact',
+      artifact: legacy,
+    });
+  });
+});
+
 describe('duplicate filenames within one turn', () => {
   // A second `run_code` that rewrites `report.pdf` creates a second artifact
   // row with the same filename. The model's prose means the file as it stands

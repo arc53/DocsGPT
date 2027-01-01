@@ -143,13 +143,22 @@ export function artifactKind({
   return 'file';
 }
 
-/** The request a card, or its row in the list, opens its artifact with. */
-export function openRequest(item: ArtifactCardItem): OpenArtifactRequest {
+/** An inline link can lack the tool name or precomputed kind a card has. */
+export type ArtifactTarget = {
+  id: string;
+  toolName?: string;
+  filename?: string;
+  version?: number;
+  kind?: ArtifactKind;
+};
+
+/** Cards, list rows and inline links all open the same version. */
+export function openRequest(item: ArtifactTarget): OpenArtifactRequest {
   return {
     id: item.id,
-    toolName: item.toolName,
+    toolName: item.toolName ?? '',
     version: item.version,
-    kind: item.kind,
+    kind: item.kind ?? artifactKind(item),
   };
 }
 

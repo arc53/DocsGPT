@@ -47,9 +47,9 @@ type AnswerFlowProps = {
   messageId?: string;
   /** Set when the bubble already carries its own progress UI (a research run). */
   suppressStatusLine?: boolean;
-  /** Every artifact in the conversation, so ``sandbox:`` links can reach them. */
+  /** The conversation's artifacts up through this answer. */
   artifacts?: SandboxArtifact[];
-  /** This turn's own artifacts, which win when a link names a bare filename. */
+  /** This turn's own artifacts, which determine the version its links open. */
   turnArtifacts?: SandboxArtifact[];
   onOpenArtifact?: (artifact: OpenArtifactRequest) => void;
   renderApproval: (toolCall: ToolCallsType) => React.ReactNode;

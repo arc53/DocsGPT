@@ -50,12 +50,14 @@ import { useState } from 'react';
 import type { ArtifactCardItem } from './artifactCards';
 import { ChatCompanionContext } from './chatCompanion';
 import ConversationBubble from './ConversationBubble';
+import ConversationMessages from './ConversationMessages';
 import conversationReducer, {
   resumeQuestion,
   setConversation,
   setToolDecision,
 } from './conversationSlice';
 import { ToolCallsType } from './types';
+import { useChatCompanionSlot } from './useChatCompanionSlot';
 
 Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true });
 
@@ -437,6 +439,145 @@ describe('ConversationBubble', () => {
     expect(
       container.querySelectorAll('[data-slot="artifact-card"]'),
     ).toHaveLength(1);
+  });
+
+  it('opens a workflow file at the same version from its link and card', async () => {
+    runArtifactsMock.mockReturnValueOnce({
+      items: [
+        {
+          id: 'run-file',
+          filename: 'sales.xlsx',
+          title: 'Sales',
+          kind: 'spreadsheet',
+          version: 3,
+          toolName: '',
+          downloadable: true,
+        },
+      ],
+      failed: false,
+      retry: () => {},
+    });
+    const onOpenArtifact = vi.fn();
+    await render(
+      <ConversationBubble
+        type="ANSWER"
+        message="[View sales](sandbox:/mnt/data/sales.xlsx)"
+        workflowRunId="run-1"
+        onOpenArtifact={onOpenArtifact}
+      />,
+    );
+    await act(async () => buttonByText('View sales').click());
+    await act(async () =>
+      container
+        .querySelector<HTMLButtonElement>('[data-artifact-open]')!
+        .click(),
+    );
+    const request = {
+      id: 'run-file',
+      toolName: '',
+      kind: 'spreadsheet',
+      version: 3,
+    };
+    expect(onOpenArtifact.mock.calls).toEqual([[request], [request]]);
+  });
+
+  const save = (id: string, ref: string, version: number): ToolCallsType => ({
+    tool_name: 'code_executor',
+    action_name: 'run_code',
+    call_id: `${id}-${version}`,
+    arguments: {},
+    status: 'completed',
+    artifacts: [{ id, ref, version, filename: 'chart.png' }],
+  });
+
+  it('opens the last write of a repeated filename while keeping explicit refs distinct', async () => {
+    const onOpenArtifact = vi.fn();
+    await render(
+      <ConversationBubble
+        type="ANSWER"
+        message="![Latest](sandbox:/mnt/data/chart.png) [Other](artifact:A2) [Edited](artifact:A1)"
+        toolCalls={[
+          save('first', 'A1', 1),
+          save('other', 'A2', 1),
+          save('first', 'A1', 2),
+        ]}
+        onOpenArtifact={onOpenArtifact}
+      />,
+    );
+    const cards = container.querySelectorAll<HTMLButtonElement>(
+      '[data-artifact-open]',
+    );
+    expect(cards).toHaveLength(2);
+    await act(async () => {
+      buttonByText('Latest').click();
+      buttonByText('Other').click();
+      buttonByText('Edited').click();
+      cards[0].click();
+      cards[1].click();
+    });
+    const first = {
+      id: 'first',
+      version: 2,
+      toolName: 'code_executor',
+      kind: 'image',
+    };
+    const other = { ...first, id: 'other', version: 1 };
+    expect(onOpenArtifact.mock.calls).toEqual([
+      [first],
+      [other],
+      [first],
+      [first],
+      [other],
+    ]);
+  });
+
+  it('marks only the matching version open when following links in a shared agent chat', async () => {
+    const write = (version: number) => ({
+      prompt: 'Save',
+      response: `[Save ${version}](artifact:A1)`,
+      tool_calls: [save('chart', 'A1', version)],
+    });
+    const queries = [
+      write(1),
+      { prompt: 'Show it', response: '[Original](artifact:A1)' },
+      write(2),
+      {
+        prompt: 'Explain',
+        response: '[Revision](sandbox:/artifact/chart)',
+        error: 'Stopped.',
+        errorCode: 'time_limit',
+      },
+      write(3),
+    ];
+    function Chat() {
+      const slot = useChatCompanionSlot(1);
+      return (
+        <ChatCompanionContext.Provider value={slot.context}>
+          <ConversationMessages
+            queries={queries}
+            status="idle"
+            handleQuestion={() => {}}
+            handleQuestionSubmission={() => {}}
+            onOpenArtifact={slot.openArtifact}
+          />
+        </ChatCompanionContext.Provider>
+      );
+    }
+    await render(<Chat />);
+    const cards = container.querySelectorAll('[data-artifact-open]');
+    expect(cards).toHaveLength(3);
+    for (const [link, index] of [
+      ['Original', 0],
+      ['Revision', 1],
+      ['Save 3', 2],
+    ] as const) {
+      await act(async () => buttonByText(link).click());
+      const open = container.querySelectorAll(
+        '[data-artifact-open][aria-current]',
+      );
+      expect(open).toHaveLength(1);
+      expect(open[0]).toBe(cards[index]);
+    }
   });
 
   it("renders a finished job's files under the reply that reports it", async () => {

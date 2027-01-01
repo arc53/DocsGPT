@@ -25,7 +25,7 @@ import {
 import Hero from '../Hero';
 import AgentStarters from '../hero/AgentStarters';
 import AddToKnowledgeAction from './AddToKnowledgeAction';
-import { conversationArtifactChips } from './artifactChips';
+import { conversationArtifactsByTurn } from './artifactChips';
 import JobCancelledRows from '../backgroundJobs/JobCancelledRow';
 import WakeEventRow from '../backgroundJobs/WakeEventRow';
 import type { OpenArtifactRequest } from './artifactCards';
@@ -296,14 +296,10 @@ export default function ConversationMessages({
 }: ConversationMessagesProps) {
   const { t } = useTranslation();
 
-  // Artifact refs (A1, A2, ...) are CONVERSATION-scoped on the backend — a
-  // ref minted on turn 1 still resolves, and edit_artifact still accepts it,
-  // on turn 5. Resolving inline links against only the current turn's
-  // artifacts made "the CSV from earlier" render as dead plain text.
-  // Once each: a background job's file is on the turn that started the job
-  // and on the reply that reported it.
+  // Refs (A1, A2, ...) span the conversation. Each answer sees the files
+  // available then, including earlier turns' files.
   const conversationArtifacts = useMemo(
-    () => conversationArtifactChips(queries),
+    () => conversationArtifactsByTurn(queries),
     [queries],
   );
 
@@ -678,7 +674,7 @@ export default function ConversationMessages({
               workflowRunId={query.workflow_run_id}
               workflow={query.workflow}
               research={query.research}
-              conversationArtifacts={conversationArtifacts}
+              conversationArtifacts={conversationArtifacts[index]}
               onOpenArtifact={onOpenArtifact}
               onToolAction={onToolAction}
               onQuestionAction={onQuestionAction}
@@ -743,7 +739,7 @@ export default function ConversationMessages({
             personRequest={query.personRequest}
             personRequestMode={personRequestMode}
             research={query.research}
-            conversationArtifacts={conversationArtifacts}
+            conversationArtifacts={conversationArtifacts[index]}
             onOpenArtifact={onOpenArtifact}
             onToolAction={onToolAction}
             onQuestionAction={onQuestionAction}
