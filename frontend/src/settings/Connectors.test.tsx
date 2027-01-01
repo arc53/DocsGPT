@@ -404,9 +404,7 @@ describe('Connectors page', () => {
     ).toContain('h-8');
   });
 
-  // DESIGN "No item leads to an empty list": the counts follow the search.
-  it('counts each kind within the search', async () => {
-    await render();
+  const searchFor = async (value: string) => {
     const input = container.querySelector<HTMLInputElement>(
       '#connector-search-input',
     )!;
@@ -414,9 +412,25 @@ describe('Connectors page', () => {
       Object.getOwnPropertyDescriptor(
         HTMLInputElement.prototype,
         'value',
-      )!.set!.call(input, 'e_');
+      )!.set!.call(input, value);
       input.dispatchEvent(new Event('input', { bubbles: true }));
     });
+  };
+
+  it.each([
+    ['GoogleDrive', 'google_drive'],
+    ['share point', 'share_point'],
+  ])('finds %s regardless of spaces in the name', async (query, key) => {
+    await render();
+    await searchFor(query);
+    expect(card(key)).not.toBeNull();
+    expect(card('telegram')).toBeNull();
+  });
+
+  // DESIGN "No item leads to an empty list": the counts follow the search.
+  it('counts each kind within the search', async () => {
+    await render();
+    await searchFor('e_');
     // Google Drive and SharePoint (this file's t() returns keys).
     expect(pills().map(pillText)).toEqual([
       'settings.connectors.capabilityFilters.all 2',
@@ -610,17 +624,7 @@ describe('Connectors page', () => {
       connectors: [...CATALOG, ATLASSIAN],
     });
     await render();
-    const input = container.querySelector<HTMLInputElement>(
-      '#connector-search-input',
-    )!;
-    const setter = Object.getOwnPropertyDescriptor(
-      HTMLInputElement.prototype,
-      'value',
-    )!.set!;
-    await act(async () => {
-      setter.call(input, 'jira');
-      input.dispatchEvent(new Event('input', { bubbles: true }));
-    });
+    await searchFor('jira');
     expect(card('confluence')).not.toBeNull();
   });
 
