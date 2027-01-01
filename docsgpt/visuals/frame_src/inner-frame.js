@@ -1165,7 +1165,7 @@ let loaded = false;
 const pageLoaded = () => {
   if (loaded) return;
   loaded = true;
-  send('loaded');
+  sendLoaded();
   measure();
   settle(now());
 };

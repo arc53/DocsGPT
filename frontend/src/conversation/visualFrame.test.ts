@@ -3,6 +3,7 @@
 import chartData from '../../../docsgpt/visuals/frame_src/chart-data.js?raw';
 import loopGuard from '../../../docsgpt/visuals/frame_src/loop-guard.js?raw';
 import numbers from '../../../docsgpt/visuals/frame_src/numbers.js?raw';
+import pictures from '../../../docsgpt/visuals/frame_src/pictures.js?raw';
 import { checkedExport } from './visualMessages';
 
 type Series = {
@@ -35,6 +36,28 @@ const frame = new Function(
   chartData: (table: Element) => ChartData;
   plainRows: (table: Element) => string[][];
 };
+
+it('sends the load confirmation after the first 16 SVGs and keeps the rest in order', () => {
+  const send = vi.fn();
+  const { paintSvg, sendLoaded } = new Function(
+    'send',
+    `${pictures}\nreturn { paintSvg, sendLoaded };`,
+  )(send) as {
+    paintSvg: (svg: string) => Promise<unknown>;
+    sendLoaded: () => void;
+  };
+  const images = Array.from({ length: 700 }, (_, n) => `picture-${n}`);
+  for (const image of images) void paintSvg(image);
+  expect(send).toHaveBeenCalledTimes(16);
+  sendLoaded();
+  void paintSvg('added later');
+  expect(send).toHaveBeenNthCalledWith(17, 'loaded');
+  const paints = send.mock.calls.filter(([type]) => type === 'paint');
+  expect(paints.map(([, request]) => request.svg)).toEqual([
+    ...images,
+    'added later',
+  ]);
+});
 
 describe('loop guard', () => {
   const ENDLESS = 'a loop did not end';

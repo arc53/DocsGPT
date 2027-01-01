@@ -453,6 +453,7 @@ test('each of very many SVGs is there or leaves its text', async ({ app }) => {
   await app.show(
     `<p>x</p><div id=d></div>${script(`d.innerHTML = Array.from({ length: ${count} }, (_, n) => '<img alt=dot' + n + ' src="' + ${js(SVG)}.replace('%23f00', '%23' + (100 + n)) + '">').join('')`)}`,
   );
+  expect(await app.events()).toEqual([]);
   await expect
     .poll(
       () =>

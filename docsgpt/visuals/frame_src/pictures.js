@@ -92,6 +92,16 @@ const readSvg = (address) => {
   return decodeURIComponent(data.replace(/%(?![\da-f]{2})/gi, '%25')); // people write width="100%"
 };
 
+// Paint requests and the load confirmation share a message queue. A large page must not
+// make the outer frame process hundreds of pictures before it hears that we loaded.
+const MAX_EARLY_PAINTS = 16;
+let queuedPaints = [];
+const sendLoaded = () => {
+  send('loaded');
+  const queue = queuedPaints;
+  queuedPaints = null;
+  for (const request of queue) send('paint', request);
+};
 const asked = new Map(); // what the outer frame has not answered yet, by number
 let askedCount = 0;
 /**
@@ -100,8 +110,10 @@ let askedCount = 0;
  */
 const paintSvg = (svg, intrinsic = false) =>
   new Promise((resolve) => {
-    asked.set(++askedCount, resolve);
-    send('paint', { id: askedCount, svg, intrinsic });
+    const request = { id: ++askedCount, svg, intrinsic };
+    asked.set(request.id, resolve);
+    if (queuedPaints && request.id > MAX_EARLY_PAINTS) queuedPaints.push(request);
+    else send('paint', request);
   });
 const receivePainted = ({ id, painted }) => {
   asked.get(id)?.(painted);

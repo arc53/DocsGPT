@@ -58,6 +58,31 @@ test('an HTML report keeps its own layout, table, pictures and page links', asyn
   await expect(doc.locator('#notes')).toBeInViewport();
 });
 
+test('a report draws the pictures queued while it loads', async ({ page }) => {
+  const widths = Array.from({ length: 32 }, (_, n) => n + 10);
+  const body = widths
+    .map((width) => {
+      const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="${width}" height="20"><rect width="${width}" height="20"/></svg>`;
+      return `<img src="data:image/svg+xml,${encodeURIComponent(svg)}">`;
+    })
+    .join('');
+  await openArtifact(page, {
+    filename: 'Bars.html',
+    mime: 'text/html',
+    kind: 'html',
+    body,
+  });
+  const images = content(page).locator('img');
+  await expect(images).toHaveCount(widths.length);
+  await expect
+    .poll(() =>
+      images.evaluateAll((items: HTMLImageElement[]) =>
+        items.map((item) => item.naturalWidth),
+      ),
+    )
+    .toEqual(widths);
+});
+
 test('a saved SVG drawing keeps its shapes and keyboard links', async ({
   page,
 }) => {
