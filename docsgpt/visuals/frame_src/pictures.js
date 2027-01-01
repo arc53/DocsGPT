@@ -11,15 +11,19 @@ const MAX_KEPT_LETTERS = 3e7; // of all pictures: a script can make a new one at
 const MAX_SVG_BYTES = 3e7; // source blobs have a life of their own, even if no picture ever uses them
 const MAX_SVG_FILES = 1024;
 
-const PIXELS = /data:image\/(?!svg)[\w.+-]+(?:;[\w.=-]+)*;base64,[\w+/%=\r\n\t]+/gi;
+// Leave trailing commas between srcset candidates and closing CSS quotes and parentheses in place.
+const PIXELS = /data:image\/(?!svg)[\w.+-]+(?:;[\w.=-]+)*,[^\s"'()#]+(?<!,)/gi;
 const SVG_ADDRESS = /^\s*data:image\/svg\+xml[;,]/i;
 const SVG_IN_CSS =
   /url\(\s*(?:"data:image\/svg(?:[^"\\]|\\[^])*"|'data:image\/svg(?:[^'\\]|\\[^])*'|data:image\/svg[^\s"'()]*|["']?blob:svg-\d+["']?)\s*\)/gi;
 /** The address in `url(…)`. */
 const addressIn = (url) => url.replace(/^url\(\s*["']?|["']?\s*\)$/gi, '').replace(/\\([^])/g, '$1');
 
-const bytesOf = (base64) => {
-  const letters = atob(decodeURIComponent(base64));
+const bytesOf = (data, base64) => {
+  // A percent escape can be any binary byte, including one that isn't valid UTF-8.
+  const letters = base64
+    ? atob(decodeURIComponent(data))
+    : data.replace(/%([\da-f]{2})/gi, (_, hex) => String.fromCharCode(parseInt(hex, 16)));
   const bytes = new Uint8Array(letters.length);
   for (let n = 0; n < bytes.length; n++) bytes[n] = letters.charCodeAt(n);
   return bytes;
@@ -29,7 +33,8 @@ const pictures = new Map(); // { at, letters, and what the outer frame said } by
 let keptLetters = 0;
 /** Gives the pixels in a `data:` address one that the policy allows. */
 const keepPicture = (address, { pixels, ...painted }) => {
-  const file = new Blob([bytesOf(pixels.slice(pixels.indexOf(',') + 1))]);
+  const comma = pixels.indexOf(',');
+  const file = new Blob([bytesOf(pixels.slice(comma + 1), /;base64$/i.test(pixels.slice(0, comma)))]);
   const letters = pixels.length + (address === pixels ? 0 : address.length);
   const picture = { ...painted, at: URL.createObjectURL(file), letters };
   pictures.set(address, picture);
@@ -52,7 +57,7 @@ const withPixels = (text) =>
     try {
       return (pictures.get(address) ?? keepPicture(address, { pixels: address })).at;
     } catch {
-      return address; // not base64
+      return address; // unreadable data
     }
   });
 
@@ -83,7 +88,7 @@ const isSvg = (address) => SVG_ADDRESS.test(address) || svgFiles.has(address);
 const readSvg = (address) => {
   if (svgFiles.has(address)) return svgFiles.get(address);
   const [, head, data] = /^([^,]*),([^]*)$/.exec(address);
-  if (/;\s*base64\s*$/i.test(head)) return bytesOf(data);
+  if (/;\s*base64\s*$/i.test(head)) return bytesOf(data, true);
   return decodeURIComponent(data.replace(/%(?![\da-f]{2})/gi, '%25')); // people write width="100%"
 };
 
@@ -126,6 +131,7 @@ const pictureOfSvg = async (address, intrinsic = false) => {
 // ---------- Where pictures go
 
 const svgOf = new WeakMap(); // the SVG in src of each <img>
+const generatedSizes = new WeakSet(); // a script can supply exactly the same size as the SVG
 const pendingSets = new WeakMap(); // the latest srcset still being painted for each <img> or <source>
 const waitingFor = (image) => {
   const waiting = [];
@@ -137,7 +143,13 @@ const waitingFor = (image) => {
       if (pendingSets.has(source)) waiting.push(pendingSets.get(source));
   return waiting;
 };
-const removeSrcset = (image) => ['srcset', 'sizes'].forEach((name) => removeAttribute(image, name));
+const removeGeneratedSizes = (image) => {
+  if (generatedSizes.delete(image)) removeAttribute(image, 'sizes');
+};
+const removeSrcset = (image) => {
+  removeAttribute(image, 'srcset');
+  removeGeneratedSizes(image);
+};
 const showSvg = async (image, svg) => {
   const picture = await pictureOfSvg(svg.address, !svg.ownsSrcset);
   if (svgOf.get(image) !== svg) return; // it has another picture by now
@@ -150,7 +162,10 @@ const showSvg = async (image, svg) => {
   removeSrcset(image);
   if (picture) {
     // `sizes` is how large the picture is by itself.
-    if (!picture.isFluid) setAttribute(image, 'sizes', `${picture.width}px`);
+    if (!picture.isFluid && !image.hasAttribute('sizes')) {
+      setAttribute(image, 'sizes', `${picture.width}px`);
+      generatedSizes.add(image);
+    }
     setAttribute(image, 'srcset', `${picture.at} ${picture.pixelWidth}w`);
   }
   // For what reads or copies it. Last: the browser leaves it alone only beside a width in `srcset`, and otherwise tells
@@ -190,8 +205,7 @@ const setSrcset = (element, value) => {
   const svg = svgOf.get(element);
   if (svg?.ownsSrcset) {
     svgOf.delete(element);
-    // The script may already have supplied sizes for its new srcset.
-    if (svg.picture && element.sizes === `${svg.picture.width}px`) removeAttribute(element, 'sizes');
+    removeGeneratedSizes(element);
   }
   pendingSets.delete(element);
   if (/data:image\/svg|blob:svg-/i.test(value)) {
@@ -246,12 +260,15 @@ const updateStyle = (element, inline) => {
   else element.textContent = changed;
 };
 
-const TAKES_PICTURES = /^(?:src|srcset|style|(?:.*:)?href)$/i;
+const TAKES_PICTURES = /^(?:src|srcset|sizes|style|(?:.*:)?href)$/i;
 /** Sets one of these attributes, as a script does. */
 const setWithPictures = (element, name, value) => {
   if (element.localName === 'img' && /^src$/i.test(name)) setPicture(element, value);
   else if (/^(img|source)$/.test(element.localName) && /^srcset$/i.test(name)) setSrcset(element, value);
-  else setAttribute(element, name, (/^style$/i.test(name) ? withPictures : withPixels)(value));
+  else if (/^sizes$/i.test(name)) {
+    generatedSizes.delete(element);
+    setAttribute(element, name, value);
+  } else setAttribute(element, name, (/^style$/i.test(name) ? withPictures : withPixels)(value));
 };
 /** The same for the properties that set them, and what else a script asks an <img> while its SVG is not painted yet. */
 const startPictures = () => {
@@ -270,6 +287,7 @@ const startPictures = () => {
   };
   for (const [prototype, name] of [
     [HTMLImageElement.prototype, 'srcset'],
+    [HTMLImageElement.prototype, 'sizes'],
     [HTMLSourceElement.prototype, 'srcset'],
     [SVGAnimatedString.prototype, 'baseVal'],
   ]) {
@@ -277,7 +295,10 @@ const startPictures = () => {
     Object.defineProperty(prototype, name, {
       set(value) {
         if (name === 'srcset') setSrcset(this, toText(value));
-        else apply(set, this, [withPixels(toText(value))]);
+        else if (name === 'sizes') {
+          generatedSizes.delete(this);
+          apply(set, this, [value]);
+        } else apply(set, this, [withPixels(toText(value))]);
       },
     });
   }

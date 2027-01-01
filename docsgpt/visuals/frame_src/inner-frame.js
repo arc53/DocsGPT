@@ -454,7 +454,10 @@ lock(Element.prototype, 'setAttribute', function (name, value) {
 lock(Element.prototype, 'setAttributeNS', function (namespace, name, value) {
   const attribute = toText(name);
   const allowed = allowedValue(toText(value), () => attribute);
-  const text = execute(TAKES_PICTURES, attribute) ? withPixels(allowed) : allowed;
+  const picture = execute(TAKES_PICTURES, attribute);
+  if (picture && (namespace == null || namespace === '') && !execute(/:/, attribute))
+    return setWithPictures(this, attribute, allowed);
+  const text = picture ? withPixels(allowed) : allowed;
   apply(setAttributeNS, this, [namespace, attribute, text]);
 });
 for (const [prototype, name] of [

@@ -11,6 +11,12 @@ const PIXELS = {
   webp: 'data:image/webp;base64,UklGRjwAAABXRUJQVlA4IDAAAADQAQCdASoQABAAAUAmJaACdLoB+AADsAD+8ut//NgVzXPv9//S4P0uD9Lg/9KQAAA=',
 };
 const PNG = PIXELS.png;
+// Keep the ASCII signature and encode the remaining binary bytes, including non-UTF-8 values.
+const GIF =
+  'data:image/gif,GIF87a' +
+  [...Buffer.from(PIXELS.gif.split(',')[1], 'base64').subarray(6)]
+    .map((byte) => '%' + byte.toString(16).padStart(2, '0'))
+    .join('');
 
 const svgCode = (attributes: string, color = '#f00') =>
   `<svg xmlns="http://www.w3.org/2000/svg" ${attributes}><rect width="100%" height="100%" fill="${color}"/></svg>`;
@@ -65,6 +71,9 @@ const MARKUP: Record<string, string> = {
     ]),
   ),
   'pixels in a srcset': `<img id=it srcset="${PNG} 1x, ${PNG} 2x" ${BOX}>`,
+  'a percent-encoded GIF': img(GIF),
+  'a percent-encoded GIF in CSS': `<style>#it { background: ${css(GIF)} }</style><p id=it ${BOX}></p>`,
+  'a percent-encoded GIF in a srcset': `<img id=it srcset="${GIF} 1x, ${GIF} 2x" ${BOX}>`,
   'pixels in a <picture>': `<picture><source srcset="${PNG}"><img id=it ${BOX}></picture>`,
   'pixels in a drawing': `<svg id=it width=40 height=20><image href="${PNG}" width=40 height=40 /></svg>`,
   'pixels in an older drawing': `<svg id=it width=40 height=20><image xlink:href="${PNG}" width=40 height=40 /></svg>`,
@@ -118,6 +127,8 @@ const SCRIPTS: Record<string, string> = {
     `it.srcset = ${js(BLUE)}; it.srcset = '${PNG}'`,
   ),
   'an SVG by an attribute': added(`it.setAttribute('src', ${js(SVG)})`),
+  'an SVG by src in the null namespace': `<img id=it ${BOX}>${script(`it.setAttributeNS(null, 'src', ${js(SVG)})`)}`,
+  'an SVG by srcset in the null namespace': `<img id=it ${BOX}>${script(`it.setAttributeNS(null, 'srcset', ${js(SVG)})`)}`,
   'an SVG by src, in the page already': `${img(PNG)}${script(`it.src = ${js(SVG)}`)}`,
   'an SVG in a blob': added(
     `const at = URL.createObjectURL(new Blob([${js(svgCode(SIZED))}], { type: 'image/svg+xml' })); it.src = at; it.onload = () => URL.revokeObjectURL(at)`,
@@ -214,6 +225,26 @@ test('a srcset keeps the density of an SVG and waits for its pixels', async ({
     `)}`,
   );
   await expect.poll(() => app.frame.title()).toBe('20,10');
+  expect(await app.events()).toEqual([]);
+});
+
+test('switching to a srcset removes only the sizes the viewer supplied', async ({
+  app,
+}) => {
+  await app.show(
+    `<p>x</p>${script(`
+    const images = Array.from({length: 4}, () => new Image());
+    for (const i of images) i.src = ${js(SVG)};
+    Promise.all(images.map(i => i.decode())).then(() => {
+      images[1].sizes = '40px';
+      images[2].setAttribute('sizes', '40px');
+      images[3].setAttributeNS(null, 'sizes', '40px');
+      for (const i of images) i.srcset = ${js(`${SVG} 40w, ${DENSE} 120w`)};
+      document.title = images.map(i => i.sizes).join();
+    });
+  `)}`,
+  );
+  await expect.poll(() => app.frame.title()).toBe(',40px,40px,40px');
   expect(await app.events()).toEqual([]);
 });
 
@@ -417,16 +448,32 @@ test('the first size a visual tells has its SVG in it', async ({ app }) => {
 });
 
 test('each of very many SVGs is there or leaves its text', async ({ app }) => {
+  const count = 700;
   await app.show(
-    `<p>x</p><div id=d></div>${script(`d.innerHTML = Array.from({ length: 700 }, (_, n) => '<img alt=dot src="' + ${js(SVG)}.replace('%23f00', '%23' + (100 + n)) + '">').join('')`)}`,
+    `<p>x</p><div id=d></div>${script(`d.innerHTML = Array.from({ length: ${count} }, (_, n) => '<img alt=dot' + n + ' src="' + ${js(SVG)}.replace('%23f00', '%23' + (100 + n)) + '">').join('')`)}`,
   );
   await expect
     .poll(
       () =>
-        app.frame.evaluate(() => [...document.images].every((i) => i.complete)),
+        app.frame.evaluate(() => {
+          const shown = new Set<string>();
+          for (const item of document.querySelectorAll<HTMLElement>(
+            '#d img, #d .picture-text',
+          )) {
+            if (
+              !item.getClientRects().length ||
+              getComputedStyle(item).visibility !== 'visible'
+            )
+              continue;
+            if (item instanceof HTMLImageElement) {
+              if (item.complete && item.naturalWidth > 0) shown.add(item.alt);
+            } else if (item.innerText) shown.add(item.innerText);
+          }
+          return shown.size;
+        }),
       { timeout: 20_000 },
     )
-    .toBe(true);
+    .toBe(count);
 });
 
 test('a picture that is none leaves its text', async ({ app }) => {
