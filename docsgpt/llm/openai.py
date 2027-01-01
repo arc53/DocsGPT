@@ -978,6 +978,12 @@ class OpenAILLM(BaseLLM):
                     return normalized
         return ""
 
+    @staticmethod
+    def _extract_refusal_text(message) -> str:
+        """Text of a Chat Completions ``refusal`` on a message or delta, else ``""``."""
+        refusal = getattr(message, "refusal", None)
+        return refusal if isinstance(refusal, str) else ""
+
     @classmethod
     def _extract_reasoning_text(cls, delta):
         """Extract reasoning/thinking tokens from OpenAI-compatible delta chunks."""
@@ -1182,7 +1188,8 @@ class OpenAILLM(BaseLLM):
             return response.choices[0]
         if response.choices[0].message is None:
             raise ValueError("LLM returned empty or filtered response")
-        return response.choices[0].message.content
+        message = response.choices[0].message
+        return message.content or self._extract_refusal_text(message) or message.content
 
     def _raw_gen_stream(
         self,
@@ -1301,6 +1308,12 @@ class OpenAILLM(BaseLLM):
                             setattr(delta, key, None)
 
                 content = getattr(delta, "content", None)
+                refusal = self._extract_refusal_text(delta)
+                if refusal:
+                    # Surfaced below, or dropped in favour of the content. A
+                    # choice forwarded for its tool calls is parsed again, so
+                    # it must not carry the refusal.
+                    delta.refusal = None
                 finish_reason = getattr(choice, "finish_reason", None)
                 if finish_reason:
                     # Recorded before the text branch below can ``continue``,
@@ -1321,6 +1334,7 @@ class OpenAILLM(BaseLLM):
                         yield {"type": "thought", "thought": thought}
                     if text:
                         yield text
+                        refusal = ""
                     # The handler reads a yielded choice's content as answer
                     # text; what the parts held has been surfaced here, and
                     # the chunk's tool calls and finish reason still follow.
@@ -1332,6 +1346,11 @@ class OpenAILLM(BaseLLM):
                     # finish reason or tool calls, so the chunk still has to
                     # go through the handling below.
                     delta.content = content = None
+                    refusal = ""
+                if refusal:
+                    # A refusal is the model's answer, sent in its own field.
+                    # Content takes precedence, as when not streaming.
+                    yield refusal
 
                 has_tool_calls = bool(getattr(delta, "tool_calls", None))
 
