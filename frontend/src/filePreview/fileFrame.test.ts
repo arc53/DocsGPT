@@ -155,6 +155,14 @@ describe('the fonts of an Office file', () => {
     ]);
   });
 
+  it('keeps the workbook fallback when a second font is named', () => {
+    const text =
+      '<fonts><font><sz val="11"/></font><font><name val="Arial"/></font></fonts>';
+    expect(frame.fontsNamed('xlsx', [{ name: 'xl/styles.xml', text }])).toEqual(
+      ['font/LiberationSans-Regular', 'font/Carlito-Regular'],
+    );
+  });
+
   it('get the names office-engine knows them by', () => {
     const src = new ArrayBuffer(1);
     expect(frame.officeFont('font/LiberationSans-BoldItalic', src)).toEqual({

@@ -88,7 +88,8 @@ const fontsNamed = (kind, parts) => {
     italic ||= /<(\w+:)?i(\s*\/?>|\s+\w)|\si=["'](1|true|on)["']/.test(text);
   }
   if (usesTheme) for (const font of ofTheme) families.add(font);
-  if (!families.size) families.add(USUAL_FONT[kind]);
+  // A workbook can leave its default font unnamed while naming fonts for other cells.
+  if (!families.size || kind === 'xlsx') families.add(USUAL_FONT[kind]);
   const styles = ['Regular', bold && 'Bold', italic && 'Italic', bold && italic && 'BoldItalic'].filter(Boolean);
   return [...families].flatMap((family) => styles.map((style) => `font/${family}-${style}`));
 };
