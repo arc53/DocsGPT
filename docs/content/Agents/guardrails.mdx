@@ -207,7 +207,7 @@ One window at or above `flag_threshold` is enough to flag the text. At or above 
 
 During a turn the model scores up to `GUARDRAILS_INJECTION_MAX_WINDOWS` (24 windows, about 11,000 tokens) per text. Background scoring of chat attachments uses `GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS` (64 windows) both after upload and when a turn queues a file.
 
-If an attachment's score is inconclusive and a background scan can cover more of the file, DocsGPT queues a rescan by default. Later turns use the updated score. If the check is still inconclusive at the background limit, the agent's [failure policy](#when-a-check-cannot-run) applies.
+By default, DocsGPT queues a background scan when reading more of an attachment could change the control's action. For a `block` control, this includes files that a partial scan has only flagged. The flag applies to the current turn, and later turns use the updated score. If the check still reports *not evaluated* at the background limit, the agent's [failure policy](#when-a-check-cannot-run) applies.
 
 #### When it cannot score
 
