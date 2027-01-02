@@ -58,6 +58,8 @@ def merge_floor(agent: GuardrailsConfig, floor: Optional[GuardrailsConfig]) -> G
 
     by_key = {(c.check, c.stage): c for c in merged.controls}
     for control in floor.controls:
+        if not control.enabled:
+            continue
         key = (control.check, control.stage)
         existing = by_key.get(key)
         if existing is None:
@@ -94,7 +96,7 @@ def floor_keys() -> set:
     floor = instance_floor()
     if floor is None or not floor.enabled:
         return set()
-    return {f"{c.check}:{c.stage.value}" for c in floor.controls}
+    return {f"{c.check}:{c.stage.value}" for c in floor.controls if c.enabled}
 
 
 def resolve_config(raw_agent_config: Optional[dict]) -> GuardrailsConfig:

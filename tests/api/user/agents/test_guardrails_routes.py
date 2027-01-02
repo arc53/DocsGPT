@@ -205,6 +205,31 @@ class TestCatalogRoute:
         assert payload["floor"] is not None
         assert payload["floor"]["controls"][0]["check"] == "secrets"
 
+    def test_floor_omits_disabled_controls(self, app, monkeypatch):
+        import json
+
+        from docsgpt.guardrails.config import GuardrailsConfig
+
+        monkeypatch.setattr("docsgpt.guardrails.floor._expires", float("inf"))
+        monkeypatch.setattr(
+            "docsgpt.guardrails.floor._floor",
+            GuardrailsConfig.model_validate(
+                {
+                    "enabled": True,
+                    "controls": [
+                        {"check": "secrets", "stage": "output", "action": "redact", "enabled": True},
+                        {"check": "denylist", "stage": "input", "action": "block", "enabled": False,
+                         "settings": {"terms": ["floorterm"]}},
+                    ],
+                }
+            ),
+        )
+        payload = json.loads(self._get(app).get_data(as_text=True))
+        assert payload["floor"] is not None
+        assert payload["floor"]["controls"] == [
+            {"check": "secrets", "stage": "output", "action": "redact"}
+        ]
+
     def test_floor_is_null_when_unset(self, app):
         import json
 

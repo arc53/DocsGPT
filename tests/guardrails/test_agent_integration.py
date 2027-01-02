@@ -853,6 +853,64 @@ class TestFloorMerge:
         assert instance_floor() is not None
         assert floor_keys() == {"secrets:output"}
 
+    def test_disabled_floor_control_is_ignored_when_agent_omits_it(self):
+        from docsgpt.guardrails.runtime import merge_floor
+
+        floor = self._cfg(
+            enabled=True,
+            controls=[
+                {"check": "secrets", "stage": "output", "action": "redact", "enabled": True},
+                {"check": "denylist", "stage": "input", "action": "block", "enabled": False,
+                 "settings": {"terms": ["floorterm"]}},
+            ],
+        )
+        merged = merge_floor(self._cfg(enabled=True), floor)
+        assert [(c.check, c.stage) for c in merged.controls] == [("secrets", Stage.OUTPUT)]
+
+    @pytest.mark.parametrize("agent_enabled", [False, True])
+    def test_disabled_floor_control_does_not_override_agent_control(self, agent_enabled):
+        from docsgpt.guardrails.runtime import merge_floor
+        from docsgpt.guardrails.types import Action
+
+        floor = self._cfg(
+            enabled=True,
+            controls=[
+                {"check": "denylist", "stage": "input", "action": "block", "enabled": False,
+                 "settings": {"terms": ["floorterm"]}},
+            ],
+        )
+        agent = self._cfg(
+            enabled=True,
+            controls=[
+                {"check": "denylist", "stage": "input", "action": "flag", "enabled": agent_enabled,
+                 "settings": {"terms": ["agentterm"]}},
+            ],
+        )
+        merged = merge_floor(agent, floor)
+        assert len(merged.controls) == 1
+        control = merged.controls[0]
+        assert control.enabled is agent_enabled
+        assert control.action is Action.FLAG
+        assert control.settings["terms"] == ["agentterm"]
+
+    def test_floor_keys_excludes_disabled_controls(self, monkeypatch):
+        from docsgpt.guardrails.runtime import floor_keys
+
+        monkeypatch.setattr("docsgpt.guardrails.floor._expires", float("inf"))
+        monkeypatch.setattr(
+            "docsgpt.guardrails.floor._floor",
+            self._cfg(
+                enabled=True,
+                mode="scan_all",
+                controls=[
+                    {"check": "secrets", "stage": "output", "action": "redact", "enabled": True},
+                    {"check": "denylist", "stage": "input", "action": "block", "enabled": False,
+                     "settings": {"terms": ["floorterm"]}},
+                ],
+            ),
+        )
+        assert floor_keys() == {"secrets:output"}
+
 
 @pytest.mark.unit
 class TestKillSwitch:
