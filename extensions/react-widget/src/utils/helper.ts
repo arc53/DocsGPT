@@ -7,6 +7,16 @@ export const isTouchPrimary = (): boolean => {
   return window.matchMedia('(hover: none) and (pointer: coarse)').matches;
 };
 
+/**
+ * A key the input method is using, such as the Enter that picks an IME
+ * candidate (Japanese, Chinese). Safari ends the composition before it reports
+ * that Enter, so there only keyCode 229 still marks it.
+ */
+export const isComposingKey = (event: {
+  keyCode: number;
+  nativeEvent: { isComposing: boolean };
+}): boolean => event.nativeEvent.isComposing || event.keyCode === 229;
+
 export const getOS = () => {
   const platform = window.navigator.platform;
   const userAgent = window.navigator.userAgent || window.navigator.vendor;

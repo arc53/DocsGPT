@@ -28,6 +28,7 @@ import { getSearchResults } from '../requests/searchAPI';
 import { Result } from '@/types';
 import {
   getOS,
+  isComposingKey,
   isTouchPrimary,
   isWebSource,
   processMarkdownString,
@@ -779,7 +780,7 @@ const SearchBarInner = ({
     } else if (event.key === 'ArrowUp') {
       event.preventDefault();
       setActiveIndex((index) => Math.max(index - 1, 0));
-    } else if (event.key === 'Enter') {
+    } else if (event.key === 'Enter' && !isComposingKey(event)) {
       event.preventDefault();
       // Mid-dictation the draft is still an interim transcript.
       if (query && !dictation.isDictating) activate(items[activeIndex]);

@@ -177,10 +177,10 @@ describe('MessageInput send with a failed attachment', () => {
     });
   };
 
-  const pressEnter = async () => {
+  const pressEnter = async (init: KeyboardEventInit = {}) => {
     await act(async () => {
       textarea().dispatchEvent(
-        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true }),
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...init }),
       );
     });
   };
@@ -216,6 +216,23 @@ describe('MessageInput send with a failed attachment', () => {
     // default 0 and is reached where it sits.
     expect(textarea().hasAttribute('tabindex')).toBe(false);
   });
+
+  it.each([
+    ['Chrome', { isComposing: true, keyCode: 229 }],
+    // Safari has already ended the composition; only the key code is left.
+    ['Safari', { isComposing: false, keyCode: 229 }],
+  ])(
+    'keeps the draft when Enter picks an IME candidate in %s',
+    async (_, ime) => {
+      await render();
+      await type('にほんご');
+      await pressEnter(ime);
+      expect(onSubmit).not.toHaveBeenCalled();
+      expect(textarea().value).toBe('にほんご');
+      await pressEnter();
+      expect(onSubmit).toHaveBeenCalledWith('にほんご');
+    },
+  );
 
   it('keeps the draft and files intact until a guarded send is confirmed', async () => {
     store.dispatch(addAttachment(att()));

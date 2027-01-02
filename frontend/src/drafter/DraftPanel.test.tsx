@@ -700,20 +700,24 @@ describe('DraftPanel', () => {
     expect(send.className).toContain('bg-muted');
     await act(async () => setValue(askBar(), 'Draft it'));
     expect(button('drafter.send')!.className).not.toContain('bg-muted');
-    const press = (shiftKey: boolean) =>
+    const press = (init: KeyboardEventInit = {}) =>
       act(async () =>
         askBar().dispatchEvent(
           new KeyboardEvent('keydown', {
             key: 'Enter',
-            shiftKey,
             bubbles: true,
             cancelable: true,
+            ...init,
           }),
         ),
       );
-    await press(true);
+    await press({ shiftKey: true });
+    // Nor does the Enter that picks an IME candidate (Japanese, Chinese).
+    // Safari marks it with keyCode 229 alone.
+    await press({ isComposing: true });
+    await press({ keyCode: 229 });
     expect(stream.requests).toHaveLength(0);
-    await press(false);
+    await press();
     expect(stream.requests[0].messages).toEqual([
       { role: 'user', content: 'Draft it' },
     ]);

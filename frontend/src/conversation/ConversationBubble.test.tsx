@@ -640,6 +640,74 @@ describe('ConversationBubble', () => {
     expect(update.disabled).toBe(true);
   });
 
+  // Enter also picks an IME candidate (Japanese, Chinese). Chrome marks that
+  // Enter with isComposing, Safari with keyCode 229 alone.
+  const imeEnters = [{ isComposing: true, keyCode: 229 }, { keyCode: 229 }];
+
+  const typeInto = async (
+    el: HTMLInputElement | HTMLTextAreaElement,
+    text: string,
+  ) => {
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(
+        Object.getPrototypeOf(el),
+        'value',
+      )!.set!.call(el, text);
+      el.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+  };
+
+  const pressEnter = async (el: HTMLElement, init: KeyboardEventInit = {}) => {
+    await act(async () => {
+      el.dispatchEvent(
+        new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, ...init }),
+      );
+    });
+  };
+
+  it('resends an edited question on Enter, not when Enter picks an IME candidate', async () => {
+    const submit = vi.fn();
+    await render(
+      <ConversationBubble
+        type="QUESTION"
+        message="Hello"
+        questionNumber={0}
+        handleUpdatedQuestionSubmission={submit}
+      />,
+    );
+    const edit = container.querySelector(
+      `button[aria-label="${tr('conversation.edit.label')}"]`,
+    ) as HTMLButtonElement;
+    await act(async () => edit.click());
+    const textarea = container.querySelector('textarea')!;
+    await typeInto(textarea, 'にほんご');
+    for (const ime of imeEnters) await pressEnter(textarea, ime);
+    expect(submit).not.toHaveBeenCalled();
+    await pressEnter(textarea);
+    expect(submit).toHaveBeenCalledWith('にほんご', true, 0);
+  });
+
+  it('denies a tool call on Enter, not when Enter picks an IME candidate', async () => {
+    const onToolAction = vi.fn();
+    await render(
+      <ConversationBubble
+        type="ANSWER"
+        toolCalls={[pendingCall]}
+        onToolAction={onToolAction}
+      />,
+    );
+    const details = container.querySelector(
+      `button[aria-label="${tr('conversation.toolApproval.details')}"]`,
+    ) as HTMLButtonElement;
+    await act(async () => details.click());
+    const input = container.querySelector('input')!;
+    await typeInto(input, 'だめ');
+    for (const ime of imeEnters) await pressEnter(input, ime);
+    expect(onToolAction).not.toHaveBeenCalled();
+    await pressEnter(input);
+    expect(onToolAction).toHaveBeenCalledWith('call-1', 'denied', 'だめ');
+  });
+
   it('closes an open editor once the question may no longer be edited', async () => {
     const submit = vi.fn();
     await render(
