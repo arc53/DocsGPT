@@ -191,8 +191,8 @@ class ModelInjectionCheck(GuardrailCheck):
     def scan_items(self, texts: Sequence[str], stage: Stage, context: ScanContext) -> List[CheckOutcome]:
         """Score each document or file: the owner's allowlist, a stored score, the cache, live, else later.
 
-        The misses past ``live_items`` (and those the deadline cut) are *not evaluated* this turn and queued for
-        background scoring.
+        Queue misses past the live limit or deadline. A partial attachment score below the flag threshold
+        also needs a background scan when the attachment limit allows more windows.
         """
         if not instance.DECISION_INJECTION_ENABLED:
             return [CheckOutcome.clean() if not t.strip() else CheckOutcome.not_evaluated("unscored: off")
@@ -224,14 +224,21 @@ class ModelInjectionCheck(GuardrailCheck):
         budget = Budget.HOT if left is None else Budget.hot(max(left - DEADLINE_MARGIN_S, 0.0))
         result = scoring.score([texts[i] for i in pending], feature=feature, budget=budget,
                                live=0 if out_of_time else live_items(left))
+        # Only the background job uses the attachment limit. A live or cached
+        # hit at the flag threshold already settles this turn's verdict.
+        attachment_limit = instance.GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS if stage is Stage.ATTACHMENT else None
+        later = []
         for j, i in enumerate(pending):
-            scores[i], reasons[i], totals[i] = result[j], result.reasons[j], result.totals[j]
-        # What the deadline or the live limit left unscored is scored in the
-        # background, so the next turn that uses it reads the cache; a text the
-        # model failed on would only fail there again.
-        later = [texts[i] for i in pending if reasons[i] is not None and reasons[i] not in scoring.ITEM_FAILURES
-                 and (scores[i] is None or scores[i].p < flag_threshold)]
-        queued = scoring.enqueue_lazy(later)
+            score, reason = result[j], result.reasons[j]
+            scores[i], reasons[i], totals[i] = score, reason, result.totals[j]
+            if reason in scoring.ITEM_FAILURES or (score is not None and score.p >= flag_threshold):
+                continue
+            if reason is not None or (
+                attachment_limit is not None and score is not None
+                and score.windows_scored < min(score.windows_total, attachment_limit)
+            ):
+                later.append(texts[i])
+        queued = scoring.enqueue_lazy(later, max_windows=attachment_limit)
         why_not = None
         for i, outcome in enumerate(outcomes):
             if outcome is None:

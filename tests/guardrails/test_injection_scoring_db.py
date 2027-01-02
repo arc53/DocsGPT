@@ -11,6 +11,9 @@ from sqlalchemy import Connection, text
 from docsgpt.core.settings import settings
 from docsgpt.decisions.testing import FakeDecider, installed
 from docsgpt.guardrails import injection_scoring as scoring
+from docsgpt.guardrails.base import ScanContext
+from docsgpt.guardrails.checks.model_injection import ModelInjectionCheck
+from docsgpt.guardrails.types import Stage
 from docsgpt.storage.db.repositories.content_scores import ContentScoresRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
 from tests.decisions.fakes import CharTokenizer
@@ -106,10 +109,16 @@ class TestQueueing:
         monkeypatch.setattr(settings, "DECISION_INJECTION_ENABLED", True)
         monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LAZY", True)
         monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_MAX_WINDOWS", 2)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", 4)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", 0)
         file, chunk = "a" * 2000, "b" * 2000
+        check = ModelInjectionCheck({})
         with installed(FakeDecider({"injection": 0.02}, tokenizer=CharTokenizer())):
-            assert scoring.enqueue_lazy([file], max_windows=4) == 1
-            assert scoring.enqueue_lazy([chunk]) == 1
+            for stage, content in ((Stage.ATTACHMENT, file), (Stage.RETRIEVAL, chunk)):
+                check.scan_items([content], stage, ScanContext())
+                assert check.item_stats["lazy"] == 1
+                check.scan_items([content], stage, ScanContext())
+                assert check.item_stats == {"cache_hits": 1, "live": 0, "lazy": 0}
             assert [s.windows_scored for s in scoring.lookup([file, chunk])] == [4, 2]
 
     def test_texts_and_touches_go_to_their_tasks(self, monkeypatch):
