@@ -61,6 +61,7 @@ class GuardrailCatalog(Resource):
                                     "action": c.action.value,
                                 }
                                 for c in floor.controls
+                                if c.enabled
                             ],
                         }
                         if floor and floor.enabled
