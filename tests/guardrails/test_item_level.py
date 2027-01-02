@@ -7,7 +7,7 @@ model is ``FakeDecider``, the score cache a dict.
 from __future__ import annotations
 
 import time
-from threading import Event, current_thread
+from threading import Event, Thread, current_thread
 from typing import Any
 
 import pytest
@@ -299,27 +299,42 @@ class TestOrder:
 
     @pytest.mark.parametrize("source, stalled", [
         ("metadata", "_load"), ("cache", "_ask"), ("metadata", "_queue"), ("cache", "_queue"),
+        ("live", "_store"), ("live", "second_batch"),
     ])
     def test_timeout_keeps_the_other_files_blocking_score(
         self, monkeypatch: pytest.MonkeyPatch, source: str, stalled: str,
     ) -> None:
         """A pending attachment must not release an already scored one when the model or broker stalls."""
-        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", int(stalled == "_ask"))
+        live = 2 if source == "live" else int(stalled == "_ask")
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", live)
+        monkeypatch.setattr(settings, "DECISION_MAX_BATCH_STATES", 1)
         monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LAZY", True)
-        monkeypatch.setattr("docsgpt.guardrails.checks.model_injection.DEADLINE_MARGIN_S", 0)
-        release = Event()
-        threads = []
-        original = getattr(scoring, stalled)
+        paused, release = Event(), Event()
+        threads: list[Thread] = []
+        fake = FakeDecider({"injection": lambda state, q: 0.98 if state["text"] == "one" else 0.02})
+        target, name = (fake, "decide_batch") if stalled == "second_batch" else (scoring, stalled)
+        original = getattr(target, name)
+
+        class DeadlineThread(Thread):
+            """Simulate the stage deadline as soon as the check reaches the slow operation."""
+
+            def join(self, timeout: float | None = None) -> None:
+                """Return at the chosen interruption point, without sleeping out the timeout."""
+                assert paused.wait(2)
 
         def stall(*args: Any, **kwargs: Any) -> Any:
             """Hold the guardrail thread until the stage has returned its verdicts."""
+            if stalled == "second_batch" and not fake.calls:
+                return original(*args, **kwargs)
             threads.append(current_thread())
+            paused.set()
             release.wait(5)
             return original(*args, **kwargs)
 
-        monkeypatch.setattr(scoring, stalled, stall)
-        cfg = files_config("injection_model", timeout_ms=100, fail_open=True)
-        with installed(FakeDecider()):
+        monkeypatch.setattr("docsgpt.guardrails.engine.Thread", DeadlineThread)
+        monkeypatch.setattr(target, name, stall)
+        cfg = files_config("injection_model", fail_open=True)
+        with installed(fake):
             stored = scoring.as_metadata(scoring.InjectionScore(0.98, 1, 1))
             hints = [{"injection": stored}, {}] if source == "metadata" else None
             if source == "cache":
@@ -333,7 +348,22 @@ class TestOrder:
             finally:
                 release.set()
                 for thread in threads:
-                    thread.join(timeout=2)
+                    Thread.join(thread, timeout=2)
+
+    def test_timeout_does_not_requeue_an_attachment_at_the_background_limit(
+        self, monkeypatch: pytest.MonkeyPatch, lazy: list,
+    ) -> None:
+        """A live attempt can extend a short background scan, but another identical job cannot."""
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_MAX_WINDOWS", 4)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", 2)
+        text = "a" * 2000
+        stored = {"p": 0.02, "windows_scored": 2, "windows_total": 5}
+        monkeypatch.setattr(scoring, "_load", lambda hashes, scorer: {scoring.content_hash(text): stored})
+        fake = FakeDecider(reasons={"injection_attachment": "timeout"})
+        with installed(fake):
+            (outcome,) = ModelInjectionCheck({}).scan_items([text], Stage.ATTACHMENT, ScanContext())
+        assert fake.calls and outcome.error == "timeout"
+        assert lazy == []
 
     def test_cached_items_are_read_and_the_rest_scored_live(self, monkeypatch):
         rows = {}

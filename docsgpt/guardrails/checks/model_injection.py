@@ -219,13 +219,14 @@ class ModelInjectionCheck(GuardrailCheck):
             else:
                 pending.append(i)
 
-        def publish_cached(cached: Sequence[Optional[InjectionScore]]) -> None:
-            """Keep the verdicts known before another file's live call can time out."""
-            for i, hit in zip(pending, cached):
-                if hit is not None:
-                    outcomes[i], reasons[i] = _judge(hit, None, None, flag_threshold, threshold)
+        def publish_scores(scores: Sequence[Optional[InjectionScore]]) -> None:
+            """Keep decisive hits and completed scores if the next batch or cache write times out."""
+            snapshot = outcomes.copy()
+            for i, score in zip(pending, scores):
+                if score is not None and (score.complete or score.p >= flag_threshold):
+                    snapshot[i] = _judge(score, None, None, flag_threshold, threshold)[0]
             if context.publish_items is not None:
-                context.publish_items(outcomes)
+                context.publish_items(snapshot)
 
         if stored and pending and context.publish_items is not None:
             context.publish_items(outcomes)
@@ -239,13 +240,14 @@ class ModelInjectionCheck(GuardrailCheck):
             [texts[i] for i in pending], feature=feature, budget=budget,
             live=0 if out_of_time else live_items(left),
             cached_flag_threshold=flag_threshold if stage is Stage.ATTACHMENT else None,
-            on_cached=publish_cached if context.publish_items is not None else None,
+            on_scores=publish_scores if context.publish_items is not None else None,
         )
         later = []
         for j, i in enumerate(pending):
             score, reason = result[j], result.reasons[j]
-            if outcomes[i] is None:
-                outcomes[i], reasons[i] = _judge(score, reason, result.totals[j], flag_threshold, threshold)
+            outcomes[i], reasons[i] = _judge(score, reason, result.totals[j], flag_threshold, threshold)
+            if attachment_limit is not None and result.cached_windows.get(j, 0) >= attachment_limit:
+                continue
             if reason is not None:
                 if reason not in scoring.ITEM_FAILURES and (score is None or score.p < flag_threshold):
                     later.append(texts[i])
