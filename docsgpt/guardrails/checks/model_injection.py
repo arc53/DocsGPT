@@ -228,7 +228,7 @@ class ModelInjectionCheck(GuardrailCheck):
             if context.publish_items is not None:
                 context.publish_items(snapshot)
 
-        if stored and pending and context.publish_items is not None:
+        if pending and context.publish_items is not None and any(outcome is not None for outcome in outcomes):
             context.publish_items(outcomes)
         left = stage_time_left()
         out_of_time = left is not None and left <= DEADLINE_MARGIN_S

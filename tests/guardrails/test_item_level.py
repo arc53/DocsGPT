@@ -298,10 +298,11 @@ class TestOrder:
         assert decisions[0].blocked and fake.calls == []
 
     @pytest.mark.parametrize("source, stalled", [
+        ("textless", "_load"), ("allowed", "_load"),
         ("metadata", "_load"), ("cache", "_ask"), ("metadata", "_queue"), ("cache", "_queue"),
         ("live", "_store"), ("live", "second_batch"),
     ])
-    def test_timeout_keeps_the_other_files_blocking_score(
+    def test_timeout_keeps_the_other_files_settled_verdict(
         self, monkeypatch: pytest.MonkeyPatch, source: str, stalled: str,
     ) -> None:
         """The stage keeps each attachment's settled verdict at the deadline."""
@@ -333,18 +334,25 @@ class TestOrder:
 
         monkeypatch.setattr("docsgpt.guardrails.engine.Thread", DeadlineThread)
         monkeypatch.setattr(target, name, stall)
-        cfg = files_config("injection_model", fail_open=True)
+        clean = source in ("textless", "allowed")
+        cfg = files_config("injection_model", fail_open=not clean)
         with installed(fake):
             stored = scoring.as_metadata(scoring.InjectionScore(0.98, 1, 1))
             hints = [{"injection": stored}, {}] if source == "metadata" else None
+            if source == "allowed":
+                hints = [{"allowed": True}, {}]
             if source == "cache":
                 monkeypatch.setattr(scoring, "_load", lambda hashes, scorer: {scoring.content_hash("one"): stored})
             try:
                 decisions = GuardrailEngine(cfg).evaluate_items(
-                    ["one", "two"], Stage.ATTACHMENT, ["attachment:1", "attachment:2"], hints,
+                    ["" if source == "textless" else "one", "two"], Stage.ATTACHMENT,
+                    ["attachment:1", "attachment:2"], hints,
                 )
                 assert len(threads) == 1
-                assert [d.blocked for d in decisions] == [True, False]
+                assert [d.blocked for d in decisions] == [not clean, clean]
+                assert decisions[0].verdicts[0].outcome.evaluated
+                if clean:
+                    assert decisions[1].verdicts[0].outcome.error == "timeout"
             finally:
                 release.set()
                 for thread in threads:
