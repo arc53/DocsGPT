@@ -22,11 +22,10 @@ _HTML_TAG_NAMES = """
     template textarea tfoot th thead time title tr track tt u ul var video wbr
 """.split()
 _HTML_TAG_PATTERN = "|".join(_HTML_TAG_NAMES)
-_HTML_COMMENT = re.compile(r"<!--.*?-->", re.DOTALL)
 _HTML_TAG_LOWERCASE = re.compile(r"</?(?:%s)(?=[\s/>])[^<>]*>" % _HTML_TAG_PATTERN)
 # Tag-shapes inside an <svg> are all markup, so strip them there rather than
 # listing names like "path" globally, where they would eat prose placeholders.
-_SVG_ELEMENT = re.compile(r"<svg(?=[\s/>])[^<>]*>.*?</svg\s*>", re.DOTALL | re.IGNORECASE)
+_SVG_OPEN_TAG = re.compile(r"<svg(?=[\s/>])[^<>]*>", re.IGNORECASE)
 _SVG_CLOSING_TAG = re.compile(r"</svg\s*>", re.IGNORECASE)
 _ANY_TAG = re.compile(r"<[^<>]*>")
 # Case only has to match for a bare tag, where <BR> cannot be told from
@@ -42,44 +41,408 @@ _HTML_BARE_TAG = re.compile(r"</?(%s)\s*>" % _HTML_TAG_PATTERN, re.IGNORECASE)
 _HTML_CLOSING_TAG = re.compile(r"</(%s)\s*>" % _HTML_TAG_PATTERN, re.IGNORECASE)
 
 
-def _strip_html(text: str) -> str:
-    """Remove inline SVG markup, known HTML tags and HTML comments from text.
-
-    Comments go first, so a tag commented out cannot make a generic argument of
-    the same name look like markup.
-    """
-    # Only search up to the last closer: every opener after it would scan the rest of the text in vain.
-    end = text.rfind("-->") + len("-->") if "-->" in text else 0
-    text = _HTML_COMMENT.sub("", text[:end]) + text[end:]
-    end = max((match.end() for match in _SVG_CLOSING_TAG.finditer(text)), default=0)
-    text = _SVG_ELEMENT.sub(lambda match: _ANY_TAG.sub("", match.group(0)), text[:end]) + text[end:]
-    text = _HTML_TAG_ANY_CASE.sub("", text)
-    closed = {match.group(1).lower() for match in _HTML_CLOSING_TAG.finditer(text)}
-    if closed:
-        text = _HTML_BARE_TAG.sub(
-            lambda match: "" if match.group(1).lower() in closed else match.group(0), text
-        )
-    return _HTML_TAG_LOWERCASE.sub("", text)
-
-
 # A fenced code block opens with three or more backticks or tildes, indented by
 # at most three spaces (CommonMark). Backtick info strings cannot hold backticks.
 _FENCE_OPEN = re.compile(r"^ {0,3}(?:(`{3,})[^`]*|(~{3,}).*)$")
 _FENCE_CLOSE = re.compile(r"^ {0,3}(`{3,}|~{3,})[ \t\r]*$")
 
+_COMMENT_OR_BACKTICK = re.compile(r"<!--|`+")
+_BACKTICK_RUN = re.compile(r"`+")
+_FENCE_PREFIX = re.compile(r"^ {0,3}(?:`{3,}|~{3,})")
 
 # The leading hashes and an optional closing run of hashes (CommonMark ATX) are not part of the title.
 # A closing run follows a space or tab, so "C#" keeps its "#".
 _ATX_MARKS = re.compile(r"^#+|[ \t]#+[ \t\r]*$")
 
 
-# The last whitespace character that has no other after it.
-_LAST_SPACE = re.compile(r"\s(?=\S*\Z)")
-
-
 def _header_text(line: str) -> str:
     """Return the title of a heading line, keeping any "#" inside it (C#, [#anchor])."""
     return _ATX_MARKS.sub("", line).strip()
+
+
+def _inline_code_span_ends(text: str) -> Dict[int, int]:
+    """Index the next equal-length backtick run without rescanning suffixes.
+
+    Code spans may span lines but cannot span a paragraph break or a block
+    fence or heading. Mixed-length runs inside a span are literal content.
+    """
+    ends: Dict[int, int] = {}
+    previous: Dict[int, int] = {}
+    offset = 0
+    for line in text.split("\n"):
+        heading = re.match(r"^#+\s", line)
+        if not line.strip() or _FENCE_OPEN.match(line.rstrip("\r")):
+            previous.clear()
+        else:
+            if heading:
+                previous.clear()
+            for match in _BACKTICK_RUN.finditer(line):
+                length = match.end() - match.start()
+                if length in previous:
+                    ends[previous[length]] = offset + match.end()
+                previous[length] = offset + match.start()
+            if heading:
+                previous.clear()
+        offset += len(line) + 1
+    return ends
+
+
+def _strip_comments(text: str) -> str:
+    """Remove complete prose comments while preserving code examples.
+
+    Track fences on retained logical lines: a removed comment can join
+    physical lines or expose an opening fence. Match inline code delimiters
+    by run length before stripping comments. Searches move forward; an
+    unmatched comment opener leaves the remaining suffix unchanged.
+    """
+    if "<!--" not in text:
+        return text
+
+    code_ends = _inline_code_span_ends(text) if "`" in text else {}
+    out: List[str] = []
+    retained: List[str] = []
+    retained_prefix = ""
+    fence_checked = False
+    open_fence: Optional[str] = None
+    pos = 0
+
+    def retain(fragment: str) -> None:
+        nonlocal retained_prefix
+        retained.append(fragment)
+        if len(retained_prefix) < 6:
+            retained_prefix = (retained_prefix + fragment[:6])[:6]
+
+    while pos < len(text):
+        newline = text.find("\n", pos)
+        end = len(text) if newline == -1 else newline + 1
+
+        if open_fence is not None:
+            line = text[pos:end]
+            out.append(line)
+            open_fence = MarkdownParser._next_fence_state(line.rstrip("\r\n"), open_fence)
+            pos = end
+            continue
+
+        while pos < end:
+            # Test the retained logical prefix, not only the current physical
+            # line. Probe at most once per logical line to avoid rescanning
+            # long lines with many adjacent comments.
+            prefix = retained_prefix + text[pos:min(pos + 6, end)]
+            if not fence_checked and _FENCE_PREFIX.match(prefix):
+                fence_checked = True
+                line = "".join(retained) + text[pos:end]
+                if MarkdownParser._next_fence_state(line.rstrip("\r\n"), None):
+                    retain(text[pos:end])
+                    pos = end
+                    break
+
+            token = _COMMENT_OR_BACKTICK.search(text, pos, end)
+            if token is None:
+                retain(text[pos:end])
+                pos = end
+                break
+
+            if token.group().startswith("`"):
+                # An escaped backtick cannot open a code span. Backslashes
+                # inside matched spans are literal, so the closer needs no
+                # escape check.
+                start = token.start()
+                escape = start
+                while escape > 0 and text[escape - 1] == "\\":
+                    escape -= 1
+                close = code_ends.get(start)
+                if close is not None and (start - escape) % 2 == 0:
+                    retain(text[pos:close])
+                    pos = close
+                else:
+                    retain(text[pos:token.end()])
+                    pos = token.end()
+                continue
+
+            closer = text.find("-->", token.end())
+            if closer == -1:
+                return "".join(out + retained) + text[pos:]
+            if token.start() > pos:
+                retain(text[pos:token.start()])
+            pos = closer + 3
+
+        # Comments or code spans can consume physical newlines. Continue from
+        # their end without losing the prefix of the retained logical line.
+        if pos > end:
+            continue
+        line = "".join(retained)
+        out.append(line)
+        open_fence = MarkdownParser._next_fence_state(line.rstrip("\r\n"), None)
+        retained.clear()
+        retained_prefix = ""
+        fence_checked = False
+
+    return "".join(out + retained)
+
+
+def _strip_svg_tags(text: str) -> str:
+    """Strip tags inside complete ``<svg>...</svg>`` blocks in a single forward pass."""
+    pos = 0
+    out: List[str] = []
+    while (opener := _SVG_OPEN_TAG.search(text, pos)) is not None:
+        closer = _SVG_CLOSING_TAG.search(text, opener.end())
+        if closer is None:
+            break
+        out.append(text[pos : opener.start()])
+        out.append(_ANY_TAG.sub("", text[opener.start() : closer.end()]))
+        pos = closer.end()
+    if pos == 0:
+        return text
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def _strip_html_outside_fences(text: str) -> str:
+    """Strip prose tags using closing tags from the entire section.
+
+    Args:
+        text: A Markdown section after comment removal.
+
+    Returns:
+        The cleaned section, preserving code and ignoring tags in examples
+        when deciding whether a bare tag like Array<Map> is markup.
+    """
+    parts: List[str] = []
+    prose: List[str] = []
+    prose_indices: List[int] = []
+    closed = set()
+    open_fence: Optional[str] = None
+
+    def flush_prose() -> None:
+        if not prose:
+            return
+        run = _strip_svg_tags("".join(prose))
+        run = _HTML_TAG_ANY_CASE.sub("", run)
+        closed.update(match.group(1).lower() for match in _HTML_CLOSING_TAG.finditer(run))
+        prose_indices.append(len(parts))
+        parts.append(run)
+        prose.clear()
+
+    for line in text.splitlines(keepends=True):
+        was_fenced = open_fence is not None
+        open_fence = MarkdownParser._next_fence_state(line.rstrip("\r\n"), open_fence)
+        if was_fenced or open_fence is not None:
+            flush_prose()
+            parts.append(line)
+        else:
+            prose.append(line)
+    flush_prose()
+
+    for i in prose_indices:
+        if closed:
+            parts[i] = _HTML_BARE_TAG.sub(
+                lambda match: "" if match.group(1).lower() in closed else match.group(0), parts[i]
+            )
+        parts[i] = _HTML_TAG_LOWERCASE.sub("", parts[i])
+    return "".join(parts)
+
+
+# The parts of a link's target. The repeats are possessive: an address can be a whole
+# embedded image, and a repeat that can step back takes memory for each character.
+_ADDRESS_PART = re.compile(r"(?:[^\s()\\\0]++|\\[^\s\0])*+")
+_TITLE_AND_END = re.compile(
+    r"(?:[ \t]++(?:\"(?:[^\"\\\n\0]++|\\[^\n\0])*+\"|'(?:[^'\\\n\0]++|\\[^\n\0])*+'"
+    r"|\((?:[^()\\\n\0]++|\\[^\n\0])*+\)))?[ \t]*+\)"
+)
+_SPACES = re.compile(r"[ \t]*+")
+# How deep the parentheses in an address may nest, so that unclosed ones are not read over and over.
+_MAX_ADDRESS_DEPTH = 32
+_LOOSE_TARGET_STOP = re.compile(r"[)\n\0]|\Z")
+_LINK_TOKEN = re.compile(r"[\[\]\n]")
+_NOT_NEWLINE = re.compile(r"[^\n]")
+# What decides where inline code starts: a run of backticks, or a link, whose target is not searched for code.
+_INLINE_TOKEN = re.compile(r"`+|\[|\n|\]\(")
+# Block markers, read after the containers (quotes and list items) a line stands in.
+_QUOTE_MARK = re.compile(r" {0,3}> ?")
+_ITEM_MARK = re.compile(r" {0,3}(?:[-*+]|(\d{1,9})[.)])(?= |$)")
+_ATX_HEADING = re.compile(r" {0,3}#{1,6}(?: |$)")
+_THEMATIC_BREAK = re.compile(r" {0,3}([-*_])(?: *\1){2,} *$")
+_SETEXT_UNDERLINE = re.compile(r" {0,3}(?:=+|-+) *$")
+_QUOTE = 0
+
+
+def _link_target_end(text: str, start: int) -> Optional[int]:
+    """Find the end of a link's target: an address and an optional title.
+
+    The address may hold pairs of parentheses. Escaped ones do not count.
+
+    Args:
+        text: The Markdown.
+        start: Where the target starts, after its opening parenthesis.
+
+    Returns:
+        The position after the closing parenthesis, or None if this is not a valid target.
+    """
+    position = _SPACES.match(text, start).end()
+    depth = 0
+    while True:
+        position = _ADDRESS_PART.match(text, position).end()
+        mark = text[position:position + 1]
+        if mark == "(" and depth < _MAX_ADDRESS_DEPTH:
+            depth += 1
+        elif mark == ")" and depth:
+            depth -= 1
+        else:
+            break
+        position += 1
+    end = None if depth else _TITLE_AND_END.match(text, position)
+    return end.end() if end else None
+
+
+def _mask_inline_code(paragraph: str) -> str:
+    """Blank out the inline code of one paragraph, keeping its length and line breaks.
+
+    As in CommonMark, a code span runs from a run of backticks to the next run
+    of the same length. A run without a partner is literal text, and so is one
+    after an odd number of backslashes or inside a link's target or title.
+    The code is replaced by NULs, so it is not taken for the space in a target.
+    """
+    span_end: Dict[int, int] = {}
+    last_of_length: Dict[int, int] = {}
+    for run in reversed(list(_BACKTICK_RUN.finditer(paragraph))):
+        length = len(run.group())
+        if length in last_of_length:
+            span_end[run.start()] = last_of_length[length]
+        last_of_length[length] = run.end()
+
+    out: List[str] = []
+    copied = position = 0
+    in_label = False
+    while token := _INLINE_TOKEN.search(paragraph, position):
+        start, position = token.span()
+        if token.group()[0] == "`":
+            before = start
+            while before and paragraph[before - 1] == "\\":
+                before -= 1
+            if start not in span_end or (start - before) % 2:
+                continue
+            position = span_end[start]
+            out += [paragraph[copied:start], _NOT_NEWLINE.sub("\0", paragraph[start:position])]
+            copied = position
+        elif token.group()[0] == "]":
+            if in_label:
+                position = _link_target_end(paragraph, position) or position
+            in_label = False
+        else:
+            in_label = token.group() == "["
+    return "".join(out) + paragraph[copied:]
+
+
+def _continue_containers(line: str, containers: List[int]) -> Tuple[int, str]:
+    """Match a line against the open containers.
+
+    Args:
+        line: The line, with tabs expanded.
+        containers: The open containers, outermost first: ``_QUOTE``, or the
+            width of a list item's marker, which its other lines are indented by.
+
+    Returns:
+        How many of the containers the line continues, and the rest of the line.
+    """
+    for count, container in enumerate(containers):
+        if container == _QUOTE:
+            mark = _QUOTE_MARK.match(line)
+            if not mark:
+                return count, line
+            line = line[mark.end():]
+        elif not line.strip() or line.startswith(" " * container):
+            line = line[container:]
+        else:
+            return count, line
+    return len(containers), line
+
+
+def _open_containers(line: str, in_paragraph: bool) -> Tuple[List[int], str]:
+    """Read the quotes and list items that start on a line.
+
+    Args:
+        line: The line after the containers it continues.
+        in_paragraph: Whether it would interrupt a paragraph. Only a list item
+            with text can, and a numbered one only when it starts at 1.
+
+    Returns:
+        The new containers, as in ``_continue_containers``, and the rest of the line.
+    """
+    opened: List[int] = []
+    while True:
+        quote = _QUOTE_MARK.match(line)
+        item = None if quote or _THEMATIC_BREAK.match(line) else _ITEM_MARK.match(line)
+        if quote:
+            opened.append(_QUOTE)
+            line = line[quote.end():]
+        elif item:
+            text = line[item.end():]
+            if in_paragraph and not opened and (not text.strip() or int(item.group(1) or 1) != 1):
+                return opened, line
+            spaces = len(text) - len(text.lstrip(" "))
+            # Five or more spaces are one, then indented code.
+            spaces = spaces if text.strip() and spaces <= 4 else 1
+            opened.append(item.end() + spaces)
+            line = text[spaces:]
+        else:
+            return opened, line
+
+
+def _mask_code(text: str) -> str:
+    """Blank out code in Markdown, so a pattern meant for prose cannot match inside it.
+
+    Covers fenced blocks, indented blocks and inline code, also in list items
+    and block quotes.
+
+    Args:
+        text: The Markdown.
+
+    Returns:
+        The text with each character of code replaced by a space or NUL. Its length
+        and line breaks are unchanged, so offsets match the original.
+    """
+    out: List[str] = []
+    paragraph: List[str] = []
+    containers: List[int] = []
+    open_fence: Optional[str] = None
+
+    def flush() -> None:
+        if paragraph:
+            out.append(_mask_inline_code("\n".join(paragraph)))
+            paragraph.clear()
+
+    for line in text.split("\n"):
+        kept, rest = _continue_containers(line.rstrip("\r").expandtabs(4), containers)
+        ended = kept < len(containers)
+        if open_fence is not None and not ended:
+            open_fence = MarkdownParser._next_fence_state(rest, open_fence)
+            out.append(" " * len(line))
+            continue
+        # A fence that was not closed ends with the list item or quote it stands in.
+        opened, rest = _open_containers(rest, bool(paragraph) and not ended)
+        open_fence = MarkdownParser._next_fence_state(rest, None)
+        one_line = bool(
+            _ATX_HEADING.match(rest) or _THEMATIC_BREAK.match(rest)
+            or (paragraph and _SETEXT_UNDERLINE.match(rest))
+        )
+        if opened or open_fence is not None or one_line or not rest.strip():
+            flush()
+        if not paragraph:
+            # Otherwise the line belongs to the open paragraph, even without its container's marker.
+            containers = containers[:kept] + opened
+        if open_fence is not None or (not paragraph and rest.startswith("    ")):
+            # An indented block cannot interrupt a paragraph.
+            out.append(" " * len(line))
+        else:
+            paragraph.append(line)
+            if one_line or not rest.strip():
+                flush()
+    flush()
+    return "\n".join(out)
+
+
+# The last whitespace character that has no other after it.
+_LAST_SPACE = re.compile(r"\s(?=\S*\Z)")
 
 
 def _split_on_boundaries(text: str, size: int) -> List[str]:
@@ -166,7 +529,7 @@ class MarkdownParser(BaseParser):
         """
         markdown_tups: List[Tuple[Optional[str], str]] = []
         paths: List[List[str]] = []
-        lines = markdown_text.split("\n")
+        lines = _strip_comments(markdown_text).split("\n")
 
         current_header = None
         current_text = ""
@@ -178,9 +541,10 @@ class MarkdownParser(BaseParser):
 
         def append(header: Optional[str], text: str) -> None:
             nonlocal markdown_tups
+            cleaned_header = None if header is None else _header_text(header)
+            cleaned_text = _strip_html_outside_fences(text)
             before = len(markdown_tups)
-            title = None if header is None else _header_text(header)
-            markdown_tups = self.tups_chunk_append(markdown_tups, title, text)
+            markdown_tups = self.tups_chunk_append(markdown_tups, cleaned_header, cleaned_text)
             paths.extend([list(current_path)] * (len(markdown_tups) - before))
 
         for line in lines:
@@ -191,12 +555,11 @@ class MarkdownParser(BaseParser):
             if header_match:
                 # An empty section contributes no tuple, but the header still
                 # advances: a body after a header chain belongs to the last one.
-                # HTML goes before the section is split, so no piece keeps half a comment or tag.
                 if current_header is not None and current_text:
-                    append(current_header, _strip_html(current_text))
+                    append(current_header, current_text)
                 elif current_header is None and current_text.strip():
                     # Text before the first heading is a section of its own, without a header.
-                    append(None, _strip_html(current_text))
+                    append(None, current_text)
 
                 current_header = line
                 current_text = ""
@@ -210,8 +573,6 @@ class MarkdownParser(BaseParser):
         if current_header is None:
             # Trailing line breaks end the document. Internal breaks stay in each chunk.
             current_text = current_text.rstrip("\n")
-        else:
-            current_text = _strip_html(current_text)
         append(current_header, current_text)
 
         return markdown_tups, paths
@@ -256,10 +617,49 @@ class MarkdownParser(BaseParser):
     #     return str(table_lists)
 
     def remove_hyperlinks(self, content: str) -> str:
-        """Get a dictionary of a markdown file from its path."""
-        pattern = r"\[(.*?)\]\((.*?)\)"
-        content = re.sub(pattern, r"\1", content)
-        return content
+        """Replace each link with its label, leaving code as it is written.
+
+        Code such as ``handlers[name](event)`` has the shape of a link, so links
+        are looked for in a copy with the code blanked out. A target that is not
+        valid ends at the first ")", but does not reach into inline code.
+
+        Args:
+            content: The Markdown.
+
+        Returns:
+            The Markdown with link targets removed from its prose.
+        """
+        if "](" not in content:
+            return content
+        masked = _mask_code(content)
+        cuts: List[Tuple[int, int]] = []
+        open_brackets: List[int] = []
+        position = loose_stop = 0
+        while token := _LINK_TOKEN.search(masked, position):
+            start, position = token.span()
+            if token.group() == "[":
+                open_brackets.append(start)
+            elif token.group() == "\n":
+                open_brackets.clear()
+            elif open_brackets:
+                bracket = open_brackets.pop()
+                if not masked.startswith("(", position):
+                    continue
+                end = _link_target_end(masked, position + 1)
+                if end is None:
+                    if loose_stop <= position:
+                        loose_stop = _LOOSE_TARGET_STOP.search(masked, position).start()
+                    if not masked.startswith(")", loose_stop):
+                        continue
+                    end = loose_stop + 1
+                cuts += [(bracket, bracket + 1), (start, end)]
+                position = end
+        out: List[str] = []
+        copied = 0
+        for start, end in sorted(cuts):
+            out.append(content[copied:start])
+            copied = end
+        return "".join(out) + content[copied:]
 
     def _init_parser(self) -> Dict:
         """Initialize the parser with the config."""

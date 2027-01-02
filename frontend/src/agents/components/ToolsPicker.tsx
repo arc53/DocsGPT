@@ -28,6 +28,7 @@ import {
   toolKindOf,
   type ToolKindFilter,
 } from '../../settings/toolGroups';
+import { SHOW_VISUAL } from '../../utils/toolUtils';
 
 export type ToolsPickerProps<T extends PickerTool> = {
   open: boolean;
@@ -174,7 +175,12 @@ export default function ToolsPicker<T extends PickerTool>({
         connections,
         catalog,
         deviceOnline,
-        lineFor: (tool) => (listed.has(tool.id) ? undefined : attachedLine),
+        // Visuals come with DocsGPT, so nobody else added them: they are
+        // unlisted while an admin has them off or the agent can't show them.
+        lineFor: (tool) =>
+          listed.has(tool.id) || tool.name === SHOW_VISUAL
+            ? undefined
+            : attachedLine,
         // Who added a tool joins its line ("a@x · Added by Bob"), so the
         // row keeps one line.
         lineSuffix: addedBy ? (tool) => addedBy(tool.id) : undefined,

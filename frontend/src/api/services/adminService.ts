@@ -155,6 +155,11 @@ const adminService = {
       { task_model_id: taskModelId },
       token,
     ),
+  /** `{success, mode}`: whether answers show visuals (`on`, `no_scripts` or `off`). */
+  getVisualsMode: (token: string | null): Promise<any> =>
+    apiClient.get(endpoints.ADMIN.VISUALS_MODE, token),
+  setVisualsMode: (mode: string, token: string | null): Promise<any> =>
+    apiClient.put(endpoints.ADMIN.VISUALS_MODE, { mode }, token),
   getGuardrails: (token: string | null): Promise<any> =>
     apiClient.get(endpoints.ADMIN.GUARDRAILS, token),
   /** Store `floor` (null for none) and/or `mcp_description_warnings`. */

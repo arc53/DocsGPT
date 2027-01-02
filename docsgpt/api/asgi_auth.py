@@ -2,7 +2,8 @@
 
 Mirrors ``authenticate_request`` and the log-context hooks in
 ``docsgpt/app.py`` so a route moved off Flask keeps the same gates: the same
-JWT decoder and 401 payloads, and the OIDC revocation check.
+JWT decoder and 401 payloads, the OIDC revocation check, and the 403 for a
+deactivated account.
 """
 
 from __future__ import annotations
@@ -15,6 +16,7 @@ import anyio
 from starlette.requests import Request
 from starlette.responses import JSONResponse
 
+from docsgpt.api.account_state import ACCOUNT_DEACTIVATED, read_account
 from docsgpt.api.oidc.denylist import is_denied as oidc_session_denied
 from docsgpt.api.pat.tokens import is_pat
 from docsgpt.auth import handle_auth, principal_refusal
@@ -42,7 +44,7 @@ async def authenticate(
     Returns:
         tuple: ``(claims, None)`` for an authenticated caller, ``(None, None)``
         when no token was sent (the route decides whether that is allowed), or
-        ``(None, response)`` carrying the 401 to return.
+        ``(None, response)`` carrying the 401 or 403 to return.
     """
     # A personal access token resolves against Postgres; keep that sync read off the event loop.
     decoded = await anyio.to_thread.run_sync(handle_auth, request)
@@ -81,6 +83,9 @@ async def authenticate(
             {"message": "Authentication error: session revoked", "error": "token_revoked"},
             status_code=401,
         )
+    # A sync database read, kept off the event loop as well.
+    if (await anyio.to_thread.run_sync(read_account, decoded)).deactivated:
+        return None, JSONResponse(ACCOUNT_DEACTIVATED, status_code=403)
     return decoded, None
 
 
