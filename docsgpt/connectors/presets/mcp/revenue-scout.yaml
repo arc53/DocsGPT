@@ -1,0 +1,10 @@
+key: mcp:revenue-scout
+name: Revenue Scout
+description: Read saved qualified leads for a permitted Revenue Scout brand.
+category: business
+mcp_url: https://revenuescout.ai/api/mcp
+auth_kind: mcp_oauth
+capabilities: [read]
+oauth_scopes: [leads:read]
+default_actions: [rs_read_capabilities, rs_read_prospects]
+docs_url: https://revenuescout.ai/product/agents
