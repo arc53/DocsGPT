@@ -54,6 +54,7 @@ from docsgpt.llm.handlers.base import (
     take_tool_images,
 )
 from docsgpt.llm.tool_images import IMAGES_KEY, reads_images, replayed_result, split_content
+from docsgpt.guardrails import injection_scoring
 from docsgpt.guardrails.config import DEFAULT_BLOCK_MESSAGE as GUARDRAIL_DEFAULT_MESSAGE
 from docsgpt.guardrails.config import (
     GuardrailControl,
@@ -2599,10 +2600,11 @@ class BaseAgent(ABC):
     def _earlier_withheld_ids(self, rows: List[Dict]) -> frozenset:
         """The ids of earlier turns' files an attachment control blocks again.
 
-        A flag was recorded on the turn the file came with, so only the checks
-        that block run again, and ``injection_model``, which goes by the score
-        stored with a file. The rows come without their text; it is loaded when
-        another check needs it.
+        Pattern checks that block need the text. A blocking model check can
+        use a current stored score alone while scoring is enabled. Otherwise
+        it needs the text to look up the cache or, when scoring is disabled,
+        to distinguish an unscored file from one without text. Flag-only
+        checks can still report stored scores without loading earlier files.
 
         Args:
             rows: Earlier turns' rows.
@@ -2612,12 +2614,29 @@ class BaseAgent(ABC):
         """
         controls = [c for c in self.guardrails.config.controls_for(Stage.ATTACHMENT)
                     if c.action is Action.BLOCK or c.check == "injection_model"]
-        if all(c.check == "injection_model" for c in controls):
+        if not any(c.action is Action.BLOCK for c in controls):
             rows = [r for r in rows if isinstance(_metadata(r).get("injection"), dict)]
-        elif rows:
+            return self._withheld_attachment_ids(rows, controls) or frozenset()
+
+        load_all = not settings.DECISION_INJECTION_ENABLED or any(c.check != "injection_model" for c in controls)
+        if load_all:
+            needs_text = list(range(len(rows)))
+        else:
+            # Only a blocking model control remains. A longer scan may have updated the cache.
+            threshold = controls[0].settings["threshold"]
+            limit = settings.GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS
+            needs_text = [
+                i for i, row in enumerate(rows)
+                if (score := injection_scoring.from_metadata(_metadata(row).get("injection"))) is None
+                or score.needs_more(threshold, limit)
+            ]
+        if needs_text:
+            rows = rows.copy()
             with db_readonly() as conn:
                 repo = AttachmentsRepository(conn)
-                rows = [repo.get_any(_attachment_id(r), r.get("user_id")) or r for r in rows]
+                for i in needs_text:
+                    row = rows[i]
+                    rows[i] = repo.get_any(_attachment_id(row), row.get("user_id")) or row
         return self._withheld_attachment_ids(rows, controls) or frozenset()
 
     @staticmethod

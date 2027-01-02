@@ -41,7 +41,7 @@ def warnings(monkeypatch):
 @pytest.fixture
 def queued(monkeypatch):
     texts: list = []
-    monkeypatch.setattr(injection_scoring, "_queue", lambda batch: texts.append(list(batch)))
+    monkeypatch.setattr(injection_scoring, "_queue", lambda batch, max_windows=None: texts.append(list(batch)))
     return texts
 
 

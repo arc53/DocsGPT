@@ -263,7 +263,9 @@ class GuardrailEngine:
             slot["thread"].join(timeout=max(0.0, deadline - monotonic()))
             with slot["lock"]:
                 result = slot["verdict"]
-                slot["abandoned"] = result is None
+                # The stage has taken its final snapshot. A check that published
+                # some items early must not settle a later result we did not use.
+                slot["abandoned"] = True
             results.append(missing(slot["control"], "timeout") if result is None else result)
 
         if len(controls) > _MAX_WORKERS:
@@ -375,6 +377,17 @@ class GuardrailEngine:
             if publish is not None:
                 publish(verdicts)
             return verdicts
+        context = copy.copy(context)
+        context.item_action = control.action
+        if publish is not None and stage is Stage.ATTACHMENT:
+            def publish_items(outcomes: Sequence[Optional[CheckOutcome]]) -> None:
+                """Retain settled items if the remaining work overruns the stage deadline."""
+                publish([
+                    self._verdict(control, stage, outcome or CheckOutcome.not_evaluated("timeout"), ref)
+                    for outcome, ref in zip(outcomes, refs)
+                ])
+
+            context.publish_items = publish_items
         try:
             outcomes = check.scan_items(items, stage, context)
             if len(outcomes) != len(items):

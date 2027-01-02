@@ -6,11 +6,9 @@ score is a function of the text alone, so it is cached in ``content_scores`` by 
 that produced it (``scorer_id``: the model version, the question and the windowing). A new model revision, question
 wording or window size is a new scorer, so every lookup misses and text is scored again.
 
-A long text is split into windows of ``WINDOW_TOKENS`` model tokens with a ``WINDOW_OVERLAP`` overlap, scored in
-the order most likely to matter: the last window (where an appended payload sits), the first, then the rest from
-the end backwards. The decision model answers a call's states in order and returns those it finished when the
-deadline cuts it short, so on a slow machine the windows that matter most are the ones read. A text's ``p`` is the
-highest probability over its windows.
+The decision model scores long texts in overlapping windows. If the deadline expires, it returns the windows
+it finished. A text's ``p`` is the highest probability among the scored windows. The window counts record how
+much of the text that score covers.
 
 Scores, not verdicts, are stored: thresholds are applied when a score is read, so a threshold change never needs a
 rescore. A text is cached only when every window sent for it was answered. Nothing here raises: a text that could
@@ -27,7 +25,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
 from docsgpt import decisions
 from docsgpt.core.settings import settings
@@ -37,10 +35,8 @@ from docsgpt.decisions.types import BACKEND_REASONS, ModelInfo
 
 logger = logging.getLogger(__name__)
 
-#: Model tokens per window of a long text, and the overlap between windows, so a payload on a boundary is read whole
-#: in one of them. A short window is about 0.7 s on 4 vCPU, so two or three fit the default 2 s stage deadline
-#: (one 1,600-token window did not), it is close to the length of the texts the model was trained on, and a short
-#: payload is not diluted by a long benign window around it.
+#: Window size and overlap in model tokens. Short windows fit the stage deadline more easily and are close
+#: to the model's training text length. The overlap preserves context across window boundaries.
 WINDOW_TOKENS = 512
 WINDOW_OVERLAP = 50
 #: The question asked about every window. ``severity`` is not asked: it would be a second pass per window.
@@ -81,6 +77,10 @@ class InjectionScore:
         """Every window of the text was scored."""
         return self.windows_scored >= self.windows_total
 
+    def needs_more(self, threshold: float, max_windows: int) -> bool:
+        """Whether a longer scan could still change the control's action."""
+        return self.p < threshold and self.windows_scored < min(self.windows_total, max_windows)
+
 
 class Scores(list):
     """One ``InjectionScore`` or ``None`` per text, in order, with what happened.
@@ -91,6 +91,7 @@ class Scores(list):
             A text with some windows answered has a score and a reason.
         totals: Per text, the windows it spans once it was windowed for the model, else ``None``.
         cache_hits: Texts answered from the cache.
+        cached_windows: Previous coverage by text index when attempting a longer scan.
         live: Texts sent to the model.
         ms: Time spent waiting for the model.
         model: The model that answered, when one did.
@@ -98,11 +99,12 @@ class Scores(list):
 
     def __init__(self, scores: List[Optional[InjectionScore]], reasons: List[Optional[str]], *,
                  totals: Optional[List[Optional[int]]] = None, cache_hits: int = 0, live: int = 0, ms: float = 0.0,
-                 model: Optional[ModelInfo] = None):
+                 model: Optional[ModelInfo] = None, cached_windows: Optional[Dict[int, int]] = None):
         super().__init__(scores)
         self.reasons = reasons
         self.totals = totals if totals is not None else [None] * len(scores)
         self.cache_hits = cache_hits
+        self.cached_windows = cached_windows or {}
         self.live = live
         self.ms = ms
         self.model = model
@@ -132,10 +134,9 @@ def scorer_id() -> Optional[str]:
 def windows(text: str, max_windows: Optional[int] = None) -> tuple[list[str], int]:
     """The windows of ``text`` to score, in the order to score them, and how many it has in all.
 
-    The order is the last window, the first, then the rest from the end backwards. Windows are counted in model
-    tokens; before the tokenizer has loaded they are counted in characters, one per token at worst, which gives
-    more and shorter windows and still reads every part of the text. Either way the windows hold the text as
-    ``tokens.clean`` leaves it: a lone surrogate, which the tokenizer refuses, is read as U+FFFD.
+    Keep the order stable across limits so a longer scan covers the same windows as a shorter scan.
+    Windows are counted in model tokens, or in characters before the tokenizer loads. ``tokens.clean``
+    replaces lone surrogates with U+FFFD so the tokenizer can read the text.
 
     Args:
         text: The text to score.
@@ -201,7 +202,9 @@ def _cached(texts: Sequence[str], scorer: str) -> tuple[List[Optional[InjectionS
 
 
 def score(texts: Sequence[str], *, feature: str, budget: Budget, max_windows: Optional[int] = None,
-          live: Optional[int] = None, cache: bool = True) -> Scores:
+          live: Optional[int] = None, cache: bool = True, cached_flag_threshold: Optional[float] = None,
+          upload_scores: Optional[Dict[int, InjectionScore]] = None,
+          on_scores: Optional[Callable[[Sequence[Optional[InjectionScore]]], None]] = None) -> Scores:
     """Score texts: from the cache, else with the decision model.
 
     In the hot lane the windows go out in calls of at most ``DECISION_MAX_BATCH_STATES`` within ``budget``; in the
@@ -219,6 +222,10 @@ def score(texts: Sequence[str], *, feature: str, budget: Budget, max_windows: Op
         live: The most cache misses sent to the model; the rest come back ``None``, ``deferred``. ``None`` sends
             every miss.
         cache: Read and write ``content_scores``; a one-off text (a user's message, a tool result) passes False.
+        cached_flag_threshold: For attachment checks, keep a partial cache hit if it already flags the file
+            or no live slot remains. The check can then decide whether a background scan would cover more.
+        upload_scores: Partial attachment scores by text index, used when the cache has no better score.
+        on_scores: Pass the scores available so far to the check before further I/O.
 
     Returns:
         One score or ``None`` per text, with reasons and counts. Whitespace-only text scores 0 without a call.
@@ -236,19 +243,34 @@ def score(texts: Sequence[str], *, feature: str, budget: Budget, max_windows: Op
             scores[i] = InjectionScore(0.0, 0, 0)
     cap = settings.GUARDRAILS_INJECTION_MAX_WINDOWS if max_windows is None else max_windows
     hits = 0
+    cached_windows = {}
     scorer = scorer_id() if cache else None
     if scorer is not None and todo:
         found, stale = _cached([texts[i] for i in todo], scorer)
         misses = []
         for i, hit in zip(todo, found):
-            # A row scored with fewer windows than this call reads (a cap since raised) is scored again.
-            if hit is not None and hit.windows_scored >= min(hit.windows_total, cap):
+            upload = upload_scores.get(i) if upload_scores else None
+            if upload is not None and (
+                hit is None or (hit.windows_scored <= upload.windows_scored and hit.p <= upload.p)
+            ):
+                hit = upload
+            # A partial score can already settle the verdict. Otherwise the
+            # window count tells us whether a background scan can cover more.
+            keep_partial = (
+                hit is not None and cached_flag_threshold is not None
+                and (hit.p >= cached_flag_threshold or (live is not None and len(misses) >= live))
+            )
+            if hit is not None and (keep_partial or hit.windows_scored >= min(hit.windows_total, cap)):
                 scores[i] = hit
                 hits += 1
             else:
+                if hit is not None:
+                    cached_windows[i] = hit.windows_scored
                 misses.append(i)
         todo = misses
         if hits:
+            if on_scores is not None and (misses or stale):
+                on_scores(scores)
             _count_cached(feature, hits)
         # Hits on rows not seen today are marked seen, so retention keeps text still in use: in the background
         # lane right away, from a chat turn by the worker, so the turn never waits on the write.
@@ -260,7 +282,7 @@ def score(texts: Sequence[str], *, feature: str, budget: Budget, max_windows: Op
             reasons[i] = DEFERRED
         todo = todo[: max(live, 0)]
     if not todo:
-        return Scores(scores, reasons, cache_hits=hits)
+        return Scores(scores, reasons, cache_hits=hits, cached_windows=cached_windows)
 
     plan = []  # (text index, window) in the order the windows are sent
     totals: List[Optional[int]] = [None] * n
@@ -272,32 +294,51 @@ def score(texts: Sequence[str], *, feature: str, budget: Budget, max_windows: Op
             reasons[i] = "bad_item"
             continue
         plan.extend((i, piece) for piece in pieces)
-    answers, why, ms = _ask(plan, feature, budget)
-    model = next((d.model for d in answers if d is not None), None)
     sent: Dict[int, List[int]] = {}
     for k, (owner, _) in enumerate(plan):
         sent.setdefault(owner, []).append(k)
+
+    def publish_batch(part: range, answers: list) -> None:
+        """Expose scores from this batch before the next model call can time out."""
+        for i in {plan[k][0] for k in part}:
+            scores[i] = _window_score(answers, sent[i], totals[i])
+        if on_scores is not None:
+            on_scores(scores)
+
+    answers, why, ms = _ask(plan, feature, budget, on_batch=publish_batch if on_scores is not None else None)
+    model = next((d.model for d in answers if d is not None), None)
     rows = []
     for i in todo:
         if i not in sent:  # never windowed
             continue
         mine = sent[i]
-        answered = [answers[k] for k in mine if answers[k] is not None]
         reasons[i] = next((why[k] for k in mine if why[k]), None)
-        if not answered:
+        scores[i] = _window_score(answers, mine, totals[i])
+        if scores[i] is None:
             continue
-        scores[i] = InjectionScore(
-            max(d.p("injection") for d in answered), len(answered), totals[i],
-            cached=all(d.cached for d in answered), truncated=any(d.truncated for d in answered),
-        )
         if scorer is not None and reasons[i] is None:
             rows.append({"content_hash": content_hash(texts[i]), "scorer": scorer, "p": scores[i].p,
                          "windows_scored": scores[i].windows_scored, "windows_total": scores[i].windows_total})
+    if rows and on_scores is not None:
+        on_scores(scores)
     _store(rows)
-    return Scores(scores, reasons, totals=totals, cache_hits=hits, live=len(todo), ms=ms, model=model)
+    return Scores(scores, reasons, totals=totals, cache_hits=hits, live=len(todo), ms=ms, model=model,
+                  cached_windows=cached_windows)
 
 
-def _ask(plan: List[tuple], feature: str, budget: Budget) -> tuple[list, list, float]:
+def _window_score(answers: list, indices: List[int], total: int) -> Optional[InjectionScore]:
+    """Combine the windows answered so far for one text, keeping its highest score."""
+    answered = [answers[k] for k in indices if answers[k] is not None]
+    if not answered:
+        return None
+    return InjectionScore(
+        max(d.p("injection") for d in answered), len(answered), total,
+        cached=all(d.cached for d in answered), truncated=any(d.truncated for d in answered),
+    )
+
+
+def _ask(plan: List[tuple], feature: str, budget: Budget, *,
+         on_batch: Optional[Callable[[range, list], None]] = None) -> tuple[list, list, float]:
     """Send the planned windows to the model; per window its ``Decision`` or ``None`` and why, and the time taken."""
     background = budget.lane == "background"
     size = settings.GUARDRAILS_INJECTION_BATCH_STATES if background else settings.DECISION_MAX_BATCH_STATES
@@ -319,6 +360,8 @@ def _ask(plan: List[tuple], feature: str, budget: Budget) -> tuple[list, list, f
         )
         for k, decision, reason in zip(part, batch, batch.reasons):
             answers[k], why[k] = decision, reason
+        if on_batch is not None and part.stop < len(plan):
+            on_batch(part, answers)
         down = next((r for r in batch.reasons if r in DOWN), None) if batch.status == "unavailable" else None
         if down is not None:
             # The backend is down or loading: asking again item by item would only wait on it.
@@ -328,11 +371,15 @@ def _ask(plan: List[tuple], feature: str, budget: Budget) -> tuple[list, list, f
     return answers, why, (time.monotonic() - started) * 1000
 
 
-def enqueue_lazy(texts: Iterable[str]) -> int:
+def enqueue_lazy(texts: Iterable[str], *, max_windows: Optional[int] = None) -> int:
     """Queue texts to be scored in the background (``injection_lazy``), so the next turn that uses them hits the cache.
 
     At most ``LAZY_MAX_TEXTS`` distinct non-blank texts are queued per call; the task looks each up again before
     scoring, so a repeat costs one query. A no-op while the switch, ``GUARDRAILS_INJECTION_LAZY`` or the model is off.
+
+    Args:
+        texts: Texts to score.
+        max_windows: Background window limit per text. Omit to use the general limit.
 
     Returns:
         How many texts were queued.
@@ -343,27 +390,35 @@ def enqueue_lazy(texts: Iterable[str]) -> int:
     if not queued:
         return 0
     try:
-        _queue(queued)
+        _queue(queued, max_windows=max_windows)
     except Exception:  # noqa: BLE001 - a turn never fails because background scoring could not be queued
         logger.warning("Could not queue %d text(s) for background injection scoring", len(queued), exc_info=True)
         return 0
     return len(queued)
 
 
-def _queue(texts: List[str]) -> None:
+def _queue(texts: List[str], *, max_windows: Optional[int] = None) -> None:
+    """Send a scoring job, keeping the texts-only message for callers using the general limit."""
     from docsgpt.api.user.tasks import score_injection_texts
 
-    score_injection_texts.delay(texts)
+    if max_windows is None:
+        score_injection_texts.delay(texts)
+    else:
+        score_injection_texts.delay(texts, max_windows=max_windows)
 
 
-def score_lazy(texts: Sequence[str]) -> Dict[str, int]:
-    """The background task's work: score the queued texts not cached yet, in the background lane.
+def score_lazy(texts: Sequence[str], *, max_windows: Optional[int] = None) -> Dict[str, int]:
+    """Score queued texts whose cached scores do not cover the requested windows.
+
+    Args:
+        texts: Texts from the queued job.
+        max_windows: Background window limit per text. Omit to use the general limit.
 
     Returns:
         ``{"texts", "cached", "scored"}``: texts received, already cached, and newly stored.
     """
     texts = [t for t in texts if isinstance(t, str)][:LAZY_MAX_TEXTS]
-    result = score(texts, feature=INJECTION_LAZY, budget=Budget.BACKGROUND)
+    result = score(texts, feature=INJECTION_LAZY, budget=Budget.BACKGROUND, max_windows=max_windows)
     scored = sum(1 for s, r in zip(result, result.reasons) if s is not None and not s.cached and r is None)
     return {"texts": len(texts), "cached": result.cache_hits, "scored": scored}
 

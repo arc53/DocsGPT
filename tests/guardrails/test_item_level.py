@@ -7,6 +7,8 @@ model is ``FakeDecider``, the score cache a dict.
 from __future__ import annotations
 
 import time
+from threading import Event, Thread, current_thread
+from typing import Any
 
 import pytest
 
@@ -41,7 +43,7 @@ def enabled(monkeypatch):
 @pytest.fixture
 def lazy(monkeypatch):
     queued = []
-    monkeypatch.setattr(scoring, "_queue", queued.append)
+    monkeypatch.setattr(scoring, "_queue", lambda texts, max_windows=None: queued.append(texts))
     return queued
 
 
@@ -294,6 +296,124 @@ class TestOrder:
         decisions = evaluate(config(stage="attachment"), fake, texts=[""], refs=["attachment:a1"],
                              hints=[{"injection": stored}], stage=Stage.ATTACHMENT)
         assert decisions[0].blocked and fake.calls == []
+
+    @pytest.mark.parametrize("source, stalled", [
+        ("textless", "_load"), ("allowed", "_load"),
+        ("metadata", "_load"), ("cache", "_ask"), ("metadata", "_queue"), ("cache", "_queue"),
+        ("live", "_store"), ("live", "second_batch"),
+    ])
+    def test_timeout_keeps_the_other_files_settled_verdict(
+        self, monkeypatch: pytest.MonkeyPatch, source: str, stalled: str,
+    ) -> None:
+        """The stage keeps each attachment's settled verdict at the deadline."""
+        live = 2 if source == "live" else int(stalled == "_ask")
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", live)
+        monkeypatch.setattr(settings, "DECISION_MAX_BATCH_STATES", 1)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LAZY", True)
+        paused, release = Event(), Event()
+        threads: list[Thread] = []
+        fake = FakeDecider({"injection": lambda state, q: 0.98 if state["text"] == "one" else 0.02})
+        target, name = (fake, "decide_batch") if stalled == "second_batch" else (scoring, stalled)
+        original = getattr(target, name)
+
+        class DeadlineThread(Thread):
+            """Simulate the stage deadline as soon as the check reaches the slow operation."""
+
+            def join(self, timeout: float | None = None) -> None:
+                """Return at the chosen interruption point, without sleeping out the timeout."""
+                assert paused.wait(2)
+
+        def stall(*args: Any, **kwargs: Any) -> Any:
+            """Hold the guardrail thread until the stage has returned its verdicts."""
+            if stalled == "second_batch" and not fake.calls:
+                return original(*args, **kwargs)
+            threads.append(current_thread())
+            paused.set()
+            release.wait(5)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr("docsgpt.guardrails.engine.Thread", DeadlineThread)
+        monkeypatch.setattr(target, name, stall)
+        clean = source in ("textless", "allowed")
+        cfg = files_config("injection_model", fail_open=not clean)
+        with installed(fake):
+            stored = scoring.as_metadata(scoring.InjectionScore(0.98, 1, 1))
+            hints = [{"injection": stored}, {}] if source == "metadata" else None
+            if source == "allowed":
+                hints = [{"allowed": True}, {}]
+            if source == "cache":
+                monkeypatch.setattr(scoring, "_load", lambda hashes, scorer: {scoring.content_hash("one"): stored})
+            try:
+                decisions = GuardrailEngine(cfg).evaluate_items(
+                    ["" if source == "textless" else "one", "two"], Stage.ATTACHMENT,
+                    ["attachment:1", "attachment:2"], hints,
+                )
+                assert len(threads) == 1
+                assert [d.blocked for d in decisions] == [not clean, clean]
+                assert decisions[0].verdicts[0].outcome.evaluated
+                if clean:
+                    assert decisions[1].verdicts[0].outcome.error == "timeout"
+            finally:
+                release.set()
+                for thread in threads:
+                    Thread.join(thread, timeout=2)
+
+    @pytest.mark.parametrize("action, mode, reason, limit, queued", [
+        (Action.BLOCK, "scan_all", "timeout", 3, True),
+        (Action.BLOCK, "scan_all", "timeout", 2, False),
+        (Action.BLOCK, "scan_all", "bad_item", 3, False),
+        (Action.FLAG, "scan_all", "timeout", 3, False),
+        (Action.BLOCK, "monitor_only", "timeout", 3, False),
+        (Action.FLAG, "scan_all", None, 3, False),
+        (Action.BLOCK, "monitor_only", None, 3, False),
+    ])
+    def test_partial_attachment_flag_uses_the_effective_action_for_background_scoring(
+        self, monkeypatch: pytest.MonkeyPatch, lazy: list, action: Action, mode: str,
+        reason: str | None, limit: int, queued: bool,
+    ) -> None:
+        """Retain the current flag and only retry when more work can change a blocking decision."""
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", limit)
+        result = scoring.Scores([scoring.InjectionScore(0.6, 2, 3)], [reason])
+        monkeypatch.setattr(scoring, "score", lambda *args, **kwargs: result)
+        cfg = config(action, stage="attachment", mode=mode, fail_open=False)
+        (decision,) = evaluate(cfg, FakeDecider(), texts=["one"], refs=["attachment:1"], stage=Stage.ATTACHMENT)
+        assert not decision.blocked and decision.triggered[0].action is Action.FLAG
+        assert lazy == ([["one"]] if queued else [])
+
+    def test_partial_upload_scores_stay_with_their_files_during_a_cache_lookup(
+        self, monkeypatch: pytest.MonkeyPatch, lazy: list,
+    ) -> None:
+        """A current flag stands unless a cache hit already warrants the configured block."""
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", 4)
+        cached = {
+            scoring.content_hash("two"): {"p": 0.02, "windows_scored": 1, "windows_total": 4},
+            scoring.content_hash("three"): {"p": 0.8, "windows_scored": 3, "windows_total": 4},
+        }
+        monkeypatch.setattr(scoring, "_load", lambda hashes, scorer: cached)
+        fake = FakeDecider()
+        with installed(fake):
+            stored = scoring.as_metadata(scoring.InjectionScore(0.4, 2, 4))
+        cfg = files_config("injection_model", settings={"flag_threshold": 0.3, "threshold": 0.8}, fail_open=False)
+        decisions = evaluate(cfg, fake, texts=["", "two", "three"], refs=REFS, stage=Stage.ATTACHMENT,
+                             hints=[{}, {"injection": stored}, {"injection": stored}])
+        assert [d.blocked for d in decisions] == [False, False, True]
+        assert decisions[1].triggered[0].outcome.score == 0.4
+        assert lazy == [["two"]] and fake.calls == []
+
+    def test_timeout_does_not_requeue_an_attachment_at_the_background_limit(
+        self, monkeypatch: pytest.MonkeyPatch, lazy: list,
+    ) -> None:
+        """A live attempt can extend a short background scan, but another identical job cannot."""
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_MAX_WINDOWS", 4)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", 2)
+        text = "a" * 2000
+        stored = {"p": 0.02, "windows_scored": 2, "windows_total": 5}
+        monkeypatch.setattr(scoring, "_load", lambda hashes, scorer: {scoring.content_hash(text): stored})
+        fake = FakeDecider(reasons={"injection_attachment": "timeout"})
+        with installed(fake):
+            (outcome,) = ModelInjectionCheck({}).scan_items([text], Stage.ATTACHMENT, ScanContext())
+        assert fake.calls and outcome.error == "timeout"
+        assert lazy == []
 
     def test_cached_items_are_read_and_the_rest_scored_live(self, monkeypatch):
         rows = {}

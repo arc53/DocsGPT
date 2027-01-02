@@ -49,9 +49,8 @@ class GuardrailSettings(SettingsGroup):
         ge=1,
         le=64,
         description=(
-            "Windows (512 model tokens each) the `injection_model` check reads of one text at chat time: the user's "
-            "message, a tool result, a retrieved document or an attached file. Past it the first window and the "
-            "last ones are read, and a text that scored clean is not evaluated."
+            "Maximum number of 512-token windows the `injection_model` check scores per message, tool result, "
+            "retrieved document or attached file during a turn. An inconclusive scan counts as not evaluated."
         ),
     )
     GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS: int = Field(
@@ -59,9 +58,9 @@ class GuardrailSettings(SettingsGroup):
         ge=1,
         le=256,
         description=(
-            "Windows (512 model tokens each) read of a chat attachment's text when it is scored for prompt "
-            "injection in the background after upload, about 30,000 tokens at the default. Past it the first "
-            "window and the last ones are read."
+            "Maximum number of 512-token windows scored for prompt injection per chat attachment in the "
+            "background, both after upload and when a turn queues the file. The default covers about 30,000 "
+            "tokens. An inconclusive scan counts as not evaluated."
         ),
     )
     GUARDRAILS_INJECTION_LIVE_ITEMS: Union[int, Literal["auto"]] = Field(
@@ -82,8 +81,9 @@ class GuardrailSettings(SettingsGroup):
     GUARDRAILS_INJECTION_LAZY: bool = Field(
         default=True,
         description=(
-            "Score in the background the retrieved documents and attached files a turn could not score in time, so "
-            "the next turn finds their scores cached."
+            "Queue retrieved documents and attached files for background scoring when a turn runs out of time "
+            "or reaches its live scoring limit. This includes partially scored attachments below the flag "
+            "threshold when the background scan can read more windows."
         ),
     )
     GUARDRAILS_CONTENT_SCORES_RETENTION_DAYS: int = Field(

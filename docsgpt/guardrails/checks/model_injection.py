@@ -11,8 +11,8 @@ control that blocks. A control that only flags, such as the floor's or the defau
 turn it could not score.
 
 Texts are scored through ``docsgpt.guardrails.injection_scoring``, which windows long text and caches scores by
-content. One window over the flag threshold settles the verdict; otherwise every window must be scored, or the
-outcome is *not evaluated* and says how many were (``windows=2/13``).
+content. A flag applies immediately. A blocking attachment check can continue scoring in the background.
+Without a match, an incomplete scan reports *not evaluated* and says how many windows it scored (``windows=2/13``).
 
 At ``input`` and ``tool_result`` the check scores the one text live, under the stage deadline. At ``retrieval``
 and ``attachment`` it scores each document or file on its own (``item_level``), so ``block`` withholds that item
@@ -191,21 +191,22 @@ class ModelInjectionCheck(GuardrailCheck):
     def scan_items(self, texts: Sequence[str], stage: Stage, context: ScanContext) -> List[CheckOutcome]:
         """Score each document or file: the owner's allowlist, a stored score, the cache, live, else later.
 
-        The misses past ``live_items`` (and those the deadline cut) are *not evaluated* this turn and queued for
-        background scoring.
+        Queue misses past the live limit or deadline. Continue an attachment scan in the background
+        when more windows could change the control's action on a later turn.
         """
         if not instance.DECISION_INJECTION_ENABLED:
             return [CheckOutcome.clean() if not t.strip() else CheckOutcome.not_evaluated("unscored: off")
                     for t in texts]
         flag_threshold, threshold = self._thresholds()
         feature = FEATURES.get(stage, INJECTION_RETRIEVAL)
+        attachment_limit = instance.GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS if stage is Stage.ATTACHMENT else None
+        rescan_threshold = threshold if context.item_action is Action.BLOCK else flag_threshold
         hints = list(context.item_hints or [])
         outcomes: List[Optional[CheckOutcome]] = [None] * len(texts)
-        scores: List[Optional[InjectionScore]] = [None] * len(texts)
         reasons: List[Optional[str]] = [None] * len(texts)
-        totals: List[Optional[int]] = [None] * len(texts)
         stored = 0
         pending = []
+        upload_scores = {}
         for i, text in enumerate(texts):
             hint = hints[i] if i < len(hints) and isinstance(hints[i], dict) else {}
             # A stored score stands for the file even when its text was not
@@ -213,31 +214,60 @@ class ModelInjectionCheck(GuardrailCheck):
             if hint.get("allowed"):
                 outcomes[i] = CheckOutcome(triggered=False, detail="owner-allowed")
             elif (known := scoring.from_metadata(hint.get("injection"))) is not None:
-                scores[i] = known
-                stored += 1
+                outcomes[i], reasons[i] = _judge(known, None, None, flag_threshold, threshold)
+                if (attachment_limit is not None and text.strip()
+                        and known.needs_more(rescan_threshold, attachment_limit)):
+                    # Keep the upload verdict while looking for a more complete score.
+                    upload_scores[len(pending)] = known
+                    pending.append(i)
+                else:
+                    stored += 1
             elif not text.strip():
                 outcomes[i] = CheckOutcome.clean()
             else:
                 pending.append(i)
+
+        def publish_scores(scores: Sequence[Optional[InjectionScore]]) -> None:
+            """Keep decisive hits and completed scores if the next batch or cache write times out."""
+            snapshot = outcomes.copy()
+            for i, score in zip(pending, scores):
+                if score is not None and (score.complete or score.p >= flag_threshold):
+                    snapshot[i] = _judge(score, None, None, flag_threshold, threshold)[0]
+            if context.publish_items is not None:
+                context.publish_items(snapshot)
+
+        if pending and context.publish_items is not None and any(outcome is not None for outcome in outcomes):
+            context.publish_items(outcomes)
         left = stage_time_left()
         out_of_time = left is not None and left <= DEADLINE_MARGIN_S
         budget = Budget.HOT if left is None else Budget.hot(max(left - DEADLINE_MARGIN_S, 0.0))
-        result = scoring.score([texts[i] for i in pending], feature=feature, budget=budget,
-                               live=0 if out_of_time else live_items(left))
+        result = scoring.score(
+            [texts[i] for i in pending], feature=feature, budget=budget,
+            live=0 if out_of_time else live_items(left),
+            cached_flag_threshold=flag_threshold if stage is Stage.ATTACHMENT else None,
+            upload_scores=upload_scores,
+            on_scores=publish_scores if context.publish_items is not None else None,
+        )
+        later = []
         for j, i in enumerate(pending):
-            scores[i], reasons[i], totals[i] = result[j], result.reasons[j], result.totals[j]
-        # What the deadline or the live limit left unscored is scored in the
-        # background, so the next turn that uses it reads the cache; a text the
-        # model failed on would only fail there again.
-        later = [texts[i] for i in pending if reasons[i] is not None and reasons[i] not in scoring.ITEM_FAILURES
-                 and (scores[i] is None or scores[i].p < flag_threshold)]
-        queued = scoring.enqueue_lazy(later)
-        why_not = None
-        for i, outcome in enumerate(outcomes):
-            if outcome is None:
-                outcomes[i], why = _judge(scores[i], reasons[i], totals[i], flag_threshold, threshold)
-                why_not = why_not or why
-        scored = [s.p for s in scores if s is not None]
+            score, reason = result[j], result.reasons[j]
+            outcomes[i], reasons[i] = _judge(score, reason, result.totals[j], flag_threshold, threshold)
+            if attachment_limit is not None and result.cached_windows.get(j, 0) >= attachment_limit:
+                continue
+            if reason in scoring.ITEM_FAILURES:
+                continue
+            if attachment_limit is not None and score is not None:
+                retry = score.needs_more(rescan_threshold, attachment_limit)
+            else:
+                retry = reason is not None and (score is None or score.p < flag_threshold)
+            if retry:
+                later.append(texts[i])
+        if later and context.publish_items is not None:
+            # Publish this turn's verdicts before submitting background work.
+            context.publish_items(outcomes)
+        queued = scoring.enqueue_lazy(later, max_windows=attachment_limit)
+        why_not = next((r for r in reasons if r is not None), None)
+        scored = [o.score for o in outcomes if o is not None and o.score is not None]
         self.item_stats = {"cache_hits": stored + result.cache_hits, "live": result.live, "lazy": queued}
         self._items_entry = (
             feature,

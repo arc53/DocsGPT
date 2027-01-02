@@ -582,7 +582,7 @@ class TestTextsTheTokenizerRefuses:
         monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", 4)
         monkeypatch.setattr("docsgpt.celery_init.in_worker", lambda: False)
         monkeypatch.setattr(OnnxBackend, "_schedule_tick", lambda self: None)
-        monkeypatch.setattr(injection_scoring, "_queue", lambda texts: None)
+        monkeypatch.setattr(injection_scoring, "_queue", lambda texts, max_windows=None: None)
         engine = PayloadEngine(json.loads(SERVING.read_text()))
         engine.tokenizer = byte_tokenizer(tmp_path)
         client = decisions.get_decider()

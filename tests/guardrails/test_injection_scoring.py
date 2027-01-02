@@ -291,7 +291,7 @@ class TestLazy:
     @pytest.fixture
     def queued(self, monkeypatch):
         calls = []
-        monkeypatch.setattr(scoring, "_queue", calls.append)
+        monkeypatch.setattr(scoring, "_queue", lambda texts, max_windows=None: calls.append(texts))
         return calls
 
     def test_queues_at_most_sixteen_distinct_texts(self, queued):
@@ -307,7 +307,7 @@ class TestLazy:
         assert queued == []
 
     def test_a_broker_failure_never_raises(self, monkeypatch):
-        def broken(texts):
+        def broken(texts: list[str], max_windows: int | None = None) -> None:
             raise ConnectionError("no broker")
 
         monkeypatch.setattr(scoring, "_queue", broken)
@@ -324,13 +324,12 @@ class TestLazy:
         assert call.feature == "injection_lazy" and call.budget is Budget.BACKGROUND
         assert [r.state["text"] for r in call.requests] == ["new"]
 
-    def test_the_task_body_is_the_scorer(self, monkeypatch):
+    def test_a_job_with_only_texts_still_runs(self) -> None:
+        """Workers also consume jobs sent before the window limit was added."""
         from docsgpt.api.user.tasks import score_injection_texts
 
-        seen = []
-        monkeypatch.setattr(scoring, "score_lazy", lambda texts: seen.append(texts) or {"texts": len(texts)})
-        assert score_injection_texts.run(["a", "b"]) == {"texts": 2}
-        assert seen == [["a", "b"]]
+        with installed(FakeDecider({"injection": 0.02})):
+            assert score_injection_texts.run(["a", "b"]) == {"texts": 2, "cached": 0, "scored": 2}
 
 
 @pytest.mark.unit

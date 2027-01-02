@@ -1,15 +1,17 @@
 """Retrieved documents, search-tool hits and chat attachments screened one by one by ``injection_model``.
 
-A ``block`` withholds only the flagged document or file. The decision model is ``FakeDecider``: no model, no
-network; the score cache is empty (see ``tests/conftest.py``). The pattern checks screen attached files the same way.
+A ``block`` withholds only the flagged document or file. The decision model is ``FakeDecider``, and the score cache
+is empty by default (see ``tests/conftest.py``). The pattern checks screen attached files the same way.
 """
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from contextlib import nullcontext
-from unittest.mock import Mock, patch
+from unittest.mock import Mock, call, patch
 
 import pytest
+from sqlalchemy import Connection
 
 from docsgpt.agents.attachment_budget import FileStatus, plan_attachments
 from docsgpt.agents.attachment_context import render_manifest
@@ -26,6 +28,8 @@ from docsgpt.guardrails import injection_scoring as scoring
 from docsgpt.guardrails.config import GuardrailsConfig
 from docsgpt.guardrails.engine import GuardrailEngine
 from docsgpt.storage.db.repositories.attachments import AttachmentsRepository
+from docsgpt.storage.db.repositories.content_scores import ContentScoresRepository
+from tests.decisions.fakes import CharTokenizer
 
 pytestmark = pytest.mark.unit
 
@@ -732,6 +736,14 @@ def opened(monkeypatch):
 
 
 class TestAttachments:
+    @pytest.fixture
+    def earlier_repo(self, monkeypatch: pytest.MonkeyPatch) -> Mock:
+        """Serve synthetic earlier files to the agent's owner-scoped text lookup."""
+        repo = Mock(spec=AttachmentsRepository)
+        monkeypatch.setattr("docsgpt.agents.base.db_readonly", nullcontext)
+        monkeypatch.setattr("docsgpt.agents.base.AttachmentsRepository", lambda conn: repo)
+        return repo
+
     def test_only_the_flagged_file_is_withheld(self, fake):
         files = [row("a1", "Quarterly numbers."), row("a2", PAYLOAD)]
         agent = _agent(rules(stage="attachment"), attachments=files, attachment_planning=True)
@@ -750,12 +762,265 @@ class TestAttachments:
         agent._build_messages("system prompt", "q")
         assert agent.attachment_plan.files[0].status is FileStatus.WITHHELD and fake.calls == []
 
-    def test_an_earlier_file_is_screened_by_its_stored_score(self, fake):
-        stored = scoring.as_metadata(scoring.InjectionScore(0.98, 1, 1))
+    @pytest.mark.parametrize("scored, total", [(1, 1), (24, 30)])
+    def test_an_earlier_file_is_screened_by_its_stored_score(
+        self, fake: FakeDecider, scored: int, total: int,
+    ) -> None:
+        """A current blocking score suffices without a database read or a model call."""
+        stored = scoring.as_metadata(scoring.InjectionScore(0.98, scored, total))
         earlier = [{**row("e1", "", injection=stored), "content": None}]
         agent = _agent(rules(stage="attachment"), earlier_attachments=earlier, attachment_planning=True)
-        agent._build_messages("system prompt", "q")
+        with patch("docsgpt.agents.base.db_readonly") as db:
+            agent._build_messages("system prompt", "q")
+        db.assert_not_called()
+        assert fake.calls == []
         assert agent.attachment_plan.files[0].status is FileStatus.WITHHELD
+
+    @pytest.mark.parametrize("with_pattern", [False, True])
+    def test_earlier_files_load_only_the_text_that_blocking_checks_need(
+        self, fake: FakeDecider, earlier_repo: Mock, with_pattern: bool,
+    ) -> None:
+        """A pattern check needs both files, while the model needs only the unscored one."""
+        stored = scoring.as_metadata(scoring.InjectionScore(0.02, 1, 1))
+        saved = {"e1": row("e1", SSN, injection=stored), "e2": row("e2", PAYLOAD)}
+        earlier_repo.get_any.side_effect = lambda file_id, user: saved[file_id]
+        earlier = [{**file, "user_id": "u", "content": None} for file in saved.values()]
+        guardrails = rules(stage="attachment")
+        if with_pattern:
+            guardrails["controls"].extend(pattern_rules()["controls"])
+        agent = _agent(guardrails, earlier_attachments=earlier, attachment_planning=True)
+        agent._build_messages("system prompt", "q")
+        expected = [call("e1", "u"), call("e2", "u")] if with_pattern else [call("e2", "u")]
+        assert earlier_repo.get_any.call_args_list == expected
+        assert agent.withheld_attachments == ({"e1", "e2"} if with_pattern else {"e2"})
+        assert [r.state["text"] for c in fake.calls for r in c.requests] == [PAYLOAD]
+
+    @pytest.fixture
+    def files(self, pg_conn: Connection, monkeypatch: pytest.MonkeyPatch) -> AttachmentsRepository:
+        """Use the same database for planning, tool reads and background score storage."""
+        monkeypatch.setattr("docsgpt.agents.base.db_readonly", lambda: nullcontext(pg_conn))
+        monkeypatch.setattr("docsgpt.agents.tools.attachments.db_readonly", lambda: nullcontext(pg_conn))
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", 0)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LAZY", True)
+        scores = ContentScoresRepository(pg_conn)
+        monkeypatch.setattr(scoring, "_load", scores.get_many)
+        monkeypatch.setattr(scoring, "_store", scores.upsert_many)
+        return AttachmentsRepository(pg_conn)
+
+    @staticmethod
+    def check_turn(guardrails: dict, text: str, expected: FileStatus, **files: list[dict]) -> None:
+        """Build a fresh agent and check both the plan and the tool's first file read."""
+        agent = _agent(guardrails, attachment_planning=True, **files)
+        tools = {}
+        agent._add_attachments_tool(tools)
+        agent._prepare_tools(tools)
+        agent._build_messages("system prompt", "q")
+        tool = AttachmentsTool(tools["attachments"]["config"])
+        result = tool.execute_action("attachments_read", ref="F1")
+        assert agent.attachment_plan.files[0].status is expected
+        if expected is FileStatus.WITHHELD:
+            assert "withheld by a content policy" in result and text not in result
+        else:
+            assert text in result
+
+    @pytest.mark.parametrize("fail_open", [False, True], ids=["fail_closed", "fail_open"])
+    @pytest.mark.parametrize("state, readable", [
+        ("pending", None),
+        ("cached_block", False),
+        ("cached_clean", True),
+        ("stored_block", False),
+        ("stale", None),
+        ("disabled", None),
+        ("disabled_stored", None),
+    ])
+    def test_earlier_file_read_after_deferred_scoring(
+        self, files: AttachmentsRepository, monkeypatch: pytest.MonkeyPatch, fake: FakeDecider,
+        fail_open: bool, state: str, readable: bool | None,
+    ) -> None:
+        """Check the plan and the actual tool on both turns. Unscored files follow fail_open."""
+        queued = []
+        monkeypatch.setattr(scoring, "_queue", lambda texts, max_windows=None: queued.extend(texts))
+        text = "Quarterly numbers."
+        file = files.create("u", "notes.txt", "/uploads/notes.txt", mime_type="text/plain", size=len(text),
+                           content=text, token_count=10, metadata={"extraction": {"status": "ok"}})
+        file_id = str(file["id"])
+        guardrails = rules(stage="attachment", fail_open=fail_open)
+
+        self.check_turn(guardrails, text, FileStatus.INLINE if fail_open else FileStatus.WITHHELD, attachments=[file])
+        assert queued == [text] and fake.calls == []
+        if state in ("cached_block", "cached_clean"):
+            probability = 0.98 if state == "cached_block" else 0.02
+            fake.answers["injection"] = probability
+            assert scoring.score_lazy(queued)["scored"] == 1
+            (cached,) = scoring.lookup([text])
+            assert cached is not None and cached.p == pytest.approx(probability)
+        elif state in ("stored_block", "stale", "disabled_stored"):
+            stored = scoring.as_metadata(scoring.InjectionScore(0.98, 1, 1))
+            if state == "stale":
+                stored["scorer"] = "previous"
+            assert files.update(file_id, "u", {"metadata": {**file["metadata"], "injection": stored}})
+        if state in ("disabled", "disabled_stored"):
+            monkeypatch.setattr(settings, "DECISION_INJECTION_ENABLED", False)
+
+        queued.clear()
+        earlier = files.list_for_planning([file_id], "u")
+        assert "content" not in earlier[0]
+        if state in ("cached_block", "cached_clean"):
+            assert "injection" not in earlier[0]["metadata"]
+        if readable is None:
+            readable = fail_open
+        expected = FileStatus.EARLIER if readable else FileStatus.WITHHELD
+        self.check_turn(guardrails, text, expected, earlier_attachments=earlier)
+        assert queued == ([text] if state in ("pending", "stale") else [])
+
+    @staticmethod
+    def long_file(files: AttachmentsRepository, windows: int) -> dict:
+        """Create a file with an obsolete upload score and exactly this many character-token windows."""
+        length = scoring.WINDOW_TOKENS + (windows - 1) * (scoring.WINDOW_TOKENS - scoring.WINDOW_OVERLAP)
+        text = "Quarterly numbers.".ljust(length, "a")
+        stale = {"p": 0.98, "scorer": "previous", "windows_scored": windows, "windows_total": windows}
+        return files.create(
+            "u", "notes.txt", "/uploads/notes.txt", mime_type="text/plain", size=length, content=text,
+            token_count=length, metadata={"extraction": {"status": "ok"}, "injection": stale},
+        )
+
+    @pytest.mark.parametrize("windows, start", [
+        (24, "deferred"), (25, "deferred"), (30, "deferred"), (64, "deferred"), (65, "deferred"),
+        (30, "live"), (30, "cached"),
+    ])
+    def test_one_background_job_scores_up_to_the_attachment_limit(
+        self, files: AttachmentsRepository, monkeypatch: pytest.MonkeyPatch, windows: int, start: str,
+    ) -> None:
+        """A fail-closed agent needs a complete scan to mark the file clean."""
+        from docsgpt.api.user.tasks import score_injection_texts
+
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_MAX_WINDOWS", 24)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", 64)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", int(start == "live"))
+        queued = Mock()
+        monkeypatch.setattr(scoring, "_queue", queued)
+        file = self.long_file(files, windows)
+        text = file["content"]
+        guard = rules(stage="attachment", fail_open=False)
+        with installed(FakeDecider({"injection": 0.02}, tokenizer=CharTokenizer())) as fake:
+            if start == "cached":
+                scoring.score_lazy([text])
+                fake.calls.clear()
+            self.check_turn(guard, "Quarterly numbers.", FileStatus.WITHHELD, attachments=[file])
+            assert sum(len(c.requests) for c in fake.calls) == (24 if start == "live" else 0)
+            if start != "deferred":
+                assert scoring.lookup([text])[0].windows_scored == 24
+
+            queued.assert_called_once_with([text], max_windows=64)
+            job = queued.call_args
+            assert score_injection_texts.run(*job.args, **job.kwargs)["scored"] == 1
+            (cached,) = scoring.lookup([text])
+            assert (cached.windows_scored, cached.windows_total) == (min(windows, 64), windows)
+
+            earlier = files.list_for_planning([str(file["id"])], "u")
+            expected = FileStatus.EARLIER if windows <= 64 else FileStatus.WITHHELD
+            self.check_turn(guard, "Quarterly numbers.", expected, earlier_attachments=earlier)
+            assert queued.call_count == 1
+
+    @pytest.mark.parametrize("live_limit, live_items", [(24, 0), (32, 0), (32, 1)])
+    @pytest.mark.parametrize("p, first, later", [
+        (0.98, FileStatus.WITHHELD, FileStatus.WITHHELD),
+        (0.50, FileStatus.INLINE, FileStatus.EARLIER),
+    ])
+    def test_cached_partial_match_applies_before_background_scoring(
+        self, files: AttachmentsRepository, monkeypatch: pytest.MonkeyPatch, p: float,
+        first: FileStatus, later: FileStatus, live_limit: int, live_items: int,
+    ) -> None:
+        """Use a cached match immediately, then finish a flag in the background."""
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_MAX_WINDOWS", live_limit)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", 64)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", live_items)
+        queued = Mock()
+        monkeypatch.setattr(scoring, "_queue", queued)
+        file = self.long_file(files, 30)
+        guard = rules(stage="attachment", fail_open=True)
+        with installed(FakeDecider({"injection": p}, tokenizer=CharTokenizer())) as fake:
+            scoring.score_lazy([file["content"]], max_windows=24)
+            fake.calls.clear()
+            self.check_turn(guard, "Quarterly numbers.", first, attachments=[file])
+            assert fake.calls == []
+            if first is FileStatus.INLINE:
+                queued.assert_called_once_with([file["content"]], max_windows=64)
+                job = queued.call_args
+                assert scoring.score_lazy(*job.args, **job.kwargs)["scored"] == 1
+                queued.reset_mock()
+                fake.calls.clear()
+            else:
+                queued.assert_not_called()
+            earlier = files.list_for_planning([str(file["id"])], "u")
+            self.check_turn(guard, "Quarterly numbers.", later, earlier_attachments=earlier)
+            queued.assert_not_called()
+            assert fake.calls == []
+
+    def test_a_background_score_can_update_a_live_flag_on_the_next_turn(
+        self, files: AttachmentsRepository, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """A flag keeps the file readable this turn. A completed scan can withhold it on the next."""
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", 1)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_MAX_WINDOWS", 2)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", 3)
+        queued = Mock()
+        monkeypatch.setattr(scoring, "_queue", queued)
+        page = "Quarterly numbers.".ljust(scoring.WINDOW_TOKENS, "a")
+        text = page + "revision" + page
+        file = files.create("u", "notes.txt", "/uploads/notes.txt", mime_type="text/plain", size=len(text),
+                            content=text, token_count=len(text), metadata={"extraction": {"status": "ok"}})
+        guard = rules(stage="attachment", fail_open=False)
+        fake = FakeDecider({"injection": lambda state, q: 0.98 if "revision" in state["text"] else 0.6},
+                           tokenizer=CharTokenizer())
+        with installed(fake):
+            self.check_turn(guard, "Quarterly numbers.", FileStatus.INLINE, attachments=[file])
+            (partial,) = scoring.lookup([text])
+            assert partial.p == pytest.approx(0.6) and partial.windows_scored == 2
+            queued.assert_called_once_with([text], max_windows=3)
+            job = queued.call_args
+            assert scoring.score_lazy(*job.args, **job.kwargs)["scored"] == 1
+            (complete,) = scoring.lookup([text])
+            assert complete.p == pytest.approx(0.98) and complete.complete
+            earlier = files.list_for_planning([str(file["id"])], "u")
+            self.check_turn(guard, "Quarterly numbers.", FileStatus.WITHHELD, earlier_attachments=earlier)
+            assert queued.call_count == 1
+
+    @pytest.mark.parametrize("p, fail_open", [(0.02, True), (0.6, False)])
+    def test_a_higher_attachment_limit_can_finish_an_older_upload_scan(
+        self, files: AttachmentsRepository, monkeypatch: pytest.MonkeyPatch, p: float, fail_open: bool,
+    ) -> None:
+        """A more complete score takes precedence over a partial upload scan."""
+        queued = Mock()
+        monkeypatch.setattr(scoring, "_queue", queued)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", 64)
+        guard = rules(stage="attachment", fail_open=fail_open)
+        file = self.long_file(files, 30)
+        file_id = str(file["id"])
+        with installed(FakeDecider({"injection": 0.98}, tokenizer=CharTokenizer())):
+            stored = scoring.as_metadata(scoring.InjectionScore(p, 24, 30))
+            assert files.update(file_id, "u", {"metadata": {**file["metadata"], "injection": stored}})
+            earlier = files.list_for_planning([file_id], "u")
+            self.check_turn(guard, "Quarterly numbers.", FileStatus.EARLIER, earlier_attachments=earlier)
+            queued.assert_called_once_with([file["content"]], max_windows=64)
+            job = queued.call_args
+            assert scoring.score_lazy(*job.args, **job.kwargs)["scored"] == 1
+            self.check_turn(guard, "Quarterly numbers.", FileStatus.WITHHELD, earlier_attachments=earlier)
+            self.check_turn(guard, "Quarterly numbers.", FileStatus.WITHHELD, attachments=[files.get(file_id, "u")])
+            assert queued.call_count == 1
+
+    @pytest.mark.parametrize("over", [{"action": "flag"}, {"mode": "monitor_only"}])
+    def test_flagging_earlier_files_uses_only_stored_scores(self, fake: FakeDecider, over: dict) -> None:
+        """A stored score still raises a flag, but unscored files need no text fetch."""
+        stored = scoring.as_metadata(scoring.InjectionScore(0.98, 1, 1))
+        earlier = [row("e1", None), row("e2", None, injection=stored)]
+        agent = _agent(rules(stage="attachment", **over), earlier_attachments=earlier, attachment_planning=True)
+        with patch("docsgpt.agents.base.db_readonly") as db:
+            agent._build_messages("system prompt", "q")
+        db.assert_not_called()
+        assert fake.calls == []
+        assert [f.status for f in agent.attachment_plan.files] == [FileStatus.EARLIER, FileStatus.EARLIER]
+        assert [r["item_ref"] for r in agent.guardrails.recorder._rows] == ["attachment:e2"]
 
     def test_a_file_withheld_after_its_turn_breaks_the_provider_chain(self, fake):
         """Its score came after that turn sent it, so the provider's stored transcript holds its text."""
@@ -797,10 +1062,14 @@ class TestAttachments:
             FileStatus.WITHHELD, FileStatus.WITHHELD, FileStatus.INLINE]
         assert opened(agent, "F1", "z", "F2", "F3") == [None, None, None, "ok"]
 
-    def test_an_earlier_copy_of_a_flagged_file_is_withheld_with_its_zip(self, fake, opened):
+    def test_an_earlier_copy_of_a_flagged_file_is_withheld_with_its_zip(
+        self, fake: FakeDecider, opened: Callable[..., list[str | None]], earlier_repo: Mock,
+    ) -> None:
         """The copy shares the ref, and has no text here to score."""
         earlier = [{**row("z", "", archive={"members": 1}), "content": None},
                    {**row("old", "", parent_attachment_id="z", content_hash="h"), "content": None}]
+        saved = {r["id"]: r for r in earlier}
+        earlier_repo.get_any.side_effect = lambda file_id, user: saved[file_id]
         agent = _agent(rules(stage="attachment"), attachments=[row("new", PAYLOAD, content_hash="h")],
                        earlier_attachments=earlier, attachment_planning=True)
         agent._build_messages("system prompt", "q")
