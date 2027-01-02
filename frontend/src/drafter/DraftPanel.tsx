@@ -44,6 +44,7 @@ import StreamingStatusLine from '../conversation/StreamingStatusLine';
 import SuggestionRows from '../hero/SuggestionRows';
 import { useMediaQuery } from '../hooks';
 import { formatCount } from '../utils/dateTimeUtils';
+import { isComposingKey } from '../utils/keyboardUtils';
 
 import { type DrafterCounts, DRAFTER_USER_MESSAGE_CHARS } from './drafterApi';
 import {
@@ -767,7 +768,7 @@ function Composer({
           if (
             event.key === 'Enter' &&
             !event.shiftKey &&
-            !event.nativeEvent.isComposing
+            !isComposingKey(event)
           ) {
             event.preventDefault();
             send();

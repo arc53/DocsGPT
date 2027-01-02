@@ -33,6 +33,7 @@ import { useDictation } from '../hooks/useDictation';
 import { SIDEBAR_WIDTH_VAR, useSidebarResize } from '../hooks/useSidebarResize';
 import { useVisualViewportBounds } from '../hooks/useVisualViewportBounds';
 import {
+  isComposingKey,
   isTouchPrimary,
   isWebSource,
   sourceHref,
@@ -3102,7 +3103,7 @@ export const WidgetCore = ({
   const handlePromptKeyDown = async (
     e: React.KeyboardEvent<HTMLTextAreaElement>,
   ) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !isComposingKey(e)) {
       e.preventDefault();
       await submitPrompt();
     }

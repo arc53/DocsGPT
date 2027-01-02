@@ -70,6 +70,7 @@ import { chatUsageScope } from '../payer/usageSlice';
 import type { AppDispatch, RootState } from '../store';
 import Upload from '../upload/Upload';
 import { isTouchDevice } from '../utils/browserUtils';
+import { isComposingKey } from '../utils/keyboardUtils';
 import { requestWorkspace } from '../workspace/requestWorkspace';
 import { workspaceListenerMiddleware } from '../workspace/workspaceListener';
 import { Button } from './ui/button';
@@ -1536,7 +1537,7 @@ export default function MessageInput({
   };
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
-    if (e.key === 'Enter' && !e.shiftKey) {
+    if (e.key === 'Enter' && !e.shiftKey && !isComposingKey(e)) {
       e.preventDefault();
       handleSubmit();
     }

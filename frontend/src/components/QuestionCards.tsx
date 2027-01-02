@@ -11,6 +11,8 @@ import { RadioGroup, RadioGroupItem } from '@/components/ui/radio-group';
 import { Separator } from '@/components/ui/separator';
 import { cn } from '@/lib/utils';
 
+import { isComposingKey } from '../utils/keyboardUtils';
+
 /**
  * One option. `input` is a placeholder: picking the option opens a field for
  * its value ("HR team email" → "hr@…"), sent as "<label>: <value>".
@@ -315,11 +317,7 @@ export function QuestionCards({
             onChange={(event) => onChange(event.target.value)}
             onKeyDown={(event) => {
               // Not the Enter that picks an IME candidate (Japanese, Chinese).
-              if (
-                event.key === 'Enter' &&
-                !event.nativeEvent.isComposing &&
-                message
-              ) {
+              if (event.key === 'Enter' && !isComposingKey(event) && message) {
                 event.preventDefault();
                 submit();
               }

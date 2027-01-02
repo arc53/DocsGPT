@@ -91,6 +91,7 @@ import type { EditConfirmation } from './useConfirmSkip';
 import { shownArguments, ToolCallsType } from './types';
 import { approveAllToolCalls, decideToolCall } from './conversationSlice';
 import { formatCount } from '../utils/dateTimeUtils';
+import { isComposingKey } from '../utils/keyboardUtils';
 import {
   HeldDecisionBadge,
   UndoDecisionButton,
@@ -443,7 +444,7 @@ const ConversationBubble = forwardRef<
                   setEditInputBox(e.target.value);
                 }}
                 onKeyDown={(e) => {
-                  if (e.key === 'Enter' && !e.shiftKey) {
+                  if (e.key === 'Enter' && !e.shiftKey && !isComposingKey(e)) {
                     e.preventDefault();
                     handleEditClick();
                   }
@@ -1116,7 +1117,7 @@ function ToolCallApprovalBar({
               value={comment}
               onChange={(e) => setComment(e.target.value)}
               onKeyDown={(e) => {
-                if (e.key === 'Enter' && comment) {
+                if (e.key === 'Enter' && comment && !isComposingKey(e)) {
                   onToolAction?.(toolCall.call_id, 'denied', comment);
                 }
               }}
