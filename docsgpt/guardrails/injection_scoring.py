@@ -201,7 +201,7 @@ def _cached(texts: Sequence[str], scorer: str) -> tuple[List[Optional[InjectionS
 
 
 def score(texts: Sequence[str], *, feature: str, budget: Budget, max_windows: Optional[int] = None,
-          live: Optional[int] = None, cache: bool = True) -> Scores:
+          live: Optional[int] = None, cache: bool = True, cached_flag_threshold: Optional[float] = None) -> Scores:
     """Score texts: from the cache, else with the decision model.
 
     In the hot lane the windows go out in calls of at most ``DECISION_MAX_BATCH_STATES`` within ``budget``; in the
@@ -219,6 +219,8 @@ def score(texts: Sequence[str], *, feature: str, budget: Budget, max_windows: Op
         live: The most cache misses sent to the model; the rest come back ``None``, ``deferred``. ``None`` sends
             every miss.
         cache: Read and write ``content_scores``; a one-off text (a user's message, a tool result) passes False.
+        cached_flag_threshold: For attachment checks, keep a partial cache hit if it already flags the file
+            or no live slot remains. The check can then decide whether a background scan would cover more.
 
     Returns:
         One score or ``None`` per text, with reasons and counts. Whitespace-only text scores 0 without a call.
@@ -241,8 +243,13 @@ def score(texts: Sequence[str], *, feature: str, budget: Budget, max_windows: Op
         found, stale = _cached([texts[i] for i in todo], scorer)
         misses = []
         for i, hit in zip(todo, found):
-            # A row scored with fewer windows than this call reads (a cap since raised) is scored again.
-            if hit is not None and hit.windows_scored >= min(hit.windows_total, cap):
+            # A higher live cap must not hide a known hit. When we cannot rescore
+            # live, the cached window count also prevents requeueing a capped file.
+            keep_partial = (
+                hit is not None and cached_flag_threshold is not None
+                and (hit.p >= cached_flag_threshold or (live is not None and len(misses) >= live))
+            )
+            if hit is not None and (keep_partial or hit.windows_scored >= min(hit.windows_total, cap)):
                 scores[i] = hit
                 hits += 1
             else:

@@ -222,11 +222,14 @@ class ModelInjectionCheck(GuardrailCheck):
         left = stage_time_left()
         out_of_time = left is not None and left <= DEADLINE_MARGIN_S
         budget = Budget.HOT if left is None else Budget.hot(max(left - DEADLINE_MARGIN_S, 0.0))
-        result = scoring.score([texts[i] for i in pending], feature=feature, budget=budget,
-                               live=0 if out_of_time else live_items(left))
         # Only the background job uses the attachment limit. A live or cached
         # hit at the flag threshold already settles this turn's verdict.
         attachment_limit = instance.GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS if stage is Stage.ATTACHMENT else None
+        result = scoring.score(
+            [texts[i] for i in pending], feature=feature, budget=budget,
+            live=0 if out_of_time else live_items(left),
+            cached_flag_threshold=flag_threshold if stage is Stage.ATTACHMENT else None,
+        )
         later = []
         for j, i in enumerate(pending):
             score, reason = result[j], result.reasons[j]

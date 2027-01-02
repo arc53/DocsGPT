@@ -98,8 +98,9 @@ class TestAllowlists:
 
 
 class TestQueueing:
+    @pytest.mark.parametrize("general, attachment", [(2, 4), (4, 2)])
     def test_window_limit_survives_celery_serialization(
-        self, use_pg: Connection, monkeypatch: pytest.MonkeyPatch
+        self, use_pg: Connection, monkeypatch: pytest.MonkeyPatch, general: int, attachment: int,
     ) -> None:
         """Run the real task eagerly so Celery serializes the job without a broker or a worker."""
         from docsgpt.api.user.tasks import score_injection_texts
@@ -108,8 +109,8 @@ class TestQueueing:
         monkeypatch.setitem(score_injection_texts.app.conf, "task_eager_propagates", True)
         monkeypatch.setattr(settings, "DECISION_INJECTION_ENABLED", True)
         monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LAZY", True)
-        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_MAX_WINDOWS", 2)
-        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", 4)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_MAX_WINDOWS", general)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", attachment)
         monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", 0)
         file, chunk = "a" * 2000, "b" * 2000
         check = ModelInjectionCheck({})
@@ -119,7 +120,7 @@ class TestQueueing:
                 assert check.item_stats["lazy"] == 1
                 check.scan_items([content], stage, ScanContext())
                 assert check.item_stats == {"cache_hits": 1, "live": 0, "lazy": 0}
-            assert [s.windows_scored for s in scoring.lookup([file, chunk])] == [4, 2]
+            assert [s.windows_scored for s in scoring.lookup([file, chunk])] == [attachment, general]
 
     def test_texts_and_touches_go_to_their_tasks(self, monkeypatch):
         from docsgpt.api.user import tasks

@@ -919,15 +919,18 @@ class TestAttachments:
             self.check_turn(guard, "Quarterly numbers.", expected, earlier_attachments=earlier)
             assert queued.call_count == 1
 
+    @pytest.mark.parametrize("live_limit, live_items", [(24, 0), (32, 0), (32, 1)])
     @pytest.mark.parametrize("p, first, later", [
         (0.98, FileStatus.WITHHELD, FileStatus.WITHHELD),
         (0.50, FileStatus.INLINE, FileStatus.EARLIER),
     ])
     def test_a_flagged_partial_score_settles_the_verdict_immediately(
         self, files: AttachmentsRepository, monkeypatch: pytest.MonkeyPatch, p: float,
-        first: FileStatus, later: FileStatus,
+        first: FileStatus, later: FileStatus, live_limit: int, live_items: int,
     ) -> None:
-        """A cached 24/30 hit still counts when the live model is unavailable and the agent fails open."""
+        """A cached 24/30 hit still counts if the live limit rises, with or without a live slot."""
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_MAX_WINDOWS", live_limit)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", live_items)
         queued = Mock()
         monkeypatch.setattr(scoring, "_queue", queued)
         file = self.long_file(files, 30)
