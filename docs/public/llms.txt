@@ -21,6 +21,7 @@ This file maps the DocsGPT documentation for LLMs and coding agents. It is gener
 ## Using DocsGPT
 
 - [Using the Web App](https://docs.docsgpt.cloud/Using/web-app): Find your way around the DocsGPT web app - the sidebar, conversation search with Ctrl/Cmd+K, the agent library with folders and pinning, importing an agent from YAML, and the General settings for theme and language, and the clarifying questions an assistant can ask in a chat.
+- [Visuals in Answers](https://docs.docsgpt.cloud/Using/visuals): Charts, small calculators, timelines and diagrams that appear inside an answer - when you get one, what you can do with it, how to turn visuals on for an agent, and the setting that turns them off for everyone.
 - [Activity](https://docs.docsgpt.cloud/Using/activity): See what runs in DocsGPT right now, what waits for you and what runs next, answer the requests a run makes of you, browse planned and past runs on a calendar and in a history list, stop a running answer, and read the status marks on sidebar chats.
 - [Sharing Conversations](https://docs.docsgpt.cloud/Using/sharing): Share a conversation as a public, read-only page or as a page where anyone with the link can keep asking questions on your account, and how to stop a link.
 - [Teams and Sharing](https://docs.docsgpt.cloud/Using/teams-and-sharing): Create a team, add members, give them roles, and share agents, sources, prompts and tools with a team or one teammate as a viewer or an editor.
@@ -49,7 +50,7 @@ This file maps the DocsGPT documentation for LLMs and coding agents. It is gener
 - [Google Drive](https://docs.docsgpt.cloud/Sources/Connectors/google-drive): Connect your Google Drive as an external knowledge base to upload and process files directly from your Google Drive account.
 - [SharePoint / OneDrive](https://docs.docsgpt.cloud/Sources/Connectors/sharepoint): Connect your Microsoft SharePoint or OneDrive as an external knowledge base to upload and process files directly.
 - [Confluence](https://docs.docsgpt.cloud/Sources/Connectors/confluence): Connect your Confluence Cloud workspace as an external knowledge base to upload and process pages directly.
-- [GitHub](https://docs.docsgpt.cloud/Sources/Connectors/github): Sync GitHub repositories into Knowledge and give agents GitHub's read-only MCP tools, with a personal access token or a GitHub App sign-in.
+- [GitHub](https://docs.docsgpt.cloud/Sources/Connectors/github): Sync GitHub repositories into Knowledge and give agents GitHub's MCP tools, read-only by default, with a personal access token or a GitHub App sign-in.
 - [Linear](https://docs.docsgpt.cloud/Sources/Connectors/linear): Sign in to Linear once to give agents Linear's tools and sync issues and project documents into Knowledge.
 - [Amazon S3](https://docs.docsgpt.cloud/Sources/Connectors/s3): Sync documents from an Amazon S3 bucket, or S3-compatible storage such as MinIO or Cloudflare R2, into Knowledge.
 
@@ -104,7 +105,7 @@ This file maps the DocsGPT documentation for LLMs and coding agents. It is gener
 - [Code Execution Sandbox](https://docs.docsgpt.cloud/Deploying/Sandbox): Run the sandbox that the Artifact and Code Executor tools need - the self-hosted Jupyter runner with Docker Compose, Kubernetes or pip, or Daytona Cloud - with the gateway token, kernel settings and network isolation.
 - [docsgpt CLI Reference](https://docs.docsgpt.cloud/Deploying/cli): Every docsgpt subcommand and its main options, for the installer, pip installs, the Docker image and a source checkout.
 - [App Configuration](https://docs.docsgpt.cloud/Deploying/DocsGPT-Settings): Configure DocsGPT through .env: LLM provider and keys, custom models, upload limits, document parsing, speech-to-text, authentication and production secrets.
-- [Vector Stores](https://docs.docsgpt.cloud/Deploying/Vector-Stores): The six vector stores DocsGPT can keep its chunks in, what each one promises (full, standard and basic tiers), and which features need which store.
+- [Vector Stores](https://docs.docsgpt.cloud/Deploying/Vector-Stores): The seven vector stores DocsGPT can keep its chunks in, what each one promises (full, standard and basic tiers), and which features need which store.
 - [Settings Reference](https://docs.docsgpt.cloud/Deploying/Settings-Reference): Every DocsGPT setting, grouped by domain, with its type, default and purpose.
 - [Security Checklist](https://docs.docsgpt.cloud/Deploying/Security): Harden a DocsGPT install before other people or the internet can reach it - bind addresses, the choice of AUTH_TYPE, the secrets to set, outbound URL checks, prompt templates, the LLM cache and the version check.
 - [SSO with OIDC](https://docs.docsgpt.cloud/Deploying/OIDC-SSO): Sign users into DocsGPT through any OpenID Connect identity provider (Authentik, Keycloak, Microsoft Entra ID, Okta, ...) — with group allowlists, silent session renewal, back-channel logout, and SCIM provisioning.
