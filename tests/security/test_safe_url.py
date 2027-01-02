@@ -783,6 +783,37 @@ def test_pinned_httpx_transport_refuses_unexpected_host(monkeypatch):
         client.close()
 
 
+@pytest.mark.unit
+@pytest.mark.parametrize(
+    ("base_url", "request_url"),
+    [
+        ("https://xn--bcher-kva.example/v1", "https://xn--bcher-kva.example/v1/models"),
+        ("https://bücher.example/v1", "https://bücher.example/v1/models"),
+        ("https://bücher.example/v1", "https://xn--bcher-kva.example/v1/models"),
+        ("https://xn--bcher-kva.example/v1", "https://bücher.example/v1/models"),
+    ],
+)
+def test_pinned_httpx_client_allows_idn_hosts_with_ascii_sni(
+    monkeypatch, base_url, request_url
+):
+    """Punycode and Unicode IDN endpoints must match the pinned host and
+    pass ASCII punycode as ``sni_hostname`` (matching ``Host`` and TLS certs)."""
+
+    captured = _capture_httpx_handle_request(monkeypatch)
+
+    with mock.patch("socket.getaddrinfo", return_value=_addrinfo("104.18.6.192")):
+        client = pinned_httpx_client(base_url)
+    try:
+        client.get(request_url)
+    finally:
+        client.close()
+
+    assert captured["url"].host == "104.18.6.192"
+    assert captured["sni"] == "xn--bcher-kva.example"
+    assert isinstance(captured["sni"], str)
+    assert captured["host_header"] == "xn--bcher-kva.example"
+
+
 # pinned_fetch_bytes: streamed, size-bounded GET
 
 
@@ -1500,6 +1531,26 @@ def test_guarded_async_client_keeps_connections_apart_per_hostname(monkeypatch):
     (mcp_first, auth, mcp_again) = pools
     assert mcp_first[1] != auth[1]
     assert mcp_first[1] == mcp_again[1]
+
+
+@pytest.mark.unit
+def test_guarded_async_client_uses_ascii_sni_for_idn_hosts(monkeypatch):
+    """Unicode and punycode spellings of the same IDN share one pinned entry
+    and pass ASCII punycode as ``sni_hostname``."""
+
+    captured = _capture_async_handle_request(monkeypatch)
+    calls = _fake_dns(monkeypatch, {"xn--bcher-kva.example": [["104.18.6.192"]]})
+
+    _get(
+        guarded_async_client(),
+        "https://bücher.example/mcp",
+        "https://xn--bcher-kva.example/token",
+    )
+
+    assert calls["xn--bcher-kva.example"] == 1
+    assert [c["url"].host for c in captured] == ["104.18.6.192", "104.18.6.192"]
+    assert [c["sni"] for c in captured] == ["xn--bcher-kva.example", "xn--bcher-kva.example"]
+    assert [c["host_header"] for c in captured] == ["xn--bcher-kva.example", "xn--bcher-kva.example"]
 
 
 # Parser-differential URLs (GHSA-gccc-rwf6-qrpp): urlsplit reads the host after
