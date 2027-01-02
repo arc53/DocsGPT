@@ -41,6 +41,22 @@ _DROP_TAGS = ("title", "script", "style", "noscript", "template")
 # link/image targets: one inline image is megabytes of base64 "text" for the
 # chunker and embedder (a 5 MB data-URI ``<img>`` measured 7 MB of output).
 _URI_ATTRIBUTES = ("src", "href", "srcset", "poster", "data")
+_DATA_SCHEME_RE = re.compile(r"^[\x00-\x20]*d[\t\r\n]*a[\t\r\n]*t[\t\r\n]*a[\t\r\n]*:", re.IGNORECASE)
+_SRCSET_DATA_SCHEME_RE = re.compile(
+    r"(?:^|,)[\x00-\x20]*d[\t\r\n]*a[\t\r\n]*t[\t\r\n]*a[\t\r\n]*:", re.IGNORECASE
+)
+
+
+def _has_data_uri(attribute: str, value: str) -> bool:
+    """Whether an HTML URI attribute carries a ``data:`` scheme URI.
+
+    Matches only the URI scheme (allowing leading ASCII controls/spaces and
+    embedded tab/newline characters stripped by HTML URL parsers), so regular
+    URLs whose path or query happens to contain ``data:`` stay intact.
+    """
+    if attribute == "srcset":
+        return bool(_SRCSET_DATA_SCHEME_RE.search(value))
+    return bool(_DATA_SCHEME_RE.match(value))
 
 
 def _span_number(value) -> Optional[int]:
@@ -250,7 +266,7 @@ def soup_to_markdown(soup, converter=None, plain_when_too_deep: bool = True) -> 
             value = tag.get(attribute)
             if isinstance(value, list):
                 value = " ".join(value)
-            if isinstance(value, str) and "data:" in value.lower():
+            if isinstance(value, str) and _has_data_uri(attribute, value):
                 del tag[attribute]
     _fill_row_spans(soup)
     converter = converter or WhitespacePreservingConverter(**MARKDOWNIFY_OPTIONS)

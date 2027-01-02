@@ -269,6 +269,35 @@ def test_data_uris_are_stripped_from_images_and_links():
     assert len(text) < 200
 
 
+def test_urls_containing_data_colon_outside_scheme_are_preserved():
+    html = (
+        '<a href="https://commons.wikimedia.org/wiki/Data:Population.tab">Dataset</a> '
+        '<a href="https://docs.example.com/api/metadata:export?q=data:csv">Export</a> '
+        '<img src="https://cdn.example.com/Data:chart.png" '
+        'srcset="https://cdn.example.com/Data:chart.png 1x" alt="chart">'
+    )
+    soup = BeautifulSoup(html, "html.parser")
+    text = soup_to_markdown(soup)
+    assert "https://commons.wikimedia.org/wiki/Data:Population.tab" in text
+    assert "https://docs.example.com/api/metadata:export?q=data:csv" in text
+    assert "https://cdn.example.com/Data:chart.png" in text
+    assert soup.find("img").get("srcset") == "https://cdn.example.com/Data:chart.png 1x"
+
+
+def test_data_uris_with_whitespace_case_or_srcset_candidate_are_stripped():
+    html = (
+        '<a href="  DATA:text/plain;base64,AAAA">dl</a>'
+        '<img src="&#9;da&#9;ta:image/png;base64,BBBB" alt="pic">'
+        '<img srcset="https://cdn.example.com/a.png 1x, data:image/png;base64,CCCC 2x" alt="hi">'
+    )
+    soup = BeautifulSoup(html, "html.parser")
+    text = soup_to_markdown(soup)
+    assert "AAAA" not in text
+    assert "BBBB" not in text
+    assert "CCCC" not in text
+    assert all(not img.has_attr("srcset") for img in soup.find_all("img"))
+
+
 def test_utf16_head_keeps_an_even_byte_count(tmp_path, monkeypatch):
     from docsgpt.core.settings import settings
     from docsgpt.parser.file.html_parser import HTMLMarkdownParser, read_markup_head
