@@ -927,12 +927,13 @@ class TestAttachments:
         (0.98, FileStatus.WITHHELD, FileStatus.WITHHELD),
         (0.50, FileStatus.INLINE, FileStatus.EARLIER),
     ])
-    def test_a_flagged_partial_score_settles_the_verdict_immediately(
+    def test_cached_partial_match_applies_before_background_scoring(
         self, files: AttachmentsRepository, monkeypatch: pytest.MonkeyPatch, p: float,
         first: FileStatus, later: FileStatus, live_limit: int, live_items: int,
     ) -> None:
-        """A cached match remains decisive when the live limit changes."""
+        """Use a cached match immediately, then finish a flag in the background."""
         monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_MAX_WINDOWS", live_limit)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", 64)
         monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", live_items)
         queued = Mock()
         monkeypatch.setattr(scoring, "_queue", queued)
@@ -942,23 +943,62 @@ class TestAttachments:
             scoring.score_lazy([file["content"]], max_windows=24)
             fake.calls.clear()
             self.check_turn(guard, "Quarterly numbers.", first, attachments=[file])
+            assert fake.calls == []
+            if first is FileStatus.INLINE:
+                queued.assert_called_once_with([file["content"]], max_windows=64)
+                job = queued.call_args
+                assert scoring.score_lazy(*job.args, **job.kwargs)["scored"] == 1
+                queued.reset_mock()
+                fake.calls.clear()
+            else:
+                queued.assert_not_called()
             earlier = files.list_for_planning([str(file["id"])], "u")
             self.check_turn(guard, "Quarterly numbers.", later, earlier_attachments=earlier)
             queued.assert_not_called()
             assert fake.calls == []
 
-    def test_a_higher_attachment_limit_can_finish_an_older_upload_scan(
+    def test_a_background_score_can_update_a_live_flag_on_the_next_turn(
         self, files: AttachmentsRepository, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """A more complete score takes precedence over an inconclusive upload scan."""
+        """A flag keeps the file readable this turn. A completed scan can withhold it on the next."""
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", 1)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_MAX_WINDOWS", 2)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", 3)
+        queued = Mock()
+        monkeypatch.setattr(scoring, "_queue", queued)
+        page = "Quarterly numbers.".ljust(scoring.WINDOW_TOKENS, "a")
+        text = page + "revision" + page
+        file = files.create("u", "notes.txt", "/uploads/notes.txt", mime_type="text/plain", size=len(text),
+                            content=text, token_count=len(text), metadata={"extraction": {"status": "ok"}})
+        guard = rules(stage="attachment", fail_open=False)
+        fake = FakeDecider({"injection": lambda state, q: 0.98 if "revision" in state["text"] else 0.6},
+                           tokenizer=CharTokenizer())
+        with installed(fake):
+            self.check_turn(guard, "Quarterly numbers.", FileStatus.INLINE, attachments=[file])
+            (partial,) = scoring.lookup([text])
+            assert partial.p == pytest.approx(0.6) and partial.windows_scored == 2
+            queued.assert_called_once_with([text], max_windows=3)
+            job = queued.call_args
+            assert scoring.score_lazy(*job.args, **job.kwargs)["scored"] == 1
+            (complete,) = scoring.lookup([text])
+            assert complete.p == pytest.approx(0.98) and complete.complete
+            earlier = files.list_for_planning([str(file["id"])], "u")
+            self.check_turn(guard, "Quarterly numbers.", FileStatus.WITHHELD, earlier_attachments=earlier)
+            assert queued.call_count == 1
+
+    @pytest.mark.parametrize("p, fail_open", [(0.02, True), (0.6, False)])
+    def test_a_higher_attachment_limit_can_finish_an_older_upload_scan(
+        self, files: AttachmentsRepository, monkeypatch: pytest.MonkeyPatch, p: float, fail_open: bool,
+    ) -> None:
+        """A more complete score takes precedence over a partial upload scan."""
         queued = Mock()
         monkeypatch.setattr(scoring, "_queue", queued)
         monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", 64)
-        guard = rules(stage="attachment", fail_open=True)
+        guard = rules(stage="attachment", fail_open=fail_open)
         file = self.long_file(files, 30)
         file_id = str(file["id"])
         with installed(FakeDecider({"injection": 0.98}, tokenizer=CharTokenizer())):
-            stored = scoring.as_metadata(scoring.InjectionScore(0.02, 24, 30))
+            stored = scoring.as_metadata(scoring.InjectionScore(p, 24, 30))
             assert files.update(file_id, "u", {"metadata": {**file["metadata"], "injection": stored}})
             earlier = files.list_for_planning([file_id], "u")
             self.check_turn(guard, "Quarterly numbers.", FileStatus.EARLIER, earlier_attachments=earlier)

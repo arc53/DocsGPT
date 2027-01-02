@@ -56,6 +56,8 @@ class ScanContext:
         # and ``injection`` (a score stored with the item, as an attachment
         # parsed with a scan carries). Set per ``evaluate_items`` call.
         self.item_hints = item_hints
+        # The control's effective action after applying the agent's mode.
+        self.item_action: Optional[Action] = None
         # A batched check may publish the items it has already decided before
         # doing more I/O. The stage uses that snapshot if the check times out.
         self.publish_items: Optional[Callable[[Sequence[Optional[CheckOutcome]]], None]] = None

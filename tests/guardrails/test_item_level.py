@@ -358,6 +358,48 @@ class TestOrder:
                 for thread in threads:
                     Thread.join(thread, timeout=2)
 
+    @pytest.mark.parametrize("action, mode, reason, limit, queued", [
+        (Action.BLOCK, "scan_all", "timeout", 3, True),
+        (Action.BLOCK, "scan_all", "timeout", 2, False),
+        (Action.BLOCK, "scan_all", "bad_item", 3, False),
+        (Action.FLAG, "scan_all", "timeout", 3, False),
+        (Action.BLOCK, "monitor_only", "timeout", 3, False),
+        (Action.FLAG, "scan_all", None, 3, False),
+        (Action.BLOCK, "monitor_only", None, 3, False),
+    ])
+    def test_partial_attachment_flag_uses_the_effective_action_for_background_scoring(
+        self, monkeypatch: pytest.MonkeyPatch, lazy: list, action: Action, mode: str,
+        reason: str | None, limit: int, queued: bool,
+    ) -> None:
+        """Retain the current flag and only retry when more work can change a blocking decision."""
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", limit)
+        result = scoring.Scores([scoring.InjectionScore(0.6, 2, 3)], [reason])
+        monkeypatch.setattr(scoring, "score", lambda *args, **kwargs: result)
+        cfg = config(action, stage="attachment", mode=mode, fail_open=False)
+        (decision,) = evaluate(cfg, FakeDecider(), texts=["one"], refs=["attachment:1"], stage=Stage.ATTACHMENT)
+        assert not decision.blocked and decision.triggered[0].action is Action.FLAG
+        assert lazy == ([["one"]] if queued else [])
+
+    def test_partial_upload_scores_stay_with_their_files_during_a_cache_lookup(
+        self, monkeypatch: pytest.MonkeyPatch, lazy: list,
+    ) -> None:
+        """A current flag stands unless a cache hit already warrants the configured block."""
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", 4)
+        cached = {
+            scoring.content_hash("two"): {"p": 0.02, "windows_scored": 1, "windows_total": 4},
+            scoring.content_hash("three"): {"p": 0.8, "windows_scored": 3, "windows_total": 4},
+        }
+        monkeypatch.setattr(scoring, "_load", lambda hashes, scorer: cached)
+        fake = FakeDecider()
+        with installed(fake):
+            stored = scoring.as_metadata(scoring.InjectionScore(0.4, 2, 4))
+        cfg = files_config("injection_model", settings={"flag_threshold": 0.3, "threshold": 0.8}, fail_open=False)
+        decisions = evaluate(cfg, fake, texts=["", "two", "three"], refs=REFS, stage=Stage.ATTACHMENT,
+                             hints=[{}, {"injection": stored}, {"injection": stored}])
+        assert [d.blocked for d in decisions] == [False, False, True]
+        assert decisions[1].triggered[0].outcome.score == 0.4
+        assert lazy == [["two"]] and fake.calls == []
+
     def test_timeout_does_not_requeue_an_attachment_at_the_background_limit(
         self, monkeypatch: pytest.MonkeyPatch, lazy: list,
     ) -> None:

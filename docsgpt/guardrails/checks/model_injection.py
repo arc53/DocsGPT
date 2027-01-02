@@ -11,8 +11,8 @@ control that blocks. A control that only flags, such as the floor's or the defau
 turn it could not score.
 
 Texts are scored through ``docsgpt.guardrails.injection_scoring``, which windows long text and caches scores by
-content. One window over the flag threshold settles the verdict; otherwise every window must be scored, or the
-outcome is *not evaluated* and says how many were (``windows=2/13``).
+content. A flag applies immediately. A blocking attachment check can continue scoring in the background.
+Without a match, an incomplete scan reports *not evaluated* and says how many windows it scored (``windows=2/13``).
 
 At ``input`` and ``tool_result`` the check scores the one text live, under the stage deadline. At ``retrieval``
 and ``attachment`` it scores each document or file on its own (``item_level``), so ``block`` withholds that item
@@ -191,29 +191,37 @@ class ModelInjectionCheck(GuardrailCheck):
     def scan_items(self, texts: Sequence[str], stage: Stage, context: ScanContext) -> List[CheckOutcome]:
         """Score each document or file: the owner's allowlist, a stored score, the cache, live, else later.
 
-        Queue misses past the live limit or deadline. A partial attachment score below the flag threshold
-        also needs a background scan when the attachment limit allows more windows.
+        Queue misses past the live limit or deadline. Continue an attachment scan in the background
+        when more windows could change the control's action on a later turn.
         """
         if not instance.DECISION_INJECTION_ENABLED:
             return [CheckOutcome.clean() if not t.strip() else CheckOutcome.not_evaluated("unscored: off")
                     for t in texts]
         flag_threshold, threshold = self._thresholds()
         feature = FEATURES.get(stage, INJECTION_RETRIEVAL)
+        attachment_limit = instance.GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS if stage is Stage.ATTACHMENT else None
+        rescan_threshold = threshold if context.item_action is Action.BLOCK else flag_threshold
         hints = list(context.item_hints or [])
         outcomes: List[Optional[CheckOutcome]] = [None] * len(texts)
         reasons: List[Optional[str]] = [None] * len(texts)
         stored = 0
         pending = []
+        upload_scores = {}
         for i, text in enumerate(texts):
             hint = hints[i] if i < len(hints) and isinstance(hints[i], dict) else {}
-            rescan_threshold = flag_threshold if stage is Stage.ATTACHMENT and text.strip() else None
             # A stored score stands for the file even when its text was not
             # loaded (a file from an earlier turn).
             if hint.get("allowed"):
                 outcomes[i] = CheckOutcome(triggered=False, detail="owner-allowed")
-            elif (known := scoring.from_metadata(hint.get("injection"), flag_threshold=rescan_threshold)) is not None:
+            elif (known := scoring.from_metadata(hint.get("injection"))) is not None:
                 outcomes[i], reasons[i] = _judge(known, None, None, flag_threshold, threshold)
-                stored += 1
+                if (attachment_limit is not None and text.strip()
+                        and known.needs_more(rescan_threshold, attachment_limit)):
+                    # Keep the upload verdict while looking for a more complete score.
+                    upload_scores[len(pending)] = known
+                    pending.append(i)
+                else:
+                    stored += 1
             elif not text.strip():
                 outcomes[i] = CheckOutcome.clean()
             else:
@@ -233,13 +241,11 @@ class ModelInjectionCheck(GuardrailCheck):
         left = stage_time_left()
         out_of_time = left is not None and left <= DEADLINE_MARGIN_S
         budget = Budget.HOT if left is None else Budget.hot(max(left - DEADLINE_MARGIN_S, 0.0))
-        # Only the background job uses the attachment limit. A live or cached
-        # hit at the flag threshold already settles this turn's verdict.
-        attachment_limit = instance.GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS if stage is Stage.ATTACHMENT else None
         result = scoring.score(
             [texts[i] for i in pending], feature=feature, budget=budget,
             live=0 if out_of_time else live_items(left),
             cached_flag_threshold=flag_threshold if stage is Stage.ATTACHMENT else None,
+            upload_scores=upload_scores,
             on_scores=publish_scores if context.publish_items is not None else None,
         )
         later = []
@@ -248,14 +254,13 @@ class ModelInjectionCheck(GuardrailCheck):
             outcomes[i], reasons[i] = _judge(score, reason, result.totals[j], flag_threshold, threshold)
             if attachment_limit is not None and result.cached_windows.get(j, 0) >= attachment_limit:
                 continue
-            if reason is not None:
-                if reason not in scoring.ITEM_FAILURES and (score is None or score.p < flag_threshold):
-                    later.append(texts[i])
-            elif (
-                score is not None
-                and attachment_limit is not None
-                and score.needs_more(flag_threshold, attachment_limit)
-            ):
+            if reason in scoring.ITEM_FAILURES:
+                continue
+            if attachment_limit is not None and score is not None:
+                retry = score.needs_more(rescan_threshold, attachment_limit)
+            else:
+                retry = reason is not None and (score is None or score.p < flag_threshold)
+            if retry:
                 later.append(texts[i])
         if later and context.publish_items is not None:
             # Publish this turn's verdicts before submitting background work.

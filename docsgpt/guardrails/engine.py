@@ -377,6 +377,8 @@ class GuardrailEngine:
             if publish is not None:
                 publish(verdicts)
             return verdicts
+        context = copy.copy(context)
+        context.item_action = control.action
         if publish is not None and stage is Stage.ATTACHMENT:
             def publish_items(outcomes: Sequence[Optional[CheckOutcome]]) -> None:
                 """Retain settled items if the remaining work overruns the stage deadline."""
@@ -385,7 +387,6 @@ class GuardrailEngine:
                     for outcome, ref in zip(outcomes, refs)
                 ])
 
-            context = copy.copy(context)
             context.publish_items = publish_items
         try:
             outcomes = check.scan_items(items, stage, context)

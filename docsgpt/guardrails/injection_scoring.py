@@ -77,9 +77,9 @@ class InjectionScore:
         """Every window of the text was scored."""
         return self.windows_scored >= self.windows_total
 
-    def needs_more(self, flag_threshold: float, max_windows: int) -> bool:
-        """Whether the verdict is unsettled and a scan at this limit can read more windows."""
-        return self.p < flag_threshold and self.windows_scored < min(self.windows_total, max_windows)
+    def needs_more(self, threshold: float, max_windows: int) -> bool:
+        """Whether a longer scan could still change the control's action."""
+        return self.p < threshold and self.windows_scored < min(self.windows_total, max_windows)
 
 
 class Scores(list):
@@ -161,26 +161,19 @@ def windows(text: str, max_windows: Optional[int] = None) -> tuple[list[str], in
     return pieces, total
 
 
-def from_metadata(stored: Any, *, flag_threshold: Optional[float] = None) -> Optional[InjectionScore]:
+def from_metadata(stored: Any) -> Optional[InjectionScore]:
     """A score stored with an item (``metadata.injection``), when the current scorer produced it.
 
     Args:
         stored: ``{p, scorer, windows_scored, windows_total}``, as ``as_metadata`` writes it.
-        flag_threshold: When checking an attachment, disregard an inconclusive upload score if the
-            background limit has since risen. A more complete score may already be in the cache.
     """
     if not isinstance(stored, dict) or stored.get("scorer") is None or stored.get("scorer") != scorer_id():
         return None
     try:
-        score = InjectionScore(float(stored["p"]), int(stored["windows_scored"]), int(stored["windows_total"]),
-                               cached=True)
+        return InjectionScore(float(stored["p"]), int(stored["windows_scored"]), int(stored["windows_total"]),
+                              cached=True)
     except (KeyError, TypeError, ValueError):
         return None
-    if flag_threshold is not None and score.needs_more(
-        flag_threshold, settings.GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS
-    ):
-        return None
-    return score
 
 
 def as_metadata(score: InjectionScore) -> Dict[str, Any]:
@@ -210,6 +203,7 @@ def _cached(texts: Sequence[str], scorer: str) -> tuple[List[Optional[InjectionS
 
 def score(texts: Sequence[str], *, feature: str, budget: Budget, max_windows: Optional[int] = None,
           live: Optional[int] = None, cache: bool = True, cached_flag_threshold: Optional[float] = None,
+          upload_scores: Optional[Dict[int, InjectionScore]] = None,
           on_scores: Optional[Callable[[Sequence[Optional[InjectionScore]]], None]] = None) -> Scores:
     """Score texts: from the cache, else with the decision model.
 
@@ -230,6 +224,7 @@ def score(texts: Sequence[str], *, feature: str, budget: Budget, max_windows: Op
         cache: Read and write ``content_scores``; a one-off text (a user's message, a tool result) passes False.
         cached_flag_threshold: For attachment checks, keep a partial cache hit if it already flags the file
             or no live slot remains. The check can then decide whether a background scan would cover more.
+        upload_scores: Partial attachment scores by text index, used when the cache has no better score.
         on_scores: Pass the scores available so far to the check before further I/O.
 
     Returns:
@@ -254,6 +249,11 @@ def score(texts: Sequence[str], *, feature: str, budget: Budget, max_windows: Op
         found, stale = _cached([texts[i] for i in todo], scorer)
         misses = []
         for i, hit in zip(todo, found):
+            upload = upload_scores.get(i) if upload_scores else None
+            if upload is not None and (
+                hit is None or (hit.windows_scored <= upload.windows_scored and hit.p <= upload.p)
+            ):
+                hit = upload
             # A partial score can already settle the verdict. Otherwise the
             # window count tells us whether a background scan can cover more.
             keep_partial = (
