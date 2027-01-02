@@ -66,6 +66,36 @@ def test_markdown_token_chunking_via_max_tokens():
         assert len(chunk) <= 4
 
 
+@pytest.mark.parametrize("separator", [" ", "\n", "\t"])
+def test_markdown_long_section_is_not_cut_inside_a_word(separator: str) -> None:
+    body = separator.join(["configuration", "parameter", "authentication"] * 400)
+    tups = MarkdownParser(max_tokens=100).markdown_to_tups(f"# Guide\n{body}")
+
+    chunks = [chunk for _, chunk in tups]
+    assert len(chunks) > 1
+    assert all(len(chunk) <= 100 for chunk in chunks)
+    assert [word for chunk in chunks for word in chunk.split()] == body.split()
+    assert "".join(chunks) == body + "\n"
+
+
+def test_markdown_long_section_is_cut_at_line_breaks() -> None:
+    line = "The API reads this setting at start."
+    tups = MarkdownParser(max_tokens=100).markdown_to_tups("\n".join([line] * 40))
+
+    chunks = [chunk for _, chunk in tups]
+    assert len(chunks) > 1
+    assert [row for chunk in chunks for row in chunk.splitlines()] == [line] * 40
+
+
+def test_markdown_long_section_without_spaces_leaves_no_tiny_piece() -> None:
+    body = "第一章 " + "系统配置参数用于控制部署期间的身份验证行为。" * 20
+    tups = MarkdownParser(max_tokens=100).markdown_to_tups(f"# 指南\n\n{body}")
+
+    chunks = [chunk for _, chunk in tups]
+    assert "".join(chunks).strip() == body
+    assert all(len(chunk) == 100 for chunk in chunks[:-1])
+
+
 def test_markdown_html_cleanup_keeps_comparisons() -> None:
     tups = MarkdownParser().markdown_to_tups("# Compare\nIf x < 10 and y > 5 then stop.\n")
     assert tups == [("Compare", "If x < 10 and y > 5 then stop.\n\n")]

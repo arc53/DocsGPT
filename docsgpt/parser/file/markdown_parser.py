@@ -441,6 +441,36 @@ def _mask_code(text: str) -> str:
     return "\n".join(out)
 
 
+# The last whitespace character that has no other after it.
+_LAST_SPACE = re.compile(r"\s(?=\S*\Z)")
+
+
+def _split_on_boundaries(text: str, size: int) -> List[str]:
+    """Cut text into pieces of at most ``size`` characters without cutting through words.
+
+    Args:
+        text: The text to cut.
+        size: The longest piece allowed, in characters.
+
+    Returns:
+        Pieces that join back into ``text``. Each ends at the last line break in
+        the second half of its window, else at the last whitespace there, else
+        at ``size``, so text without spaces does not leave a tiny piece.
+    """
+    pieces: List[str] = []
+    start = 0
+    while len(text) - start > size > 0:
+        window = text[start:start + size]
+        cut = window.rfind("\n") + 1
+        if cut <= size // 2:
+            last_space = _LAST_SPACE.search(window, size // 2)
+            cut = last_space.end() if last_space else size
+        pieces.append(window[:cut])
+        start += cut
+    pieces.append(text[start:])
+    return pieces
+
+
 class MarkdownParser(BaseParser):
     """Markdown parser.
 
@@ -470,8 +500,7 @@ class MarkdownParser(BaseParser):
         """Append to tups chunk."""
         num_tokens = count_tokens_windowed(current_text)
         if num_tokens > self._max_tokens:
-            chunks = [current_text[i:i + self._max_tokens] for i in range(0, len(current_text), self._max_tokens)]
-            for chunk in chunks:
+            for chunk in _split_on_boundaries(current_text, self._max_tokens):
                 tups.append((current_header, chunk))
         else:
             tups.append((current_header, current_text))
