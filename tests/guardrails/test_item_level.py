@@ -41,7 +41,7 @@ def enabled(monkeypatch):
 @pytest.fixture
 def lazy(monkeypatch):
     queued = []
-    monkeypatch.setattr(scoring, "_queue", queued.append)
+    monkeypatch.setattr(scoring, "_queue", lambda texts, max_windows=None: queued.append(texts))
     return queued
 
 

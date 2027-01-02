@@ -328,11 +328,15 @@ def _ask(plan: List[tuple], feature: str, budget: Budget) -> tuple[list, list, f
     return answers, why, (time.monotonic() - started) * 1000
 
 
-def enqueue_lazy(texts: Iterable[str]) -> int:
+def enqueue_lazy(texts: Iterable[str], *, max_windows: Optional[int] = None) -> int:
     """Queue texts to be scored in the background (``injection_lazy``), so the next turn that uses them hits the cache.
 
     At most ``LAZY_MAX_TEXTS`` distinct non-blank texts are queued per call; the task looks each up again before
     scoring, so a repeat costs one query. A no-op while the switch, ``GUARDRAILS_INJECTION_LAZY`` or the model is off.
+
+    Args:
+        texts: Texts to score.
+        max_windows: Background window limit per text. Omit to use the general limit.
 
     Returns:
         How many texts were queued.
@@ -343,27 +347,35 @@ def enqueue_lazy(texts: Iterable[str]) -> int:
     if not queued:
         return 0
     try:
-        _queue(queued)
+        _queue(queued, max_windows=max_windows)
     except Exception:  # noqa: BLE001 - a turn never fails because background scoring could not be queued
         logger.warning("Could not queue %d text(s) for background injection scoring", len(queued), exc_info=True)
         return 0
     return len(queued)
 
 
-def _queue(texts: List[str]) -> None:
+def _queue(texts: List[str], *, max_windows: Optional[int] = None) -> None:
+    """Send a scoring job, keeping the texts-only message for callers using the general limit."""
     from docsgpt.api.user.tasks import score_injection_texts
 
-    score_injection_texts.delay(texts)
+    if max_windows is None:
+        score_injection_texts.delay(texts)
+    else:
+        score_injection_texts.delay(texts, max_windows=max_windows)
 
 
-def score_lazy(texts: Sequence[str]) -> Dict[str, int]:
-    """The background task's work: score the queued texts not cached yet, in the background lane.
+def score_lazy(texts: Sequence[str], *, max_windows: Optional[int] = None) -> Dict[str, int]:
+    """Score queued texts whose cached scores do not cover the requested windows.
+
+    Args:
+        texts: Texts from the queued job.
+        max_windows: Background window limit per text. Omit to use the general limit.
 
     Returns:
         ``{"texts", "cached", "scored"}``: texts received, already cached, and newly stored.
     """
     texts = [t for t in texts if isinstance(t, str)][:LAZY_MAX_TEXTS]
-    result = score(texts, feature=INJECTION_LAZY, budget=Budget.BACKGROUND)
+    result = score(texts, feature=INJECTION_LAZY, budget=Budget.BACKGROUND, max_windows=max_windows)
     scored = sum(1 for s, r in zip(result, result.reasons) if s is not None and not s.cached and r is None)
     return {"texts": len(texts), "cached": result.cache_hits, "scored": scored}
 

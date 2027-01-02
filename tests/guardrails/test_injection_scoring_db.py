@@ -6,11 +6,14 @@ from contextlib import contextmanager
 from unittest.mock import MagicMock
 
 import pytest
-from sqlalchemy import text
+from sqlalchemy import Connection, text
 
+from docsgpt.core.settings import settings
+from docsgpt.decisions.testing import FakeDecider, installed
 from docsgpt.guardrails import injection_scoring as scoring
 from docsgpt.storage.db.repositories.content_scores import ContentScoresRepository
 from docsgpt.storage.db.repositories.sources import SourcesRepository
+from tests.decisions.fakes import CharTokenizer
 
 pytestmark = pytest.mark.integration
 
@@ -92,6 +95,23 @@ class TestAllowlists:
 
 
 class TestQueueing:
+    def test_window_limit_survives_celery_serialization(
+        self, use_pg: Connection, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Run the real task eagerly so Celery serializes the job without a broker or a worker."""
+        from docsgpt.api.user.tasks import score_injection_texts
+
+        monkeypatch.setitem(score_injection_texts.app.conf, "task_always_eager", True)
+        monkeypatch.setitem(score_injection_texts.app.conf, "task_eager_propagates", True)
+        monkeypatch.setattr(settings, "DECISION_INJECTION_ENABLED", True)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LAZY", True)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_MAX_WINDOWS", 2)
+        file, chunk = "a" * 2000, "b" * 2000
+        with installed(FakeDecider({"injection": 0.02}, tokenizer=CharTokenizer())):
+            assert scoring.enqueue_lazy([file], max_windows=4) == 1
+            assert scoring.enqueue_lazy([chunk]) == 1
+            assert [s.windows_scored for s in scoring.lookup([file, chunk])] == [4, 2]
+
     def test_texts_and_touches_go_to_their_tasks(self, monkeypatch):
         from docsgpt.api.user import tasks
 

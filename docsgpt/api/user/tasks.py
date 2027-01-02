@@ -1459,16 +1459,23 @@ def cleanup_tool_results(self):
 
 
 @celery.task(bind=True, acks_late=False, autoretry_for=(), max_retries=0)
-def score_injection_texts(self, texts):
-    """Score for prompt injection the texts a turn could not score in time, so the next one finds them cached.
+def score_injection_texts(self, texts: List[str], max_windows: Optional[int] = None) -> Dict[str, int]:
+    """Cache prompt-injection scores for texts a turn could not finish scoring.
 
     The model is called over HTTP (the decider, or the API's internal route),
     never loaded here. Nothing is retried: a text left unscored is queued
     again by the next turn that uses it.
+
+    Args:
+        texts: The texts to check.
+        max_windows: Window limit for attachment jobs. Older jobs and other texts use the general limit.
+
+    Returns:
+        Counts of texts received, cached and scored.
     """
     from docsgpt.guardrails import injection_scoring
 
-    return injection_scoring.score_lazy(list(texts or []))
+    return injection_scoring.score_lazy(list(texts or []), max_windows=max_windows)
 
 
 @celery.task(bind=True, acks_late=False, autoretry_for=(), max_retries=0)
