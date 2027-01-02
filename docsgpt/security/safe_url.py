@@ -1220,7 +1220,7 @@ class _PinnedHTTPSTransport(httpx.HTTPTransport):
         # hosts, but explicit is safer than relying on the default.
         kwargs.setdefault("http2", False)
         super().__init__(**kwargs)
-        self._host = validated_host
+        self._host = _ascii_host(validated_host.lower())
         self._ip_netloc = _ip_to_url_host(validated_ip)
 
     def handle_request(self, request: httpx.Request) -> httpx.Response:
@@ -1229,10 +1229,13 @@ class _PinnedHTTPSTransport(httpx.HTTPTransport):
         # that rewrites the URL between Request construction and dial,
         # and any rare case where the SDK reuses our pinned client for
         # a different host (which it shouldn't, but assert it anyway).
-        if request.url.host != self._host:
+        # Compare on ``raw_host`` (ASCII IDNA) rather than ``host``, which
+        # httpx decodes back to Unicode for punycode labels.
+        request_host = request.url.raw_host.decode("ascii")
+        if request_host != self._host:
             raise UnsafeUserUrlError(
                 f"pinned transport bound to {self._host!r}, refused "
-                f"request for {request.url.host!r}"
+                f"request for {request_host!r}"
             )
         # SNI/server_hostname for TLS verification. httpcore reads this
         # extension at _sync/connection.py and feeds it into
@@ -1312,7 +1315,7 @@ class _GuardedAsyncTransport(httpx.AsyncBaseTransport):
         self._hosts: dict[str, tuple[ipaddress.IPv4Address | ipaddress.IPv6Address, httpx.AsyncHTTPTransport]] = {}
 
     async def handle_async_request(self, request: httpx.Request) -> httpx.Response:
-        host = request.url.host
+        host = request.url.raw_host.decode("ascii")
         entry = self._hosts.get(host)
         if entry is None:
             _host, ip, _parts = await anyio.to_thread.run_sync(_validate_and_pick_ip, str(request.url))
