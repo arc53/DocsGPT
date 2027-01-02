@@ -7,6 +7,8 @@ model is ``FakeDecider``, the score cache a dict.
 from __future__ import annotations
 
 import time
+from threading import Event, current_thread
+from typing import Any
 
 import pytest
 
@@ -294,6 +296,44 @@ class TestOrder:
         decisions = evaluate(config(stage="attachment"), fake, texts=[""], refs=["attachment:a1"],
                              hints=[{"injection": stored}], stage=Stage.ATTACHMENT)
         assert decisions[0].blocked and fake.calls == []
+
+    @pytest.mark.parametrize("source, stalled", [
+        ("metadata", "_load"), ("cache", "_ask"), ("metadata", "_queue"), ("cache", "_queue"),
+    ])
+    def test_timeout_keeps_the_other_files_blocking_score(
+        self, monkeypatch: pytest.MonkeyPatch, source: str, stalled: str,
+    ) -> None:
+        """A pending attachment must not release an already scored one when the model or broker stalls."""
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", int(stalled == "_ask"))
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LAZY", True)
+        monkeypatch.setattr("docsgpt.guardrails.checks.model_injection.DEADLINE_MARGIN_S", 0)
+        release = Event()
+        threads = []
+        original = getattr(scoring, stalled)
+
+        def stall(*args: Any, **kwargs: Any) -> Any:
+            """Hold the guardrail thread until the stage has returned its verdicts."""
+            threads.append(current_thread())
+            release.wait(5)
+            return original(*args, **kwargs)
+
+        monkeypatch.setattr(scoring, stalled, stall)
+        cfg = files_config("injection_model", timeout_ms=100, fail_open=True)
+        with installed(FakeDecider()):
+            stored = scoring.as_metadata(scoring.InjectionScore(0.98, 1, 1))
+            hints = [{"injection": stored}, {}] if source == "metadata" else None
+            if source == "cache":
+                monkeypatch.setattr(scoring, "_load", lambda hashes, scorer: {scoring.content_hash("one"): stored})
+            try:
+                decisions = GuardrailEngine(cfg).evaluate_items(
+                    ["one", "two"], Stage.ATTACHMENT, ["attachment:1", "attachment:2"], hints,
+                )
+                assert len(threads) == 1
+                assert [d.blocked for d in decisions] == [True, False]
+            finally:
+                release.set()
+                for thread in threads:
+                    thread.join(timeout=2)
 
     def test_cached_items_are_read_and_the_rest_scored_live(self, monkeypatch):
         rows = {}

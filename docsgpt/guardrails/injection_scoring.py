@@ -27,7 +27,7 @@ import json
 import logging
 import time
 from dataclasses import dataclass
-from typing import Any, Dict, Iterable, List, Optional, Sequence
+from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence
 
 from docsgpt import decisions
 from docsgpt.core.settings import settings
@@ -212,7 +212,8 @@ def _cached(texts: Sequence[str], scorer: str) -> tuple[List[Optional[InjectionS
 
 
 def score(texts: Sequence[str], *, feature: str, budget: Budget, max_windows: Optional[int] = None,
-          live: Optional[int] = None, cache: bool = True, cached_flag_threshold: Optional[float] = None) -> Scores:
+          live: Optional[int] = None, cache: bool = True, cached_flag_threshold: Optional[float] = None,
+          on_cached: Optional[Callable[[Sequence[Optional[InjectionScore]]], None]] = None) -> Scores:
     """Score texts: from the cache, else with the decision model.
 
     In the hot lane the windows go out in calls of at most ``DECISION_MAX_BATCH_STATES`` within ``budget``; in the
@@ -232,6 +233,7 @@ def score(texts: Sequence[str], *, feature: str, budget: Budget, max_windows: Op
         cache: Read and write ``content_scores``; a one-off text (a user's message, a tool result) passes False.
         cached_flag_threshold: For attachment checks, keep a partial cache hit if it already flags the file
             or no live slot remains. The check can then decide whether a background scan would cover more.
+        on_cached: Pass cache hits to the check before any further I/O, with None for misses.
 
     Returns:
         One score or ``None`` per text, with reasons and counts. Whitespace-only text scores 0 without a call.
@@ -267,6 +269,8 @@ def score(texts: Sequence[str], *, feature: str, budget: Budget, max_windows: Op
                 misses.append(i)
         todo = misses
         if hits:
+            if on_cached is not None and (misses or stale):
+                on_cached(scores)
             _count_cached(feature, hits)
         # Hits on rows not seen today are marked seen, so retention keeps text still in use: in the background
         # lane right away, from a chat turn by the worker, so the turn never waits on the write.

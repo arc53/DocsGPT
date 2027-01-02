@@ -201,9 +201,7 @@ class ModelInjectionCheck(GuardrailCheck):
         feature = FEATURES.get(stage, INJECTION_RETRIEVAL)
         hints = list(context.item_hints or [])
         outcomes: List[Optional[CheckOutcome]] = [None] * len(texts)
-        scores: List[Optional[InjectionScore]] = [None] * len(texts)
         reasons: List[Optional[str]] = [None] * len(texts)
-        totals: List[Optional[int]] = [None] * len(texts)
         stored = 0
         pending = []
         for i, text in enumerate(texts):
@@ -214,12 +212,23 @@ class ModelInjectionCheck(GuardrailCheck):
             if hint.get("allowed"):
                 outcomes[i] = CheckOutcome(triggered=False, detail="owner-allowed")
             elif (known := scoring.from_metadata(hint.get("injection"), flag_threshold=rescan_threshold)) is not None:
-                scores[i] = known
+                outcomes[i], reasons[i] = _judge(known, None, None, flag_threshold, threshold)
                 stored += 1
             elif not text.strip():
                 outcomes[i] = CheckOutcome.clean()
             else:
                 pending.append(i)
+
+        def publish_cached(cached: Sequence[Optional[InjectionScore]]) -> None:
+            """Keep the verdicts known before another file's live call can time out."""
+            for i, hit in zip(pending, cached):
+                if hit is not None:
+                    outcomes[i], reasons[i] = _judge(hit, None, None, flag_threshold, threshold)
+            if context.publish_items is not None:
+                context.publish_items(outcomes)
+
+        if stored and pending and context.publish_items is not None:
+            context.publish_items(outcomes)
         left = stage_time_left()
         out_of_time = left is not None and left <= DEADLINE_MARGIN_S
         budget = Budget.HOT if left is None else Budget.hot(max(left - DEADLINE_MARGIN_S, 0.0))
@@ -230,11 +239,13 @@ class ModelInjectionCheck(GuardrailCheck):
             [texts[i] for i in pending], feature=feature, budget=budget,
             live=0 if out_of_time else live_items(left),
             cached_flag_threshold=flag_threshold if stage is Stage.ATTACHMENT else None,
+            on_cached=publish_cached if context.publish_items is not None else None,
         )
         later = []
         for j, i in enumerate(pending):
             score, reason = result[j], result.reasons[j]
-            scores[i], reasons[i], totals[i] = score, reason, result.totals[j]
+            if outcomes[i] is None:
+                outcomes[i], reasons[i] = _judge(score, reason, result.totals[j], flag_threshold, threshold)
             if reason is not None:
                 if reason not in scoring.ITEM_FAILURES and (score is None or score.p < flag_threshold):
                     later.append(texts[i])
@@ -244,13 +255,12 @@ class ModelInjectionCheck(GuardrailCheck):
                 and score.needs_more(flag_threshold, attachment_limit)
             ):
                 later.append(texts[i])
+        if later and context.publish_items is not None:
+            # A stalled broker must not erase the scores we already have.
+            context.publish_items(outcomes)
         queued = scoring.enqueue_lazy(later, max_windows=attachment_limit)
-        why_not = None
-        for i, outcome in enumerate(outcomes):
-            if outcome is None:
-                outcomes[i], why = _judge(scores[i], reasons[i], totals[i], flag_threshold, threshold)
-                why_not = why_not or why
-        scored = [s.p for s in scores if s is not None]
+        why_not = next((r for r in reasons if r is not None), None)
+        scored = [o.score for o in outcomes if o is not None and o.score is not None]
         self.item_stats = {"cache_hits": stored + result.cache_hits, "live": result.live, "lazy": queued}
         self._items_entry = (
             feature,
