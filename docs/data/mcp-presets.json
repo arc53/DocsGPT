@@ -178,6 +178,19 @@
     "docs_url": "https://developers.miro.com/docs/miro-mcp"
   },
   {
+    "key": "mcp:motherduck",
+    "name": "MotherDuck",
+    "description": "Browse MotherDuck databases and schemas, and run SQL.",
+    "category": "database",
+    "sign_in": "oauth",
+    "capabilities": [
+      "read",
+      "write"
+    ],
+    "mcp_url": "https://api.motherduck.com/mcp",
+    "docs_url": "https://motherduck.com/docs/sql-reference/mcp/"
+  },
+  {
     "key": "mcp:neon",
     "name": "Neon",
     "description": "Explore Neon Postgres projects, branches and schemas, and run SQL.",
@@ -202,6 +215,19 @@
     ],
     "mcp_url": "https://mcp.notion.com/mcp",
     "docs_url": "https://developers.notion.com/docs/mcp"
+  },
+  {
+    "key": "mcp:posthog",
+    "name": "PostHog",
+    "description": "Explore PostHog analytics, feature flags, experiments and errors.",
+    "category": "dev",
+    "sign_in": "oauth",
+    "capabilities": [
+      "read",
+      "write"
+    ],
+    "mcp_url": "https://mcp.posthog.com/mcp?split_writes=true",
+    "docs_url": "https://posthog.com/docs/model-context-protocol"
   },
   {
     "key": "mcp:resend",
