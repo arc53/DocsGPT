@@ -10,7 +10,7 @@ tables, headings and byte-exact code blocks at a few ms per page.
 import logging
 import re
 from pathlib import Path
-from typing import Dict, List, Optional, Tuple, Union
+from typing import Dict, Iterator, List, Optional, Tuple, Union
 
 from docsgpt.core.settings import settings
 from docsgpt.parser.file.base_parser import BaseParser
@@ -42,9 +42,50 @@ _DROP_TAGS = ("title", "script", "style", "noscript", "template")
 # chunker and embedder (a 5 MB data-URI ``<img>`` measured 7 MB of output).
 _URI_ATTRIBUTES = ("src", "href", "srcset", "poster", "data")
 _DATA_SCHEME_RE = re.compile(r"^[\x00-\x20]*d[\t\r\n]*a[\t\r\n]*t[\t\r\n]*a[\t\r\n]*:", re.IGNORECASE)
-_SRCSET_DATA_SCHEME_RE = re.compile(
-    r"(?:^|,)[\x00-\x20]*d[\t\r\n]*a[\t\r\n]*t[\t\r\n]*a[\t\r\n]*:", re.IGNORECASE
-)
+_SRCSET_SKIP_RE = re.compile(r"[ \t\n\f\r,]+")
+_SRCSET_URL_RE = re.compile(r"[^ \t\n\f\r]+")
+_SRCSET_DESC_TOKEN_RE = re.compile(r"[(),]")
+
+
+def _iter_srcset_urls(value: str) -> Iterator[str]:
+    """Yield each candidate URL in an HTML ``srcset`` attribute per WHATWG rules.
+
+    Distinguishes candidate separators from commas inside URLs (such as query
+    strings like ``?q=a,data:csv``) and commas inside parenthesized descriptors.
+
+    Args:
+        value: Raw ``srcset`` attribute value.
+
+    Yields:
+        Candidate URL strings in attribute order.
+    """
+    pos, end = 0, len(value)
+    while pos < end:
+        skip = _SRCSET_SKIP_RE.match(value, pos)
+        if skip:
+            pos = skip.end()
+        url_match = _SRCSET_URL_RE.match(value, pos)
+        if not url_match:
+            break
+        url = url_match.group(0)
+        pos = url_match.end()
+        if url.endswith(","):
+            yield url.rstrip(",")
+            continue
+        yield url
+        depth = 0
+        while pos < end:
+            token = _SRCSET_DESC_TOKEN_RE.search(value, pos)
+            if not token:
+                return
+            pos = token.end()
+            ch = token.group(0)
+            if ch == "(":
+                depth += 1
+            elif ch == ")":
+                depth = max(0, depth - 1)
+            elif depth == 0:
+                break
 
 
 def _has_data_uri(attribute: str, value: str) -> bool:
@@ -55,7 +96,7 @@ def _has_data_uri(attribute: str, value: str) -> bool:
     URLs whose path or query happens to contain ``data:`` stay intact.
     """
     if attribute == "srcset":
-        return bool(_SRCSET_DATA_SCHEME_RE.search(value))
+        return any(_DATA_SCHEME_RE.match(url) for url in _iter_srcset_urls(value))
     return bool(_DATA_SCHEME_RE.match(value))
 
 

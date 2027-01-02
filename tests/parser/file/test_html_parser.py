@@ -274,14 +274,18 @@ def test_urls_containing_data_colon_outside_scheme_are_preserved():
         '<a href="https://commons.wikimedia.org/wiki/Data:Population.tab">Dataset</a> '
         '<a href="https://docs.example.com/api/metadata:export?q=data:csv">Export</a> '
         '<img src="https://cdn.example.com/Data:chart.png" '
-        'srcset="https://cdn.example.com/Data:chart.png 1x" alt="chart">'
+        'srcset="https://cdn.example.com/chart.png?q=a,data:csv 1x, '
+        'https://cdn.example.com/b.png (1,data:x), " alt="chart">'
     )
     soup = BeautifulSoup(html, "html.parser")
     text = soup_to_markdown(soup)
     assert "https://commons.wikimedia.org/wiki/Data:Population.tab" in text
     assert "https://docs.example.com/api/metadata:export?q=data:csv" in text
     assert "https://cdn.example.com/Data:chart.png" in text
-    assert soup.find("img").get("srcset") == "https://cdn.example.com/Data:chart.png 1x"
+    assert soup.find("img").get("srcset") == (
+        "https://cdn.example.com/chart.png?q=a,data:csv 1x, "
+        "https://cdn.example.com/b.png (1,data:x), "
+    )
 
 
 def test_data_uris_with_whitespace_case_or_srcset_candidate_are_stripped():
@@ -289,12 +293,13 @@ def test_data_uris_with_whitespace_case_or_srcset_candidate_are_stripped():
         '<a href="  DATA:text/plain;base64,AAAA">dl</a>'
         '<img src="&#9;da&#9;ta:image/png;base64,BBBB" alt="pic">'
         '<img srcset="https://cdn.example.com/a.png 1x, data:image/png;base64,CCCC 2x" alt="hi">'
+        '<img srcset="https://cdn.example.com/a.png 1x,data:image/png;base64,DDDD 2x" alt="tight">'
+        '<img srcset="https://cdn.example.com/a.png, data:image/png;base64,EEEE 2x" alt="nodesc">'
     )
     soup = BeautifulSoup(html, "html.parser")
     text = soup_to_markdown(soup)
-    assert "AAAA" not in text
-    assert "BBBB" not in text
-    assert "CCCC" not in text
+    for marker in ("AAAA", "BBBB", "CCCC", "DDDD", "EEEE"):
+        assert marker not in text
     assert all(not img.has_attr("srcset") for img in soup.find_all("img"))
 
 
