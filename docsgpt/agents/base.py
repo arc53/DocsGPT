@@ -2619,9 +2619,13 @@ class BaseAgent(ABC):
             return self._withheld_attachment_ids(rows, controls) or frozenset()
 
         load_all = not settings.DECISION_INJECTION_ENABLED or any(c.check != "injection_model" for c in controls)
+        # With no blocking pattern check, the model is the only control left.
+        flag_threshold = None if load_all else controls[0].settings["flag_threshold"]
         needs_text = [
             i for i, row in enumerate(rows)
-            if load_all or injection_scoring.from_metadata(_metadata(row).get("injection")) is None
+            if load_all or injection_scoring.from_metadata(
+                _metadata(row).get("injection"), flag_threshold=flag_threshold
+            ) is None
         ]
         if needs_text:
             rows = rows.copy()

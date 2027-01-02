@@ -208,11 +208,12 @@ class ModelInjectionCheck(GuardrailCheck):
         pending = []
         for i, text in enumerate(texts):
             hint = hints[i] if i < len(hints) and isinstance(hints[i], dict) else {}
+            rescan_threshold = flag_threshold if stage is Stage.ATTACHMENT and text.strip() else None
             # A stored score stands for the file even when its text was not
             # loaded (a file from an earlier turn).
             if hint.get("allowed"):
                 outcomes[i] = CheckOutcome(triggered=False, detail="owner-allowed")
-            elif (known := scoring.from_metadata(hint.get("injection"))) is not None:
+            elif (known := scoring.from_metadata(hint.get("injection"), flag_threshold=rescan_threshold)) is not None:
                 scores[i] = known
                 stored += 1
             elif not text.strip():
@@ -234,11 +235,13 @@ class ModelInjectionCheck(GuardrailCheck):
         for j, i in enumerate(pending):
             score, reason = result[j], result.reasons[j]
             scores[i], reasons[i], totals[i] = score, reason, result.totals[j]
-            if reason in scoring.ITEM_FAILURES or (score is not None and score.p >= flag_threshold):
-                continue
-            if reason is not None or (
-                attachment_limit is not None and score is not None
-                and score.windows_scored < min(score.windows_total, attachment_limit)
+            if reason is not None:
+                if reason not in scoring.ITEM_FAILURES and (score is None or score.p < flag_threshold):
+                    later.append(texts[i])
+            elif (
+                score is not None
+                and attachment_limit is not None
+                and score.needs_more(flag_threshold, attachment_limit)
             ):
                 later.append(texts[i])
         queued = scoring.enqueue_lazy(later, max_windows=attachment_limit)

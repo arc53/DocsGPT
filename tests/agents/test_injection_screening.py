@@ -762,9 +762,12 @@ class TestAttachments:
         agent._build_messages("system prompt", "q")
         assert agent.attachment_plan.files[0].status is FileStatus.WITHHELD and fake.calls == []
 
-    def test_an_earlier_file_is_screened_by_its_stored_score(self, fake: FakeDecider) -> None:
-        """A current score suffices without a database read or a model call."""
-        stored = scoring.as_metadata(scoring.InjectionScore(0.98, 1, 1))
+    @pytest.mark.parametrize("scored, total", [(1, 1), (24, 30)])
+    def test_an_earlier_file_is_screened_by_its_stored_score(
+        self, fake: FakeDecider, scored: int, total: int,
+    ) -> None:
+        """A current blocking score suffices without a database read or a model call."""
+        stored = scoring.as_metadata(scoring.InjectionScore(0.98, scored, total))
         earlier = [{**row("e1", "", injection=stored), "content": None}]
         agent = _agent(rules(stage="attachment"), earlier_attachments=earlier, attachment_planning=True)
         with patch("docsgpt.agents.base.db_readonly") as db:
@@ -943,6 +946,28 @@ class TestAttachments:
             self.check_turn(guard, "Quarterly numbers.", later, earlier_attachments=earlier)
             queued.assert_not_called()
             assert fake.calls == []
+
+    def test_a_higher_attachment_limit_can_finish_an_older_upload_scan(
+        self, files: AttachmentsRepository, monkeypatch: pytest.MonkeyPatch,
+    ) -> None:
+        """An incomplete upload score must not hide a later blocking score for the same scorer."""
+        queued = Mock()
+        monkeypatch.setattr(scoring, "_queue", queued)
+        monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", 64)
+        guard = rules(stage="attachment", fail_open=True)
+        file = self.long_file(files, 30)
+        file_id = str(file["id"])
+        with installed(FakeDecider({"injection": 0.98}, tokenizer=CharTokenizer())):
+            stored = scoring.as_metadata(scoring.InjectionScore(0.02, 24, 30))
+            assert files.update(file_id, "u", {"metadata": {**file["metadata"], "injection": stored}})
+            earlier = files.list_for_planning([file_id], "u")
+            self.check_turn(guard, "Quarterly numbers.", FileStatus.EARLIER, earlier_attachments=earlier)
+            queued.assert_called_once_with([file["content"]], max_windows=64)
+            job = queued.call_args
+            assert scoring.score_lazy(*job.args, **job.kwargs)["scored"] == 1
+            self.check_turn(guard, "Quarterly numbers.", FileStatus.WITHHELD, earlier_attachments=earlier)
+            self.check_turn(guard, "Quarterly numbers.", FileStatus.WITHHELD, attachments=[files.get(file_id, "u")])
+            assert queued.call_count == 1
 
     @pytest.mark.parametrize("over", [{"action": "flag"}, {"mode": "monitor_only"}])
     def test_flagging_earlier_files_uses_only_stored_scores(self, fake: FakeDecider, over: dict) -> None:

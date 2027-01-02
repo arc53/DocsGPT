@@ -81,6 +81,10 @@ class InjectionScore:
         """Every window of the text was scored."""
         return self.windows_scored >= self.windows_total
 
+    def needs_more(self, flag_threshold: float, max_windows: int) -> bool:
+        """Whether the verdict is unsettled and a scan at this limit can read more windows."""
+        return self.p < flag_threshold and self.windows_scored < min(self.windows_total, max_windows)
+
 
 class Scores(list):
     """One ``InjectionScore`` or ``None`` per text, in order, with what happened.
@@ -160,19 +164,26 @@ def windows(text: str, max_windows: Optional[int] = None) -> tuple[list[str], in
     return pieces, total
 
 
-def from_metadata(stored: Any) -> Optional[InjectionScore]:
+def from_metadata(stored: Any, *, flag_threshold: Optional[float] = None) -> Optional[InjectionScore]:
     """A score stored with an item (``metadata.injection``), when the current scorer produced it.
 
     Args:
         stored: ``{p, scorer, windows_scored, windows_total}``, as ``as_metadata`` writes it.
+        flag_threshold: When checking an attachment, disregard an inconclusive upload score if the
+            background limit has since risen. A more complete score may already be in the cache.
     """
     if not isinstance(stored, dict) or stored.get("scorer") is None or stored.get("scorer") != scorer_id():
         return None
     try:
-        return InjectionScore(float(stored["p"]), int(stored["windows_scored"]), int(stored["windows_total"]),
-                              cached=True)
+        score = InjectionScore(float(stored["p"]), int(stored["windows_scored"]), int(stored["windows_total"]),
+                               cached=True)
     except (KeyError, TypeError, ValueError):
         return None
+    if flag_threshold is not None and score.needs_more(
+        flag_threshold, settings.GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS
+    ):
+        return None
+    return score
 
 
 def as_metadata(score: InjectionScore) -> Dict[str, Any]:
