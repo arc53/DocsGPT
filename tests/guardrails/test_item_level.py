@@ -304,7 +304,7 @@ class TestOrder:
     def test_timeout_keeps_the_other_files_blocking_score(
         self, monkeypatch: pytest.MonkeyPatch, source: str, stalled: str,
     ) -> None:
-        """A pending attachment must not release an already scored one when the model or broker stalls."""
+        """The stage keeps each attachment's settled verdict at the deadline."""
         live = 2 if source == "live" else int(stalled == "_ask")
         monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", live)
         monkeypatch.setattr(settings, "DECISION_MAX_BATCH_STATES", 1)

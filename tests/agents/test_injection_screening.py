@@ -891,7 +891,7 @@ class TestAttachments:
     def test_one_background_job_scores_up_to_the_attachment_limit(
         self, files: AttachmentsRepository, monkeypatch: pytest.MonkeyPatch, windows: int, start: str,
     ) -> None:
-        """A clean partial score can release a file only once the background job checks every window."""
+        """A fail-closed agent needs a complete scan to mark the file clean."""
         from docsgpt.api.user.tasks import score_injection_texts
 
         monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_MAX_WINDOWS", 24)
@@ -931,7 +931,7 @@ class TestAttachments:
         self, files: AttachmentsRepository, monkeypatch: pytest.MonkeyPatch, p: float,
         first: FileStatus, later: FileStatus, live_limit: int, live_items: int,
     ) -> None:
-        """A cached 24/30 hit still counts if the live limit rises, with or without a live slot."""
+        """A cached match remains decisive when the live limit changes."""
         monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_MAX_WINDOWS", live_limit)
         monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_LIVE_ITEMS", live_items)
         queued = Mock()
@@ -950,7 +950,7 @@ class TestAttachments:
     def test_a_higher_attachment_limit_can_finish_an_older_upload_scan(
         self, files: AttachmentsRepository, monkeypatch: pytest.MonkeyPatch,
     ) -> None:
-        """An incomplete upload score must not hide a later blocking score for the same scorer."""
+        """A more complete score takes precedence over an inconclusive upload scan."""
         queued = Mock()
         monkeypatch.setattr(scoring, "_queue", queued)
         monkeypatch.setattr(settings, "GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS", 64)

@@ -49,9 +49,8 @@ class GuardrailSettings(SettingsGroup):
         ge=1,
         le=64,
         description=(
-            "Windows (512 model tokens each) the `injection_model` check reads of one text at chat time: the user's "
-            "message, a tool result, a retrieved document or an attached file. Past it the first window and the "
-            "last ones are read, and a text that scored clean is not evaluated."
+            "Maximum number of 512-token windows the `injection_model` check scores per message, tool result, "
+            "retrieved document or attached file during a turn. An inconclusive scan counts as not evaluated."
         ),
     )
     GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS: int = Field(
@@ -61,8 +60,7 @@ class GuardrailSettings(SettingsGroup):
         description=(
             "Maximum number of 512-token windows scored for prompt injection per chat attachment in the "
             "background, both after upload and when a turn queues the file. The default covers about 30,000 "
-            "tokens. For longer files the model reads the last window, then the first, then works backwards "
-            "from the end until it reaches the limit."
+            "tokens. An inconclusive scan counts as not evaluated."
         ),
     )
     GUARDRAILS_INJECTION_LIVE_ITEMS: Union[int, Literal["auto"]] = Field(

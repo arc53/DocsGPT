@@ -258,7 +258,7 @@ class ModelInjectionCheck(GuardrailCheck):
             ):
                 later.append(texts[i])
         if later and context.publish_items is not None:
-            # A stalled broker must not erase the scores we already have.
+            # Publish this turn's verdicts before submitting background work.
             context.publish_items(outcomes)
         queued = scoring.enqueue_lazy(later, max_windows=attachment_limit)
         why_not = next((r for r in reasons if r is not None), None)

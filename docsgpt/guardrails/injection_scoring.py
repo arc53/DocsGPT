@@ -6,11 +6,9 @@ score is a function of the text alone, so it is cached in ``content_scores`` by 
 that produced it (``scorer_id``: the model version, the question and the windowing). A new model revision, question
 wording or window size is a new scorer, so every lookup misses and text is scored again.
 
-A long text is split into windows of ``WINDOW_TOKENS`` model tokens with a ``WINDOW_OVERLAP`` overlap, scored in
-the order most likely to matter: the last window (where an appended payload sits), the first, then the rest from
-the end backwards. The decision model answers a call's states in order and returns those it finished when the
-deadline cuts it short, so on a slow machine the windows that matter most are the ones read. A text's ``p`` is the
-highest probability over its windows.
+The decision model scores long texts in overlapping windows. If the deadline expires, it returns the windows
+it finished. A text's ``p`` is the highest probability among the scored windows. The window counts record how
+much of the text that score covers.
 
 Scores, not verdicts, are stored: thresholds are applied when a score is read, so a threshold change never needs a
 rescore. A text is cached only when every window sent for it was answered. Nothing here raises: a text that could
@@ -37,10 +35,8 @@ from docsgpt.decisions.types import BACKEND_REASONS, ModelInfo
 
 logger = logging.getLogger(__name__)
 
-#: Model tokens per window of a long text, and the overlap between windows, so a payload on a boundary is read whole
-#: in one of them. A short window is about 0.7 s on 4 vCPU, so two or three fit the default 2 s stage deadline
-#: (one 1,600-token window did not), it is close to the length of the texts the model was trained on, and a short
-#: payload is not diluted by a long benign window around it.
+#: Window size and overlap in model tokens. Short windows fit the stage deadline more easily and are close
+#: to the model's training text length. The overlap preserves context across window boundaries.
 WINDOW_TOKENS = 512
 WINDOW_OVERLAP = 50
 #: The question asked about every window. ``severity`` is not asked: it would be a second pass per window.
@@ -138,10 +134,9 @@ def scorer_id() -> Optional[str]:
 def windows(text: str, max_windows: Optional[int] = None) -> tuple[list[str], int]:
     """The windows of ``text`` to score, in the order to score them, and how many it has in all.
 
-    The order is the last window, the first, then the rest from the end backwards. Windows are counted in model
-    tokens; before the tokenizer has loaded they are counted in characters, one per token at worst, which gives
-    more and shorter windows and still reads every part of the text. Either way the windows hold the text as
-    ``tokens.clean`` leaves it: a lone surrogate, which the tokenizer refuses, is read as U+FFFD.
+    Keep the order stable across limits so a longer scan covers the same windows as a shorter scan.
+    Windows are counted in model tokens, or in characters before the tokenizer loads. ``tokens.clean``
+    replaces lone surrogates with U+FFFD so the tokenizer can read the text.
 
     Args:
         text: The text to score.
@@ -259,8 +254,8 @@ def score(texts: Sequence[str], *, feature: str, budget: Budget, max_windows: Op
         found, stale = _cached([texts[i] for i in todo], scorer)
         misses = []
         for i, hit in zip(todo, found):
-            # A higher live cap must not hide a known hit. When we cannot rescore
-            # live, the cached window count also prevents requeueing a capped file.
+            # A partial score can already settle the verdict. Otherwise the
+            # window count tells us whether a background scan can cover more.
             keep_partial = (
                 hit is not None and cached_flag_threshold is not None
                 and (hit.p >= cached_flag_threshold or (live is not None and len(misses) >= live))

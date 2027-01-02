@@ -41,12 +41,12 @@ A few details worth knowing:
 
 At `attachment`, the pattern checks (`pii`, `secrets`, `denylist`, `url`, `injection`) and `injection_model` read each file on its own. On a match, `block` withholds the file and the turn goes on. `flag` only records the match.
 
-- **When you attach a file.** Chat doesn't wait for background scoring. By default (`fail_open=true`), the model and tools can read the file on the first turn even if a blocking **Prompt injection (model)** check is still pending. To withhold the file while the check is pending, turn off [**Continue if a check fails**](#when-a-check-cannot-run) (`fail_open=false`).
-- **Later turns.** Before tools can open an earlier file, blocking controls check it as if you had attached it again. If the file's stored score is missing or out of date, `injection_model` [checks the cache](#where-a-documents-score-comes-from). The same `fail_open` setting applies while scoring is pending. On any turn, a score at or above the blocking threshold withholds the file under either setting. A pattern check records a flag only on the turn you attach the file.
-- **What the model sees.** A withheld file keeps its number in the file list and is marked as withheld by a content policy. No tool can open it by number, ID or name, even when a turn resumes after tool approval. Text from an earlier tool result can still reach the model through the conversation history.
-- **What a withheld file takes with it.** Copies of the file sent in the same conversation are withheld too, and so is the zip it came in, since a tool could unpack it from there. The other files of that zip are not.
+- **Pending checks.** Chat continues while **Prompt injection (model)** scores files in the background. To withhold files until a blocking check can evaluate them, turn off [**Continue if a check fails**](#when-a-check-cannot-run) (`fail_open=false`). The default (`fail_open=true`) allows access while the check is pending, including on the first turn.
+- **Later turns.** Blocking controls recheck earlier files on every turn. A score at or above the blocking threshold withholds the file under either failure policy. Pattern checks record flags only on the turn you attach the file.
+- **Withheld files.** The file keeps its number in the file list and is marked as withheld. Tools cannot open it, even after a turn resumes from tool approval. Withholding a file leaves previously shared text in the conversation history.
+- **Copies and archives.** Withholding a file also withholds its copies in the conversation and its parent ZIP archive. Other files in the archive are checked individually.
 - **Files without text.** A pattern check has nothing to read in a photo or scan no text was taken from, so it reports *not evaluated*. On an agent that [fails closed](#when-a-check-cannot-run), a blocking pattern check withholds such a file, and so does one in a [floor](#the-instance-floor) that fails closed. To let them through, keep failing open, or have text read from them with [`OCR_ATTACHMENTS_ENABLED`](/Sources/ocr). `injection_model` counts a file without text as clean.
-- **Long files.** Pattern checks read at most the first 100,000 tokens of a file's text. What follows counts as clean here, but the attachments tool can read it, and a `tool_result` control scans what that tool returns. The model check has separate [limits for live and background scoring](#long-text).
+- **Long files.** Pattern checks cover the first 100,000 tokens of a file's text. A `tool_result` control can also check the text returned by the attachments tool. The model check has separate [limits for live and background scoring](#long-text).
 
 ### Search tools
 
@@ -201,13 +201,13 @@ At `input` and `tool_result` the text is scored during the turn every time, unde
 
 #### Long text
 
-The model splits long text into overlapping windows of 512 tokens (about 2,000 characters). It scores the last window first to catch instructions appended to the text, then the first window, then the rest from the end backwards. On 4 vCPU each window takes about 0.7 s, so the default 2 s deadline usually allows two or three windows.
+The model splits long text into overlapping windows of 512 tokens (about 2,000 characters). The number of windows it can score during a turn depends on the hardware and the stage deadline.
 
 One window at or above `flag_threshold` is enough to flag the text. At or above `threshold`, the control's action applies even if some windows are unread. If no window reaches `flag_threshold`, the check reports *not evaluated* until it has scored every window. The journal shows how much the model read, for example `timeout p=0.002 windows=3/16` or `unscored: too_long` at the window limit.
 
 During a turn the model scores up to `GUARDRAILS_INJECTION_MAX_WINDOWS` (24 windows, about 11,000 tokens) per text. Background scoring of chat attachments uses `GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS` (64 windows) both after upload and when a turn queues a file.
 
-For example, suppose a live or cached score covers 24 of 30 windows and none reaches `flag_threshold`. With the default settings, DocsGPT queues a background scan of all 30. A later turn can use the file if the full scan is clean. For a 65-window file, scoring stops at 64. If no window reaches `flag_threshold`, the file stays *not evaluated* and a blocking check with `fail_open=false` keeps it withheld.
+If an attachment's score is inconclusive and a background scan can cover more of the file, DocsGPT queues a rescan by default. Later turns use the updated score. If the check is still inconclusive at the background limit, the agent's [failure policy](#when-a-check-cannot-run) applies.
 
 #### When it cannot score
 
@@ -605,8 +605,8 @@ Override `validate_settings` to strictly validate and normalise per-control sett
 - The `groundedness` check measures the overlap of 4-word phrases with the sources, not whether the answer is true. It counts only words in Latin letters and digits, so an answer in another script, such as Russian or Chinese, passes unchecked.
 - Only the `pii`, `secrets`, `denylist` and `url` checks can redact. The `injection`, `injection_model`, `groundedness` and `policy` checks can only flag or block.
 - At the `attachment` stage, guardrail controls can flag or withhold a file, not redact it, and the `groundedness` and `policy` checks don't run there. See [Attached files](#attached-files).
-- While a blocking `injection_model` check is pending, the model and tools can read [attached files](#attached-files) by default (`fail_open=true`). Withholding a file later prevents new reads and leaves earlier text in the conversation history.
-- Guardrail pattern checks read only the first 100,000 tokens of an attached file's text, and what follows counts as clean.
+- Pending `injection_model` checks on [attached files](#attached-files) follow the agent's failure policy (`fail_open=true` by default). Withholding a file restricts new reads and leaves conversation history unchanged.
+- Guardrail pattern checks cover only the first 100,000 tokens of an attached file's text.
 - The `injection_model` check runs only while the operator sets `DECISION_INJECTION_ENABLED=true`, and never with `DECISION_MODE=none`. Until then its controls report *not evaluated*. See [When it cannot score](#when-it-cannot-score).
 - The `injection_model` check scores a knowledge source's documents when an agent retrieves them, not when the source is ingested. On a CPU install it scores no retrieved document or attached file during the turn by default: one with no cached score is *not evaluated* that turn and scored in the background. See [Where a document's score comes from](#where-a-documents-score-comes-from).
 - The `injection_model` check scores up to `GUARDRAILS_INJECTION_MAX_WINDOWS` (24) windows per text during a turn. Background scans after upload or after a turn score up to `GUARDRAILS_INJECTION_ATTACHMENT_MAX_WINDOWS` (64) windows per chat attachment. A longer file with no match in the windows scored stays *not evaluated*. See [Long text](#long-text).
